@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { DemoBotInsights } from "@/components/catos/demo-bot-insights";
 import { fetchDemoBotOverview, fetchDemoBotRun } from "@/adapters/demo-bot-api-adapter";
 import type { DemoBotEventDTO, DemoBotOverviewDTO, DemoBotRunDetailDTO, DemoBotRunSummaryDTO } from "@/contracts/demo-bot";
 import { formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId } from "@/lib/format";
@@ -158,6 +159,8 @@ function DemoBotPage() {
             <Cell label="K 線 / 成交" value={`${run.bars} / ${run.fills}`}
                   sub={run.last_bar ? `收 ${formatDecimal(run.last_bar.close)} · ${run.last_bar.disposition ?? ""}` : undefined} />
           </div>
+
+          <DemoBotInsights run={run} />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
             <div className="lg:col-span-8 space-y-3 min-w-0">

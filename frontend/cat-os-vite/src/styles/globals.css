@@ -98,17 +98,18 @@
   --popover: var(--surface-raised);
   --popover-foreground: var(--foreground);
 
-  --gold: oklch(0.78 0.15 75);
-  --gold-bright: oklch(0.88 0.14 80);
-  --gold-dim: oklch(0.55 0.10 75);
+  --gold: oklch(0.78 0.14 205);
+  --gold-bright: oklch(0.86 0.13 205);
+  --gold-dim: oklch(0.55 0.09 205);
+  --accent-hex: #06b6d4;
 
   --primary: var(--gold);
-  --primary-foreground: #000000;
+  --primary-foreground: #05070a;
   --secondary: var(--surface-raised);
   --secondary-foreground: var(--foreground);
   --muted: var(--surface-raised);
   --muted-foreground: oklch(0.65 0.009 260);
-  --accent: oklch(0.25 0.03 75);
+  --accent: color-mix(in oklab, var(--primary) 16%, var(--surface));
   --accent-foreground: var(--foreground);
 
   --up: oklch(0.78 0.15 165);
@@ -147,6 +148,13 @@
     border-color: var(--color-border);
   }
 
+  html,
+  body {
+    overscroll-behavior-y: contain;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+  }
+
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
@@ -154,6 +162,7 @@
     -webkit-font-smoothing: antialiased;
     margin: 0;
     color-scheme: dark;
+    caret-color: var(--primary);
   }
 
   h1,
@@ -274,5 +283,14 @@ body, aside, nav, header {
   border-radius: 4px;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(232, 180, 94, 0.45);
+  background: color-mix(in oklab, var(--primary) 55%, transparent);
+}
+
+/* 行動端工程底線：iOS Safari 輸入框字級 >= 16px，避免聚焦自動放大 */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }

@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:tokens": "node scripts/check-tokens.mjs",
-    "test": "npm run check:tokens && node --test tests/state_adapter_test.mjs tests/validation_plan_test.mjs tests/status_truth_test.mjs"
+    "test": "npm run check:tokens && node --test tests/state_adapter_test.mjs tests/validation_plan_test.mjs tests/status_truth_test.mjs tests/analytics_math_test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.6",
@@ -20,6 +20,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "klinecharts": "^10.1.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

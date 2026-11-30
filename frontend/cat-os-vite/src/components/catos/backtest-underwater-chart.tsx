@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -8,15 +8,21 @@ import {
   Tooltip,
   CartesianGrid,
 } from "recharts";
-import { TrendingUp, AlertTriangle, Calendar } from "lucide-react";
+import { TrendingUp, AlertTriangle, Calendar, CandlestickChart, HelpCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDecimal, formatDrawdownPct } from "@/lib/format";
+import { computeMonthlyReturns } from "@/lib/analytics-math";
+import { StrategyKlineChart } from "@/components/catos/strategy-kline-chart";
+import type { TradeItem } from "@/adapters/research-api-adapter";
 
 // Real curve interfaces and empty state support
 
 export interface BacktestUnderwaterChartProps {
   equityCurve?: { time_ms: number; equity: string }[];
   drawdownCurve?: { time_ms: number; drawdown_pct: string }[];
+  trades?: TradeItem[];
+  initialEquity?: string;
+  symbolLabel?: string;
   currentEquity?: string;
   returnPct?: string;
   maxDrawdownPct?: string;
@@ -25,9 +31,27 @@ export interface BacktestUnderwaterChartProps {
   loading?: boolean;
 }
 
+function heatCellStyle(val: number | null): React.CSSProperties | undefined {
+  if (val === null || !Number.isFinite(val)) return undefined;
+  const intensity = Math.min(34, Math.max(8, Math.round(Math.abs(val) * 3.2)));
+  const colorVar = val >= 0 ? "var(--color-up)" : "var(--color-down)";
+  return {
+    backgroundColor: `color-mix(in oklab, ${colorVar} ${intensity}%, transparent)`,
+  };
+}
+
+function fmtPct(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return "--";
+  const sign = v > 0 ? "+" : "";
+  return `${sign}${v.toFixed(2)}%`;
+}
+
 export function BacktestUnderwaterChart({
   equityCurve,
   drawdownCurve,
+  trades = [],
+  initialEquity,
+  symbolLabel,
   currentEquity,
   returnPct,
   maxDrawdownPct,
@@ -35,9 +59,11 @@ export function BacktestUnderwaterChart({
   sampling,
   loading = false,
 }: BacktestUnderwaterChartProps = {}) {
-  const [activeTab, setActiveTab] = useState<"curve" | "heatmap">("curve");
+  const [activeTab, setActiveTab] = useState<"curve" | "heatmap" | "kline">("curve");
+  const [showMethod, setShowMethod] = useState(false);
 
   const hasData = Array.isArray(equityCurve) && equityCurve.length > 0;
+  const monthly = useMemo(() => computeMonthlyReturns(equityCurve), [equityCurve]);
   // Multi-day runs label the axis by UTC date; a single day keeps HH:MM.
   const multiDay = hasData && equityCurve[equityCurve.length - 1].time_ms - equityCurve[0].time_ms > 86_400_000;
 
@@ -80,7 +106,7 @@ export function BacktestUnderwaterChart({
           </span>
         </div>
 
-        <div className="flex items-center gap-1 bg-background/60 border border-border/60 rounded p-0.5">
+        <div className="flex flex-wrap items-center gap-1 bg-background/60 border border-border/60 rounded p-0.5">
           <button
             type="button"
             onClick={() => setActiveTab("curve")}
@@ -105,6 +131,19 @@ export function BacktestUnderwaterChart({
           >
             <Calendar className="size-3" />
             月度收益熱力矩陣
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("kline")}
+            className={cn(
+              "px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer flex items-center gap-1",
+              activeTab === "kline"
+                ? "bg-secondary text-primary font-bold shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <CandlestickChart className="size-3" />
+            KLineChart 互動視圖
           </button>
         </div>
       </div>
@@ -198,15 +237,162 @@ export function BacktestUnderwaterChart({
             </div>
           </div>
         </div>
-      ) : (
+      ) : activeTab === "heatmap" ? (
         /* 月度收益熱力矩陣 (Monthly Heatmap) */
-        <div className="p-6 text-center text-xs font-mono text-muted-foreground flex flex-col items-center justify-center gap-1.5">
-          <Calendar className="size-5 text-muted-foreground/40" />
-          <span className="text-foreground font-medium">月度收益矩陣尚未實作</span>
-          <span className="text-t3 text-muted-foreground">
-            目前請以權益與回撤曲線判讀；績效數字以全部 K 線計算。
-          </span>
+        <div className="p-3 space-y-2.5" data-testid="monthly-returns-heatmap">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-t2 font-mono">
+            <div className="flex flex-wrap items-center gap-3 text-muted-foreground">
+              <span>
+                完整月樣本 <strong className="text-foreground">{monthly.totalCompleteMonths}</strong>
+                {monthly.totalIncompleteMonths > 0 && (
+                  <span className="ml-1.5 text-t1">（另有 {monthly.totalIncompleteMonths} 個不完整首尾月，以虛線標記且不納入均值）</span>
+                )}
+              </span>
+              {monthly.overallWinRatePct !== null && (
+                <span>
+                  月收漲率 <strong className="text-up">{monthly.overallWinRatePct.toFixed(1)}%</strong>
+                </span>
+              )}
+              {monthly.overallAvgPct !== null && (
+                <span>
+                  完整月均報酬{" "}
+                  <strong className={monthly.overallAvgPct >= 0 ? "text-up" : "text-down"}>
+                    {fmtPct(monthly.overallAvgPct)}
+                  </strong>
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMethod((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/60 px-2 py-0.5 text-t1 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <HelpCircle className="size-3" />
+              <span>{showMethod ? "收合算法" : "怎麼算"}</span>
+            </button>
+          </div>
+
+          {showMethod && (
+            <div className="rounded border border-border/70 bg-background/60 px-3 py-2 text-t2 font-mono text-muted-foreground space-y-1">
+              <p>
+                公式：單月報酬 % = (月末權益 - 月初基準權益) / 月初基準權益 × 100（以 UTC 日曆月分組，承接上月末權益避免跨月缺口）。
+              </p>
+              <p>
+                樣本篩選：若首月起點晚於該月 3 日或末月終點早於該月 26 日，視為不完整月（虛線邊框），不納入底部平均、中位數與收漲率計算。
+              </p>
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-right font-mono text-t2">
+              <thead>
+                <tr className="border-b border-border/70 text-t1 text-muted-foreground">
+                  <th className="py-1.5 px-2 text-left font-medium">年份</th>
+                  {Array.from({ length: 12 }, (_, i) => (
+                    <th key={i} className="py-1.5 px-1.5 font-medium whitespace-nowrap">
+                      {i + 1}月
+                    </th>
+                  ))}
+                  <th className="py-1.5 px-2 font-semibold text-foreground whitespace-nowrap">全年</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/40">
+                {monthly.rows.map((row) => (
+                  <tr key={row.year}>
+                    <td className="py-1.5 px-2 text-left font-semibold text-foreground">{row.year}</td>
+                    {row.months.map((cell) => (
+                      <td
+                        key={cell.month}
+                        style={heatCellStyle(cell.returnPct)}
+                        title={
+                          cell.returnPct !== null
+                            ? `${row.year}-${String(cell.month).padStart(2, "0")}：${fmtPct(cell.returnPct)}（${cell.points} 點${cell.incomplete ? " · 不完整月" : ""}）`
+                            : "無資料"
+                        }
+                        className={cn(
+                          "py-1.5 px-1.5 whitespace-nowrap num",
+                          cell.incomplete && "border border-dashed border-border",
+                          cell.returnPct === null
+                            ? "text-muted-foreground/40"
+                            : cell.returnPct >= 0
+                              ? "text-up font-medium"
+                              : "text-down font-medium",
+                        )}
+                      >
+                        {cell.returnPct === null ? "—" : fmtPct(cell.returnPct)}
+                      </td>
+                    ))}
+                    <td
+                      className={cn(
+                        "py-1.5 px-2 font-bold whitespace-nowrap num border-l border-border/60",
+                        row.ytdPct === null
+                          ? "text-muted-foreground/40"
+                          : row.ytdPct >= 0
+                            ? "text-up"
+                            : "text-down",
+                      )}
+                    >
+                      {fmtPct(row.ytdPct)}
+                    </td>
+                  </tr>
+                ))}
+
+                {/* 底部彙總列（排除不完整月份） */}
+                <tr className="border-t-2 border-border bg-secondary/20 text-t1">
+                  <td className="py-1.5 px-2 text-left text-muted-foreground">平均</td>
+                  {monthly.summary.map((s) => (
+                    <td
+                      key={`avg-${s.month}`}
+                      className={cn(
+                        "py-1.5 px-1.5 whitespace-nowrap num",
+                        s.avgPct === null ? "text-muted-foreground/40" : s.avgPct >= 0 ? "text-up" : "text-down",
+                      )}
+                    >
+                      {s.avgPct === null ? "—" : fmtPct(s.avgPct)}
+                    </td>
+                  ))}
+                  <td className="py-1.5 px-2 border-l border-border/60 text-muted-foreground">
+                    {fmtPct(monthly.overallAvgPct)}
+                  </td>
+                </tr>
+                <tr className="bg-secondary/10 text-t1">
+                  <td className="py-1.5 px-2 text-left text-muted-foreground">中位</td>
+                  {monthly.summary.map((s) => (
+                    <td
+                      key={`med-${s.month}`}
+                      className={cn(
+                        "py-1.5 px-1.5 whitespace-nowrap num",
+                        s.medianPct === null ? "text-muted-foreground/40" : s.medianPct >= 0 ? "text-up" : "text-down",
+                      )}
+                    >
+                      {s.medianPct === null ? "—" : fmtPct(s.medianPct)}
+                    </td>
+                  ))}
+                  <td className="py-1.5 px-2 border-l border-border/60 text-muted-foreground">—</td>
+                </tr>
+                <tr className="bg-secondary/10 text-t1">
+                  <td className="py-1.5 px-2 text-left text-muted-foreground">收漲率</td>
+                  {monthly.summary.map((s) => (
+                    <td key={`win-${s.month}`} className="py-1.5 px-1.5 whitespace-nowrap num text-muted-foreground">
+                      {s.winRatePct === null ? "—" : `${Math.round(s.winRatePct)}%`}
+                    </td>
+                  ))}
+                  <td className="py-1.5 px-2 border-l border-border/60 text-foreground font-semibold">
+                    {monthly.overallWinRatePct === null ? "—" : `${Math.round(monthly.overallWinRatePct)}%`}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
+      ) : (
+        /* KLineChart v10 互動視圖 */
+        <StrategyKlineChart
+          equityCurve={equityCurve ?? []}
+          trades={trades}
+          initialEquity={initialEquity}
+          symbol={symbolLabel}
+        />
       )}
     </div>
   );

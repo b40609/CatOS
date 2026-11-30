@@ -19,40 +19,20 @@ export interface ThemePreset {
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
-    id: "noir-gold",
-    nameZh: "Noir 黑曜經典金",
-    nameEn: "Noir Obsidian",
-    descZh: "catOS 旗艦黑曜石底座，高貴香檳金，國際綠漲紅跌",
+    id: "catos-obsidian-cyan",
+    nameZh: "CatOS 黑曜冷青（預設）",
+    nameEn: "Obsidian Cyan",
+    descZh: "黑灰白精密終端基底，低疲勞冷青輔色，國際綠漲紅跌",
     surfaceTone: "noir",
-    accentColor: "gold",
+    accentColor: "cyan",
     colorConvention: "green-up",
     fontFamily: "jetbrains",
   },
   {
-    id: "bloomberg",
-    nameZh: "Bloomberg 彭博終端",
-    nameEn: "Bloomberg Amber",
-    descZh: "華爾街量化經典炭黑，傳奇琥珀金高亮，零光害暗房",
-    surfaceTone: "carbon",
-    accentColor: "amber",
-    colorConvention: "green-up",
-    fontFamily: "plex",
-  },
-  {
-    id: "cyberpunk",
-    nameZh: "Cyber Neon 深藍青",
-    nameEn: "Cyberpunk Neon",
-    descZh: "深空冷曜底座，低彩度冷青，專注夜間看盤",
-    surfaceTone: "midnight",
-    accentColor: "cyan",
-    colorConvention: "green-up",
-    fontFamily: "space-grotesk",
-  },
-  {
     id: "oled-pure",
-    nameZh: "OLED 極致純黑",
-    nameEn: "OLED Midnight",
-    descZh: "0 nit 絕對純黑，高對比藍漲珊瑚跌，極致護眼省電",
+    nameZh: "極簡純黑白銀",
+    nameEn: "OLED Monochrome",
+    descZh: "0 nit 絕對純黑搭配鈦晶銀白輔色，零色偏極致克制",
     surfaceTone: "oled",
     accentColor: "silver",
     colorConvention: "blue-up",
@@ -60,19 +40,39 @@ export const THEME_PRESETS: ThemePreset[] = [
   },
   {
     id: "titanium-pro",
-    nameZh: "Titanium 太空冷鈦灰",
-    nameEn: "Titanium Slate",
-    descZh: "Apple Pro 太空冷灰質感，科技翠綠點綴，洗鍊俐落",
+    nameZh: "太空冷鈦翠綠",
+    nameEn: "Titanium Emerald",
+    descZh: "深鈦灰工程質感搭配翡翠綠輔色，高辨識度儀表層級",
     surfaceTone: "titanium",
     accentColor: "emerald",
     colorConvention: "green-up",
     fontFamily: "sf-pro",
   },
   {
+    id: "carbon-blue",
+    nameZh: "碳纖電光藍",
+    nameEn: "Carbon Cobalt",
+    descZh: "啞光炭黑基底搭配機構鈷藍輔色，適合多螢幕長時看盤",
+    surfaceTone: "carbon",
+    accentColor: "blue",
+    colorConvention: "green-up",
+    fontFamily: "plex",
+  },
+  {
+    id: "noir-gold",
+    nameZh: "Noir 經典香檳金",
+    nameEn: "Noir Gold",
+    descZh: "經典黑曜石底座搭配暖金輔色，保留原始 catOS 配色",
+    surfaceTone: "noir",
+    accentColor: "gold",
+    colorConvention: "green-up",
+    fontFamily: "jetbrains",
+  },
+  {
     id: "matrix",
-    nameZh: "Matrix Terminal 矩陣綠",
-    nameEn: "Matrix Terminal",
-    descZh: "墨玉深玄底座，高對比度等寬字體，華人紅漲綠跌慣例",
+    nameZh: "墨玉紅漲（台股慣例）",
+    nameEn: "Void Red-Up",
+    descZh: "極暗墨玉底色搭配華人紅漲綠跌慣例，與 UAnalyze 無縫切換",
     surfaceTone: "emerald-dark",
     accentColor: "emerald",
     colorConvention: "red-up",
@@ -442,14 +442,19 @@ export function applyDomSettings(
     body.style.backgroundColor = surf.bg;
   }
 
-  // 4. 系統強調光色 (與漲跌色徹底分開)
-  const acc = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.gold;
+  // 4. 系統強調光色 (與漲跌色徹底分開；連同舊 gold/accent token 一併跟隨)
+  const acc = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.cyan;
   root.style.setProperty("--primary", acc.primary);
   root.style.setProperty("--color-primary", acc.primary);
   root.style.setProperty("--primary-foreground", acc.foreground);
   root.style.setProperty("--color-primary-foreground", acc.foreground);
   root.style.setProperty("--gold", acc.primary);
   root.style.setProperty("--color-gold", acc.primary);
+  root.style.setProperty("--gold-bright", acc.primary);
+  root.style.setProperty("--color-gold-bright", acc.primary);
+  root.style.setProperty("--accent", `color-mix(in oklab, ${acc.primary} 16%, ${surf.surface})`);
+  root.style.setProperty("--color-accent", `color-mix(in oklab, ${acc.primary} 16%, ${surf.surface})`);
+  root.style.setProperty("--accent-hex", acc.hex);
   root.style.setProperty("--ring", acc.ring);
   root.style.setProperty("--color-ring", acc.ring);
 
@@ -478,7 +483,7 @@ function loadInitialState(): Partial<PersonalOsState> {
 
 const initial = loadInitialState();
 const defaultTone: SurfaceTone = (initial.surfaceTone as SurfaceTone) || "noir";
-const defaultAccent: AccentColor = (initial.accentColor as AccentColor) || "gold";
+const defaultAccent: AccentColor = (initial.accentColor as AccentColor) || "cyan";
 const defaultColor: ColorConvention = (initial.colorConvention as ColorConvention) || "green-up";
 const defaultFont: FontScale = (initial.fontScale as FontScale) || "standard-100";
 const defaultFontFamily: FontFamily = (initial.fontFamily as FontFamily) || "jetbrains";

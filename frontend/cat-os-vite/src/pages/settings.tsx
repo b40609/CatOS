@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { ShieldCheck, Database, Terminal, Server, RefreshCw } from "lucide-react";
+import { ShieldCheck, Database, Terminal, Server, RefreshCw, Palette } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { OsPersonalizationPanel } from "@/components/catos/os-personalization-panel";
 import { Button } from "@/components/ui/button";
-import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
 import { useCatStore } from "@/state/catStore";
 import { formatDecimal, formatRatioPct } from "@/lib/format";
@@ -87,7 +87,20 @@ function SettingsPage() {
       />
 
       <div className="space-y-4">
-        {/* ==================== 0. 即時後端服務與契約連線狀態 ==================== */}
+        {/* ==================== 0. 個人化與作業系統外觀（OS Personalization） ==================== */}
+        <Panel
+          title={
+            <div className="flex items-center gap-2">
+              <Palette className="size-3.5 text-primary" />
+              <span>個人化與作業系統外觀（OS Personalization）</span>
+            </div>
+          }
+          meta={<span className="text-t1 font-mono text-muted-foreground">深色黑灰白基底 · 自選輔色</span>}
+        >
+          <OsPersonalizationPanel />
+        </Panel>
+
+        {/* ==================== 1. 即時後端服務與契約連線狀態 ==================== */}
         <Panel
           title={
             <div className="flex items-center gap-2">
@@ -98,12 +111,12 @@ function SettingsPage() {
           meta={
             online ? (
               <span className="flex items-center gap-1.5 text-t2 font-mono text-up bg-up/10 border border-up/25 px-2 py-0.5 rounded">
-                <PulseBeacon size={3.5} variant="up" />
+                <span className="size-2 rounded-full bg-up" />
                 <span>ONLINE (已連接)</span>
               </span>
             ) : (
               <span className="flex items-center gap-1.5 text-t2 font-mono text-down bg-down/10 border border-down/25 px-2 py-0.5 rounded">
-                <PulseBeacon size={3.5} variant="down" />
+                <span className="size-2 rounded-full bg-down" />
                 <span>OFFLINE (未連接)</span>
               </span>
             )
@@ -210,31 +223,6 @@ function SettingsPage() {
                 {defaultLimits
                   ? `新 run 預設：有效槓桿上限 ${formatDecimal(defaultLimits.leverage, { digits: 1, suffix: "x" })} · 單幣占比 ${formatRatioPct(defaultLimits.symbol_share, { sign: false })} · Soft ${formatRatioPct(defaultLimits.soft_loss, { sign: false })} / Hard ${formatRatioPct(defaultLimits.hard_loss, { sign: false })}`
                   : "未連線（讀取後端 risk.Limits() 預設）"}
-              </span>
-            </div>
-          </div>
-        </Panel>
-
-        {/* ==================== 3. 介面個人化與外觀 ==================== */}
-        <Panel title="介面外觀與數據密度 (Visual Density)">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs font-semibold text-foreground">主題設計規範</p>
-                <p className="text-t3 text-muted-foreground">黑曜石與香檳金 (Noir & Gold) 高階量化專用</p>
-              </div>
-              <span className="rounded bg-secondary px-2.5 py-1 text-xs font-mono font-medium text-primary border border-border">
-                Noir & Gold (Active)
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between border-t border-border/50 pt-3">
-              <div>
-                <p className="text-xs font-semibold text-foreground">卡片縮放與佈局引擎</p>
-                <p className="text-t3 text-muted-foreground">120 FPS 影格節流 · T-Split 5卡黃金戰情排版 (定案)</p>
-              </div>
-              <span className="rounded bg-secondary px-2.5 py-1 text-xs font-mono font-medium text-foreground border border-border">
-                T-Split Core (Active)
               </span>
             </div>
           </div>

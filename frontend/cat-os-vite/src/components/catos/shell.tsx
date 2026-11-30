@@ -9,6 +9,8 @@ import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
 import { CommandPalette } from "@/components/catos/command-palette";
 import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
 import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { ACCENT_PALETTE, usePersonalOs } from "@/state/personalOsStore";
 import pkg from "../../../package.json";
 
 
@@ -94,6 +96,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = GROUPS.flatMap((g) => g.items).find((n) => n.to === pathname);
   const { t, language } = useI18n();
+  const isMobile = useIsMobile();
+  const accentColor = usePersonalOs((s) => s.accentColor);
+  const activeAccent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.cyan;
+
+  const effectiveCollapsed = isMobile ? true : collapsed;
+  const effectiveWidth = isMobile ? 56 : collapsed ? 64 : sidebarWidth;
 
   const [isResizing, setIsResizing] = useState(false);
 
@@ -188,47 +196,49 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   }, [toggleCollapsed]);
 
   return (
-    <div className="min-h-screen bg-background text-foreground antialiased selection:bg-primary/20 selection:text-primary">
+    <div className="min-h-[100dvh] overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/20 selection:text-primary">
       <aside
-        style={{ width: collapsed ? 64 : sidebarWidth }}
+        style={{ width: effectiveWidth }}
         className={cn(
           "fixed inset-y-0 left-0 z-30 flex flex-col border-r border-border bg-sidebar select-none",
           !isResizing && "transition-all duration-200"
         )}
       >
         {/* Resizable Sidebar Splitter Sash (VS Code / Bloomberg / TradingView Pro) */}
-        <div
-          className={cn(
-            "sidebar-resizer absolute top-0 -right-[5px] bottom-0 w-[10px] cursor-col-resize z-40 flex items-center justify-center select-none touch-none group",
-            isResizing && "is-resizing"
-          )}
-          onPointerDown={handleResizerPointerDown}
-          onDoubleClick={handleResizerDblClick}
-          title={collapsed ? "雙擊或向右拖移展開側邊欄" : "拖移調整寬度 · 雙擊重設 (245px)"}
-          role="separator"
-          aria-orientation="vertical"
-        >
+        {!isMobile && (
           <div
             className={cn(
-              "resizer-line absolute inset-y-0 left-[4px] w-[2px] transition-colors pointer-events-none",
-              isResizing ? "bg-primary shadow-[0_0_8px_var(--color-primary)]/60" : "bg-transparent group-hover:bg-primary/70"
+              "sidebar-resizer absolute top-0 -right-[5px] bottom-0 w-[10px] cursor-col-resize z-40 flex items-center justify-center select-none touch-none group",
+              isResizing && "is-resizing"
             )}
-          />
-        </div>
+            onPointerDown={handleResizerPointerDown}
+            onDoubleClick={handleResizerDblClick}
+            title={effectiveCollapsed ? "雙擊或向右拖移展開側邊欄" : "拖移調整寬度 · 雙擊重設 (245px)"}
+            role="separator"
+            aria-orientation="vertical"
+          >
+            <div
+              className={cn(
+                "resizer-line absolute inset-y-0 left-[4px] w-[2px] transition-colors pointer-events-none",
+                isResizing ? "bg-primary shadow-[0_0_8px_var(--color-primary)]/60" : "bg-transparent group-hover:bg-primary/70"
+              )}
+            />
+          </div>
+        )}
 
-        {/* 頂部 Logo：展開時右側自然融合微型呼吸燈與版本號，乾淨俐落 */}
+        {/* 頂部 Logo */}
         <Link
           to="/"
           className={cn(
             "flex h-14 shrink-0 items-center transition-all",
-            collapsed ? "justify-center px-0" : "gap-2.5 px-3.5"
+            effectiveCollapsed ? "justify-center px-0" : "gap-2.5 px-3.5"
           )}
           title="CatOS Dashboard"
         >
           <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-[0_0_12px_var(--color-primary)]/40">
             <Cat className="size-5" strokeWidth={2} />
           </span>
-          {!collapsed && (
+          {!effectiveCollapsed && (
             <div className="flex items-center justify-between flex-1 min-w-0">
               <span className="text-lg font-semibold tracking-tight">
                 catOS<span className="ml-0.5 text-primary">.</span>
@@ -244,7 +254,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         <nav aria-label="Main navigation" className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-2 pb-2 pt-1">
           {GROUPS.map((group) => (
             <div key={group.key} className="space-y-0.5">
-              {!collapsed && (
+              {!effectiveCollapsed && (
                 <p className="mb-1 mt-2.5 px-2.5 font-mono text-t1 font-semibold uppercase tracking-wider text-muted-foreground/60 truncate">
                   {group.titleMono}
                 </p>
@@ -260,7 +270,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                     inactiveProps={{ className: "text-muted-foreground hover:bg-secondary/60 hover:text-foreground" }}
                     className={cn(
                       "relative transition-all",
-                      collapsed
+                      effectiveCollapsed
                         ? "flex size-10 items-center justify-center mx-auto rounded-md group my-1"
                         : "flex min-h-[46px] items-center gap-3 rounded-md px-3 py-1.5"
                     )}
@@ -268,7 +278,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                     <span className="relative flex size-5 shrink-0 items-center justify-center">
                       <Icon className="size-4 shrink-0 transition-transform group-hover:scale-110" strokeWidth={1.8} />
                     </span>
-                    {!collapsed && (
+                    {!effectiveCollapsed && (
                       <div className="flex flex-col min-w-0 flex-1 leading-tight">
                         <span className="text-t4 font-medium text-foreground tracking-wide truncate">
                           {language === "en" ? sub : name}
@@ -287,12 +297,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
 
         {/* 側邊欄底座：移除生硬橫線，自然無縫融入 */}
         <div className="mt-auto shrink-0 pb-1.5">
-          <AccountMenu isFolded={collapsed} />
+          <AccountMenu isFolded={effectiveCollapsed} />
         </div>
       </aside>
 
       <div
-        style={{ paddingLeft: collapsed ? 64 : sidebarWidth }}
+        style={{ paddingLeft: effectiveWidth }}
         className={cn(
           "min-w-0",
           !isResizing && "transition-all duration-200"
@@ -300,23 +310,25 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
       >
         {/* Breathing Room Top Navigation Header (z-40 確保頂部彈窗高於工作區分割條 z-20) */}
         <header className="sticky top-0 z-40 flex h-11 items-center justify-between border-b border-border bg-background/95 px-3 backdrop-blur lg:px-5 gap-2">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={toggleCollapsed}
-              title={collapsed ? "展開側邊欄 (Ctrl+B)" : "收合側邊欄 (Ctrl+B)"}
-              aria-label={collapsed ? "展開側邊欄" : "收合側邊欄"}
-              className="size-7 text-muted-foreground hover:bg-secondary hover:text-foreground"
-            >
-              {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-            </Button>
+          <div className="flex items-center gap-2.5 min-w-0">
+            {!isMobile && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={toggleCollapsed}
+                title={collapsed ? "展開側邊欄 (Ctrl+B)" : "收合側邊欄 (Ctrl+B)"}
+                aria-label={collapsed ? "展開側邊欄" : "收合側邊欄"}
+                className="size-7 text-muted-foreground hover:bg-secondary hover:text-foreground shrink-0"
+              >
+                {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+              </Button>
+            )}
 
             {/* Breadcrumbs: Dim Workspace / Bright Active Page */}
-            <div className="flex items-center gap-1.5 text-xs">
-              <span className="hidden text-muted-foreground/75 sm:inline">{t("workspace_trail")}</span>
-              <span className="hidden text-muted-foreground/40 sm:inline">/</span>
-              <span className="font-medium text-foreground">{language === "en" ? (current?.sub ?? "Dashboard") : (current?.name ?? "系統總覽")}</span>
+            <div className="flex items-center gap-1.5 text-xs min-w-0">
+              <span className="hidden text-muted-foreground/75 sm:inline shrink-0">{t("workspace_trail")}</span>
+              <span className="hidden text-muted-foreground/40 sm:inline shrink-0">/</span>
+              <span className="font-medium text-foreground truncate">{language === "en" ? (current?.sub ?? "Dashboard") : (current?.name ?? "系統總覽")}</span>
             </div>
           </div>
 
@@ -325,14 +337,25 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             <SimulationStatusStrip />
           </div>
 
-          {/* 右側：工作台卡片庫與核心交易模式切換 */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* 右側：個人化輔色快捷、工作台卡片庫與核心交易模式切換 */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <Link
+              to="/settings"
+              title={`個人化外觀：${activeAccent.nameZh}（前往系統設定切換）`}
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-border/70 bg-surface px-2 text-t2 font-mono text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
+            >
+              <span
+                className="size-2 rounded-full shrink-0"
+                style={{ backgroundColor: activeAccent.hex }}
+              />
+              <span className="hidden sm:inline">{activeAccent.nameZh}</span>
+            </Link>
             {dashboardTools ?? (current?.to === "/" ? <CardManagerDropdown /> : null)}
             <ModeSelector />
           </div>
         </header>
 
-        <main className="w-full p-3 lg:p-4">{children}</main>
+        <main className="w-full min-w-0 p-3 lg:p-4">{children}</main>
       </div>
 
       {/* 全域快捷指令台 (Ctrl + K) */}

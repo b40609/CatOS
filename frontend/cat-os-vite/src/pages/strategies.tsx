@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { ReplayPanel } from "@/components/catos/replay-panel";
+import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
@@ -45,7 +46,7 @@ function Row({ label, value, title }: { label: string; value: string; title?: st
   return (
     <div className="flex items-center justify-between gap-3 border-b border-border/60 py-1.5 text-xs last:border-0">
       <dt className="num shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="num truncate text-gold-bright" title={title}>{value}</dd>
+      <dd className="num truncate text-primary" title={title}>{value}</dd>
     </div>
   );
 }
@@ -74,13 +75,13 @@ function StrategyCard({
       }}
       className={cn(
         "panel w-full cursor-pointer px-4 py-3.5 text-left transition-colors",
-        active ? "border-gold/70 bg-surface-raised" : "hover:border-gold/40",
+        active ? "border-primary/70 bg-surface-raised" : "hover:border-primary/40",
       )}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="label-xs">{s.strategy_id}</p>
-          <h3 className="mt-0.5 text-base text-gold-bright">{s.name}</h3>
+          <h3 className="mt-0.5 text-base text-primary font-semibold">{s.name}</h3>
           <p className="mt-0.5 text-t3 text-muted-foreground">
             {s.version} · {s.allowed_modes.join(" / ")}
           </p>
@@ -139,8 +140,8 @@ function StrategyCenter() {
         desc="manifest 登錄策略 · 載入前核對來源 sha256 · v1 無上傳"
         right={
           <span className="num text-t3 text-muted-foreground">
-            登錄 <span className="text-gold-bright">{strategies.length}</span> · 綁定 Bot{" "}
-            <span className="text-gold-bright">{boundTotal}</span>
+            登錄 <span className="text-primary font-semibold">{strategies.length}</span> · 綁定 Bot{" "}
+            <span className="text-primary font-semibold">{boundTotal}</span>
           </span>
         }
       />
@@ -164,6 +165,42 @@ function StrategyCenter() {
           </div>
 
           <div className="space-y-3">
+            {/* 策略四問決策總覽（清楚回答：做什麼、怎麼觸發、誰核准、怎麼防爆） */}
+            <Panel
+              title={`策略四問決策總覽 · ${active.name}`}
+              meta={<span className="font-mono text-t1 text-primary">{active.strategy_id}@{active.version}</span>}
+            >
+              <dl className="divide-y divide-border/50 text-xs">
+                <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
+                  <dt className="font-mono text-t2 text-muted-foreground">1. 定位與允許模式</dt>
+                  <dd className="text-foreground">
+                    {active.description || "已收盤 K 線（Closed Bar）策略"} · 允許模式：
+                    <span className="ml-1 font-mono text-primary">{active.allowed_modes.join(" / ")}</span>
+                  </dd>
+                </div>
+                <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
+                  <dt className="font-mono text-t2 text-muted-foreground">2. 預設參數與預熱</dt>
+                  <dd className="font-mono text-foreground">
+                    {Object.entries(active.defaults.parameters).map(([k, v]) => `${k}=${String(v)}`).join(" · ")}
+                    <span className="ml-2 text-muted-foreground">（預熱 {active.defaults.warmup_bars} 根，不計績效）</span>
+                  </dd>
+                </div>
+                <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
+                  <dt className="font-mono text-t2 text-muted-foreground">3. 核准與製品雜湊</dt>
+                  <dd className="font-mono text-foreground">
+                    狀態 <span className="text-up font-semibold">{active.approval_state}</span> · artifact{" "}
+                    <span className="text-primary">{shortId(active.artifact_hash, 12)}</span> · 載入前 fail-closed 核對 sha256
+                  </dd>
+                </div>
+                <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
+                  <dt className="font-mono text-t2 text-muted-foreground">4. 執行與風控邊界</dt>
+                  <dd className="text-foreground">
+                    目前已綁定 <strong className="font-mono text-primary">{bound.length}</strong> 個實例；上線受單幣 0.5x 曝險、Soft 5% / Hard 10% 鎖存與交易所端保底停損保護。
+                  </dd>
+                </div>
+              </dl>
+            </Panel>
+
             <Panel
               title={`run 權益 · ${runBot?.bot_id ?? active.strategy_id}`}
               meta={
@@ -182,8 +219,8 @@ function StrategyCenter() {
                     <AreaChart data={curve} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
                       <defs>
                         <linearGradient id="run-equity" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="var(--color-gold)" stopOpacity={0.4} />
-                          <stop offset="100%" stopColor="var(--color-gold)" stopOpacity={0} />
+                          <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.35} />
+                          <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0} />
                         </linearGradient>
                       </defs>
                       <YAxis hide domain={["dataMin", "dataMax"]} />
@@ -202,7 +239,7 @@ function StrategyCenter() {
                       <Area
                         type="monotone"
                         dataKey="v"
-                        stroke="var(--color-gold)"
+                        stroke="var(--color-primary)"
                         strokeWidth={1.5}
                         fill="url(#run-equity)"
                         isAnimationActive={false}
@@ -244,7 +281,7 @@ function StrategyCenter() {
                       <div key={b.bot_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
                         <div className="flex items-center justify-between">
                           <span className="num font-semibold text-foreground">{b.bot_id}</span>
-                          <span className="num text-gold-bright">{BOT_STATE_LABEL[b.state] ?? b.state}</span>
+                          <span className="num text-primary">{BOT_STATE_LABEL[b.state] ?? b.state}</span>
                         </div>
                         <div className="num mt-0.5 flex flex-wrap gap-x-3 text-t2 text-muted-foreground">
                           <span>{b.inst_id ?? "不適用"} · {formatTimeframe(b.timeframe_ms)}</span>
@@ -262,7 +299,8 @@ function StrategyCenter() {
         </div>
       )}
 
-      <div className="mt-3">
+      <div className="mt-3 space-y-3">
+        <RiskCalculatorPanel />
         <ReplayPanel />
       </div>
     </AppShell>

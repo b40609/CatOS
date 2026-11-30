@@ -624,10 +624,13 @@ function BacktestPage() {
           </p>
         )}
 
-        {/* ==================== 定案：水下載回撤圖與月度收益熱力矩陣 ==================== */}
+        {/* ==================== 定案：水下載回撤圖、月度收益熱力矩陣與 KLineChart 視圖 ==================== */}
         <BacktestUnderwaterChart
           equityCurve={result?.result?.equity_curve}
           drawdownCurve={result?.drawdown_curve}
+          trades={result?.result?.trades}
+          initialEquity={perf?.initial_equity}
+          symbolLabel={`${activeStrategy?.name ?? "STRATEGY"} · EQUITY`}
           currentEquity={perf ? formatDecimal(perf.final_equity, { suffix: " USDT" }) : undefined}
           returnPct={perf?.return_pct}
           maxDrawdownPct={perf?.max_drawdown_pct}
