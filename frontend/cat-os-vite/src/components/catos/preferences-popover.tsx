@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { Check, ChevronRight, Settings } from "lucide-react";
+import { Check, ChevronRight, FlaskConical, Settings } from "lucide-react";
 import {
   ACCENT_PALETTE,
   COLOR_CONVENTIONS,
@@ -11,6 +11,7 @@ import {
   type FontScale,
   type SurfaceTone,
 } from "@/state/personalOsStore";
+import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -58,6 +59,7 @@ export function PreferencesPopover() {
   } = usePersonalOs();
 
   const activeAccent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
+  const { enabled: showcaseEnabled, toggle: toggleShowcase } = useShowcaseMode();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -308,7 +310,48 @@ export function PreferencesPopover() {
             </div>
           </div>
 
-          {/* 6. 底部進階設定入口 */}
+          {/* 6. 介面預覽假資料開關（設計調校用，預設關閉不碰真實帳務） */}
+          <div className="border-t border-white/[0.07] pt-3">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showcaseEnabled}
+              onClick={toggleShowcase}
+              className="flex w-full items-center justify-between gap-3 rounded-xl bg-white/[0.03] px-2.5 py-2 text-left transition-colors hover:bg-white/[0.06] cursor-pointer"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <FlaskConical
+                  className={cn(
+                    "mt-0.5 size-3.5 shrink-0",
+                    showcaseEnabled ? "text-primary" : "text-muted-foreground"
+                  )}
+                />
+                <div className="min-w-0">
+                  <div className="text-t2 font-medium text-foreground">
+                    {isZh ? "介面預覽假資料" : "UI Preview Dataset"}
+                  </div>
+                  <div className="text-t1 text-muted-foreground leading-snug">
+                    {isZh ? "載入飽滿多策略與回測樣本（非真實帳務）" : "Populate mock data for UI tuning"}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={cn(
+                  "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors",
+                  showcaseEnabled ? "bg-primary" : "bg-white/[0.14]"
+                )}
+              >
+                <span
+                  className={cn(
+                    "inline-block size-3.5 rounded-full bg-background shadow-xs transition-transform",
+                    showcaseEnabled ? "translate-x-[18px]" : "translate-x-[3px]"
+                  )}
+                />
+              </span>
+            </button>
+          </div>
+
+          {/* 7. 底部進階設定入口 */}
           <div className="border-t border-white/[0.07] pt-2">
             <Link
               to="/settings"

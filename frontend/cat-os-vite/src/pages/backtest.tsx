@@ -35,6 +35,7 @@ import {
   type BacktestResultPayload,
   type BacktestRequest,
 } from "@/adapters/research-api-adapter";
+import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
 
 export const Route = createFileRoute("/backtest")({
   head: () => ({
@@ -60,6 +61,7 @@ function formatUtcTime(ms: number | string | null | undefined): string {
 }
 
 function BacktestPage() {
+  const { enabled: showcaseEnabled } = useShowcaseMode();
   const isMountedRef = useRef(true);
   const requestGenerationRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -136,6 +138,13 @@ function BacktestPage() {
       return;
     }
 
+    if (showcaseEnabled) {
+      const bundle = getShowcaseBacktestBundle();
+      setResult(bundle.resultsByRunId[run.run_id] ?? null);
+      setResultLoading(false);
+      return;
+    }
+
     setResultLoading(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -159,7 +168,7 @@ function BacktestPage() {
         setResultLoading(false);
       }
     }
-  }, []);
+  }, [showcaseEnabled]);
 
   // Non-overlapping poll execution with version refresh & background non-overwrite
   const startPolling = useCallback((targetRunId: string) => {
@@ -235,6 +244,27 @@ function BacktestPage() {
   const loadInitialData = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
+    if (showcaseEnabled) {
+      const bundle = getShowcaseBacktestBundle();
+      setVersion(bundle.version);
+      setCatalog(bundle.catalog);
+      setRuns(bundle.runs);
+      const { quantity: defaultQuantity, ...defaultParams } = bundle.catalog.defaults.parameters;
+      setStrategyId(bundle.catalog.defaults.strategy_id);
+      setParams(defaultParams as Record<string, number>);
+      setQuantity(defaultQuantity);
+      setInitialBalance(bundle.catalog.defaults.initial_balance);
+      setFeeRate(bundle.catalog.defaults.fee_rate);
+      setSlippageBps(bundle.catalog.defaults.slippage_bps);
+      setWarmupBars(bundle.catalog.defaults.warmup_bars);
+      setDatasetId(bundle.catalog.defaults.dataset_id);
+      const first = bundle.runs[0] ?? null;
+      setSelectedRun(first);
+      selectedRunRef.current = first;
+      setResult(first ? bundle.resultsByRunId[first.run_id] ?? null : null);
+      setLoading(false);
+      return;
+    }
     try {
       const [ver, cat, rList] = await Promise.all([
         researchApi.getVersion(),
@@ -286,7 +316,7 @@ function BacktestPage() {
         setLoading(false);
       }
     }
-  }, [selectRun, startPolling]);
+  }, [selectRun, startPolling, showcaseEnabled]);
 
   // Periodically refresh version and runs when backend is busy
   useEffect(() => {
@@ -497,43 +527,44 @@ function BacktestPage() {
 
       <div className="space-y-3">
         {/* ==================== 狀態指示與版本橫幅 ==================== */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-surface/90 px-3.5 py-2 text-xs font-mono shadow-xs backdrop-blur-md">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-3 flex-wrap">
             <span className={cn(
-              "px-1.5 py-0.5 rounded text-t2 font-bold",
-              version ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : "bg-rose-500/15 text-rose-400 border border-rose-500/30"
+              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-t1 font-mono font-semibold",
+              version ? "bg-up/12 text-up" : "bg-down/14 text-down"
             )}>
-              {version ? "127.0.0.1:8770 ONLINE" : "OFFLINE / DISCONNECTED"}
+              <span className={cn("size-1.5 rounded-full", version ? "bg-up" : "bg-down")} />
+              {showcaseEnabled ? "PREVIEW DATASET" : version ? "127.0.0.1:8770 ONLINE" : "OFFLINE / DISCONNECTED"}
             </span>
-            <span className="text-muted-foreground">
-              策略: <strong className="text-foreground">{activeStrategy?.name || "SMA 趨勢 (Long / Flat)"}</strong>
+            <span className="text-muted-foreground font-sans">
+              策略 <strong className="text-foreground font-medium ml-1">{activeStrategy?.name || "SMA 趨勢 (Long / Flat)"}</strong>
             </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              資料集: <strong className="text-foreground">{dataset?.name || "合成 BTC 15m (96 根)"}</strong>
+            <span className="opacity-30">·</span>
+            <span className="text-muted-foreground font-sans">
+              資料集 <strong className="text-foreground font-medium ml-1">{dataset?.name || "合成 BTC 15m (96 根)"}</strong>
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-t3 font-mono text-muted-foreground">
-            <span>Build: <strong className="text-primary">{version?.build_id ? version.build_id.slice(0, 8) : "--"}</strong></span>
+          <div className="flex items-center gap-2.5 text-t2 font-mono text-muted-foreground">
+            <span>Build <strong className="text-primary">{version?.build_id ? version.build_id.slice(0, 8) : "--"}</strong></span>
             {isRestartRequired && (
-              <span className="text-amber-400 font-bold bg-amber-400/10 px-1 rounded">
-                [RESTART REQUIRED]
+              <span className="text-warn font-semibold bg-warn/12 px-2 py-0.5 rounded-full text-t1">
+                RESTART REQUIRED
               </span>
             )}
-            <span className="text-border">|</span>
-            <span>合約: <strong className="text-foreground">BTC-USDT-SWAP</strong></span>
+            <span className="opacity-30">·</span>
+            <span>合約 <strong className="text-foreground">{dataset?.symbol ?? "BTC-USDT-SWAP"}</strong></span>
           </div>
         </div>
 
         {errorMsg && (
-          <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-mono text-rose-400">
-            <AlertCircle className="size-4 shrink-0 text-rose-400" />
+          <div className="flex items-center gap-2 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-xs font-sans text-down">
+            <AlertCircle className="size-4 shrink-0 text-down" />
             <span>{errorMsg}</span>
           </div>
         )}
 
-        {/* ==================== 頂部核心指標 (定案方案 B 嚴格 Decimal 核心) ==================== */}
+        {/* ==================== 頂部核心指標（Sentrix 級別清晰分層 KPI 條） ==================== */}
         <div
           id="backtest-summary-kpis"
           data-selected-run-id={selectedRun?.run_id || ""}
@@ -542,64 +573,64 @@ function BacktestPage() {
           data-result-params={formatParams(activeRequest?.parameters)}
           data-result-net-pnl={perf?.net_pnl ?? ""}
           data-result-trade-count={perf?.trade_count ?? ""}
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-surface/90 px-3.5 py-2 text-xs font-mono shadow-xs backdrop-blur-md"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-surface px-4 py-3 text-xs"
         >
-          <div className="flex items-center gap-3">
-            <span className="text-muted-foreground">
-              總回報: <strong className={cn("font-bold text-sm", perf && signOf(perf.return_pct) === "negative" ? "text-down" : "text-up")}>
+          <div className="flex items-center gap-4 flex-wrap">
+            <div className="flex flex-col">
+              <span className="text-t1 font-sans text-muted-foreground">總回報</span>
+              <strong className={cn("font-mono font-semibold text-base tabular-nums leading-tight mt-0.5", perf && signOf(perf.return_pct) === "negative" ? "text-down" : "text-up")}>
                 {perf ? formatDecimal(perf.return_pct, { digits: 2, sign: true, suffix: "%" }) : "--"}
               </strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              淨損益: <strong className={cn("font-bold", perf && signOf(perf.net_pnl) === "negative" ? "text-down" : "text-up")}>
+            </div>
+            <span className="h-6 w-px bg-white/[0.07] hidden sm:inline-block" />
+            <div className="flex flex-col">
+              <span className="text-t1 font-sans text-muted-foreground">淨損益</span>
+              <strong className={cn("font-mono font-semibold text-sm tabular-nums leading-tight mt-0.5", perf && signOf(perf.net_pnl) === "negative" ? "text-down" : "text-up")}>
                 {perf ? formatDecimal(perf.net_pnl, { digits: 2, sign: true, suffix: " USDT" }) : "--"}
               </strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              最大回撤: <strong className="text-down font-bold">{perf ? formatDrawdownPct(perf.max_drawdown_pct) : "--"}</strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              成交筆數: <strong className="text-foreground">{perf ? `${perf.trade_count} 筆` : "--"}</strong>
-              <span className="text-t2 text-muted-foreground/80 ml-1">(單邊撮合)</span>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              夏普 (Sharpe): <span className="text-muted-foreground/60 italic text-t3" title="Decimal 核心不包含 Sharpe 或往返勝率">後端尚未提供 (Decimal 核心無此指標)</span>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              勝率:{" "}
-              {result?.trade_stats?.win_rate != null ? (
-                <strong className="text-foreground" title={result.trade_stats.notice} data-testid="backtest-header-win-rate">
-                  {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
-                  <span className="text-t2 text-muted-foreground/80 ml-1">
-                    ({result.trade_stats.wins}/{result.trade_stats.closed_trips} 筆往返)
-                  </span>
-                  <span className="text-t2 font-normal text-muted-foreground ml-1.5">
-                    賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 每筆期望值{" "}
-                    <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
-                      {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+            </div>
+            <span className="h-6 w-px bg-white/[0.07] hidden sm:inline-block" />
+            <div className="flex flex-col">
+              <span className="text-t1 font-sans text-muted-foreground">最大回撤</span>
+              <strong className="font-mono font-semibold text-sm text-down tabular-nums leading-tight mt-0.5">{perf ? formatDrawdownPct(perf.max_drawdown_pct) : "--"}</strong>
+            </div>
+            <span className="h-6 w-px bg-white/[0.07] hidden sm:inline-block" />
+            <div className="flex flex-col">
+              <span className="text-t1 font-sans text-muted-foreground">成交筆數</span>
+              <strong className="font-mono font-semibold text-sm text-foreground tabular-nums leading-tight mt-0.5">
+                {perf ? `${perf.trade_count} 筆` : "--"}
+                <span className="text-t1 font-sans font-normal text-muted-foreground/75 ml-1">單邊撮合</span>
+              </strong>
+            </div>
+            <span className="h-6 w-px bg-white/[0.07] hidden sm:inline-block" />
+            <div className="flex flex-col">
+              <span className="text-t1 font-sans text-muted-foreground">往返勝率</span>
+              <div className="mt-0.5 leading-tight">
+                {result?.trade_stats?.win_rate != null ? (
+                  <strong className="font-mono font-semibold text-sm text-foreground tabular-nums" title={result.trade_stats.notice} data-testid="backtest-header-win-rate">
+                    {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
+                    <span className="text-t1 font-normal text-muted-foreground ml-1.5">
+                      ({result.trade_stats.wins}/{result.trade_stats.closed_trips}) · 賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 期望{" "}
+                      <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
+                        {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+                      </span>
                     </span>
+                  </strong>
+                ) : !result ? (
+                  <span className="font-mono text-sm text-muted-foreground">--</span>
+                ) : (
+                  <span className="text-muted-foreground/70 font-sans text-t2">
+                    {result.trade_stats ? "沒有已平倉的往返交易" : "舊紀錄沒有往返統計"}
                   </span>
-                </strong>
-              ) : !result ? (
-                "--"
-              ) : (
-                <span className="text-muted-foreground/60 italic text-t3">
-                  {result.trade_stats ? "沒有已平倉的往返交易" : "舊紀錄沒有往返統計"}
-                </span>
-              )}
-            </span>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-2.5 text-t3 text-muted-foreground">
-            <span>初始本金: <strong className="text-foreground">{perf ? formatDecimal(perf.initial_equity, { suffix: " USDT" }) : "--"}</strong></span>
-            <span className="text-border">|</span>
-            <span>期末權益: <strong className="text-primary font-semibold">{perf ? formatDecimal(perf.final_equity, { suffix: " USDT" }) : "--"}</strong></span>
-            <span className="text-border">|</span>
-            <span className="text-amber-400/90 text-t2">期末估值，未強制平倉</span>
+          <div className="flex items-center gap-3 text-t2 text-muted-foreground font-sans">
+            <span>初始 <strong className="font-mono text-foreground tabular-nums">{perf ? formatDecimal(perf.initial_equity, { prefix: "$" }) : "--"}</strong></span>
+            <span className="opacity-30">·</span>
+            <span>期末 <strong className="font-mono text-primary font-semibold tabular-nums">{perf ? formatDecimal(perf.final_equity, { prefix: "$" }) : "--"}</strong></span>
+            <span className="text-warn/85 text-t1 hidden xl:inline">期末估值，未強制平倉</span>
           </div>
         </div>
 

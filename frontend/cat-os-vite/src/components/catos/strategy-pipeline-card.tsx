@@ -41,21 +41,21 @@ const PREVIEW_PIPELINE: PipelineRow[] = [
 
 function tonePillClass(tone: PipelineTone): string {
   switch (tone) {
-    case "ok": return "bg-emerald-500/15 border-emerald-500/35 text-emerald-400";
-    case "warn": return "bg-amber-500/15 border-amber-500/35 text-amber-300";
-    case "gold": return "bg-primary/15 border-primary/40 text-primary";
-    case "info": return "bg-sky-500/15 border-sky-500/35 text-sky-300";
-    case "fail": return "bg-rose-500/15 border-rose-500/35 text-rose-400";
-    default: return "bg-white/[0.05] border-white/[0.12] text-zinc-400";
+    case "ok": return "bg-up/14 text-up";
+    case "warn": return "bg-warn/14 text-warn";
+    case "gold": return "bg-primary/14 text-primary";
+    case "info": return "bg-info/14 text-info";
+    case "fail": return "bg-down/14 text-down";
+    default: return "bg-white/[0.06] text-muted-foreground";
   }
 }
 
 function toneTextClass(tone: PipelineTone): string {
   switch (tone) {
-    case "warn": return "text-amber-300 font-semibold";
+    case "warn": return "text-warn font-semibold";
     case "gold": return "text-primary font-semibold";
-    case "fail": return "text-rose-400 font-semibold";
-    case "ok": return "text-emerald-400";
+    case "fail": return "text-down font-semibold";
+    case "ok": return "text-up font-medium";
     default: return "text-muted-foreground";
   }
 }
@@ -217,14 +217,14 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
   const rows = activeOnly ? allRows.filter((r) => r.active) : allRows;
 
   return (
-    <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface/40 relative", className)}>
+    <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="pipeline"
           title="策略管線"
           subtext={
             !isSuperNarrow ? (
-              <span className="px-1.5 py-0.5 rounded bg-background/60 border border-border/60 text-t1 font-mono text-muted-foreground leading-none">
+              <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">
                 {rows.length} 策略
               </span>
             ) : undefined
@@ -240,13 +240,13 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
         />
       </div>
 
-      {/* 寬版 5 階段表頭 */}
+      {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線 */}
       {!isNarrow && rows.length > 0 && (
-        <div className={cn("grid gap-2.5 px-3 py-1.5 border-b border-border/70 bg-background/35 text-t1 font-mono text-muted-foreground shrink-0", gridColsClass)}>
+        <div className={cn("grid gap-3 px-4 py-2 border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85 shrink-0", gridColsClass)}>
           <span>策略 / 標的</span>
           <div className="grid grid-cols-5 text-center">
             {STAGES.map((label, idx) => (
-              <span key={label} className={cn((idx === 2 || idx === 4) && "text-primary font-semibold")}>
+              <span key={label} className={cn((idx === 2 || idx === 4) && "text-primary font-medium")}>
                 {label}
               </span>
             ))}
@@ -256,9 +256,9 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40 custom-scrollbar pb-2">
+      <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-white/[0.05] custom-scrollbar pb-2">
         {rows.length === 0 ? (
-          <div className="h-full flex items-center justify-center py-8 text-t2 font-mono text-muted-foreground">
+          <div className="h-full flex items-center justify-center py-8 text-t2 font-sans text-muted-foreground">
             {signals.loaded ? "尚無策略紀錄" : "讀取策略管線中…"}
           </div>
         ) : (
@@ -268,34 +268,34 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
               onClick={() => navigate(row.route)}
               title={row.detail}
               className={cn(
-                "px-3 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
-                isFlat ? "py-1.5" : "py-2.5",
-                isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2" : cn("grid gap-2.5", gridColsClass)
+                "px-4 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
+                isFlat ? "py-2" : "py-3",
+                isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2.5" : cn("grid gap-3", gridColsClass)
               )}
             >
               <div className="min-w-0">
-                <div className="text-t3 font-semibold text-foreground group-hover:text-primary transition-colors truncate leading-tight font-sans">
+                <div className="text-t3 font-medium text-foreground group-hover:text-primary transition-colors truncate leading-tight font-sans">
                   {row.name}
                 </div>
                 <div className="text-t1 font-mono text-muted-foreground/80 truncate mt-0.5">{row.meta}</div>
               </div>
 
               {isNarrow ? (
-                <div className="flex items-center gap-1.5 font-mono text-t1 shrink-0">
-                  <span className={cn("px-1.5 py-0.5 rounded border leading-none font-semibold", tonePillClass(row.tone))}>
+                <div className="flex items-center gap-2 text-t1 shrink-0">
+                  <span className={cn("px-2 py-0.5 rounded-full font-sans leading-none font-medium", tonePillClass(row.tone))}>
                     {row.stageLabel}
                   </span>
                   {!isSuperNarrow && (
-                    <span className="w-12 h-1.5 rounded-full bg-border overflow-hidden inline-block">
+                    <span className="w-12 h-1 rounded-full bg-white/[0.08] overflow-hidden inline-block">
                       <span className="block h-full rounded-full" style={{ width: `${STAGE_BAR_PCT[row.stage]}%`, backgroundColor: row.color }} />
                     </span>
                   )}
-                  <span className={cn("min-w-[40px] text-right", toneTextClass(row.tone))}>{row.progress}</span>
+                  <span className={cn("min-w-[40px] text-right font-mono tabular-nums", toneTextClass(row.tone))}>{row.progress}</span>
                 </div>
               ) : (
                 <>
                   <div className={cn("relative grid grid-cols-5 items-start pt-1", isFlat ? "h-7" : "h-8")}>
-                    <span className="absolute left-[10%] right-[10%] top-[9px] h-[2px] bg-white/[0.09] rounded-full" />
+                    <span className="absolute left-[10%] right-[10%] top-[9px] h-[2px] bg-white/[0.08] rounded-full" />
                     <span
                       className="absolute left-[10%] top-[9px] h-[2px] rounded-full transition-all"
                       style={{ width: `${row.stage * 20}%`, backgroundColor: row.color }}
@@ -311,14 +311,14 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
                               isDone && "border-transparent"
                             )}
                             style={{
-                              borderColor: isDone || isCurrent ? row.color : "rgba(255,255,255,0.18)",
+                              borderColor: isDone || isCurrent ? row.color : "rgba(255,255,255,0.16)",
                               backgroundColor: isDone || isCurrent
                                 ? row.color
                                 : "var(--surface)",
                             }}
                           />
                           {isCurrent && (
-                            <span className={cn("mt-1.5 text-t1 font-mono whitespace-nowrap leading-none", toneTextClass(row.tone))}>
+                            <span className={cn("mt-1.5 text-t1 font-mono whitespace-nowrap leading-none tabular-nums", toneTextClass(row.tone))}>
                               {row.progress}
                             </span>
                           )}
@@ -331,7 +331,7 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
                       {row.detail}
                     </span>
                   )}
-                  <ChevronRight className="size-3.5 text-muted-foreground/30 group-hover:text-primary transition-colors justify-self-end" />
+                  <ChevronRight className="size-3.5 text-muted-foreground/35 group-hover:text-primary transition-colors justify-self-end" />
                 </>
               )}
             </div>

@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { fetchDemoBotOverview } from '@/adapters/demo-bot-api-adapter';
 import { isPreviewPickMode } from '@/adapters/preview-pick-fixture';
+import { buildShowcaseDemoBotOverview, subscribeShowcaseMode } from '@/adapters/showcase-mode';
 import { fetchReplayOverview } from '@/adapters/replay-api-adapter';
 import type { ResearchCatalog } from '@/adapters/research-api-adapter';
 import type { DemoBotOverviewDTO } from '@/contracts/demo-bot';
@@ -57,7 +58,12 @@ async function fetchCatalogSafe(signal?: AbortSignal): Promise<{ data: ResearchC
 
 async function refreshSignals(): Promise<OverviewSignals> {
   if (isPreviewPickMode()) {
-    const next: OverviewSignals = { ...EMPTY_SIGNALS, previewPick: true, loaded: true };
+    const next: OverviewSignals = {
+      ...EMPTY_SIGNALS,
+      previewPick: true,
+      loaded: true,
+      demoBot: buildShowcaseDemoBotOverview(),
+    };
     publish(next);
     return next;
   }
@@ -104,19 +110,37 @@ function stopPollingIfIdle() {
 
 export function useOverviewSignals(): OverviewSignals {
   const [state, setState] = useState<OverviewSignals>(() =>
-    isPreviewPickMode() ? { ...EMPTY_SIGNALS, previewPick: true, loaded: true } : cached
+    isPreviewPickMode()
+      ? { ...EMPTY_SIGNALS, previewPick: true, loaded: true, demoBot: buildShowcaseDemoBotOverview() }
+      : cached
   );
 
   useEffect(() => {
-    if (isPreviewPickMode()) {
-      setState({ ...EMPTY_SIGNALS, previewPick: true, loaded: true });
-      return;
-    }
     listeners.add(setState);
-    if (!cached.loaded) void refreshSignals();
-    else setState(cached);
-    ensurePolling();
+    const sync = () => {
+      if (isPreviewPickMode()) {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        void refreshSignals();
+      } else {
+        void refreshSignals();
+        ensurePolling();
+      }
+    };
+    if (isPreviewPickMode()) {
+      void refreshSignals();
+    } else {
+      if (!cached.loaded || cached.previewPick) void refreshSignals();
+      else setState(cached);
+      ensurePolling();
+    }
+    const unsubShowcase = subscribeShowcaseMode(() => {
+      sync();
+    });
     return () => {
+      unsubShowcase();
       listeners.delete(setState);
       stopPollingIfIdle();
     };

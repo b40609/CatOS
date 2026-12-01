@@ -5,6 +5,7 @@
  * Never loaded in normal mode and never touches real backend state or data roots.
  */
 import type { EventDTO, WorkspaceStateDTO } from '@/contracts';
+import { isShowcaseMode } from './showcase-mode';
 
 const BASE_START_MS = 1729742400000; // 2024-10-24 12:00 Asia/Taipei
 const DAY_START_MS = 1731686400000; // 2024-11-16 00:00 Asia/Taipei
@@ -17,12 +18,7 @@ const REAL_TSMOM_BARS: Array<[number, string]> = [[1730433600000,"9999.31"],[173
 const REAL_RSI_BARS: Array<[number, string]> = [[1730520000000,"10013.43"],[1730563200000,"10013.43"],[1730606400000,"10013.43"],[1730649600000,"10013.43"],[1730692800000,"10013.43"],[1730736000000,"10013.43"],[1730779200000,"10013.43"],[1730822400000,"10013.43"],[1730865600000,"10013.43"],[1730908800000,"10013.43"],[1730952000000,"10013.43"],[1730995200000,"10013.43"],[1731038400000,"9993.97"],[1731081600000,"9993.97"],[1731124800000,"9993.97"],[1731168000000,"9993.97"],[1731211200000,"9993.97"],[1731254400000,"9993.97"],[1731297600000,"9993.97"],[1731340800000,"9993.97"],[1731384000000,"9993.97"],[1731427200000,"9993.97"],[1731470400000,"9993.97"],[1731513600000,"9993.97"],[1731556800000,"9993.97"],[1731600000000,"9993.97"],[1731643200000,"9993.97"],[1731686400000,"10015.83"],[1731715200000,"10015.83"]];
 
 export function isPreviewPickMode(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return new URLSearchParams(window.location.search).get('preview') === 'pick';
-  } catch {
-    return false;
-  }
+  return isShowcaseMode();
 }
 
 export function buildPreviewPickState(): WorkspaceStateDTO {

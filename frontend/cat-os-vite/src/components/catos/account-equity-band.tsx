@@ -324,18 +324,30 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
     {
       label: "手續費累計",
       value: formatDecimal(summary?.fees, { prefix: "$", digits: 4 }, "未啟動"),
-      tone: summary ? "text-rose-400 font-semibold" : "text-muted-foreground",
+      tone: summary ? "text-foreground/80 font-medium" : "text-muted-foreground",
       title: summary
         ? `有效槓桿上限 ${formatDecimal(summary.leverage_limit, { digits: 1 })}x`
         : "尚未啟動",
     },
   ];
 
+  // 跟隨游標的浮動卡片水平位置（避免靠近右緣溢出）
+  const hoverTooltipPos = useMemo(() => {
+    if (hoverIdx === null || !hover) return null;
+    const x = getX(hoverIdx);
+    const alignRight = x > plotW * 0.62;
+    return {
+      left: alignRight ? Math.max(8, x - 168) : Math.min(Math.max(8, plotW - 168), x + 12),
+      top: 10,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hoverIdx, hover, plotW]);
+
   return (
     <div
       ref={bandRef}
       className={cn(
-        "flex flex-col h-full w-full select-none overflow-hidden bg-surface/40",
+        "flex flex-col h-full w-full select-none overflow-hidden bg-surface",
         className
       )}
     >
@@ -346,34 +358,29 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
             title="帳戶權益與損益"
             subtext={
               cardW >= 380 ? (
-                <span
-                  className={cn(
-                    "px-1.5 py-0.5 rounded border text-t1 font-mono font-semibold leading-none shrink-0 whitespace-nowrap inline-flex items-center gap-1",
-                    connection.status === "ok"
-                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                      : "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                  )}
-                >
+                <span className="inline-flex items-center gap-1.5 text-t1 text-muted-foreground leading-none shrink-0 whitespace-nowrap">
                   <span
                     className={cn(
-                      "size-1.5 rounded-full",
-                      connection.status === "ok" ? "bg-emerald-400" : "bg-amber-400"
+                      "size-1.5 rounded-full shrink-0",
+                      connection.status === "ok" ? "bg-up" : "bg-warn"
                     )}
                   />
-                  {connection.status === "ok" ? "local-sim" : connection.status}
+                  <span className="font-mono">
+                    {connection.status === "ok" ? "local-sim" : connection.status}
+                  </span>
                 </span>
               ) : undefined
             }
           />
-          <div className="flex items-center gap-1 bg-background/60 border border-border/60 rounded px-2 py-0.5 text-t2 font-mono shrink-0">
-            <span className="text-foreground font-semibold">{bot ? bot.bot_id : "sim"}</span>
+          <div className="flex items-center gap-1.5 text-t2 text-muted-foreground shrink-0">
+            <span className="font-mono font-medium text-foreground/90">{bot ? bot.bot_id : "sim"}</span>
             {cardW >= 340 && (
               <>
-                <span className="text-border">·</span>
-                <span className="text-muted-foreground whitespace-nowrap">
+                <span className="opacity-40">·</span>
+                <span className="font-mono whitespace-nowrap">
                   {runId
                     ? `${shortId(runId)} · ${STATE_LABEL[bot?.state ?? ""] ?? bot?.state}`
-                    : "無 run"}
+                    : "尚未啟動"}
                 </span>
               </>
             )}
@@ -381,83 +388,84 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
         </div>
       )}
 
-      {/* 方案 1：雙欄髮絲帳本（直式窄卡自動切換上下堆疊） */}
+      {/* Sentrix 級別雙欄髮絲帳本：左欄焦點資產＋白話安全墊＋四行靜態帳本；右欄大氣曲線＋浮動十字卡 */}
       <div
         className={cn(
           "flex flex-1 min-h-0 overflow-hidden relative",
           isStacked ? "flex-col" : "flex-row"
         )}
       >
-        {/* 左欄：純 1px 髮絲線排版（零嵌套小方盒、無光暈動畫） */}
+        {/* 左欄：純 1px 微髮絲線排版（零嵌套小方盒、零彩虹噪音） */}
         <div
           className={cn(
-            "shrink-0 bg-background/20 overflow-y-auto custom-scrollbar flex flex-col justify-between",
+            "shrink-0 overflow-y-auto custom-scrollbar flex flex-col justify-between",
             isStacked
-              ? "w-full border-b border-border/75 px-3 py-2 gap-1.5"
+              ? "w-full border-b border-white/[0.06] px-4 py-3 gap-2.5"
               : isShort
-              ? "w-[236px] border-r border-border/75 px-3 py-1.5 gap-1"
+              ? "w-[244px] border-r border-white/[0.06] px-4 py-2 gap-1.5"
               : isWide
-              ? "w-[264px] border-r border-border/75 px-3.5 py-2 gap-1.5"
+              ? "w-[284px] border-r border-white/[0.06] px-5 py-3.5 gap-3"
               : isNarrow
-              ? "w-[200px] border-r border-border/75 px-2.5 py-1.5 gap-1"
-              : "w-[248px] border-r border-border/75 px-3 py-2 gap-1.5"
+              ? "w-[208px] border-r border-white/[0.06] px-3 py-2 gap-1.5"
+              : "w-[264px] border-r border-white/[0.06] px-4 py-3 gap-2.5"
           )}
         >
-          {/* 頂部：帳戶總權益大字 ＋ 右對齊日切損益與百分比 */}
-          <div className="flex items-baseline justify-between gap-2 min-w-0">
-            <div className="min-w-0">
-              {!isShort && (
-                <div className="text-t1 text-muted-foreground font-sans leading-tight">
-                  帳戶總權益
-                </div>
+          {/* 頂部：視覺焦點 #1 — Hero 總資產數字 ＋ 柔和日切膠囊 */}
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-t2 text-muted-foreground font-sans">帳戶總權益</span>
+              {periodRatioStr != null && (
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full px-2 py-0.5 font-mono text-t1 font-semibold tabular-nums leading-none",
+                    toneOf(periodRatioStr).includes("up") || toneOf(periodRatioStr).includes("emerald")
+                      ? "bg-up/12 text-up"
+                      : toneOf(periodRatioStr).includes("down") || toneOf(periodRatioStr).includes("rose")
+                      ? "bg-down/12 text-down"
+                      : "bg-white/[0.06] text-muted-foreground"
+                  )}
+                >
+                  日切 {formatRatioPct(periodRatioStr)}
+                </span>
               )}
+            </div>
+
+            <div className="flex items-baseline justify-between gap-2 min-w-0">
               <div
                 className={cn(
-                  "font-mono font-bold text-foreground tracking-tight tabular-nums leading-tight truncate",
+                  "font-sans font-semibold text-foreground tracking-tight tabular-nums leading-none truncate",
                   isShort
-                    ? "text-lg"
+                    ? "text-xl"
                     : isWide
-                    ? "text-2xl"
+                    ? "text-3xl"
                     : isNarrow
-                    ? "text-lg"
-                    : "text-xl"
+                    ? "text-xl"
+                    : "text-2xl"
                 )}
               >
                 {summary ? (
                   formatDecimal(summary.equity, { prefix: "$" })
                 ) : (
-                  <span className="text-muted-foreground text-t3 font-medium">未啟動</span>
+                  <span className="text-muted-foreground text-base font-medium">未啟動</span>
                 )}
               </div>
-            </div>
-            <div className="text-right shrink-0">
-              <div
-                className={cn(
-                  "font-mono text-t3 font-bold tabular-nums leading-tight",
-                  summary?.period_pnl != null
-                    ? toneOf(summary.period_pnl)
-                    : "text-muted-foreground font-normal"
-                )}
-              >
-                {summary?.period_pnl != null
-                  ? formatDecimal(summary.period_pnl, { sign: true, prefix: "$" })
-                  : "不適用"}
-              </div>
-              <div
-                className={cn(
-                  "font-mono text-t1 tabular-nums leading-tight",
-                  periodRatioStr != null ? toneOf(periodRatioStr) : "text-muted-foreground"
-                )}
-              >
-                {periodRatioStr != null ? `日切 ${formatRatioPct(periodRatioStr)}` : "日切 不適用"}
-              </div>
+              {summary?.period_pnl != null && (
+                <span
+                  className={cn(
+                    "font-mono text-t3 font-semibold tabular-nums shrink-0",
+                    toneOf(summary.period_pnl)
+                  )}
+                >
+                  {formatDecimal(summary.period_pnl, { sign: true, prefix: "$" })}
+                </span>
+              )}
             </div>
           </div>
 
-          {/* 中段：裸尺「日損風控安全墊」 */}
-          <div className="flex flex-col gap-1" title={cushion.tooltip}>
-            <div className="flex items-baseline justify-between gap-1.5 text-t1 leading-tight">
-              <span className="text-muted-foreground font-sans truncate">日損風控安全墊</span>
+          {/* 中段：極簡克制「日損風控安全墊」（去彩虹色塊，聚焦單一結論） */}
+          <div className="flex flex-col gap-1.5" title={cushion.tooltip}>
+            <div className="flex items-center justify-between gap-1.5 text-t1 leading-tight">
+              <span className="text-muted-foreground font-sans truncate">日損風控緩衝</span>
               <span
                 className={cn(
                   "font-mono font-semibold tabular-nums whitespace-nowrap shrink-0",
@@ -467,24 +475,21 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                 {cushion.statusText}
               </span>
             </div>
-            <div className="relative h-1.5 rounded-xs bg-foreground/10 overflow-visible">
-              {/* Hard 區間（左端至 Soft 刻度） */}
+            <div className="relative h-1.5 rounded-full bg-white/[0.08] overflow-visible">
+              {/* Soft 警戒界線（極簡細微標記） */}
               <span
-                className="absolute left-0 top-0 bottom-0 bg-rose-500/35 rounded-l-xs"
-                style={{ width: `${cushion.softTickPos}%` }}
+                className="absolute -top-0.5 -bottom-0.5 w-px bg-warn/55"
+                style={{ left: `${cushion.softTickPos}%` }}
               />
-              {/* Soft 區間（Soft 刻度至 0% 軸） */}
+              {/* 0% 中線 */}
               <span
-                className="absolute top-0 bottom-0 bg-amber-500/30"
-                style={{
-                  left: `${cushion.softTickPos}%`,
-                  width: `${Math.max(0, cushion.zeroPos - cushion.softTickPos)}%`,
-                }}
+                className="absolute -top-0.5 -bottom-0.5 w-px bg-white/35"
+                style={{ left: `${cushion.zeroPos}%` }}
               />
               {/* 目前日切損益區段填色 */}
               {cushion.pinPos !== null && cushion.currentPct !== null && (
                 <span
-                  className={cn("absolute top-0 bottom-0", cushion.fillTone)}
+                  className={cn("absolute top-0 bottom-0 rounded-full", cushion.fillTone)}
                   style={
                     cushion.currentPct >= 0
                       ? {
@@ -498,38 +503,28 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                   }
                 />
               )}
-              {/* Soft 刻度線 */}
-              <span
-                className="absolute -top-0.5 -bottom-0.5 w-px bg-foreground/25"
-                style={{ left: `${cushion.softTickPos}%` }}
-              />
-              {/* 0% 中線 */}
-              <span
-                className="absolute -top-0.5 -bottom-0.5 w-px bg-foreground/55"
-                style={{ left: `${cushion.zeroPos}%` }}
-              />
-              {/* 目前位置指針 */}
+              {/* 目前位置指標圓點（靜態） */}
               {cushion.pinPos !== null && (
                 <span
                   className={cn(
-                    "absolute -top-0.5 -bottom-0.5 w-[3px] rounded-xs -translate-x-1/2",
+                    "absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-surface",
                     cushion.pinTone
                   )}
                   style={{ left: `${cushion.pinPos}%` }}
                 />
               )}
             </div>
-            <div className="flex items-center justify-between font-mono text-t1 leading-none text-muted-foreground tabular-nums">
-              <span className="text-rose-400">
-                {cushion.hardLabel ? (isNarrow ? `-${cushion.hardLabel}` : `Hard -${cushion.hardLabel}`) : "Hard 不適用"}
+            <div className="flex items-center justify-between font-mono text-t1 leading-none text-muted-foreground/75 tabular-nums">
+              <span>
+                {cushion.hardLabel ? `-${cushion.hardLabel}` : "Hard 不適用"}
               </span>
               {cushion.softLabel && (
-                <span className="text-amber-400">
-                  {isNarrow ? `-${cushion.softLabel}` : `Soft -${cushion.softLabel}`}
+                <span className="text-warn/85">
+                  Soft -{cushion.softLabel}
                 </span>
               )}
               <span>0%</span>
-              <span className="text-emerald-400">
+              <span>
                 {cushion.hardLabel ? `+${cushion.hardLabel}` : "不適用"}
               </span>
             </div>
@@ -538,9 +533,9 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
           {/* 底部：4 行純 1px 細線對齊帳本 */}
           <div
             className={cn(
-              "border-t border-border/60",
+              "border-t border-white/[0.06] pt-1",
               isStacked && cardW >= 400
-                ? "grid grid-cols-2 gap-x-4"
+                ? "grid grid-cols-2 gap-x-5"
                 : "flex flex-col"
             )}
           >
@@ -550,13 +545,13 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                 title={row.title}
                 className={cn(
                   "flex items-baseline justify-between gap-2 min-w-0 leading-tight",
-                  isShort ? "py-[2.5px]" : "py-[3.5px]",
+                  isShort ? "py-1" : "py-1.5",
                   isStacked && cardW >= 400
                     ? idx < 2
-                      ? "border-b border-border/45"
+                      ? "border-b border-white/[0.04]"
                       : ""
                     : idx < ledgerRows.length - 1
-                    ? "border-b border-border/45"
+                    ? "border-b border-white/[0.04]"
                     : "pb-0"
                 )}
               >
@@ -576,37 +571,32 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
           </div>
         </div>
 
-        {/* 右欄：走勢圖（調亮格線與 0% 基準線，頂部真實區間統計） */}
+        {/* 右欄：平滑大氣權益曲線 ＋ 跟隨游標毛玻璃浮動卡 */}
         <div
           className={cn(
             "flex-1 flex flex-col min-w-0 min-h-0",
-            isShort ? "px-2.5 py-1.5" : "px-3 py-2"
+            isShort ? "px-3 py-2" : "px-4 py-3"
           )}
         >
-          <div className="flex items-center justify-between gap-2 text-t2 font-mono text-muted-foreground h-4 shrink-0 min-w-0">
-            <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-              <span className="w-2.5 h-[2px] bg-primary inline-block rounded-full" />
+          <div className="flex items-center justify-between gap-2 text-t2 text-muted-foreground h-5 shrink-0 min-w-0">
+            <div className="flex items-center gap-2 shrink-0 whitespace-nowrap font-sans">
+              <span className="w-3 h-[2px] bg-primary inline-block rounded-full" />
               <span>
-                {chartWidth < 360 ? `權益 · ${curve.length} 點` : `run 權益曲線 · ${curve.length} 點`}
+                {chartWidth < 360 ? `權益走勢 · ${curve.length}` : `策略權益走勢 · ${curve.length} 點`}
               </span>
             </div>
             <div className="min-w-0 truncate text-right">
-              {hover ? (
-                <span className="text-foreground font-mono text-t2 whitespace-nowrap tabular-nums">
-                  {formatDateTime(hover.time_ms)} · {formatDecimal(hover.equity, { prefix: "$" })} ·{" "}
-                  <span className="text-primary font-bold">{fmtSignedPct(hoverPct)}</span>
-                </span>
-              ) : curveStats ? (
-                <span className="inline-flex items-center gap-2 text-t1 font-mono whitespace-nowrap tabular-nums">
-                  <span>
+              {curveStats ? (
+                <span className="inline-flex items-center gap-3 text-t2 whitespace-nowrap tabular-nums">
+                  <span className="font-sans">
                     累計{" "}
                     <strong
                       className={cn(
-                        "font-semibold",
+                        "font-mono font-semibold",
                         Number(curveStats.totalPct.toFixed(2)) > 0
-                          ? "text-emerald-400"
+                          ? "text-up"
                           : Number(curveStats.totalPct.toFixed(2)) < 0
-                          ? "text-rose-400"
+                          ? "text-down"
                           : "text-foreground"
                       )}
                     >
@@ -614,21 +604,21 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                     </strong>
                   </span>
                   {chartWidth >= 285 && (
-                    <span>
-                      最高{" "}
-                      <strong className="font-semibold text-foreground">
+                    <span className="font-sans">
+                      峰值{" "}
+                      <strong className="font-mono font-semibold text-foreground/90">
                         {fmtSignedPct(curveStats.peakPct, 1)}
                       </strong>
                     </span>
                   )}
                   {chartWidth >= 230 && (
-                    <span>
+                    <span className="font-sans">
                       回撤{" "}
                       <strong
                         className={cn(
-                          "font-semibold",
+                          "font-mono font-semibold",
                           Number(curveStats.maxDrawdownPct.toFixed(1)) < 0
-                            ? "text-rose-400"
+                            ? "text-down"
                             : "text-muted-foreground"
                         )}
                       >
@@ -638,19 +628,44 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                   )}
                 </span>
               ) : (
-                <span className="text-muted-foreground text-t1 whitespace-nowrap">不適用</span>
+                <span className="text-muted-foreground text-t1 whitespace-nowrap font-sans">尚無曲線</span>
               )}
             </div>
           </div>
 
           <div
             ref={chartContainerRef}
-            className="flex-1 w-full relative min-h-0 cursor-crosshair mt-1"
+            className="flex-1 w-full relative min-h-0 cursor-crosshair mt-1.5"
             onPointerMove={handlePointerMove}
             onPointerLeave={() => setHoverIdx(null)}
           >
+            {/* 跟隨游標的毛玻璃微浮工具卡 */}
+            {hover && hoverTooltipPos && !emptyReason && (
+              <div
+                style={{ left: hoverTooltipPos.left, top: hoverTooltipPos.top }}
+                className="pointer-events-none absolute z-20 w-[160px] rounded-xl border border-white/[0.12] bg-popover/95 px-2.5 py-2 shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-xl"
+              >
+                <div className="text-t1 font-mono text-muted-foreground tabular-nums">
+                  {formatDateTime(hover.time_ms)}
+                </div>
+                <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                  <span className="font-mono text-t3 font-semibold text-foreground tabular-nums">
+                    {formatDecimal(hover.equity, { prefix: "$" })}
+                  </span>
+                  <span
+                    className={cn(
+                      "font-mono text-t1 font-semibold tabular-nums",
+                      hoverPct > 0 ? "text-up" : hoverPct < 0 ? "text-down" : "text-muted-foreground"
+                    )}
+                  >
+                    {fmtSignedPct(hoverPct)}
+                  </span>
+                </div>
+              </div>
+            )}
+
             {emptyReason ? (
-              <div className="absolute inset-0 flex items-center justify-center text-t3 font-mono text-muted-foreground">
+              <div className="absolute inset-0 flex items-center justify-center text-t3 font-sans text-muted-foreground">
                 {emptyReason}
               </div>
             ) : (
@@ -659,7 +674,8 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                 <svg width={chartWidth} height={height} className="w-full h-full overflow-visible">
                   <defs>
                     <linearGradient id="v0EqGradReact2" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--primary)" stopOpacity={0.22} />
+                      <stop offset="0%" stopColor="var(--primary)" stopOpacity={0.26} />
+                      <stop offset="85%" stopColor="var(--primary)" stopOpacity={0.03} />
                       <stop offset="100%" stopColor="var(--primary)" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
@@ -672,18 +688,18 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                         y1={getY(t)}
                         y2={getY(t)}
                         stroke={t === 0 ? "var(--primary)" : "currentColor"}
-                        strokeOpacity={t === 0 ? 0.42 : undefined}
-                        className={t === 0 ? undefined : "text-foreground/15"}
-                        strokeDasharray={t === 0 ? undefined : "3 3"}
-                        strokeWidth={t === 0 ? 1 : 0.85}
+                        strokeOpacity={t === 0 ? 0.32 : undefined}
+                        className={t === 0 ? undefined : "text-white/[0.08]"}
+                        strokeDasharray={t === 0 ? "4 4" : "2 4"}
+                        strokeWidth={t === 0 ? 1 : 0.8}
                       />
                       <text
-                        x={plotW + 5}
+                        x={plotW + 6}
                         y={getY(t) + 3}
                         fill="currentColor"
                         className={cn(
                           "text-t1 font-mono",
-                          t === 0 ? "text-primary font-semibold" : "text-muted-foreground/90"
+                          t === 0 ? "text-primary/90 font-medium" : "text-muted-foreground/75"
                         )}
                       >
                         {Math.abs(t) < 0.05
@@ -699,10 +715,10 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                     <text
                       key={idx}
                       x={getX(idx)}
-                      y={plotH + (xAxisH - 5)}
+                      y={plotH + (xAxisH - 4)}
                       textAnchor={idx === 0 ? "start" : idx === n - 1 ? "end" : "middle"}
                       fill="currentColor"
-                      className="text-t1 font-mono text-muted-foreground/85"
+                      className="text-t1 font-mono text-muted-foreground/70"
                     >
                       {formatShortAxisDate(curve[idx]?.time_ms, isMultiDay)}
                     </text>
@@ -714,7 +730,8 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                       d={line}
                       fill="none"
                       stroke="var(--primary)"
-                      strokeWidth={1.85}
+                      strokeWidth={2}
+                      strokeLinecap="round"
                       strokeLinejoin="round"
                     />
                   )}
@@ -722,10 +739,10 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                     <circle
                       cx={getX(lastValidIdx)}
                       cy={getY(points[lastValidIdx])}
-                      r={3.2}
+                      r={3.5}
                       fill="var(--primary)"
-                      stroke="var(--background)"
-                      strokeWidth={1.5}
+                      stroke="var(--surface)"
+                      strokeWidth={2}
                     />
                   )}
 
@@ -738,16 +755,16 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                         y2={plotH}
                         stroke="var(--primary)"
                         strokeWidth={1}
-                        strokeDasharray="2 2"
-                        opacity={0.75}
+                        strokeDasharray="3 3"
+                        opacity={0.7}
                       />
                       <circle
                         cx={getX(hoverIdx)}
                         cy={getY(points[hoverIdx] ?? 0)}
-                        r={3.5}
+                        r={4}
                         fill="var(--primary)"
-                        stroke="var(--background)"
-                        strokeWidth={1.5}
+                        stroke="var(--surface)"
+                        strokeWidth={2}
                       />
                     </g>
                   )}

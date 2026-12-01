@@ -182,7 +182,7 @@ export function BacktestUnderwaterChart({
               </span>
               <span className="text-up font-bold">當前 {displayEquity} ({displayReturn})</span>
             </div>
-            <div className="h-[125px] w-full">
+            <div className="h-[165px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={chartData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
                   <defs>
@@ -191,7 +191,7 @@ export function BacktestUnderwaterChart({
                       <stop offset="95%" stopColor="var(--color-up)" stopOpacity={0.0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" opacity={0.3} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" opacity={0.25} />
                   <XAxis dataKey="date" hide />
                   <YAxis domain={["dataMin - 10", "dataMax + 10"]} tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }}
                          tickFormatter={(v: number) => v.toFixed(0)} />
@@ -200,14 +200,14 @@ export function BacktestUnderwaterChart({
                     formatter={(_v: number, _name: string, item: { payload?: { equityText?: string } }) =>
                       [formatDecimal(item.payload?.equityText, { prefix: "$", suffix: " USDT" }, "--"), "權益"]}
                   />
-                  <Area type="monotone" dataKey="equity" stroke="var(--color-up)" strokeWidth={1.8} fill="url(#equityGrad)" />
+                  <Area type="monotone" dataKey="equity" stroke="var(--color-up)" strokeWidth={1.85} fill="url(#equityGrad)" isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </div>
 
           {/* 下半部：水下載回撤曲線 (Underwater Drawdown) */}
-          <div className="pt-2 border-t border-border/50">
+          <div className="pt-2 border-t border-white/[0.06]">
             <div className="flex items-center justify-between text-t3 font-mono text-muted-foreground mb-1">
               <span className="flex items-center gap-1.5 text-down">
                 <AlertTriangle className="size-3" />
@@ -215,7 +215,7 @@ export function BacktestUnderwaterChart({
               </span>
               <span className="text-down font-bold">最大回撤 {displayMaxDd}</span>
             </div>
-            <div className="h-[80px] w-full">
+            <div className="h-[92px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={chartData} margin={{ top: 2, right: 10, left: -20, bottom: 0 }}>
                   <defs>
@@ -224,14 +224,14 @@ export function BacktestUnderwaterChart({
                       <stop offset="95%" stopColor="var(--color-down)" stopOpacity={0.4} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" opacity={0.3} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" opacity={0.25} />
                   <XAxis dataKey="date" tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }} />
                   <YAxis domain={["dataMin", 0]} tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }} tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
                   <Tooltip
                     contentStyle={{ backgroundColor: "var(--color-surface)", borderColor: "var(--color-border)", fontSize: "11px", fontFamily: "var(--font-mono)" }}
                     formatter={(v: number) => [`${v.toFixed(2)}%`, "距峰頂回撤"]}
                   />
-                  <Area type="monotone" dataKey="dd" stroke="var(--color-down)" strokeWidth={1.5} fill="url(#underwaterGrad)" />
+                  <Area type="monotone" dataKey="dd" stroke="var(--color-down)" strokeWidth={1.5} fill="url(#underwaterGrad)" isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>

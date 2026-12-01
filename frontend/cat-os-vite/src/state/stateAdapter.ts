@@ -14,6 +14,7 @@
 
 import { ResearchApiError } from '@/adapters/research-api-adapter';
 import { buildPreviewPickState, isPreviewPickMode } from '@/adapters/preview-pick-fixture';
+import { subscribeShowcaseMode } from '@/adapters/showcase-mode';
 import { newRequestId, simulationApi } from '@/adapters/simulation-api-adapter';
 import type { WorkspaceAdapter } from '@/adapters/types';
 import type { BotMode, CommandType, EventDTO, WorkspaceStateDTO } from '@/contracts';
@@ -30,6 +31,7 @@ export class StateAdapter {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inflight: Promise<void> | null = null;
   private visibilityBound = false;
+  private showcaseBound = false;
 
   constructor(private readonly adapter: WorkspaceAdapter = simulationApi) {}
 
@@ -40,6 +42,14 @@ export class StateAdapter {
 
   /** First load for the current mode, then start polling (local only). */
   public async init(): Promise<void> {
+    if (!this.showcaseBound && typeof window !== 'undefined') {
+      this.showcaseBound = true;
+      subscribeShowcaseMode((enabled) => {
+        // 切換展示預覽 / 真實後端時立即重置實例版本並重新載入
+        useCatStore.getState().resetInstance(enabled ? '__switch_showcase__' : '__switch_live__');
+        void this.init();
+      });
+    }
     const store = useCatStore.getState();
     if (isPreviewPickMode()) {
       this.stopPolling();

@@ -824,7 +824,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   };
 
   return (
-    <div ref={cardRef} className={cn('flex flex-col h-full w-full select-none overflow-hidden bg-surface/40 font-mono', className)}>
+    <div ref={cardRef} className={cn('flex flex-col h-full w-full select-none overflow-hidden bg-surface font-sans', className)}>
       {/* 1. Header：自適應 5 核心分頁 */}
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
@@ -848,9 +848,9 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
       {category === 'ACTION' ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain custom-scrollbar">
           {/* 上半：待處理手風琴（與下方流水共用同一條光軌） */}
-          <div className="tl-zone shrink-0 border-b border-border/60 px-3 pt-1.5 pb-2">
+          <div className="tl-zone shrink-0 border-b border-white/[0.06] px-3 pt-2 pb-2.5">
             {actionItems.length === 0 ? (
-              <div className="py-4 text-center text-t2 text-muted-foreground font-sans">無待處理項目</div>
+              <div className="py-4 text-center text-t2 text-muted-foreground font-sans">目前無待處理項目</div>
             ) : (
               <div className="tl-feed">
                 {actionItems.map((item) => {
@@ -868,15 +868,15 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                     >
                       <span className="tl-tag">{item.code}</span>
                       <span
-                        className="min-w-0 flex-1 truncate text-t3 font-sans text-foreground/75"
+                        className="min-w-0 flex-1 truncate text-t3 font-sans text-foreground/78"
                         title={`${item.tag} · ${item.title}${item.symbol ? ' · ' + item.symbol : ''} · ${item.brief}`}
                       >
-                        <strong className="font-mono font-semibold text-foreground">{item.title}</strong>
+                        <strong className="font-semibold text-foreground">{item.title}</strong>
                         {item.symbol ? ` · ${item.symbol}` : ''}
                         {item.brief ? ` · ${item.brief}` : ''}
                       </span>
                       {item.hero && (
-                        <span className={cn('shrink-0 font-mono text-t3 font-bold tabular-nums', metricToneClass(item.hero.tone))}>
+                        <span className={cn('shrink-0 font-mono text-t3 font-semibold tabular-nums', metricToneClass(item.hero.tone))}>
                           {item.hero.value}
                         </span>
                       )}
@@ -889,27 +889,27 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
 
           {/* 下半：近期審計與成交流水 */}
           <div className="flex-1 min-h-0 flex flex-col">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/60 shrink-0">
-              <span className="text-t1 font-mono text-muted-foreground">
-                近期審計與成交流水 · {events.length} 筆
+            <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.05] shrink-0">
+              <span className="text-t1 font-sans text-muted-foreground">
+                近期審計與成交流水 · <span className="font-mono tabular-nums">{events.length}</span> 筆
               </span>
               <button
                 type="button"
                 onClick={() => handleSelectTab('ALL')}
-                className="text-t1 font-mono text-muted-foreground hover:text-primary inline-flex items-center gap-0.5 cursor-pointer shrink-0"
+                className="text-t1 font-sans font-medium text-muted-foreground hover:text-primary inline-flex items-center gap-0.5 cursor-pointer shrink-0 transition-colors"
               >
                 <span>展開全部</span>
-                <ArrowRight className="size-2.5" />
+                <ArrowRight className="size-3" />
               </button>
             </div>
 
             {recentHighlights.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center py-6 text-muted-foreground/75 gap-1">
-                <Inbox className="size-5 text-zinc-600" />
+                <Inbox className="size-5 text-muted-foreground/50" />
                 <span className="text-t2 font-sans">{emptyMessage}</span>
               </div>
             ) : (
-              <div className="tl-feed px-3 pt-1.5 pb-2.5">
+              <div className="tl-feed px-3 pt-2 pb-3">
                 {recentHighlights.map((row) => {
                   const tag = eventTag(row.event, row.side);
                   return (
@@ -927,7 +927,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       <span
                         className={cn(
                           'min-w-0 flex-1 truncate text-t3 font-sans',
-                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/80'
+                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
                         )}
                         title={row.title}
                       >
@@ -948,8 +948,8 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
       ) : (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {category === 'ALL' && quietHeartbeatCount > 0 && (
-            <div className="flex items-center justify-between px-3 py-1.5 bg-background/40 border-b border-border/60 shrink-0 gap-2">
-              <span className="text-t1 font-mono text-muted-foreground truncate">
+            <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.05] shrink-0 gap-2">
+              <span className="text-t1 font-sans text-muted-foreground truncate">
                 {showHeartbeats
                   ? `完整事件流水 · ${filteredRows.length} 筆（含 ${quietHeartbeatCount} 筆收盤心跳）`
                   : `重點交易與審計事件 · ${filteredRows.length} 筆（已隱藏 ${quietHeartbeatCount} 筆收盤心跳）`}
@@ -958,10 +958,10 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                 type="button"
                 onClick={() => setShowHeartbeats((v) => !v)}
                 className={cn(
-                  'px-2 py-0.5 rounded border text-t1 font-mono transition-colors cursor-pointer whitespace-nowrap shrink-0 outline-none focus:outline-none',
+                  'px-2.5 py-1 rounded-lg text-t1 font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 outline-none',
                   showHeartbeats
-                    ? 'border-primary/45 bg-primary/15 text-primary'
-                    : 'border-border/80 bg-secondary/50 text-muted-foreground hover:text-foreground hover:border-primary/45'
+                    ? 'bg-primary/15 text-primary'
+                    : 'bg-white/[0.05] text-muted-foreground hover:text-foreground hover:bg-white/[0.1]'
                 )}
               >
                 {showHeartbeats ? '隱藏 K 線心跳' : `顯示 K 線心跳 (${quietHeartbeatCount})`}
@@ -971,8 +971,8 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 custom-scrollbar">
             {showEmpty ? (
               <div className="h-full flex flex-col items-center justify-center text-muted-foreground gap-1">
-                <Inbox className="size-6 text-zinc-500/80 mb-1" />
-                <span className="text-t2">{emptyMessage}</span>
+                <Inbox className="size-6 text-muted-foreground/50 mb-1" />
+                <span className="text-t2 font-sans">{emptyMessage}</span>
               </div>
             ) : (
               <div className="tl-feed">
@@ -993,14 +993,14 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                     >
                       <span className="tl-tag">{tag.code}</span>
                       {cardW >= 460 && ev.bot_id && (
-                        <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300 text-t1 leading-none shrink-0 font-mono">
+                        <span className="px-1.5 py-0.5 rounded-md bg-white/[0.06] text-foreground/80 text-t1 leading-none shrink-0 font-mono">
                           {ev.bot_id}
                         </span>
                       )}
                       <span
                         className={cn(
                           'min-w-0 flex-1 truncate text-t3 font-sans',
-                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/80'
+                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
                         )}
                         title={row.title}
                       >
@@ -1013,7 +1013,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       )}
                       <ChevronDown
                         className={cn(
-                          'size-3 shrink-0 text-muted-foreground/70 transition-transform duration-200',
+                          'size-3.5 shrink-0 text-muted-foreground/65 transition-transform duration-200',
                           isExp && 'rotate-180'
                         )}
                         aria-hidden="true"
@@ -1028,7 +1028,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
       )}
 
       {eventsOmitted > 0 && (
-        <div className="shrink-0 px-3 py-1 border-t border-border/60 bg-secondary/30 text-t1 font-mono text-amber-300/90">
+        <div className="shrink-0 px-4 py-1.5 border-t border-white/[0.06] text-t1 font-sans text-warn">
           後端環形緩衝已省略 {eventsOmitted} 筆
         </div>
       )}

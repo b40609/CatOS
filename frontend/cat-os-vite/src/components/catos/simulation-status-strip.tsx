@@ -25,11 +25,9 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
     }
   };
 
-  const isPreviewPick = service?.mode === "preview-pick";
   const hasConnectionIssue =
     connection.status === "error" || connection.status === "unavailable";
   const hasAlert =
-    isPreviewPick ||
     hasConnectionIssue ||
     Boolean(service?.restart_required) ||
     Boolean(service?.unavailable_reason) ||
@@ -39,16 +37,6 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
 
   return (
     <div className={cn("flex items-center gap-2 text-t2 whitespace-nowrap min-w-0", className)}>
-      {isPreviewPick && (
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-amber-300 font-medium">
-          <span className="size-1.5 rounded-full bg-amber-400" />
-          對照假資料
-          <a href="/" className="ml-1 underline underline-offset-2 text-amber-200 hover:text-white">
-            回即時
-          </a>
-        </span>
-      )}
-
       {hasConnectionIssue && (
         <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-rose-300 font-medium">
           <span className="size-1.5 rounded-full bg-rose-400" />

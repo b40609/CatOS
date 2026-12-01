@@ -10,6 +10,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Cpu,
+  FlaskConical,
   LayoutDashboard,
   MoreHorizontal,
   Radio,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
+import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ModeSelector } from "@/components/catos/mode-selector";
 import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
 import { PreferencesPopover } from "@/components/catos/preferences-popover";
@@ -144,6 +146,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   const { language } = useI18n();
   const isZh = language === "zh-TW";
   const isMobile = useIsMobile();
+  const { enabled: showcaseEnabled, setEnabled: setShowcaseEnabled } = useShowcaseMode();
 
   // 直接進入某子頁時，自動確保所屬父群組展開（同時保留其他已展開的群組）
   useEffect(() => {
@@ -681,10 +684,24 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             </div>
           </div>
 
-          {/* 右側控制群（1:1 對標 Sentrix 右上：唯一分段膠囊 + 36px 純淨圖示群 + 漸層圓球帳號） */}
+          {/* 右側控制群（1:1 對標 Sentrix 右上：預覽模式識別 + 唯一分段膠囊 + 36px 純淨圖示群 + 漸層圓球帳號） */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {showcaseEnabled && (
+              <button
+                type="button"
+                onClick={() => setShowcaseEnabled(false)}
+                title={isZh ? "目前為前端預覽假資料模式（非真實帳務），點擊切回即時後端" : "Preview dataset active — click to switch back to live backend"}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/35 bg-primary/[0.12] px-2.5 text-t2 font-medium text-primary transition-colors hover:bg-primary/[0.2] cursor-pointer whitespace-nowrap"
+              >
+                <FlaskConical className="size-3.5 shrink-0" />
+                <span>{isMobile ? (isZh ? "預覽" : "Mock") : isZh ? "預覽假資料" : "Preview Data"}</span>
+                <span className="hidden sm:inline text-primary/70">·</span>
+                <span className="hidden sm:inline text-foreground/90">{isZh ? "切回即時" : "Live"}</span>
+                <X className="size-3 shrink-0 opacity-75" />
+              </button>
+            )}
             {!isMobile && <ModeSelector />}
-            {dashboardTools ?? (current?.to === "/" ? <CardManagerDropdown /> : null)}
+            {!isMobile && (dashboardTools ?? (current?.to === "/" ? <CardManagerDropdown /> : null))}
             <PreferencesPopover />
             <NotificationsPopover />
             <AccountMenu />

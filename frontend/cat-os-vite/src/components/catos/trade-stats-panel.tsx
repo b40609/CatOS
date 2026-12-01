@@ -7,9 +7,9 @@ const USDT = { digits: 2, sign: true, suffix: " USDT" } as const;
 
 function Cell({ label, value, tone, hint }: { label: string; value: string; tone?: string; hint?: string }) {
   return (
-    <div className="rounded border border-border/50 bg-surface/40 px-2.5 py-1.5" title={hint}>
-      <span className="block text-t2 text-muted-foreground">{label}</span>
-      <span className={cn("font-mono text-sm text-foreground", tone)}>{value}</span>
+    <div className="rounded-xl bg-white/[0.03] px-3 py-2.5" title={hint}>
+      <span className="block font-sans text-t1 text-muted-foreground">{label}</span>
+      <span className={cn("mt-0.5 block font-mono text-sm font-semibold tabular-nums text-foreground", tone)}>{value}</span>
     </div>
   );
 }

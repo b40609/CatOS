@@ -50,11 +50,11 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
           }
         >
           {ladder.length === 0 ? (
-            <p className="py-6 text-center font-mono text-t2 text-muted-foreground">
+            <p className="py-6 text-center font-sans text-t2 text-muted-foreground">
               尚無最新 K 線標記價／收盤價，待收到第一根 K 線後顯示價位梯
             </p>
           ) : (
-            <div className="divide-y divide-border/50 font-mono text-xs">
+            <div className="space-y-1 text-xs">
               {ladder.map((lv) => {
                 const isCurrent = lv.kind === "current";
                 const isProtection = lv.kind === "protection";
@@ -63,13 +63,16 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
                   <div
                     key={lv.id}
                     className={cn(
-                      "flex items-center justify-between gap-2 py-2 px-2",
-                      isCurrent && "bg-primary/10 border-l-2 border-l-primary",
-                      isProtection && "bg-down/5 border-l-2 border-l-down",
+                      "flex items-center justify-between gap-2 rounded-xl py-2.5 px-3 transition-colors",
+                      isCurrent
+                        ? "bg-primary/12"
+                        : isProtection
+                        ? "bg-down/10"
+                        : "hover:bg-white/[0.03]"
                     )}
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <span
                           className={cn(
                             "size-1.5 rounded-full shrink-0",
@@ -82,7 +85,7 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
                         />
                         <span
                           className={cn(
-                            "truncate font-sans text-t2 font-medium",
+                            "truncate font-sans text-t3 font-medium",
                             isCurrent
                               ? "text-primary"
                               : isProtection
@@ -94,14 +97,14 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
                         </span>
                       </div>
                       {lv.detail && (
-                        <p className="mt-0.5 pl-3 text-t1 text-muted-foreground truncate">
+                        <p className="mt-0.5 pl-3.5 font-sans text-t1 text-muted-foreground truncate">
                           {lv.detail}
                         </p>
                       )}
                     </div>
-                    <div className="text-right shrink-0">
+                    <div className="text-right shrink-0 font-mono">
                       <div className="num font-semibold text-foreground">
-                        {formatDecimal(String(lv.price), { digits: 1 })}
+                        {formatDecimal(String(lv.price), { prefix: "$", digits: 1 })}
                       </div>
                       <div
                         className={cn(
@@ -140,35 +143,35 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
           }
         >
           {calendar.days.length === 0 ? (
-            <p className="py-6 text-center font-mono text-t2 text-muted-foreground">
+            <p className="py-6 text-center font-sans text-t2 text-muted-foreground">
               本次 run 尚無時間戳事件紀錄
             </p>
           ) : (
             <div className="space-y-2.5">
-              <div className="overflow-x-auto max-h-56">
-                <table className="w-full border-collapse text-left font-mono text-t2">
-                  <thead className="sticky top-0 bg-surface border-b border-border/70 text-t1 text-muted-foreground">
+              <div className="overflow-x-auto max-h-60 custom-scrollbar">
+                <table className="w-full border-collapse text-left text-t2">
+                  <thead className="sticky top-0 bg-surface border-b border-white/[0.06] font-sans text-t1 text-muted-foreground/85">
                     <tr>
-                      <th className="py-1.5 px-2 font-medium">日期 (UTC+8)</th>
-                      <th className="py-1.5 px-2 text-right font-medium">成交筆數</th>
-                      <th className="py-1.5 px-2 text-right font-medium">累計手續費</th>
-                      <th className="py-1.5 px-2 text-right font-medium">事件 / 告警</th>
+                      <th className="py-2 px-2.5 font-medium">日期 (UTC+8)</th>
+                      <th className="py-2 px-2.5 text-right font-medium">成交筆數</th>
+                      <th className="py-2 px-2.5 text-right font-medium">累計手續費</th>
+                      <th className="py-2 px-2.5 text-right font-medium">事件 / 告警</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-border/40">
+                  <tbody className="divide-y divide-white/[0.05] font-mono tabular-nums">
                     {calendar.days.map((day) => (
-                      <tr key={day.dateKey}>
-                        <td className="py-1.5 px-2 text-foreground whitespace-nowrap">{day.dateKey}</td>
-                        <td className={cn("py-1.5 px-2 text-right num", day.fills > 0 ? "text-primary font-semibold" : "text-muted-foreground")}>
+                      <tr key={day.dateKey} className="hover:bg-white/[0.025] transition-colors">
+                        <td className="py-2 px-2.5 text-foreground whitespace-nowrap">{day.dateKey}</td>
+                        <td className={cn("py-2 px-2.5 text-right num", day.fills > 0 ? "text-primary font-semibold" : "text-muted-foreground")}>
                           {day.fills} 筆
                         </td>
-                        <td className="py-1.5 px-2 text-right num text-muted-foreground">
+                        <td className="py-2 px-2.5 text-right num text-muted-foreground">
                           {day.feesTotal > 0 ? day.feesTotal.toFixed(4) : "0"}
                         </td>
-                        <td className="py-1.5 px-2 text-right num whitespace-nowrap">
+                        <td className="py-2 px-2.5 text-right num whitespace-nowrap">
                           <span className="text-muted-foreground">{day.events}</span>
                           {day.alerts > 0 && (
-                            <span className="ml-1.5 text-amber-400 font-semibold">({day.alerts} 告警)</span>
+                            <span className="ml-1.5 text-warn font-semibold">({day.alerts} 告警)</span>
                           )}
                         </td>
                       </tr>
@@ -176,8 +179,8 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
                   </tbody>
                 </table>
               </div>
-              <p className="text-t1 font-mono text-muted-foreground">
-                註：模擬盤階段不逐筆分類手續費與資金費（實盤前補齊），日曆僅呈現真實成交、事件與告警計數。
+              <p className="text-t1 font-sans text-muted-foreground">
+                註：模擬盤階段不逐筆分類手續費與資金費（實盤前補齊），日曆呈現成交、事件與告警計數。
               </p>
             </div>
           )}

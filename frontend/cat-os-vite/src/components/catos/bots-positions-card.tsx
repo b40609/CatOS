@@ -183,7 +183,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
   );
 
   return (
-    <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface/40", className)}>
+    <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface", className)}>
       {showHeader && (
         <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
@@ -191,7 +191,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
             title="策略實例與持倉"
             subtext={
               dims.width >= 390 ? (
-                <span className="px-1.5 py-0.5 rounded bg-background/60 border border-border/60 text-t1 font-mono text-muted-foreground leading-none">
+                <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">
                   {openCount}/{bots.length} 持倉
                 </span>
               ) : undefined
@@ -212,16 +212,16 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar">
           {filter === "orders" ? (
-            <div className="h-full flex flex-col items-center justify-center py-6 text-center text-muted-foreground px-4 font-mono">
-              <span className="text-t3 text-foreground/80">v1 沒有在途掛單</span>
-              <span className="text-t2 text-muted-foreground/70 mt-1">已收盤 K 線市價執行，無掛單簿</span>
+            <div className="h-full flex flex-col items-center justify-center py-6 text-center text-muted-foreground px-4 font-sans">
+              <span className="text-t3 font-medium text-foreground/85">v1 沒有在途掛單</span>
+              <span className="text-t2 text-muted-foreground/75 mt-1">已收盤 K 線市價執行，無掛單簿</span>
             </div>
           ) : isCardMode ? (
             /* 窄卡直式堆疊清單態 (< 480px)：免橫捲、完整不切邊 */
             rows.length === 0 ? (
-              <div className="py-8 text-center text-muted-foreground font-mono text-t3">{emptyText}</div>
+              <div className="py-8 text-center text-muted-foreground font-sans text-t3">{emptyText}</div>
             ) : (
-              <div className="divide-y divide-border/50">
+              <div className="divide-y divide-white/[0.05]">
                 {rows.map((bot) => {
                   const pos = posByBot.get(bot.bot_id) ?? null;
                   const posVal = pos?.position ?? bot.position;
@@ -239,38 +239,38 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                   const busyKey = controls.busy;
 
                   return (
-                    <div key={bot.bot_id} className={cn("transition-colors", isExpanded && "bg-white/[0.03]")}>
+                    <div key={bot.bot_id} className={cn("transition-colors", isExpanded && "bg-white/[0.025]")}>
                       <div
                         onClick={() => {
                           selectBot(bot.bot_id);
                           toggleExpanded(bot.bot_id);
                         }}
-                        className="px-3 py-2 cursor-pointer hover:bg-white/[0.03] flex flex-col gap-1.5"
+                        className="px-3.5 py-2.5 cursor-pointer hover:bg-white/[0.03] flex flex-col gap-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            {isExpanded ? <ChevronDown className="size-3 text-primary shrink-0" /> : <ChevronRight className="size-3 text-muted-foreground/60 shrink-0" />}
-                            <span className={cn("size-2 rounded-full shrink-0", isActive ? "bg-emerald-400" : "bg-muted-foreground/50")} />
-                            <span className="text-t4 font-bold font-mono text-foreground truncate">{bot.bot_id}</span>
-                            <span className="text-t1 font-mono text-primary font-semibold shrink-0">{shortInst}</span>
+                            {isExpanded ? <ChevronDown className="size-3.5 text-primary shrink-0" /> : <ChevronRight className="size-3.5 text-muted-foreground/60 shrink-0" />}
+                            <span className={cn("size-1.5 rounded-full shrink-0", isActive ? "bg-up" : "bg-muted-foreground/50")} />
+                            <span className="text-t4 font-semibold font-mono text-foreground truncate">{bot.bot_id}</span>
+                            <span className="text-t1 font-mono text-primary font-medium shrink-0">{shortInst}</span>
                             <span className="text-t1 font-mono text-muted-foreground shrink-0">{shortTimeframe(bot.timeframe_ms)}</span>
                           </div>
-                          <span className={cn("text-t4 font-bold font-mono tabular-nums shrink-0", toneOf(unrealized))}>
+                          <span className={cn("text-t4 font-semibold font-mono tabular-nums shrink-0", toneOf(unrealized))}>
                             {formatDecimal(unrealized, { sign: true, prefix: "$" })}
                           </span>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pl-4">
-                          <div className="flex items-center gap-1.5 min-w-0 font-mono text-t1">
+                        <div className="flex items-center justify-between gap-2 pl-5">
+                          <div className="flex items-center gap-2 min-w-0 text-t1">
                             {hasPos && posVal ? (
                               <>
                                 <span className={cn(
-                                  "px-1.5 py-0.5 rounded border font-bold leading-none whitespace-nowrap",
-                                  isShort ? "bg-rose-400/10 text-rose-400 border-rose-400/25" : "bg-emerald-400/10 text-emerald-400 border-emerald-400/25"
+                                  "px-2 py-0.5 rounded-full font-mono font-semibold leading-none whitespace-nowrap",
+                                  isShort ? "bg-down/14 text-down" : "bg-up/14 text-up"
                                 )}>
-                                  {isShort ? "▼ 空" : "▲ 多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
+                                  {isShort ? "空" : "多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
                                 </span>
-                                <span className="text-muted-foreground truncate tabular-nums">
+                                <span className="font-mono text-muted-foreground truncate tabular-nums">
                                   {formatDecimal(notional, { prefix: "$" })}
                                 </span>
                               </>
@@ -285,7 +285,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                 type="button"
                                 disabled={!controls.canStop || busyKey !== null}
                                 onClick={(e) => { e.stopPropagation(); void controls.stop(bot); }}
-                                className="px-1.5 py-0.5 rounded text-t1 font-mono border border-border/80 bg-background/60 text-muted-foreground hover:text-foreground disabled:opacity-40 cursor-pointer"
+                                className="px-2 py-1 rounded-lg text-t1 font-sans font-medium bg-white/[0.05] text-muted-foreground hover:bg-white/[0.1] hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
                               >
                                 暫停
                               </button>
@@ -294,7 +294,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                 type="button"
                                 disabled={!controls.canStart || busyKey !== null}
                                 onClick={(e) => { e.stopPropagation(); void controls.start(bot); }}
-                                className="px-1.5 py-0.5 rounded text-t1 font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 disabled:opacity-40 cursor-pointer"
+                                className="px-2 py-1 rounded-lg text-t1 font-sans font-medium bg-up/14 text-up hover:bg-up/22 disabled:opacity-40 cursor-pointer transition-colors"
                               >
                                 恢復
                               </button>
@@ -302,16 +302,16 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                             <button
                               type="button"
                               onClick={(e) => { e.stopPropagation(); selectBot(bot.bot_id); navigate("/bots"); }}
-                              className="px-1.5 py-0.5 rounded text-t1 font-mono border border-primary/40 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground inline-flex items-center gap-0.5 cursor-pointer"
+                              className="px-2 py-1 rounded-lg text-t1 font-sans font-medium bg-white/[0.05] text-foreground/85 hover:bg-primary hover:text-primary-foreground inline-flex items-center gap-0.5 cursor-pointer transition-colors"
                             >
-                              詳情<ArrowUpRight className="size-2.5" />
+                              詳情<ArrowUpRight className="size-3" />
                             </button>
                           </div>
                         </div>
                       </div>
 
                       {isExpanded && (
-                        <div className="px-3.5 py-2 bg-background/50 border-t border-border/50">
+                        <div className="px-4 py-2.5 bg-white/[0.02] border-t border-white/[0.05]">
                           {renderExpandedGrid(bot, hasPos, avgPx, markPx, botRisk)}
                         </div>
                       )}
@@ -321,22 +321,22 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
               </div>
             )
           ) : (
-            /* 寬表模式 (>= 480px)：按寬度階梯解鎖欄位 */
+            /* 寬表模式 (>= 480px)：去灰底與硬框線、無襯線表頭、舒展行高 */
             <table className="w-full text-left border-collapse">
-              <thead className="border-b border-border/80 bg-background/40 text-t1 font-mono text-muted-foreground sticky top-0 z-10 backdrop-blur-sm">
+              <thead className="border-b border-white/[0.06] bg-surface/95 text-t1 font-sans text-muted-foreground/85 sticky top-0 z-10 backdrop-blur-sm">
                 <tr>
-                  <th className="py-2 pl-3 pr-2 font-medium whitespace-nowrap">實例 / 標的</th>
+                  <th className="py-2 pl-4 pr-2 font-medium whitespace-nowrap">實例 / 標的</th>
                   <th className="px-2 font-medium whitespace-nowrap">部位 / 名目</th>
                   {showPriceCol && <th className="px-2 text-right font-medium whitespace-nowrap">均價 / 標記</th>}
                   <th className="px-2 text-right font-medium whitespace-nowrap">未實現 / 權益</th>
-                  {showRiskCol && <th className="px-2 text-right font-medium whitespace-nowrap">風控 / P6</th>}
-                  <th className="py-2 pr-3 pl-2 text-right font-medium whitespace-nowrap">操作</th>
+                  {showRiskCol && <th className="px-2 text-right font-medium whitespace-nowrap">風控 / 保底</th>}
+                  <th className="py-2 pr-4 pl-2 text-right font-medium whitespace-nowrap">操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border/40 text-xs">
+              <tbody className="divide-y divide-white/[0.05] text-xs">
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={colSpan} className="py-8 text-center text-muted-foreground font-mono text-t3">
+                    <td colSpan={colSpan} className="py-8 text-center text-muted-foreground font-sans text-t3">
                       {emptyText}
                     </td>
                   </tr>
@@ -359,7 +359,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                     const notional = pos?.notional ?? (botRisk ? botRisk.derived.notional : null);
                     const busyKey = controls.busy;
                     const shortInst = (bot.inst_id ?? "不適用").replace("-USDT-SWAP", "");
-                    const rowPy = isFlat ? "py-1.5" : "py-2.5";
+                    const rowPy = isFlat ? "py-2" : "py-3";
 
                     return (
                       <Fragment key={bot.bot_id}>
@@ -370,72 +370,72 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                           }}
                           className={cn(
                             "hover:bg-white/[0.03] transition-colors group cursor-pointer",
-                            (isSelected || isExpanded) && "bg-white/[0.04]",
-                            !isActive && "opacity-85"
+                            (isSelected || isExpanded) && "bg-white/[0.035]",
+                            !isActive && "opacity-80"
                           )}
                           title="點擊展開均價、手續費、資金費率與交易所風控詳情"
                         >
-                          <td className={cn(rowPy, "pl-3 pr-2 max-w-[220px]")}>
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className="text-muted-foreground/60 shrink-0">
-                                {isExpanded ? <ChevronDown className="size-3 text-primary" /> : <ChevronRight className="size-3" />}
+                          <td className={cn(rowPy, "pl-4 pr-2 max-w-[230px]")}>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-muted-foreground/55 shrink-0">
+                                {isExpanded ? <ChevronDown className="size-3.5 text-primary" /> : <ChevronRight className="size-3.5" />}
                               </span>
                               <span
                                 className={cn(
-                                  "size-2 rounded-full shrink-0",
+                                  "size-1.5 rounded-full shrink-0",
                                   isActive
-                                    ? "bg-emerald-400"
+                                    ? "bg-up"
                                     : bot.state === "failed" || bot.state === "recovery_required"
-                                    ? "bg-rose-400"
+                                    ? "bg-down"
                                     : "bg-muted-foreground/50"
                                 )}
                               />
                               <div className="flex flex-col min-w-0">
                                 <div className="flex items-center gap-1.5 min-w-0">
-                                  <span className="text-t4 font-bold font-mono text-foreground leading-tight group-hover:text-primary transition-colors whitespace-nowrap">
+                                  <span className="text-t4 font-semibold font-mono text-foreground leading-tight group-hover:text-primary transition-colors whitespace-nowrap">
                                     {bot.bot_id}
                                   </span>
-                                  <span className="text-t1 font-mono text-muted-foreground whitespace-nowrap">
+                                  <span className="text-t1 font-sans text-muted-foreground whitespace-nowrap">
                                     {shortTimeframe(bot.timeframe_ms)} · {BOT_STATE_LABEL[bot.state] ?? bot.state}
                                   </span>
                                 </div>
                                 <div className="text-t1 text-muted-foreground leading-tight truncate mt-0.5">
-                                  <span className="text-primary font-mono font-semibold">{shortInst}</span>
-                                  <span className="mx-1 text-border">·</span>
+                                  <span className="text-primary/90 font-mono font-medium">{shortInst}</span>
+                                  <span className="mx-1 opacity-40">·</span>
                                   <span className="font-sans">{bot.strategy_name}</span>
                                 </div>
                               </div>
                             </div>
                           </td>
 
-                          <td className={cn("px-2 font-mono", rowPy)}>
+                          <td className={cn("px-2", rowPy)}>
                             {hasPos && posVal ? (
                               <div className="flex flex-col">
                                 <div className="flex items-center gap-1.5">
                                   <span
                                     className={cn(
-                                      "px-1.5 py-0.5 rounded text-t1 font-bold inline-flex items-center border leading-none whitespace-nowrap",
+                                      "px-2 py-0.5 rounded-full text-t1 font-mono font-semibold inline-flex items-center leading-none whitespace-nowrap",
                                       isShort
-                                        ? "bg-rose-400/10 text-rose-400 border-rose-400/25"
-                                        : "bg-emerald-400/10 text-emerald-400 border-emerald-400/25"
+                                        ? "bg-down/14 text-down"
+                                        : "bg-up/14 text-up"
                                     )}
                                   >
-                                    {isShort ? "▼ 空" : "▲ 多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
+                                    {isShort ? "空" : "多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
                                   </span>
-                                  <span className={cn("text-t1 whitespace-nowrap", pos?.verified ? "text-emerald-400/80" : "text-amber-400/80")}>
+                                  <span className={cn("text-t1 font-sans whitespace-nowrap", pos?.verified ? "text-muted-foreground" : "text-warn")}>
                                     {pos?.verified ? "已對帳" : "未對帳"}
                                   </span>
                                 </div>
-                                <span className="text-t1 text-muted-foreground leading-tight mt-0.5 whitespace-nowrap tabular-nums">
+                                <span className="text-t1 font-mono text-muted-foreground leading-tight mt-1 whitespace-nowrap tabular-nums">
                                   名目 {formatDecimal(notional, { prefix: "$" })}
                                 </span>
                               </div>
                             ) : (
                               <div className="flex flex-col">
-                                <span className="px-1.5 py-0.5 rounded border border-border/70 bg-background/50 text-t1 text-muted-foreground leading-none w-fit">
+                                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-t1 font-sans text-muted-foreground leading-none w-fit">
                                   空手
                                 </span>
-                                <span className="text-t1 text-muted-foreground/70 mt-0.5 truncate max-w-[160px] font-sans" title={bot.last_reason ?? undefined}>
+                                <span className="text-t1 text-muted-foreground/75 mt-1 truncate max-w-[170px] font-sans" title={bot.last_reason ?? undefined}>
                                   {bot.last_reason ?? "等待訊號"}
                                 </span>
                               </div>
@@ -457,7 +457,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
 
                           <td className={cn("px-2 text-right font-mono whitespace-nowrap tabular-nums", rowPy)}>
                             <div className="flex flex-col items-end">
-                              <span className={cn("text-t4 font-bold leading-tight", toneOf(unrealized))}>
+                              <span className={cn("text-t4 font-semibold leading-tight", toneOf(unrealized))}>
                                 {formatDecimal(unrealized, { sign: true, prefix: "$" })}
                               </span>
                               <span className="text-t1 text-muted-foreground leading-tight mt-0.5">
@@ -467,38 +467,38 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                           </td>
 
                           {showRiskCol && (
-                            <td className={cn("px-2 text-right font-mono whitespace-nowrap", rowPy)}>
+                            <td className={cn("px-2 text-right whitespace-nowrap", rowPy)}>
                               <div className="flex flex-col items-end gap-0.5">
                                 {statusMeta ? (
-                                  <span className={cn("px-1.5 py-0.5 rounded border text-t1 font-semibold leading-none whitespace-nowrap", statusMeta.className)}>
+                                  <span className={cn("px-2 py-0.5 rounded-full text-t1 font-medium leading-none whitespace-nowrap border-0", statusMeta.className)}>
                                     {statusMeta.label}
                                     {botRisk?.derived.effective_leverage
                                       ? ` ${formatDecimal(botRisk.derived.effective_leverage, { digits: 2 })}x`
                                       : ""}
                                   </span>
                                 ) : hasPos ? (
-                                  <span className="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-t1 font-semibold leading-none whitespace-nowrap">
+                                  <span className="px-2 py-0.5 rounded-full bg-up/12 text-up text-t1 font-medium leading-none whitespace-nowrap">
                                     持倉中
                                   </span>
                                 ) : (
-                                  <span className="text-t2 text-muted-foreground">待命</span>
+                                  <span className="text-t2 font-sans text-muted-foreground">待命</span>
                                 )}
-                                <span className="text-t1 text-muted-foreground/75 whitespace-nowrap">
+                                <span className="text-t1 font-mono text-muted-foreground/80 whitespace-nowrap tabular-nums">
                                   {hasPos ? "P6 未配置" : "無部位"}
                                 </span>
                               </div>
                             </td>
                           )}
 
-                          <td className={cn("pr-3 pl-2 text-right whitespace-nowrap", rowPy)}>
+                          <td className={cn("pr-4 pl-2 text-right whitespace-nowrap", rowPy)}>
                             <div className="flex items-center justify-end gap-1.5">
                               {showSpark && spark.path && (
-                                <svg width={48} height={16} className="overflow-visible shrink-0">
+                                <svg width={48} height={16} className="overflow-visible shrink-0 mr-1">
                                   <path
                                     d={spark.path}
                                     fill="none"
-                                    stroke={spark.isGain ? "var(--primary)" : "#f43f5e"}
-                                    strokeWidth={1.5}
+                                    stroke={spark.isGain ? "var(--primary)" : "var(--down)"}
+                                    strokeWidth={1.6}
                                     strokeLinecap="round"
                                     strokeLinejoin="round"
                                   />
@@ -513,7 +513,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                     void controls.stop(bot);
                                   }}
                                   title={controls.canStop ? "完成當前事件後停止此 run" : "目前不可停止"}
-                                  className="px-2 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                                  className="px-2.5 py-1 rounded-lg text-t2 font-sans font-medium bg-white/[0.05] text-muted-foreground hover:text-foreground hover:bg-white/[0.11] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                                 >
                                   {busyKey === `stop:${bot.bot_id}` ? "送出中" : "暫停"}
                                 </button>
@@ -526,7 +526,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                     void controls.start(bot);
                                   }}
                                   title={controls.canStart ? "以固定模板啟動新 run" : "目前不可啟動"}
-                                  className="px-2 py-0.5 rounded text-t2 font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+                                  className="px-2.5 py-1 rounded-lg text-t2 font-sans font-medium bg-up/14 text-up hover:bg-up/22 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                                 >
                                   {busyKey === `start:${bot.bot_id}` ? "送出中" : "恢復"}
                                 </button>
@@ -539,18 +539,18 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                   navigate("/bots");
                                 }}
                                 title="開啟實例監控頁"
-                                className="px-2 py-0.5 rounded text-t2 font-mono border border-primary/40 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap"
+                                className="px-2.5 py-1 rounded-lg text-t2 font-sans font-medium bg-white/[0.05] text-foreground/85 hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer inline-flex items-center gap-0.5 whitespace-nowrap"
                               >
                                 <span>詳情</span>
-                                <ArrowUpRight className="size-2.5" />
+                                <ArrowUpRight className="size-3" />
                               </button>
                             </div>
                           </td>
                         </tr>
 
                         {isExpanded && (
-                          <tr className="bg-background/50">
-                            <td colSpan={colSpan} className="px-4 py-2.5 border-b border-border/60">
+                          <tr className="bg-white/[0.02]">
+                            <td colSpan={colSpan} className="px-5 py-3 border-b border-white/[0.05]">
                               {renderExpandedGrid(bot, hasPos, avgPx, markPx, botRisk)}
                             </td>
                           </tr>
@@ -565,29 +565,29 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
         </div>
 
         {controls.error && (
-          <div className="px-3 py-1.5 text-t1 font-mono text-rose-400 border-t border-border/60 shrink-0">
+          <div className="px-4 py-1.5 text-t1 font-sans text-down border-t border-white/[0.06] shrink-0">
             命令失敗：{controls.error}
           </div>
         )}
 
-        {/* 底部狀態列 */}
-        <div className="px-3 py-1.5 border-t border-border/70 bg-secondary/25 flex items-center justify-between gap-2 text-t1 font-mono text-muted-foreground shrink-0 flex-wrap">
-          <div className="flex items-center gap-2">
-            <span>持倉: <strong className="text-foreground">{openCount}</strong></span>
+        {/* 底部狀態列（極簡無框留白） */}
+        <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <span>持倉 <strong className="font-mono text-foreground font-semibold">{openCount}</strong></span>
             {dims.width >= 380 && (
               <>
-                <span className="text-border">|</span>
-                <span>結算: <strong className="text-foreground">{settlementLabel(summary?.invariants.settlement)}</strong></span>
+                <span className="opacity-35">·</span>
+                <span>結算 <strong className="font-mono text-foreground/90 font-medium">{settlementLabel(summary?.invariants.settlement)}</strong></span>
               </>
             )}
             {dims.width >= 680 && (
               <>
-                <span className="text-border">|</span>
-                <span className="text-muted-foreground/70 font-sans">點擊任一列展開風控明細</span>
+                <span className="opacity-35">·</span>
+                <span className="text-muted-foreground/70">點擊任一列展開風控明細</span>
               </>
             )}
           </div>
-          <span>平倉出口 v1 未接線</span>
+          <span className="text-muted-foreground/75">平倉出口 v1 未接線</span>
         </div>
       </div>
     </div>

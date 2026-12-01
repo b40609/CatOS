@@ -10,10 +10,10 @@ function pct(value: string | null | undefined) {
 function LimitCell({ name, count }: { name: string; count: DailyLossLimitCount }) {
   const hit = count.days > 0;
   return (
-    <div className="rounded border border-border/50 bg-surface/40 px-2.5 py-1.5"
+    <div className="rounded-xl bg-white/[0.03] px-3 py-2"
          data-testid={`loss-limit-${name.toLowerCase()}`} data-days={count.days}>
-      <span className="block text-t2 text-muted-foreground">{name} {pct(count.limit_pct)}</span>
-      <span className={cn("font-mono text-sm", hit ? "text-amber-400" : "text-foreground")}>
+      <span className="block font-sans text-t1 text-muted-foreground">{name} {pct(count.limit_pct)}</span>
+      <span className={cn("font-mono text-sm font-semibold tabular-nums", hit ? "text-warn" : "text-foreground")}>
         {count.days} 天
       </span>
       <span className="ml-1.5 font-mono text-t2 text-muted-foreground">
