@@ -3,18 +3,20 @@ import { AccountMenu } from "@/components/catos/account-menu";
 import {
   Activity,
   Bot,
+  CandlestickChart,
   Cat,
   ChevronDown,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   Cpu,
-  FlaskConical,
   LayoutDashboard,
   MoreHorizontal,
   Radio,
+  ScrollText,
   Search,
   Settings2,
+  ShieldCheck,
   TrendingUp,
   X,
   type LucideIcon,
@@ -24,6 +26,7 @@ import { useI18n } from "@/lib/i18n";
 import { ModeSelector } from "@/components/catos/mode-selector";
 import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
 import { PreferencesPopover } from "@/components/catos/preferences-popover";
+import { NotificationsPopover } from "@/components/catos/notifications-popover";
 import { CommandPalette } from "@/components/catos/command-palette";
 import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
 import { cn } from "@/lib/utils";
@@ -79,32 +82,36 @@ const NAV_GROUPS: NavigationGroup[] = [
   },
   {
     key: "execution",
-    titleZh: "執行與監控",
+    titleZh: "交易執行",
     titleEn: "Execution",
     shortZh: "執行",
     shortEn: "Exec",
     icon: Cpu,
     items: [
       { to: "/bots", name: "實例監控", sub: "Fleet Monitor", short: "實例" },
-      { to: "/demo-bot", name: "模擬盤 Bot", sub: "OKX Demo", short: "模擬盤" },
+      { to: "/demo-bot", name: "OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
       { to: "/risk", name: "風控中心", sub: "Risk Control", short: "風控" },
-    ],
-  },
-  {
-    key: "system",
-    titleZh: "系統管理",
-    titleEn: "System",
-    shortZh: "系統",
-    shortEn: "Sys",
-    icon: Settings2,
-    items: [
-      { to: "/logs", name: "系統日誌", sub: "System Logs", short: "日誌" },
-      { to: "/settings", name: "系統設定", sub: "Settings", short: "設定" },
     ],
   },
 ];
 
-const ALL_ITEMS: NavigationItem[] = [HOME_ITEM, ...NAV_GROUPS.flatMap((g) => g.items)];
+const FOOTER_LINKS: {
+  to: string;
+  nameZh: string;
+  nameEn: string;
+  shortZh: string;
+  shortEn: string;
+  icon: LucideIcon;
+}[] = [
+  { to: "/logs", nameZh: "系統日誌", nameEn: "Logs", shortZh: "日誌", shortEn: "Logs", icon: ScrollText },
+  { to: "/settings", nameZh: "系統設定", nameEn: "Settings", shortZh: "設定", shortEn: "Set", icon: Settings2 },
+];
+
+const ALL_ITEMS: NavigationItem[] = [
+  HOME_ITEM,
+  ...NAV_GROUPS.flatMap((g) => g.items),
+  ...FOOTER_LINKS.map((f) => ({ to: f.to, name: f.nameZh, sub: f.nameEn, short: f.shortZh })),
+];
 
 const MOBILE_PRIMARY_TABS: {
   to: string;
@@ -112,9 +119,9 @@ const MOBILE_PRIMARY_TABS: {
   labelEn: string;
   icon: LucideIcon;
 }[] = [
-  { to: "/", labelZh: "總覽", labelEn: "Home", icon: LayoutDashboard },
+  { to: "/backtest", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
   { to: "/strategies", labelZh: "策略", labelEn: "Hub", icon: Activity },
-  { to: "/backtest", labelZh: "回測", labelEn: "Test", icon: FlaskConical },
+  { to: "/", labelZh: "首頁", labelEn: "Home", icon: LayoutDashboard },
   { to: "/demo-bot", labelZh: "模擬盤", labelEn: "Demo", icon: Radio },
 ];
 
@@ -134,7 +141,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = ALL_ITEMS.find((n) => n.to === pathname);
   const activeGroup = NAV_GROUPS.find((g) => g.items.some((item) => item.to === pathname));
-  const { t, language } = useI18n();
+  const { language } = useI18n();
   const isZh = language === "zh-TW";
   const isMobile = useIsMobile();
 
@@ -173,13 +180,11 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   // 行動端「更多」完整分類抽屜
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
-  // 切換路由時自動關閉暫時浮層與行動抽屜
   useEffect(() => {
     setFlyout(null);
     setMobileMoreOpen(false);
   }, [pathname]);
 
-  // 鍵盤 Esc 關閉窄欄 Flyout 與行動抽屜
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -260,7 +265,6 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     };
   }, [isResizing]);
 
-  // 全域 Ctrl+B 收合／展開側邊欄
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
@@ -286,11 +290,11 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   };
 
   const isMobileMoreActive =
-    pathname !== "/" && !MOBILE_PRIMARY_TABS.some((tab) => tab.to === pathname);
+    !MOBILE_PRIMARY_TABS.some((tab) => tab.to === pathname);
 
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
-      {/* ==================== 桌機側邊欄（對標 Sentrix 實機三段式：頂部品牌+CTA / 中部獨立捲動分類 / 底部固定） ==================== */}
+      {/* ==================== 桌機側邊欄（1:1 對標 Sentrix：品牌+回測圖表 / 獨立捲動分類 / 極簡底部+收合） ==================== */}
       {!isMobile && (
         <aside
           style={{ width: effectiveWidth }}
@@ -316,14 +320,10 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             />
           </div>
 
-          {/* 1. 頂部品牌列 + Sentrix 同款高質感主行動膠囊按鈕 */}
+          {/* 1. 頂部品牌列 + Sentrix 同款暖金漸層「回測圖表 ›」（對標 Sentrix「專業圖表 ›」） */}
           {!collapsed ? (
             <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3.5 border-b border-white/[0.06]">
-              <Link
-                to="/"
-                className="flex items-center gap-2 min-w-0 group"
-                title="CatOS"
-              >
+              <Link to="/" className="flex items-center gap-2 min-w-0 group" title="CatOS">
                 <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary transition-colors group-hover:border-primary/40">
                   <Cat className="size-4.5" strokeWidth={2} />
                 </span>
@@ -333,12 +333,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               </Link>
 
               <Link
-                to="/demo-bot"
+                to="/backtest"
                 className="catos-cta-pill inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-t2 font-semibold transition-all"
-                title={isZh ? "開啟 OKX 模擬盤即時監控" : "Open OKX Demo Bot"}
+                title={isZh ? "開啟 K 線與回測圖表工作區" : "Open Backtest Chart"}
               >
-                <Radio className="size-3.5" strokeWidth={2.2} />
-                <span>{isZh ? "模擬盤" : "Demo"}</span>
+                <CandlestickChart className="size-3.5" strokeWidth={2.2} />
+                <span>{isZh ? "專業圖表" : "Charts"}</span>
                 <ChevronRight className="size-3.5 -mr-0.5" strokeWidth={2.4} />
               </Link>
             </div>
@@ -352,11 +352,11 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 <Cat className="size-5" strokeWidth={2} />
               </Link>
               <Link
-                to="/demo-bot"
+                to="/backtest"
                 className="catos-cta-pill grid size-9 place-items-center rounded-full transition-all"
-                title={isZh ? "模擬盤 Bot（OKX Demo）" : "OKX Demo Bot"}
+                title={isZh ? "專業圖表（歷史回測）" : "Backtest Charts"}
               >
-                <Radio className="size-4" strokeWidth={2.2} />
+                <CandlestickChart className="size-4" strokeWidth={2.2} />
               </Link>
             </div>
           )}
@@ -513,13 +513,53 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             })}
           </nav>
 
-          {/* 3. 底部固定區：個人檔案 + Sentrix 同款輕量收合條 */}
-          <div className="mt-auto shrink-0 border-t border-white/[0.07] pt-2 pb-2 space-y-1.5">
-            <AccountMenu isFolded={collapsed} />
+          {/* 3. 底部固定區（1:1 復刻 Sentrix 側欄底部：系統日誌／系統設定／本機工作站 «） */}
+          <div className="mt-auto shrink-0 border-t border-white/[0.07] px-2.5 py-2 space-y-0.5">
+            {FOOTER_LINKS.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.to;
+              if (collapsed) {
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onMouseEnter={() => setFlyout(null)}
+                    className={cn(
+                      "mx-auto flex h-10 w-[52px] items-center justify-center rounded-xl transition-colors",
+                      active
+                        ? "bg-white/[0.08] text-primary"
+                        : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                    )}
+                    title={isZh ? item.nameZh : item.nameEn}
+                  >
+                    <Icon className="size-[18px]" strokeWidth={1.8} />
+                  </Link>
+                );
+              }
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex h-9 items-center gap-2.5 rounded-xl px-3 text-t4 transition-colors",
+                    active
+                      ? "bg-white/[0.08] font-semibold text-foreground"
+                      : "text-foreground/80 hover:bg-white/[0.05] hover:text-foreground"
+                  )}
+                >
+                  <Icon
+                    className={cn("size-[17px] shrink-0", active ? "text-primary" : "text-muted-foreground")}
+                    strokeWidth={1.8}
+                  />
+                  <span className="truncate">{isZh ? item.nameZh : item.nameEn}</span>
+                </Link>
+              );
+            })}
 
             {!collapsed ? (
-              <div className="flex items-center justify-between px-4 pt-0.5 text-t2 text-muted-foreground/75">
-                <span className="truncate">{isZh ? "本機量化工作站" : "Local Quant OS"}</span>
+              <div className="flex items-center justify-between px-3 pt-1.5 text-t2 text-muted-foreground/75">
+                <span className="truncate">{isZh ? "CatOS 本機端" : "CatOS Local"}</span>
                 <button
                   type="button"
                   onClick={toggleCollapsed}
@@ -531,7 +571,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 </button>
               </div>
             ) : (
-              <div className="flex justify-center pt-0.5">
+              <div className="flex justify-center pt-1">
                 <button
                   type="button"
                   onClick={toggleCollapsed}
@@ -593,48 +633,45 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
           !isResizing && "transition-[padding] duration-200 ease-out"
         )}
       >
-        {/* 56px 頂部導覽列（對標 Sentrix 實機頂列：乾淨對齊、膠囊搜尋、無框線工具群） */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-white/[0.07] bg-background/92 px-3.5 backdrop-blur-xl lg:px-5">
-          {/* 左側：行動端品牌 / 桌機麵包屑 + 膠囊全域搜尋 */}
+        {/* 56px 頂部導覽列（1:1 復刻 Sentrix 頂列：圓角搜尋 + 分段切換 + 36px 純淨圖示群 + 右上光球帳號） */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-white/[0.07] bg-background/95 px-3.5 backdrop-blur-xl lg:px-5">
+          {/* 左側：行動端 Logo+搜尋膠囊 / 桌機搜尋膠囊+頁名 */}
           <div className="flex items-center gap-3 min-w-0 flex-1">
             {isMobile ? (
-              <Link to="/" className="flex items-center gap-2 shrink-0">
-                <span className="grid size-8 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary">
-                  <Cat className="size-4.5" strokeWidth={2} />
-                </span>
-                <span className="text-sm font-semibold text-foreground truncate">
-                  {isZh ? (current?.name ?? "系統總覽") : (current?.sub ?? "Overview")}
-                </span>
-              </Link>
-            ) : (
               <>
-                <div className="flex items-center gap-2 text-t3 min-w-0 shrink-0">
-                  <Link
-                    to="/"
-                    className="text-muted-foreground hover:text-foreground transition-colors"
-                  >
-                    {t("workspace_trail")}
-                  </Link>
-                  <span className="text-white/20">/</span>
-                  <span className="font-semibold text-foreground truncate">
-                    {isZh ? (current?.name ?? "系統總覽") : (current?.sub ?? "Overview")}
-                  </span>
-                </div>
-
-                {/* Sentrix 同款圓角膠囊全域搜尋入口 */}
+                <Link to="/" className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary">
+                  <Cat className="size-4.5" strokeWidth={2} />
+                </Link>
                 <button
                   type="button"
                   onClick={openCommandPalette}
-                  className="hidden md:flex h-9 w-56 lg:w-64 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.04] px-3.5 text-t3 text-muted-foreground transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-foreground cursor-pointer"
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3 text-t3 text-muted-foreground cursor-pointer"
+                >
+                  <Search className="size-3.5 shrink-0" />
+                  <span className="truncate text-left">
+                    {isZh ? (current?.name ?? "搜尋策略或頁面") : (current?.sub ?? "Search")}
+                  </span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={openCommandPalette}
+                  className="flex h-9 w-56 lg:w-64 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3.5 text-t3 text-muted-foreground transition-colors hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-foreground cursor-pointer"
                 >
                   <Search className="size-3.5 shrink-0" />
                   <span className="flex-1 truncate text-left">
-                    {isZh ? "搜尋策略、頁面或指令..." : "Search strategies, pages..."}
+                    {isZh ? "搜尋策略、回測或指令..." : "Search strategies, pages..."}
                   </span>
                   <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-t1 text-muted-foreground">
                     /
                   </kbd>
                 </button>
+
+                <span className="hidden xl:inline text-t3 font-medium text-muted-foreground truncate">
+                  {isZh ? (current?.name ?? "系統總覽") : (current?.sub ?? "Overview")}
+                </span>
               </>
             )}
 
@@ -644,21 +681,13 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             </div>
           </div>
 
-          {/* 右側控制群：嚴格 36px 等高、乾淨直覺 */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {isMobile && (
-              <button
-                type="button"
-                onClick={openCommandPalette}
-                aria-label={isZh ? "搜尋" : "Search"}
-                className="grid size-9 place-items-center rounded-full text-muted-foreground hover:bg-white/[0.08] hover:text-foreground cursor-pointer"
-              >
-                <Search className="size-[18px]" strokeWidth={1.75} />
-              </button>
-            )}
+          {/* 右側控制群（1:1 對標 Sentrix 右上：唯一分段膠囊 + 36px 純淨圖示群 + 漸層圓球帳號） */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {!isMobile && <ModeSelector />}
             {dashboardTools ?? (current?.to === "/" ? <CardManagerDropdown /> : null)}
             <PreferencesPopover />
-            <ModeSelector />
+            <NotificationsPopover />
+            <AccountMenu />
           </div>
         </header>
 
@@ -667,7 +696,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         </main>
       </div>
 
-      {/* ==================== 行動端底部毛玻璃導覽列（對標 Sentrix 390px 手機版） ==================== */}
+      {/* ==================== 行動端底部毛玻璃導覽列（1:1 對標 Sentrix 390px 手機版） ==================== */}
       {isMobile && (
         <>
           <nav
@@ -772,8 +801,32 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                   );
                 })}
 
-                <div className="border-t border-white/[0.08] pt-3">
-                  <AccountMenu isFolded={false} />
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 px-1 text-t2 font-semibold text-muted-foreground">
+                    <ShieldCheck className="size-3.5 text-primary" />
+                    <span>{isZh ? "系統管理" : "System"}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {FOOTER_LINKS.map((item) => {
+                      const active = pathname === item.to;
+                      return (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          onClick={() => setMobileMoreOpen(false)}
+                          className={cn(
+                            "flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-t3 font-medium transition-colors",
+                            active
+                              ? "border-primary/70 bg-primary/[0.10] text-foreground font-semibold"
+                              : "border-white/[0.07] bg-white/[0.03] text-foreground/85 hover:bg-white/[0.07]"
+                          )}
+                        >
+                          <span className="truncate">{isZh ? item.nameZh : item.nameEn}</span>
+                          <ChevronRight className="size-3.5 text-muted-foreground" />
+                        </Link>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
@@ -802,7 +855,7 @@ export function PageHead({
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/[0.07] bg-surface px-3.5 py-2 text-xs">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
       <div className="flex items-center gap-2.5 min-w-0">
         <span className="font-mono text-t1 font-semibold uppercase tracking-wider text-primary bg-primary/12 rounded-md px-2 py-0.5 shrink-0">
           {code}

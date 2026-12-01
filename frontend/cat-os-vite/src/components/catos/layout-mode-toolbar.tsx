@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
- * 總覽頁頂部版面控制入口（與頂列 36px 嚴格等高、對標 Sentrix 無框線質感）
+ * 總覽頁頂部版面配置純淨圖示按鈕（與 Sentrix 右上 36px 無框線圖示群完全對齊）
  * - 點擊展開右側版面配置抽屜，支援全域快捷鍵 Alt + M / Alt + W
  */
 export function LayoutModeToolbar() {
@@ -42,16 +42,13 @@ export function LayoutModeToolbar() {
               : `Layout · ${activeProfile?.shortName || "Default"} (Alt+M)`
           }
           className={cn(
-            "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-t3 font-medium transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+            "grid size-9 place-items-center rounded-full transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
             isHubOpen
               ? "bg-white/[0.12] text-foreground"
-              : "text-muted-foreground hover:bg-white/[0.08] hover:text-foreground"
+              : "text-foreground/85 hover:bg-white/[0.08] hover:text-foreground"
           )}
         >
-          <SlidersHorizontal className="size-4" strokeWidth={1.75} />
-          <span className="hidden sm:inline whitespace-nowrap">
-            {isZh ? "版面" : "Layout"}
-          </span>
+          <SlidersHorizontal className="size-[18px]" strokeWidth={1.75} />
         </button>
       </div>
 

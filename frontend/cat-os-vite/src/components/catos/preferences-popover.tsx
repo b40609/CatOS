@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { Check, ChevronRight, Palette } from "lucide-react";
+import { Check, ChevronRight, Settings } from "lucide-react";
 import {
   ACCENT_PALETTE,
   COLOR_CONVENTIONS,
@@ -89,14 +89,10 @@ export function PreferencesPopover() {
           "relative grid size-9 place-items-center rounded-full transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
           isOpen
             ? "bg-white/[0.12] text-foreground"
-            : "text-muted-foreground hover:bg-white/[0.08] hover:text-foreground"
+            : "text-foreground/85 hover:bg-white/[0.08] hover:text-foreground"
         )}
       >
-        <Palette className="size-[18px]" strokeWidth={1.75} />
-        <span
-          className="absolute bottom-1.5 right-1.5 size-2 rounded-full ring-2 ring-background"
-          style={{ backgroundColor: activeAccent.hex }}
-        />
+        <Settings className="size-[18px]" strokeWidth={1.75} />
       </button>
 
       {isOpen && (

@@ -27,8 +27,8 @@ interface TreeNodeRendererProps {
 export function TreeNodeRenderer(props: TreeNodeRendererProps) {
   const { node } = props;
   const seamStyle = useLayoutStore((s) => s.seamStyle);
-  // 優雅卡片微隙：compact 合計 7px，floating 合計 10px
-  const gapOffset = seamStyle === "seamless" ? 0.5 : seamStyle === "compact" ? 3.5 : 5;
+  // 優雅卡片呼吸微隙：compact 合計 8px，floating 合計 10px
+  const gapOffset = seamStyle === "seamless" ? 0.5 : seamStyle === "compact" ? 4 : 5;
 
   if (node.type === "split") {
     const isRow = node.direction === "row";
@@ -213,8 +213,8 @@ function LeafCardPane({
       className={cn(
         "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none",
         seamStyle === "seamless" && "rounded-none border-0 shadow-none",
-        seamStyle === "compact" && "rounded-xl border border-white/[0.075]",
-        seamStyle === "floating" && "rounded-xl border border-white/[0.085]",
+        seamStyle === "compact" && "rounded-2xl border border-white/[0.07]",
+        seamStyle === "floating" && "rounded-2xl border border-white/[0.08]",
         !isResizing && "transition-all duration-200",
         isResizing && "pointer-events-none select-none",
         isDraggingThis && "opacity-35 border-2 border-dashed border-primary/70 ring-1 ring-primary/30"

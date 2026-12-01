@@ -93,8 +93,8 @@ export function TreeSplitter({
         "relative flex items-center justify-center select-none group touch-none shrink-0 transition-colors z-20",
         seamStyle === "compact" && (
           isRow
-            ? "w-[7px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
-            : "h-[7px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
+            ? "w-[8px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
+            : "h-[8px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
         ),
         seamStyle === "seamless" && (
           isRow
