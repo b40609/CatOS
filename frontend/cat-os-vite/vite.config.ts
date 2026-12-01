@@ -13,6 +13,30 @@ export default defineConfig({
       '@tanstack/react-router': path.resolve(__dirname, './src/lib/router.tsx'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('klinecharts')) return 'vendor-kline';
+          if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
+            return 'vendor-recharts';
+          }
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (
+            id.includes('/react/') ||
+            id.includes('\\react\\') ||
+            id.includes('react-dom') ||
+            id.includes('scheduler') ||
+            id.includes('zustand')
+          ) {
+            return 'vendor-core';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 8890,
     host: '127.0.0.1',

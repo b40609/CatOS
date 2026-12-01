@@ -8,9 +8,9 @@ import {
   Tooltip,
   CartesianGrid,
 } from "recharts";
-import { TrendingUp, AlertTriangle, Calendar, CandlestickChart, HelpCircle } from "lucide-react";
+import { TrendingUp, AlertTriangle, Calendar, CandlestickChart, HelpCircle, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatDecimal, formatDrawdownPct } from "@/lib/format";
+import { formatDateTime, formatDecimal, formatDrawdownPct } from "@/lib/format";
 import { computeMonthlyReturns } from "@/lib/analytics-math";
 import { StrategyKlineChart } from "@/components/catos/strategy-kline-chart";
 import type { TradeItem } from "@/adapters/research-api-adapter";
@@ -61,9 +61,44 @@ export function BacktestUnderwaterChart({
 }: BacktestUnderwaterChartProps = {}) {
   const [activeTab, setActiveTab] = useState<"curve" | "heatmap" | "kline">("curve");
   const [showMethod, setShowMethod] = useState(false);
+  const [selectedMonth, setSelectedMonth] = useState<{ year: number; month: number } | null>(null);
 
   const hasData = Array.isArray(equityCurve) && equityCurve.length > 0;
   const monthly = useMemo(() => computeMonthlyReturns(equityCurve), [equityCurve]);
+
+  // 點擊月報格子鑽取當月逐筆明細（對標 Sentrix /research/returns/cell，前端零延遲計算）
+  const monthDrilldown = useMemo(() => {
+    if (!selectedMonth || !hasData) return null;
+    const { year, month } = selectedMonth;
+    const inMonth = (ms: number) => {
+      const d = new Date(ms);
+      return d.getUTCFullYear() === year && d.getUTCMonth() + 1 === month;
+    };
+    const pts = equityCurve.filter((p) => inMonth(p.time_ms));
+    const monthTrades = trades.filter((t) => inMonth(t.time_ms));
+    let peak = -Infinity;
+    let maxDd = 0;
+    for (const p of pts) {
+      const v = parseFloat(p.equity);
+      if (!Number.isFinite(v)) continue;
+      if (v > peak) peak = v;
+      if (peak > 0) {
+        const dd = ((peak - v) / peak) * 100;
+        if (dd > maxDd) maxDd = dd;
+      }
+    }
+    const row = monthly.rows.find((r) => r.year === year);
+    const cell = row?.months.find((m) => m.month === month) ?? null;
+    return {
+      year,
+      month,
+      cell,
+      startEquity: pts[0]?.equity ?? null,
+      endEquity: pts[pts.length - 1]?.equity ?? null,
+      maxDdPct: maxDd,
+      trades: monthTrades,
+    };
+  }, [selectedMonth, hasData, equityCurve, trades, monthly.rows]);
   // Multi-day runs label the axis by UTC date; a single day keeps HH:MM.
   const multiDay = hasData && equityCurve[equityCurve.length - 1].time_ms - equityCurve[0].time_ms > 86_400_000;
 
@@ -300,28 +335,45 @@ export function BacktestUnderwaterChart({
                 {monthly.rows.map((row) => (
                   <tr key={row.year}>
                     <td className="py-1.5 px-2 text-left font-semibold text-foreground">{row.year}</td>
-                    {row.months.map((cell) => (
-                      <td
-                        key={cell.month}
-                        style={heatCellStyle(cell.returnPct)}
-                        title={
-                          cell.returnPct !== null
-                            ? `${row.year}-${String(cell.month).padStart(2, "0")}：${fmtPct(cell.returnPct)}（${cell.points} 點${cell.incomplete ? " · 不完整月" : ""}）`
-                            : "無資料"
-                        }
-                        className={cn(
-                          "py-1.5 px-1.5 whitespace-nowrap num",
-                          cell.incomplete && "border border-dashed border-border",
-                          cell.returnPct === null
-                            ? "text-muted-foreground/40"
-                            : cell.returnPct >= 0
-                              ? "text-up font-medium"
-                              : "text-down font-medium",
-                        )}
-                      >
-                        {cell.returnPct === null ? "—" : fmtPct(cell.returnPct)}
-                      </td>
-                    ))}
+                    {row.months.map((cell) => {
+                      const clickable = cell.returnPct !== null;
+                      const isSelected =
+                        selectedMonth?.year === row.year && selectedMonth?.month === cell.month;
+                      return (
+                        <td
+                          key={cell.month}
+                          style={heatCellStyle(cell.returnPct)}
+                          onClick={
+                            clickable
+                              ? () =>
+                                  setSelectedMonth((prev) =>
+                                    prev?.year === row.year && prev?.month === cell.month
+                                      ? null
+                                      : { year: row.year, month: cell.month }
+                                  )
+                              : undefined
+                          }
+                          title={
+                            clickable
+                              ? `${row.year}-${String(cell.month).padStart(2, "0")}：${fmtPct(cell.returnPct)}（${cell.points} 點${cell.incomplete ? " · 不完整月" : ""}）· 點擊展開當月明細`
+                              : "無資料"
+                          }
+                          className={cn(
+                            "py-1.5 px-1.5 whitespace-nowrap num transition-shadow",
+                            clickable && "cursor-pointer hover:ring-1 hover:ring-inset hover:ring-primary/70",
+                            isSelected && "ring-2 ring-inset ring-primary",
+                            cell.incomplete && "border border-dashed border-border",
+                            cell.returnPct === null
+                              ? "text-muted-foreground/40"
+                              : cell.returnPct >= 0
+                                ? "text-up font-medium"
+                                : "text-down font-medium",
+                          )}
+                        >
+                          {cell.returnPct === null ? "—" : fmtPct(cell.returnPct)}
+                        </td>
+                      );
+                    })}
                     <td
                       className={cn(
                         "py-1.5 px-2 font-bold whitespace-nowrap num border-l border-border/60",
@@ -384,6 +436,109 @@ export function BacktestUnderwaterChart({
               </tbody>
             </table>
           </div>
+
+          <div className="flex items-center justify-between text-t1 font-sans text-muted-foreground/80">
+            <span>點擊任一有數據的月份格子，即可即時展開當月逐筆成交與最大回撤明細。</span>
+          </div>
+
+          {/* 選中月份鑽取明細面板（零延遲前端篩選） */}
+          {monthDrilldown && (
+            <div
+              data-testid="monthly-drilldown-panel"
+              className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3 text-t2">
+                  <span className="font-sans font-semibold text-foreground">
+                    {monthDrilldown.year} 年 {monthDrilldown.month} 月明細
+                  </span>
+                  {monthDrilldown.cell && (
+                    <span
+                      className={cn(
+                        "font-mono font-semibold tabular-nums",
+                        (monthDrilldown.cell.returnPct ?? 0) >= 0 ? "text-up" : "text-down"
+                      )}
+                    >
+                      月報酬 {fmtPct(monthDrilldown.cell.returnPct)}
+                    </span>
+                  )}
+                  <span className="font-mono text-t1 text-muted-foreground tabular-nums">
+                    起訖 {formatDecimal(monthDrilldown.startEquity, { prefix: "$" })} →{" "}
+                    {formatDecimal(monthDrilldown.endEquity, { prefix: "$" })}
+                  </span>
+                  <span className="font-mono text-t1 text-down tabular-nums">
+                    當月回撤 -{monthDrilldown.maxDdPct.toFixed(2)}%
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMonth(null)}
+                  aria-label="關閉當月明細"
+                  className="grid size-6 place-items-center rounded-lg text-muted-foreground hover:bg-white/[0.08] hover:text-foreground cursor-pointer"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+
+              {monthDrilldown.trades.length === 0 ? (
+                <p className="font-sans text-t2 text-muted-foreground py-2">
+                  該月份無新增成交（持倉浮動損益或空手觀望）。
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-44 custom-scrollbar">
+                  <table className="w-full text-left text-t2">
+                    <thead className="border-b border-white/[0.06] font-sans text-t1 text-muted-foreground">
+                      <tr>
+                        <th className="py-1.5 px-2 font-medium">時間</th>
+                        <th className="py-1.5 px-2 font-medium">方向 / 張數</th>
+                        <th className="py-1.5 px-2 text-right font-medium">成交價</th>
+                        <th className="py-1.5 px-2 text-right font-medium">手續費</th>
+                        <th className="py-1.5 px-2 text-right font-medium">已實現損益</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.04] font-mono tabular-nums">
+                      {monthDrilldown.trades.map((tr, i) => {
+                        const qtyNum = parseFloat(tr.quantity);
+                        const isBuy = qtyNum > 0;
+                        const rp = parseFloat(tr.realized_pnl);
+                        return (
+                          <tr key={`${tr.time_ms}-${i}`} className="hover:bg-white/[0.02]">
+                            <td className="py-1.5 px-2 text-muted-foreground whitespace-nowrap">
+                              {formatDateTime(tr.time_ms)}
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <span
+                                className={cn(
+                                  "rounded-full px-2 py-0.5 font-sans text-t1 font-medium",
+                                  isBuy ? "bg-up/14 text-up" : "bg-down/14 text-down"
+                                )}
+                              >
+                                {isBuy ? "買入" : "賣出"} {Math.abs(qtyNum)}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-foreground">
+                              {formatDecimal(tr.price, { prefix: "$" })}
+                            </td>
+                            <td className="py-1.5 px-2 text-right text-muted-foreground">
+                              {formatDecimal(tr.fee, { prefix: "$", digits: 4 })}
+                            </td>
+                            <td
+                              className={cn(
+                                "py-1.5 px-2 text-right font-medium",
+                                rp > 0 ? "text-up" : rp < 0 ? "text-down" : "text-muted-foreground"
+                              )}
+                            >
+                              {formatDecimal(tr.realized_pnl, { sign: true, prefix: "$" })}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         /* KLineChart v10 互動視圖 */

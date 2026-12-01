@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Calculator, AlertTriangle } from "lucide-react";
 import { Panel } from "@/components/catos/shell";
+import { StrategySignalRulerCard, type SignalRulerLevel } from "@/components/catos/strategy-signal-ruler-card";
 import { computeKellyAndPlanMath } from "@/lib/analytics-math";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +31,35 @@ export function RiskCalculatorPanel() {
   const exceedsSingleSymbolCap = math.suggestedLeverage > 0.5;
   const negativeEdge = math.expectancyR <= 0;
 
+  // 即時聯動「結構化策略價位尺卡」（對標 Sentrix 訊號卡並具備自動防標籤碰撞）
+  const planPreview = useMemo(() => {
+    const entry = Number(entryPrice) || 0;
+    const stop = Number(stopPrice) || 0;
+    const rr = Math.max(0.5, Number(payoffRatio) || 1.5);
+    const diff = entry - stop;
+    if (entry <= 0 || stop <= 0 || Math.abs(diff) < 1e-9) {
+      return { side: "flat" as const, levels: [] as SignalRulerLevel[], entry: null, rrText: undefined };
+    }
+    const isLong = diff > 0;
+    const rDist = Math.abs(diff);
+    const dir = isLong ? 1 : -1;
+    const tp1Mult = Math.min(1.0, rr * 0.5);
+    const tp2Mult = Math.min(rr * 0.78, Math.max(tp1Mult + 0.25, rr * 0.72));
+    const levels: SignalRulerLevel[] = [
+      { id: "stop", label: "止損", price: stop, kind: "stop" },
+      { id: "entry", label: "進場", price: entry, kind: "entry" },
+      { id: "tp1", label: "目標 1", price: entry + dir * rDist * tp1Mult, kind: "target" },
+      { id: "tp2", label: "目標 2", price: entry + dir * rDist * tp2Mult, kind: "target" },
+      { id: "tp3", label: "目標 3", price: entry + dir * rDist * rr, kind: "target" },
+    ];
+    return {
+      side: (isLong ? "long" : "short") as "long" | "short",
+      levels,
+      entry,
+      rrText: `1 : ${math.effectivePayoffRatio.toFixed(2)}`,
+    };
+  }, [entryPrice, stopPrice, payoffRatio, math.effectivePayoffRatio]);
+
   return (
     <Panel
       title={
@@ -44,9 +74,9 @@ export function RiskCalculatorPanel() {
         </span>
       }
     >
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="risk-calculator-panel">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start" data-testid="risk-calculator-panel">
         {/* 左側輸入區 */}
-        <div className="lg:col-span-5 space-y-2.5">
+        <div className="xl:col-span-4 space-y-2.5">
           <div className="grid grid-cols-2 gap-2.5 text-xs">
             <label className="space-y-1">
               <span className="block text-t2 text-muted-foreground">帳戶權益 (USDT)</span>
@@ -55,7 +85,7 @@ export function RiskCalculatorPanel() {
                 inputMode="decimal"
                 value={capital}
                 onChange={(e) => setCapital(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
             <label className="space-y-1">
@@ -66,7 +96,7 @@ export function RiskCalculatorPanel() {
                 step="0.25"
                 value={maxRiskPct}
                 onChange={(e) => setMaxRiskPct(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
             <label className="space-y-1">
@@ -77,7 +107,7 @@ export function RiskCalculatorPanel() {
                 step="1"
                 value={winRatePct}
                 onChange={(e) => setWinRatePct(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
             <label className="space-y-1">
@@ -88,7 +118,7 @@ export function RiskCalculatorPanel() {
                 step="0.1"
                 value={payoffRatio}
                 onChange={(e) => setPayoffRatio(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
             <label className="space-y-1">
@@ -98,7 +128,7 @@ export function RiskCalculatorPanel() {
                 inputMode="decimal"
                 value={entryPrice}
                 onChange={(e) => setEntryPrice(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
             <label className="space-y-1">
@@ -108,7 +138,7 @@ export function RiskCalculatorPanel() {
                 inputMode="decimal"
                 value={stopPrice}
                 onChange={(e) => setStopPrice(e.target.value)}
-                className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </label>
           </div>
@@ -124,13 +154,13 @@ export function RiskCalculatorPanel() {
               step="1"
               value={costBps}
               onChange={(e) => setCostBps(e.target.value)}
-              className="w-full rounded border border-border bg-background/60 px-2.5 py-1.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+              className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
             />
           </label>
 
           {/* 實時邊際校驗警示 */}
           {negativeEdge && (
-            <div className="flex items-start gap-2 rounded border border-down/40 bg-down/5 px-2.5 py-2 text-t2 font-mono text-down">
+            <div className="flex items-start gap-2 rounded-xl border border-down/35 bg-down/10 px-3 py-2 text-t2 font-sans text-down">
               <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
               <span>
                 扣費後期望值為 {math.expectancyR.toFixed(3)} R（{"<= 0"}），勝率低於扣費損平門檻{" "}
@@ -140,7 +170,7 @@ export function RiskCalculatorPanel() {
           )}
 
           {exceedsSingleSymbolCap && !negativeEdge && (
-            <div className="flex items-start gap-2 rounded border border-amber-400/40 bg-amber-400/5 px-2.5 py-2 text-t2 font-mono text-amber-400">
+            <div className="flex items-start gap-2 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2 text-t2 font-sans text-warn">
               <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
               <span>
                 依停損距離反推名義槓桿為 {math.suggestedLeverage.toFixed(2)}x，超過 CatOS 預設單幣 0.5x 曝險上限，上線時將受風控閘門限制。
@@ -149,8 +179,27 @@ export function RiskCalculatorPanel() {
           )}
         </div>
 
+        {/* 中欄：即時聯動「結構化交易計畫價位尺卡」（對標 Sentrix 訊號卡並修正標籤重疊） */}
+        <div className="xl:col-span-4 min-w-0">
+          <StrategySignalRulerCard
+            symbol="BTC-USDT-SWAP"
+            subtitle={`計畫試算 · 建議 ${math.suggestedLeverage.toFixed(2)}x · 單筆風險 ${math.planRiskPct.toFixed(1)}%`}
+            side={planPreview.side}
+            statusLabel={negativeEdge ? "負期望警示" : exceedsSingleSymbolCap ? "超單幣上限" : "試算預覽"}
+            statusTone={negativeEdge ? "down" : exceedsSingleSymbolCap ? "warn" : "primary"}
+            currentPrice={planPreview.entry}
+            currentPriceLabel="計畫進場基準"
+            entryPrice={planPreview.entry}
+            riskRewardText={planPreview.rrText}
+            breakEvenText={`損平 ≥ ${math.effectiveBreakEvenWinRatePct.toFixed(1)}%`}
+            levels={planPreview.levels}
+            footnote="純數學推演卡，隨左側參數即時更新"
+            className="bg-white/[0.02]"
+          />
+        </div>
+
         {/* 右側算術總表與連虧壓力測試 */}
-        <div className="lg:col-span-7 space-y-3 font-mono text-xs">
+        <div className="xl:col-span-4 space-y-3 font-mono text-xs">
           {/* 關鍵算術對照列 */}
           <dl className="divide-y divide-border/50 border-y border-border/70">
             <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">

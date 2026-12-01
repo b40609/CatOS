@@ -150,8 +150,30 @@ test('buildDemoBotCalendar aggregates fills, fees, and alerts by Taipei calendar
   assert.ok(Math.abs(cal.days[0].feesTotal - 0.45) < 1e-6);
 });
 
-test('Read-only guardrail: demo-bot insights contains no kill-switch clear or rearm actions', async () => {
-  const src = await fs.readFile(path.join(frontend, 'src/components/catos/demo-bot-insights.tsx'), 'utf8');
-  assert.ok(!src.includes('kill-switch/clear'), 'demo-bot-insights must not call kill-switch/clear');
-  assert.ok(!src.includes('demo rearm'), 'demo-bot-insights must not include demo rearm control');
+test('Read-only guardrail: demo-bot insights and signal ruler contain no kill-switch clear or rearm actions', async () => {
+  for (const rel of [
+    'src/components/catos/demo-bot-insights.tsx',
+    'src/components/catos/strategy-signal-ruler-card.tsx',
+  ]) {
+    const src = await fs.readFile(path.join(frontend, rel), 'utf8');
+    assert.ok(!src.includes('kill-switch/clear'), `${rel} must not call kill-switch/clear`);
+    assert.ok(!src.includes('demo rearm'), `${rel} must not include demo rearm control`);
+    assert.ok(!src.includes('animate-ping') && !src.includes('animate-pulse'), `${rel} must not use pulsing dots`);
+  }
+});
+
+test('computeStaggeredTicks separates close target labels onto row 1 to prevent overlap', async () => {
+  const { computeStaggeredTicks } = await server.ssrLoadModule('/src/components/catos/strategy-signal-ruler-card.tsx');
+  // Reproduces the exact Sentrix IMG_7150.png tight cluster (61,900 / 62,900 / 63,900)
+  const { ticks } = computeStaggeredTicks([
+    { id: 'stop', label: '止損', price: 58300, kind: 'stop' },
+    { id: 'entry', label: '進場', price: 60000, kind: 'entry' },
+    { id: 'tp1', label: '目標 1', price: 61900, kind: 'target' },
+    { id: 'tp2', label: '目標 2', price: 62900, kind: 'target' },
+    { id: 'tp3', label: '目標 3', price: 63900, kind: 'target' },
+  ]);
+  const tp2 = ticks.find((t) => t.id === 'tp2');
+  const tp3 = ticks.find((t) => t.id === 'tp3');
+  assert.ok(tp2 && tp3, 'tp2 and tp3 ticks must exist');
+  assert.notEqual(tp2.row, tp3.row, 'adjacent tight targets must stagger onto different rows to avoid overlap');
 });

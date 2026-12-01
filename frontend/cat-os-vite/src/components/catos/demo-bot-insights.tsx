@@ -1,14 +1,15 @@
 import { useMemo } from "react";
 import { CalendarDays, Layers3 } from "lucide-react";
 import { Panel } from "@/components/catos/shell";
+import { StrategySignalRulerCard, type SignalRulerLevel } from "@/components/catos/strategy-signal-ruler-card";
 import type { DemoBotRunDetailDTO } from "@/contracts/demo-bot";
 import { buildDemoBotCalendar, buildDemoBotPriceLadder } from "@/lib/analytics-math";
-import { formatDecimal } from "@/lib/format";
+import { formatTimeframe, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /**
  * 模擬盤 Bot 唯讀深度視圖（嚴格唯讀，不含任何風控解除或下單控制）：
- * 1. 垂直關鍵價位梯：以標記價為中心，對照 OKX 保底停損或空倉保底觸發距。
+ * 1. 結構化持倉與關鍵價位尺（垂直關鍵價位梯升級版）：以標記價與最近進場價對照 OKX 保底停損，附防重疊水平風險報酬尺。
  * 2. 模擬盤活動與成交日曆：由真實 fill_rows 與 events 按台北日曆日聚合。
  */
 export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
@@ -31,100 +32,133 @@ export function DemoBotInsights({ run }: { run: DemoBotRunDetailDTO }) {
   );
 
   const isFlat = !run.position || /^-?0+(\.0*)?$/.test(run.position);
+  const isShort = !isFlat && Boolean(run.position?.trim().startsWith("-"));
+  const side: "long" | "short" | "flat" = isFlat ? "flat" : isShort ? "short" : "long";
+
+  const markNum = toPlotNumber(run.last_bar?.mark ?? run.last_bar?.close);
+  const stopNum = toPlotNumber(run.protection?.price);
+
+  // 由最近一筆開倉/加倉成交推導參考進場價（僅供唯讀視覺標記，不作帳務依據）
+  const refEntryNum = useMemo(() => {
+    if (isFlat) return Number.NaN;
+    const targetSide = isShort ? "sell" : "buy";
+    const match = run.fill_rows.find((f) => f.side === targetSide && f.prices.length > 0);
+    if (!match) return Number.NaN;
+    return toPlotNumber(match.prices[0]);
+  }, [run.fill_rows, isFlat, isShort]);
+
+  const rulerLevels = useMemo<SignalRulerLevel[]>(() => {
+    const out: SignalRulerLevel[] = [];
+    const anchor = Number.isFinite(refEntryNum) ? refEntryNum : markNum;
+
+    if (!isFlat && Number.isFinite(anchor) && anchor > 0) {
+      if (Number.isFinite(refEntryNum) && refEntryNum > 0) {
+        out.push({
+          id: "entry",
+          label: "進場均價",
+          price: refEntryNum,
+          kind: "entry",
+          detail: "最近同向成交參考",
+        });
+      }
+      if (Number.isFinite(stopNum) && stopNum > 0) {
+        const stopPct = Math.abs((stopNum - anchor) / anchor);
+        out.push({
+          id: "protection",
+          label: "OKX 保底停損",
+          price: stopNum,
+          kind: "stop",
+          detail: run.protection?.algo_id ? `條件單 ${run.protection.algo_id.slice(-6)}` : "交易所端已確認條件單",
+        });
+        // 以 1R / 2R 等比參考位建立視覺空間尺（僅作風險報酬距離參照，非止盈掛單）
+        const rUnit = Math.abs(anchor - stopNum);
+        const dir = isShort ? -1 : 1;
+        if (rUnit > 0 && stopPct > 0.001) {
+          out.push({
+            id: "ref-1r",
+            label: "1R 觀測位",
+            price: anchor + dir * rUnit,
+            kind: "target",
+            detail: "等距 1 倍風險參考",
+          });
+          out.push({
+            id: "ref-15r",
+            label: "1.5R 觀測位",
+            price: anchor + dir * rUnit * 1.5,
+            kind: "target",
+            detail: "等距 1.5 倍風險參考",
+          });
+        }
+      }
+    } else {
+      // 空倉狀態直接映射 buildDemoBotPriceLadder 的上下預估保底位
+      for (const lv of ladder) {
+        out.push({
+          id: lv.id,
+          label: lv.label,
+          price: lv.price,
+          kind: lv.kind === "protection" ? "stop" : lv.kind === "current" ? "entry" : "reference",
+          detail: lv.detail,
+        });
+      }
+    }
+    return out;
+  }, [isFlat, isShort, refEntryNum, markNum, stopNum, run.protection?.algo_id, ladder]);
+
+  const statusInfo = useMemo(() => {
+    if (run.state === "running" && run.stale) return { label: "無回應", tone: "down" as const };
+    if (run.state === "running" && run.unprotected) return { label: "帶倉無停損", tone: "down" as const };
+    if (run.state === "running" && !isFlat) return { label: "持倉保護中", tone: "up" as const };
+    if (run.state === "running") return { label: "等待進場", tone: "primary" as const };
+    return { label: "已停止", tone: "muted" as const };
+  }, [run.state, run.stale, run.unprotected, isFlat]);
+
+  const stopRatioPct = useMemo(() => {
+    const r = toPlotNumber(run.disaster_stop);
+    return Number.isFinite(r) && r > 0 ? `${(r * 100).toFixed(0)}% 保底` : "未設保底";
+  }, [run.disaster_stop]);
 
   return (
     <div className="mb-3 grid grid-cols-1 gap-3 lg:grid-cols-12" data-testid="demo-bot-insights">
-      {/* 左：垂直關鍵價位梯 */}
+      {/* 左：結構化持倉與垂直關鍵價位梯（升級為防重疊 Sentrix 級別風險報酬價位尺卡） */}
       <div className="lg:col-span-5 min-w-0">
-        <Panel
-          title={
-            <div className="flex items-center gap-2">
-              <Layers3 className="size-3.5 text-primary" />
-              <span>垂直關鍵價位梯</span>
-            </div>
-          }
-          meta={
-            <span className="font-mono text-t1 text-muted-foreground">
-              {run.inst_id ?? "BTC-USDT-SWAP"} · {isFlat ? "目前空倉" : "持倉中"}
-            </span>
-          }
-        >
-          {ladder.length === 0 ? (
+        {ladder.length === 0 ? (
+          <Panel
+            title={
+              <div className="flex items-center gap-2">
+                <Layers3 className="size-3.5 text-primary" />
+                <span>垂直關鍵價位梯</span>
+              </div>
+            }
+            meta={
+              <span className="font-mono text-t1 text-muted-foreground">
+                {run.inst_id ?? "BTC-USDT-SWAP"} · {isFlat ? "目前空倉" : "持倉中"}
+              </span>
+            }
+          >
             <p className="py-6 text-center font-sans text-t2 text-muted-foreground">
               尚無最新 K 線標記價／收盤價，待收到第一根 K 線後顯示價位梯
             </p>
-          ) : (
-            <div className="space-y-1 text-xs">
-              {ladder.map((lv) => {
-                const isCurrent = lv.kind === "current";
-                const isProtection = lv.kind === "protection";
-                const distSign = lv.distancePct > 0 ? "+" : "";
-                return (
-                  <div
-                    key={lv.id}
-                    className={cn(
-                      "flex items-center justify-between gap-2 rounded-xl py-2.5 px-3 transition-colors",
-                      isCurrent
-                        ? "bg-primary/12"
-                        : isProtection
-                        ? "bg-down/10"
-                        : "hover:bg-white/[0.03]"
-                    )}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full shrink-0",
-                            isCurrent
-                              ? "bg-primary"
-                              : isProtection
-                                ? "bg-down"
-                                : "bg-muted-foreground/60",
-                          )}
-                        />
-                        <span
-                          className={cn(
-                            "truncate font-sans text-t3 font-medium",
-                            isCurrent
-                              ? "text-primary"
-                              : isProtection
-                                ? "text-down"
-                                : "text-foreground",
-                          )}
-                        >
-                          {lv.label}
-                        </span>
-                      </div>
-                      {lv.detail && (
-                        <p className="mt-0.5 pl-3.5 font-sans text-t1 text-muted-foreground truncate">
-                          {lv.detail}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right shrink-0 font-mono">
-                      <div className="num font-semibold text-foreground">
-                        {formatDecimal(String(lv.price), { prefix: "$", digits: 1 })}
-                      </div>
-                      <div
-                        className={cn(
-                          "num text-t1",
-                          lv.distancePct === 0
-                            ? "text-primary"
-                            : lv.distancePct > 0
-                              ? "text-up"
-                              : "text-down",
-                        )}
-                      >
-                        {lv.distancePct === 0 ? "基準現價" : `${distSign}${lv.distancePct.toFixed(2)}%`}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Panel>
+          </Panel>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="sr-only">垂直關鍵價位梯</div>
+            <StrategySignalRulerCard
+              symbol={run.inst_id ?? "BTC-USDT-SWAP"}
+              subtitle={`${run.strategy_id ?? "策略"} · ${formatTimeframe(run.timeframe_ms)} · ${stopRatioPct}`}
+              side={side}
+              statusLabel={statusInfo.label}
+              statusTone={statusInfo.tone}
+              currentPrice={Number.isFinite(markNum) ? markNum : null}
+              currentPriceLabel="標記價 · 即時"
+              entryPrice={Number.isFinite(refEntryNum) ? refEntryNum : null}
+              riskRewardText={!isFlat && Number.isFinite(stopNum) ? "1 : 1.5" : undefined}
+              breakEvenText={!isFlat && Number.isFinite(stopNum) ? "等距參考位" : undefined}
+              levels={rulerLevels}
+              footnote="唯讀模擬盤價位梯 · 保底由 OKX 條件單執行，介面不含下單或解鎖"
+            />
+          </div>
+        )}
       </div>
 
       {/* 右：模擬盤活動與成交日曆 */}
