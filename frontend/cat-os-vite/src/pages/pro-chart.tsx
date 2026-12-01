@@ -1,0 +1,749 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { init, dispose, type Chart, type KLineData } from "klinecharts";
+import {
+  ArrowUpRight,
+  Bot,
+  Layers,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { AppShell } from "@/components/catos/shell";
+import {
+  fetchProCandles,
+  fetchProCatalog,
+  fetchProSmcAnalysis,
+  type ProCandlesResponse,
+  type ProSmcResponse,
+  type ProSymbolMeta,
+} from "@/adapters/pro-analytics-adapter";
+import {
+  ACCENT_PALETTE,
+  COLOR_CONVENTIONS,
+  SURFACE_PALETTE,
+  usePersonalOs,
+} from "@/state/personalOsStore";
+import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+export const Route = createFileRoute("/pro-chart")({
+  component: ProChartPage,
+});
+
+interface ChartTab {
+  id: string;
+  symbol: string;
+  interval: string;
+}
+
+interface IndicatorBundle {
+  id: string;
+  nameZh: string;
+  descZh: string;
+  mainIndicators: string[];
+  subIndicators: string[];
+}
+
+const INDICATOR_BUNDLES: IndicatorBundle[] = [
+  {
+    id: "trend-momentum",
+    nameZh: "趨勢動量",
+    descZh: "EMA ＋ 布林通道 ＋ MACD 副圖",
+    mainIndicators: ["EMA", "BOLL"],
+    subIndicators: ["MACD"],
+  },
+  {
+    id: "breakout",
+    nameZh: "突破交易",
+    descZh: "布林通道 ＋ 均線 ＋ RSI 動能",
+    mainIndicators: ["BOLL", "MA"],
+    subIndicators: ["RSI"],
+  },
+  {
+    id: "swing",
+    nameZh: "波段交易",
+    descZh: "EMA ＋ KDJ ＋ RSI 雙副圖",
+    mainIndicators: ["EMA"],
+    subIndicators: ["RSI", "KDJ"],
+  },
+  {
+    id: "mean-reversion",
+    nameZh: "均值回歸",
+    descZh: "布林通道 ＋ RSI ＋ CCI",
+    mainIndicators: ["BOLL"],
+    subIndicators: ["RSI", "CCI"],
+  },
+  {
+    id: "structure",
+    nameZh: "結構派裸 K",
+    descZh: "乾淨主圖配支撐壓力線，專注高低點與 BOS",
+    mainIndicators: [],
+    subIndicators: ["RSI"],
+  },
+  {
+    id: "ichimoku-ema",
+    nameZh: "長線均線帶",
+    descZh: "MA ＋ EMA ＋ MACD 趨勢追蹤",
+    mainIndicators: ["MA", "EMA"],
+    subIndicators: ["MACD"],
+  },
+];
+
+type CandleStyle = "candle_solid" | "candle_stroke" | "ohlc" | "area";
+
+const CANDLE_STYLES: { id: CandleStyle; labelZh: string }[] = [
+  { id: "candle_solid", labelZh: "實心 K 線" },
+  { id: "candle_stroke", labelZh: "空心 K 線" },
+  { id: "ohlc", labelZh: "美國線" },
+  { id: "area", labelZh: "面積線" },
+];
+
+function fmtPrice(v: number | null | undefined) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  if (v >= 10) return v.toLocaleString("en-US", { maximumFractionDigits: 3 });
+  return v.toLocaleString("en-US", { maximumFractionDigits: 5 });
+}
+
+function ProChartPage() {
+  const { language } = useI18n();
+  const isZh = language === "zh-TW";
+
+  const surfaceTone = usePersonalOs((s) => s.surfaceTone);
+  const accentColor = usePersonalOs((s) => s.accentColor);
+  const colorConvention = usePersonalOs((s) => s.colorConvention);
+  const surface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.oled;
+  const accent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
+  const conv = COLOR_CONVENTIONS[colorConvention] || COLOR_CONVENTIONS["green-up"];
+
+  const [symbols, setSymbols] = useState<ProSymbolMeta[]>([]);
+  const [tabs, setTabs] = useState<ChartTab[]>([
+    { id: "t-btc", symbol: "BTC-USDT-SWAP", interval: "4H" },
+    { id: "t-eth", symbol: "ETH-USDT-SWAP", interval: "4H" },
+    { id: "t-sol", symbol: "SOL-USDT-SWAP", interval: "4H" },
+  ]);
+  const [activeTabId, setActiveTabId] = useState("t-btc");
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
+    [tabs, activeTabId]
+  );
+
+  const [bundleId, setBundleId] = useState("trend-momentum");
+  const [candleStyle, setCandleStyle] = useState<CandleStyle>("candle_solid");
+  const [showKeyLevels, setShowKeyLevels] = useState(true);
+  const [showBundleDrawer, setShowBundleDrawer] = useState(false);
+
+  const [payload, setPayload] = useState<ProCandlesResponse | null>(null);
+  const [smc, setSmc] = useState<ProSmcResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const chartHostRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<Chart | null>(null);
+  const subPaneIdsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    fetchProCatalog()
+      .then((cat) => setSymbols(cat.symbols))
+      .catch(() => {});
+  }, []);
+
+  const currentSymbolMeta = useMemo(
+    () => symbols.find((s) => s.symbol === activeTab.symbol),
+    [symbols, activeTab.symbol]
+  );
+  const availableIntervals = currentSymbolMeta?.intervals ?? ["4H"];
+
+  const reloadData = () => {
+    setLoading(true);
+    setError(null);
+    Promise.all([
+      fetchProCandles(activeTab.symbol, activeTab.interval, 360),
+      fetchProSmcAnalysis(activeTab.symbol, activeTab.interval).catch(() => null),
+    ])
+      .then(([candlesData, smcData]) => {
+        setPayload(candlesData);
+        setSmc(smcData);
+      })
+      .catch((err: Error) => {
+        setError(err.message || "無法載入本機 K 線資料");
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    reloadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab.symbol, activeTab.interval]);
+
+  // Init KLineChart once
+  useEffect(() => {
+    const el = chartHostRef.current;
+    if (!el) return;
+    const chart = init(el, { timezone: "Asia/Taipei" });
+    if (!chart) return;
+    chartRef.current = chart;
+    const ro = new ResizeObserver(() => chart.resize());
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      chartRef.current = null;
+      dispose(el);
+    };
+  }, []);
+
+  // Apply styles + data + bundle indicators + key levels
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    chart.setStyles({
+      grid: {
+        show: true,
+        horizontal: { show: true, size: 1, color: "rgba(255,255,255,0.06)", style: "dashed" },
+        vertical: { show: true, size: 1, color: "rgba(255,255,255,0.04)", style: "dashed" },
+      },
+      candle: {
+        type: candleStyle,
+        bar: {
+          upColor: conv.upHex,
+          downColor: conv.downHex,
+          noChangeColor: "#8a8d96",
+          upBorderColor: conv.upHex,
+          downBorderColor: conv.downHex,
+          noChangeBorderColor: "#8a8d96",
+          upWickColor: conv.upHex,
+          downWickColor: conv.downHex,
+          noChangeWickColor: "#8a8d96",
+        },
+        area: {
+          lineSize: 2,
+          lineColor: accent.hex,
+          backgroundColor: [
+            { offset: 0, color: `${accent.hex}30` },
+            { offset: 1, color: `${accent.hex}02` },
+          ],
+        },
+        priceMark: {
+          show: true,
+          last: {
+            show: true,
+            upColor: conv.upHex,
+            downColor: conv.downHex,
+            noChangeColor: accent.hex,
+            line: { show: true, style: "dashed", size: 1 },
+          },
+        },
+      },
+      xAxis: {
+        axisLine: { color: "rgba(255,255,255,0.10)" },
+        tickText: { color: "#8a8d96", size: 11 },
+      },
+      yAxis: {
+        axisLine: { color: "rgba(255,255,255,0.10)" },
+        tickText: { color: "#8a8d96", size: 11 },
+      },
+      separator: { color: "rgba(255,255,255,0.08)" },
+      crosshair: {
+        horizontal: {
+          line: { color: "rgba(255,255,255,0.28)", style: "dashed" },
+          text: { backgroundColor: surface.raised, color: "#f2f2f2" },
+        },
+        vertical: {
+          line: { color: "rgba(255,255,255,0.28)", style: "dashed" },
+          text: { backgroundColor: surface.raised, color: "#f2f2f2" },
+        },
+      },
+    });
+  }, [candleStyle, conv, accent, surface]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !payload) return;
+
+    const kdata: KLineData[] = payload.bars.map((b) => ({
+      timestamp: b.t,
+      open: b.o,
+      high: b.h,
+      low: b.l,
+      close: b.c,
+      volume: Math.abs(b.h - b.l) / Math.max(b.c, 1e-6) * 10000,
+    }));
+
+    const lastPrice = payload.summary.price || 100;
+    const pricePrecision = lastPrice >= 1000 ? 1 : lastPrice >= 10 ? 3 : 5;
+    chart.setSymbol({
+      ticker: payload.symbol,
+      pricePrecision,
+      volumePrecision: 0,
+    });
+    const periodMap: Record<string, { type: "minute" | "hour" | "day"; span: number }> = {
+      "5m": { type: "minute", span: 5 },
+      "15m": { type: "minute", span: 15 },
+      "1H": { type: "hour", span: 1 },
+      "4H": { type: "hour", span: 4 },
+    };
+    chart.setPeriod(periodMap[payload.interval] ?? { type: "hour", span: 4 });
+    chart.setDataLoader({
+      getBars: ({ callback }) => {
+        callback(kdata, false);
+      },
+    });
+
+    // Reset previous indicators cleanly
+    chart.removeIndicator({ paneId: "candle_pane" });
+    for (const pid of subPaneIdsRef.current) {
+      chart.removeIndicator({ paneId: pid });
+    }
+    subPaneIdsRef.current = [];
+
+    const bundle = INDICATOR_BUNDLES.find((b) => b.id === bundleId) || INDICATOR_BUNDLES[0];
+    for (const ind of bundle.mainIndicators) {
+      chart.createIndicator({ name: ind, paneId: "candle_pane" }, true);
+    }
+    for (const sub of bundle.subIndicators) {
+      const pid = chart.createIndicator(sub, false);
+      if (pid) subPaneIdsRef.current.push(pid);
+    }
+
+    // Key support & resistance overlays
+    chart.removeOverlay();
+    if (showKeyLevels && kdata.length > 0) {
+      const firstTs = kdata[0].timestamp;
+      const levels = [
+        ...payload.key_levels.resistances.slice(0, 2).map((p) => ({ price: p, color: conv.downHex })),
+        ...payload.key_levels.supports.slice(0, 2).map((p) => ({ price: p, color: conv.upHex })),
+      ];
+      for (const lv of levels) {
+        chart.createOverlay({
+          name: "priceLine",
+          lock: true,
+          points: [{ timestamp: firstTs, value: lv.price }],
+          styles: {
+            line: { color: lv.color, size: 1, style: "dashed" },
+            text: { color: "#ffffff", backgroundColor: lv.color, size: 10 },
+          },
+        });
+      }
+    }
+  }, [payload, bundleId, showKeyLevels, conv]);
+
+  const updateActiveTab = (patch: Partial<ChartTab>) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.id === activeTab.id ? { ...t, ...patch } : t))
+    );
+  };
+
+  const addNewTab = () => {
+    const used = new Set(tabs.map((t) => t.symbol));
+    const nextSym =
+      symbols.find((s) => !used.has(s.symbol))?.symbol || "BNB-USDT-SWAP";
+    const id = `t-${Date.now()}`;
+    setTabs((prev) => [...prev, { id, symbol: nextSym, interval: "4H" }]);
+    setActiveTabId(id);
+  };
+
+  const closeTab = (id: string) => {
+    if (tabs.length <= 1) return;
+    const next = tabs.filter((t) => t.id !== id);
+    setTabs(next);
+    if (activeTabId === id) setActiveTabId(next[0].id);
+  };
+
+  const summary = payload?.summary;
+  const rangePct =
+    summary && summary.high_24h > summary.low_24h
+      ? Math.max(0, Math.min(100, ((summary.price - summary.low_24h) / (summary.high_24h - summary.low_24h)) * 100))
+      : 50;
+  const activeBundle = INDICATOR_BUNDLES.find((b) => b.id === bundleId) || INDICATOR_BUNDLES[0];
+
+  return (
+    <AppShell>
+      <div className="space-y-3">
+        {/* 1. 多幣分頁標籤列（對標 Sentrix Pro Chart 頂部多標籤頁） */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {tabs.map((tab) => {
+              const active = tab.id === activeTab.id;
+              return (
+                <div
+                  key={tab.id}
+                  className={cn(
+                    "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-t2 transition-colors",
+                    active
+                      ? "border-primary/65 bg-primary/[0.10] text-foreground font-semibold"
+                      : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setActiveTabId(tab.id)}
+                    className="cursor-pointer num"
+                  >
+                    {tab.symbol.replace("-USDT-SWAP", "")} · {tab.interval}
+                  </button>
+                  {tabs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => closeTab(tab.id)}
+                      aria-label="關閉分頁"
+                      className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={addNewTab}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-dashed border-white/[0.14] px-2.5 text-t2 text-muted-foreground hover:border-white/[0.28] hover:text-foreground cursor-pointer"
+            >
+              <Plus className="size-3.5" />
+              <span>{isZh ? "新增分頁" : "New Tab"}</span>
+            </button>
+          </div>
+
+          <div className="text-t1 text-muted-foreground">
+            {isZh ? "資料來源：本機授權 OKX 歷史歸檔（離線唯讀）" : "Source: Local Authorized OKX Archive"}
+          </div>
+        </div>
+
+        {/* 2. 報價與核心數據帶 */}
+        <section className="panel px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                aria-label="選擇交易對"
+                value={activeTab.symbol}
+                onChange={(e) => {
+                  const nextSym = e.target.value;
+                  const meta = symbols.find((s) => s.symbol === nextSym);
+                  const nextIv = meta?.intervals.includes(activeTab.interval)
+                    ? activeTab.interval
+                    : "4H";
+                  updateActiveTab({ symbol: nextSym, interval: nextIv });
+                }}
+                className="h-9 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
+              >
+                {(symbols.length > 0
+                  ? symbols
+                  : [
+                      { symbol: "BTC-USDT-SWAP" },
+                      { symbol: "ETH-USDT-SWAP" },
+                      { symbol: "SOL-USDT-SWAP" },
+                    ]
+                ).map((s) => (
+                  <option key={s.symbol} value={s.symbol} className="bg-[#121216] text-foreground">
+                    {s.symbol}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-xl font-bold num text-foreground">
+                  {fmtPrice(summary?.price)}
+                </span>
+                {summary && (
+                  <span
+                    className={cn(
+                      "text-t3 font-semibold num",
+                      summary.change_24h_pct >= 0 ? "text-up" : "text-down"
+                    )}
+                  >
+                    {summary.change_24h_pct >= 0 ? "+" : ""}
+                    {summary.change_24h_pct.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-t2">
+              <div>
+                <div className="text-t1 text-muted-foreground">24H 區間</div>
+                <div className="mt-0.5 flex items-center gap-2 num">
+                  <span className="text-muted-foreground">{fmtPrice(summary?.low_24h)}</span>
+                  <span className="relative h-1.5 w-16 overflow-hidden rounded-full bg-white/[0.10]">
+                    <span
+                      className="absolute inset-y-0 left-0 rounded-full bg-primary"
+                      style={{ width: `${rangePct}%` }}
+                    />
+                  </span>
+                  <span className="text-foreground">{fmtPrice(summary?.high_24h)}</span>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-t1 text-muted-foreground">最新資金費率 / 年化</div>
+                <div className="mt-0.5 font-semibold num">
+                  <span className={(summary?.funding_rate_pct ?? 0) >= 0 ? "text-amber-300" : "text-emerald-400"}>
+                    {summary ? `${summary.funding_rate_pct >= 0 ? "+" : ""}${summary.funding_rate_pct.toFixed(4)}%` : "—"}
+                  </span>
+                  <span className="ml-1.5 text-muted-foreground">
+                    ({summary ? `${summary.funding_apr_pct >= 0 ? "+" : ""}${summary.funding_apr_pct.toFixed(1)}%` : "—"})
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-t1 text-muted-foreground">RSI(14) · ATR%</div>
+                <div className="mt-0.5 font-semibold num text-foreground">
+                  {summary?.rsi14 ?? "—"} · {summary?.atr_pct ? `${summary.atr_pct}%` : "—"}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Link
+                  to="/ai-lab"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-primary/40 bg-primary/12 px-2.5 text-t2 font-medium text-primary hover:bg-primary/20"
+                >
+                  <Sparkles className="size-3.5" />
+                  <span>計畫審查</span>
+                </Link>
+                <Link
+                  to="/bot-studio"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 text-t2 font-medium text-foreground/90 hover:bg-white/[0.08]"
+                >
+                  <Bot className="size-3.5" />
+                  <span>網格試算</span>
+                </Link>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. 主工作區：左 KLineChart 專業畫布 ＋ 右側 SMC 與關鍵價位面板 */}
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+          <section className="panel flex flex-col overflow-hidden xl:col-span-9">
+            {/* 圖表工具列 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1">
+                {availableIntervals.map((iv) => (
+                  <button
+                    key={iv}
+                    type="button"
+                    onClick={() => updateActiveTab({ interval: iv })}
+                    className={cn(
+                      "h-7 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer num",
+                      activeTab.interval === iv
+                        ? "bg-primary/18 text-primary font-semibold"
+                        : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
+                    )}
+                  >
+                    {iv}
+                  </button>
+                ))}
+
+                <span className="mx-1 h-4 w-px bg-white/[0.09]" />
+
+                <button
+                  type="button"
+                  onClick={() => setShowBundleDrawer((v) => !v)}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    showBundleDrawer
+                      ? "border-primary/60 bg-primary/15 text-primary"
+                      : "border-white/[0.10] bg-white/[0.03] text-foreground/90 hover:bg-white/[0.07]"
+                  )}
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  <span>指標組合：{activeBundle.nameZh}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowKeyLevels((v) => !v)}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    showKeyLevels
+                      ? "border-primary/50 bg-primary/12 text-primary"
+                      : "border-white/[0.10] bg-white/[0.03] text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Layers className="size-3.5" />
+                  <span>關鍵價位線</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {CANDLE_STYLES.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setCandleStyle(st.id)}
+                    className={cn(
+                      "h-7 rounded-md px-2 text-t1 font-medium transition-colors cursor-pointer",
+                      candleStyle === st.id
+                        ? "bg-white/[0.14] text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {st.labelZh}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={reloadData}
+                  aria-label="重新載入圖表"
+                  className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
+                >
+                  <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                </button>
+              </div>
+            </div>
+
+            {/* 熱門指標組合展開列 */}
+            {showBundleDrawer && (
+              <div className="grid grid-cols-2 gap-2 border-b border-white/[0.07] bg-black/30 p-3 sm:grid-cols-3 lg:grid-cols-6">
+                {INDICATOR_BUNDLES.map((b) => {
+                  const selected = b.id === bundleId;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        setBundleId(b.id);
+                        setShowBundleDrawer(false);
+                      }}
+                      className={cn(
+                        "rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
+                        selected
+                          ? "border-primary/70 bg-primary/[0.10]"
+                          : "border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05]"
+                      )}
+                    >
+                      <div className="text-t2 font-semibold text-foreground">{b.nameZh}</div>
+                      <div className="mt-0.5 text-t1 text-muted-foreground leading-snug">{b.descZh}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* KLineChart v10 容器 */}
+            <div className="relative h-[520px] w-full bg-background/40">
+              <div ref={chartHostRef} className="size-full" />
+              {loading && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">
+                  載入 {activeTab.symbol} {activeTab.interval} 真實歷史 K 線中…
+                </div>
+              )}
+              {error && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/75 p-4 text-center text-t3 text-rose-400">
+                  {error}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 右側面板：即時 SMC 結構快覽 ＋ 支撐壓力價位梯 */}
+          <aside className="space-y-3 xl:col-span-3">
+            <section className="panel p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-t4 font-semibold text-foreground">SMC 結構快覽</h2>
+                <Link
+                  to="/ai-lab"
+                  className="inline-flex items-center gap-0.5 text-t1 font-medium text-primary hover:underline"
+                >
+                  <span>完整分析</span>
+                  <ArrowUpRight className="size-3" />
+                </Link>
+              </div>
+
+              {smc ? (
+                <>
+                  <div className="flex items-baseline justify-between border-b border-white/[0.07] pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "rounded-md px-2 py-0.5 text-t2 font-semibold",
+                          smc.side === "long"
+                            ? "bg-emerald-500/15 text-emerald-400"
+                            : "bg-rose-500/15 text-rose-400"
+                        )}
+                      >
+                        {smc.side_zh}
+                      </span>
+                      <span className="text-t2 text-muted-foreground">{smc.conviction}</span>
+                    </div>
+                    <span className="text-lg font-bold num text-foreground">{smc.score}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-t2 num">
+                    <div>
+                      <div className="text-t1 text-muted-foreground">參考入場區</div>
+                      <div className="font-medium text-foreground">
+                        {fmtPrice(smc.plan.entry_low)}–{fmtPrice(smc.plan.entry_high)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-t1 text-muted-foreground">參考止損</div>
+                      <div className="font-medium text-down">{fmtPrice(smc.plan.stop_loss)}</div>
+                    </div>
+                    <div>
+                      <div className="text-t1 text-muted-foreground">目標一 (1.8R)</div>
+                      <div className="font-medium text-up">{fmtPrice(smc.plan.tp1)}</div>
+                    </div>
+                    <div>
+                      <div className="text-t1 text-muted-foreground">目標二 (3.0R)</div>
+                      <div className="font-medium text-up">{fmtPrice(smc.plan.tp2)}</div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 border-t border-white/[0.07] pt-2.5">
+                    {smc.confluence.items.map((it) => (
+                      <div key={it.name} className="space-y-0.5">
+                        <div className="flex items-center justify-between text-t1">
+                          <span className="text-muted-foreground">{it.name}</span>
+                          <span className="num font-medium text-foreground">
+                            {it.score}/{it.max}
+                          </span>
+                        </div>
+                        <div className="h-1 overflow-hidden rounded-full bg-white/[0.08]">
+                          <div
+                            className="h-full rounded-full bg-primary"
+                            style={{ width: `${(it.score / it.max) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-t2 text-muted-foreground">載入結構資料中…</p>
+              )}
+            </section>
+
+            {/* 關鍵壓力與支撐位 */}
+            <section className="panel p-4 space-y-2.5">
+              <h2 className="text-t4 font-semibold text-foreground">關鍵轉折價位梯</h2>
+              <div className="space-y-1 text-t2 num">
+                {(payload?.key_levels.resistances ?? []).slice().reverse().map((p, idx) => (
+                  <div key={`r-${idx}`} className="flex items-center justify-between py-1 border-b border-white/[0.05]">
+                    <span className="text-t1 text-down">壓力 R{payload!.key_levels.resistances.length - idx}</span>
+                    <span className="font-medium text-foreground">{fmtPrice(p)}</span>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between rounded-lg bg-primary/12 px-2.5 py-1.5 font-semibold text-primary">
+                  <span className="text-t1">最新收盤</span>
+                  <span>{fmtPrice(summary?.price)}</span>
+                </div>
+                {(payload?.key_levels.supports ?? []).map((p, idx) => (
+                  <div key={`s-${idx}`} className="flex items-center justify-between py-1 border-b border-white/[0.05] last:border-none">
+                    <span className="text-t1 text-up">支撐 S{idx + 1}</span>
+                    <span className="font-medium text-foreground">{fmtPrice(p)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </aside>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

@@ -22,6 +22,7 @@ import { useI18n } from "@/lib/i18n";
 import { ACCENT_PALETTE, SURFACE_PALETTE, usePersonalOs } from "@/state/personalOsStore";
 import { useCatStore } from "@/state/catStore";
 import { shortId } from "@/lib/format";
+import { CatAvatar } from "@/components/catos/cat-avatar";
 import { PersonalOsModal } from "@/components/catos/personal-os-modal";
 import { cn } from "@/lib/utils";
 
@@ -57,6 +58,8 @@ export function AccountMenu() {
   const [diagOpen, setDiagOpen] = useState(false);
 
   const {
+    avatarId,
+    customAvatarUrl,
     displayName,
     subAccountAlias,
     traderBadge,
@@ -90,8 +93,12 @@ export function AccountMenu() {
           title={`${effectiveName} · ${traderBadge}`}
           className="group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
         >
-          {/* Sentrix 標誌性純淨漸層立體光球 */}
-          <span className="catos-avatar-orb block size-[34px] rounded-full transition-transform duration-150 group-hover:scale-105 group-active:scale-95" />
+          <CatAvatar
+            avatarId={avatarId}
+            customUrl={customAvatarUrl}
+            size="md"
+            className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
+          />
         </DropdownMenuTrigger>
 
         <DropdownMenuContent
@@ -105,9 +112,11 @@ export function AccountMenu() {
             <button
               type="button"
               onClick={() => openPreferences("identity")}
-              title={isZh ? "編輯交易員個人檔案" : "Edit trader profile"}
-              className="catos-avatar-orb block size-11 shrink-0 rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer"
-            />
+              title={isZh ? "更換頭貼或編輯個人檔案" : "Change avatar or edit profile"}
+              className="rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+            >
+              <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="lg" />
+            </button>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 min-w-0">
                 <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>

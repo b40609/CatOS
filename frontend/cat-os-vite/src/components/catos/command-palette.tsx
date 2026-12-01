@@ -95,7 +95,40 @@ export function CommandPalette() {
         <CommandEmpty>找不到符合的指令或目標</CommandEmpty>
 
         {/* 1. 頁面導航 */}
-        <CommandGroup heading="頁面快速跳轉">
+        <CommandGroup heading="專業看盤與移植模組">
+          <CommandItem onSelect={() => handleNav("/pro-chart")} className="cursor-pointer">
+            <Activity className="mr-2 size-4 text-primary" />
+            <span>專業圖表（多幣分頁 · KLineChart）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/radar")} className="cursor-pointer">
+            <Radio className="mr-2 size-4 text-primary" />
+            <span>行情雷達與 11 套自訂選幣</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/bot-studio")} className="cursor-pointer">
+            <Bot className="mr-2 size-4 text-primary" />
+            <span>機器人工作室（網格 · 定投 · 中性套利）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/ai-lab")} className="cursor-pointer">
+            <SlidersHorizontal className="mr-2 size-4 text-primary" />
+            <span>AI 結構分析與 8 維交易計畫審查</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/research-lab")} className="cursor-pointer">
+            <FlaskConical className="mr-2 size-4 text-primary" />
+            <span>研究實驗室（槓桿存活 · 月報熱圖 · 5 合 1 計算機）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/intel-hub")} className="cursor-pointer">
+            <LayoutGrid className="mr-2 size-4 text-primary" />
+            <span>精簡版模組篩選器與擴充情報藍圖</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/live")} className="cursor-pointer">
+            <ShieldCheck className="mr-2 size-4 text-rose-400" />
+            <span>OKX 實盤安全門鎖與前置檢核</span>
+          </CommandItem>
+        </CommandGroup>
+
+        <CommandSeparator />
+
+        <CommandGroup heading="核心頁面快速跳轉">
           <CommandItem onSelect={() => handleNav("/")} className="cursor-pointer">
             <LayoutDashboard className="mr-2 size-4 text-primary" />
             <span>系統總覽</span>

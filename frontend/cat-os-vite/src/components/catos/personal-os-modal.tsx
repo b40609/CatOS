@@ -1,11 +1,14 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   KeyRound,
   Palette,
   ShieldOff,
   Sliders,
+  Trash2,
   Type,
+  Upload,
   User,
   X,
   Sparkles,
@@ -29,11 +32,11 @@ import {
   type ColorConvention,
   type FontFamily,
 } from "@/state/personalOsStore";
+import { AVATAR_PRESETS, CatAvatar } from "@/components/catos/cat-avatar";
 import { useCatStore } from "@/state/catStore";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
-const AVATAR_OPTIONS = ["⚡", "₿", "Ξ", "◎", "◈", "◆", "▲", "●"];
 const BADGE_OPTIONS = ["PRO TRADER", "QUANT FUND", "SUB-ACCOUNT", "ALPHA"];
 
 export function PersonalOsModal({
@@ -49,8 +52,10 @@ export function PersonalOsModal({
   const [activeTab, setActiveTab] = useState<"presets" | "theme" | "trading" | "identity" | "api">(initialTab);
 
   const {
-    avatar,
-    setAvatar,
+    avatarId,
+    setAvatarId,
+    customAvatarUrl,
+    setCustomAvatarUrl,
     displayName,
     setDisplayName,
     subAccountAlias,
@@ -72,9 +77,41 @@ export function PersonalOsModal({
   const connection = useCatStore((s) => s.connection);
   const service = useCatStore((s) => s.service);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [nameInput, setNameInput] = useState(displayName);
   const [aliasInput, setAliasInput] = useState(subAccountAlias);
   const [savedToast, setSavedToast] = useState(false);
+
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = typeof reader.result === "string" ? reader.result : "";
+      if (!src) return;
+      const img = new Image();
+      img.onload = () => {
+        const size = 160;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        try {
+          setCustomAvatarUrl(canvas.toDataURL("image/webp", 0.88));
+        } catch {
+          setCustomAvatarUrl(canvas.toDataURL("image/png"));
+        }
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -84,7 +121,7 @@ export function PersonalOsModal({
     }
   }, [isOpen, initialTab, displayName, subAccountAlias]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
   const handleSaveIdentity = (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,9 +136,9 @@ export function PersonalOsModal({
   const currentSurface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.noir;
   const currentScale = FONT_SCALES[fontScale] || FONT_SCALES["standard-100"];
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-border/70 bg-popover/98 shadow-2xl backdrop-blur-2xl text-foreground flex flex-col max-h-[92vh]">
+      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-border/70 bg-popover/98 shadow-2xl backdrop-blur-2xl text-foreground flex flex-col max-h-[92dvh]">
         
         {/* ==================== 頂部標題列 ==================== */}
         <header className="flex items-center justify-between border-b border-border/50 px-6 py-3.5 bg-secondary/30 shrink-0">
@@ -137,7 +174,7 @@ export function PersonalOsModal({
         <div className="px-6 pt-3 pb-2 shrink-0 bg-background/50 border-b border-border/30">
           <div className="flex items-center justify-between text-t2 font-mono text-muted-foreground mb-1.5">
             <span className="flex items-center gap-1.5 uppercase font-medium">
-              <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+              <span className="size-1.5 rounded-full bg-primary" />
               {language === "zh-TW" ? "即時渲染預覽 (Live Interactive Preview)" : "Live Interactive Preview"}
             </span>
             <span className="text-t2 text-foreground/80 font-mono">
@@ -154,7 +191,7 @@ export function PersonalOsModal({
           >
             {/* 交易員即時身分預覽 */}
             <div className="flex items-center gap-2.5 min-w-[140px]">
-              <span className="text-2xl leading-none select-none">{avatar}</span>
+              <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="md" />
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-semibold text-foreground">{displayName || "CatOS"}</span>
@@ -534,26 +571,62 @@ export function PersonalOsModal({
           {/* ========== TAB 4: 交易員身分 (Identity) ========== */}
           {activeTab === "identity" && (
             <form onSubmit={handleSaveIdentity} className="space-y-4">
-              <div>
-                <label className="block text-t3 font-medium text-foreground mb-2">
-                  {language === "zh-TW" ? "專屬交易員頭像 (Avatar Emoji)" : "Select Avatar Emoji"}
-                </label>
-                <div className="grid grid-cols-8 gap-2">
-                  {AVATAR_OPTIONS.map((opt) => (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-t3 font-medium text-foreground">
+                    {language === "zh-TW" ? "專屬交易員頭貼（CatOS 幾何徽章或自訂圖片）" : "Trader Avatar"}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleAvatarUpload}
+                      className="hidden"
+                    />
                     <button
-                      key={opt}
                       type="button"
-                      onClick={() => setAvatar(opt)}
-                      className={cn(
-                        "grid size-11 place-items-center text-xl rounded-xl border transition-all cursor-pointer",
-                        avatar === opt
-                          ? "border-primary bg-primary/15 shadow-sm scale-105"
-                          : "border-border/60 bg-secondary/30 hover:bg-secondary/60 hover:scale-105"
-                      )}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 text-t2 font-medium text-foreground/90 hover:bg-white/[0.08] cursor-pointer"
                     >
-                      {opt}
+                      <Upload className="size-3" />
+                      <span>{language === "zh-TW" ? "上傳圖片" : "Upload"}</span>
                     </button>
-                  ))}
+                    {customAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomAvatarUrl("")}
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 text-t2 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <Trash2 className="size-3" />
+                        <span>{language === "zh-TW" ? "恢復內建" : "Reset"}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {AVATAR_PRESETS.map((preset) => {
+                    const selected = !customAvatarUrl && avatarId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setAvatarId(preset.id)}
+                        title={preset.descZh}
+                        className={cn(
+                          "flex flex-col items-center gap-1.5 rounded-xl border p-2 transition-all cursor-pointer",
+                          selected
+                            ? "border-primary bg-primary/12 shadow-xs"
+                            : "border-border/60 bg-secondary/30 hover:bg-secondary/60"
+                        )}
+                      >
+                        <CatAvatar avatarId={preset.id} size="lg" />
+                        <span className="truncate w-full text-center text-t1 font-medium text-foreground/90">
+                          {language === "zh-TW" ? preset.nameZh : preset.nameEn}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -686,6 +759,7 @@ export function PersonalOsModal({
         </footer>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

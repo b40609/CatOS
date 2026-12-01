@@ -7,6 +7,7 @@ import { Route as DashboardRoute } from '@/pages/index';
 
 const BotsPage = lazy(() => import('@/pages/bots').then((m) => ({ default: m.Route.component })));
 const DemoBotPage = lazy(() => import('@/pages/demo-bot').then((m) => ({ default: m.Route.component })));
+const LiveGatePage = lazy(() => import('@/pages/live').then((m) => ({ default: m.Route.component })));
 const RiskPage = lazy(() => import('@/pages/risk').then((m) => ({ default: m.Route.component })));
 const StrategiesPage = lazy(() => import('@/pages/strategies').then((m) => ({ default: m.Route.component })));
 const LogsPage = lazy(() => import('@/pages/logs').then((m) => ({ default: m.Route.component })));
@@ -15,11 +16,18 @@ const BacktestPage = lazy(() => import('@/pages/backtest').then((m) => ({ defaul
 const OptimizationPage = lazy(() => import('@/pages/optimization').then((m) => ({ default: m.Route.component })));
 const ValidationPage = lazy(() => import('@/pages/validation').then((m) => ({ default: m.Route.component })));
 const ReviewPage = lazy(() => import('@/pages/review').then((m) => ({ default: m.Route.component })));
+const ProChartPage = lazy(() => import('@/pages/pro-chart').then((m) => ({ default: m.Route.component })));
+const RadarPage = lazy(() => import('@/pages/radar').then((m) => ({ default: m.Route.component })));
+const BotStudioPage = lazy(() => import('@/pages/bot-studio').then((m) => ({ default: m.Route.component })));
+const AiLabPage = lazy(() => import('@/pages/ai-lab').then((m) => ({ default: m.Route.component })));
+const ResearchLabPage = lazy(() => import('@/pages/research-lab').then((m) => ({ default: m.Route.component })));
+const IntelHubPage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: m.Route.component })));
 
 const routeMap: Record<string, React.ComponentType> = {
   '/': DashboardRoute.component,
   '/bots': BotsPage,
   '/demo-bot': DemoBotPage,
+  '/live': LiveGatePage,
   '/risk': RiskPage,
   '/strategies': StrategiesPage,
   '/logs': LogsPage,
@@ -28,6 +36,12 @@ const routeMap: Record<string, React.ComponentType> = {
   '/optimization': OptimizationPage,
   '/validation': ValidationPage,
   '/review': ReviewPage,
+  '/pro-chart': ProChartPage,
+  '/radar': RadarPage,
+  '/bot-studio': BotStudioPage,
+  '/ai-lab': AiLabPage,
+  '/research-lab': ResearchLabPage,
+  '/intel-hub': IntelHubPage,
 };
 
 function RouteFallback() {

@@ -5,6 +5,25 @@ export type AccentColor = "gold" | "cyan" | "emerald" | "violet" | "amber" | "bl
 export type ColorConvention = "green-up" | "red-up" | "blue-up" | "gold-up";
 export type FontScale = "compact-85" | "compact-92" | "standard-100" | "relaxed-112" | "large-125";
 export type FontFamily = "jetbrains" | "sf-pro" | "space-grotesk" | "plex";
+export type InterfaceMode = "pro" | "lite";
+
+export const DEFAULT_LITE_MODULES: Record<string, boolean> = {
+  "/pro-chart": true,
+  "/radar": true,
+  "/bot-studio": true,
+  "/ai-lab": true,
+  "/research-lab": true,
+  "/intel-hub": false,
+  "/strategies": true,
+  "/backtest": true,
+  "/optimization": false,
+  "/validation": false,
+  "/review": false,
+  "/bots": true,
+  "/demo-bot": true,
+  "/live": true,
+  "/risk": true,
+};
 
 export interface ThemePreset {
   id: string;
@@ -83,21 +102,32 @@ export const THEME_PRESETS: ThemePreset[] = [
 export interface PersonalOsState {
   // 1. Trader Profile (交易員身分)
   avatar: string;
+  avatarId: string;
+  customAvatarUrl: string;
   displayName: string;
   subAccountAlias: string;
   traderBadge: string;
 
-  // 2. System Theme (作業系統主題 · 與漲跌色完全獨立！)
+  // 2. Workspace Mode (專業版全模組 vs 簡易精簡版)
+  interfaceMode: InterfaceMode;
+  liteModules: Record<string, boolean>;
+
+  // 3. System Theme (作業系統主題 · 與漲跌色完全獨立！)
   surfaceTone: SurfaceTone;
   accentColor: AccentColor;
   fontFamily: FontFamily;
 
-  // 3. Trading Ergonomics (金融看盤手感 · 獨立正交維度)
+  // 4. Trading Ergonomics (金融看盤手感 · 獨立正交維度)
   colorConvention: ColorConvention;
   fontScale: FontScale;
 
   // Actions
   setAvatar: (avatar: string) => void;
+  setAvatarId: (avatarId: string) => void;
+  setCustomAvatarUrl: (url: string) => void;
+  setInterfaceMode: (mode: InterfaceMode) => void;
+  toggleLiteModule: (route: string) => void;
+  resetLiteModules: () => void;
   setDisplayName: (name: string) => void;
   setSubAccountAlias: (alias: string) => void;
   setTraderBadge: (badge: string) => void;
@@ -540,9 +570,14 @@ if (typeof document !== "undefined") {
 
 export const usePersonalOs = create<PersonalOsState>((set, get) => ({
   avatar: initial.avatar ?? "",
+  avatarId: initial.avatarId || "obsidian-cat",
+  customAvatarUrl: initial.customAvatarUrl || "",
   displayName: initial.displayName || "CatOS",
   subAccountAlias: initial.subAccountAlias || "OKX-SWAP-01",
   traderBadge: initial.traderBadge || "TRADER",
+
+  interfaceMode: initial.interfaceMode === "lite" ? "lite" : "pro",
+  liteModules: { ...DEFAULT_LITE_MODULES, ...(initial.liteModules || {}) },
 
   surfaceTone: defaultTone,
   accentColor: defaultAccent,
@@ -552,6 +587,32 @@ export const usePersonalOs = create<PersonalOsState>((set, get) => ({
 
   setAvatar: (avatar) => {
     set({ avatar });
+    save(get());
+  },
+
+  setAvatarId: (avatarId) => {
+    set({ avatarId, customAvatarUrl: "" });
+    save(get());
+  },
+
+  setCustomAvatarUrl: (customAvatarUrl) => {
+    set({ customAvatarUrl });
+    save(get());
+  },
+
+  setInterfaceMode: (interfaceMode) => {
+    set({ interfaceMode });
+    save(get());
+  },
+
+  toggleLiteModule: (route) => {
+    const cur = get().liteModules;
+    set({ liteModules: { ...cur, [route]: !cur[route] } });
+    save(get());
+  },
+
+  resetLiteModules: () => {
+    set({ liteModules: { ...DEFAULT_LITE_MODULES } });
     save(get());
   },
 
@@ -625,9 +686,13 @@ function save(state: PersonalOsState) {
   try {
     const payload = {
       avatar: state.avatar,
+      avatarId: state.avatarId,
+      customAvatarUrl: state.customAvatarUrl,
       displayName: state.displayName,
       subAccountAlias: state.subAccountAlias,
       traderBadge: state.traderBadge,
+      interfaceMode: state.interfaceMode,
+      liteModules: state.liteModules,
       surfaceTone: state.surfaceTone,
       accentColor: state.accentColor,
       fontFamily: state.fontFamily,

@@ -52,10 +52,12 @@ export function PreferencesPopover() {
     accentColor,
     colorConvention,
     fontScale,
+    interfaceMode,
     setSurfaceTone,
     setAccentColor,
     setColorConvention,
     setFontScale,
+    setInterfaceMode,
   } = usePersonalOs();
 
   const activeAccent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
@@ -304,6 +306,38 @@ export function PreferencesPopover() {
                     )}
                   >
                     {isZh ? sc.labelZh : sc.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5.5 專業版 / 簡易精簡模式切換（對標 Sentrix 簡易/專業切換） */}
+          <div className="space-y-1.5">
+            <div className="text-t2 font-medium text-muted-foreground">
+              {isZh ? "介面深度" : "Interface Mode"}
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.05] p-1">
+              {(
+                [
+                  { id: "pro", labelZh: "專業版（全模組）", labelEn: "Pro (All)" },
+                  { id: "lite", labelZh: "簡易精簡版", labelEn: "Lite" },
+                ] as const
+              ).map((m) => {
+                const active = interfaceMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setInterfaceMode(m.id)}
+                    className={cn(
+                      "h-8 rounded-lg text-t2 font-medium transition-all cursor-pointer",
+                      active
+                        ? "bg-white/[0.14] text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {isZh ? m.labelZh : m.labelEn}
                   </button>
                 );
               })}

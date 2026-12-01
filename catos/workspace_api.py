@@ -137,6 +137,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     # Read-only OKX Demo Bot runs; starting and stopping stay in the terminal.
     from catos.demo_bot_view import mount_demo_bot
     mount_demo_bot(app, root=demo_bot_root or ROOT / "outputs" / "okx-demo-bot")
+    # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
+    from catos.pro_analytics import mount_pro_analytics
+    mount_pro_analytics(app)
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 

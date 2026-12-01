@@ -1,7 +1,6 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { AccountMenu } from "@/components/catos/account-menu";
 import {
-  Activity,
   Bot,
   CandlestickChart,
   Cat,
@@ -13,6 +12,7 @@ import {
   FlaskConical,
   LayoutDashboard,
   MoreHorizontal,
+  Radar,
   Radio,
   ScrollText,
   Search,
@@ -22,8 +22,9 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
+import { usePersonalOs } from "@/state/personalOsStore";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ModeSelector } from "@/components/catos/mode-selector";
 import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
@@ -68,6 +69,22 @@ const HOME_ITEM: NavigationItem = {
 
 const NAV_GROUPS: NavigationGroup[] = [
   {
+    key: "pro",
+    titleZh: "專業看盤",
+    titleEn: "Pro Desk",
+    shortZh: "專業",
+    shortEn: "Pro",
+    icon: Radar,
+    items: [
+      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
+      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
+      { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
+      { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
+      { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
+      { to: "/intel-hub", name: "精簡版與情報", sub: "Lite & Intel", short: "精簡" },
+    ],
+  },
+  {
     key: "strategy",
     titleZh: "策略研究",
     titleEn: "Research",
@@ -90,8 +107,9 @@ const NAV_GROUPS: NavigationGroup[] = [
     shortEn: "Exec",
     icon: Cpu,
     items: [
-      { to: "/bots", name: "實例監控", sub: "Fleet Monitor", short: "實例" },
+      { to: "/bots", name: "本機模擬實例", sub: "Local Bots", short: "本機" },
       { to: "/demo-bot", name: "OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
+      { to: "/live", name: "OKX 實盤", sub: "OKX Live", short: "實盤" },
       { to: "/risk", name: "風控中心", sub: "Risk Control", short: "風控" },
     ],
   },
@@ -121,8 +139,8 @@ const MOBILE_PRIMARY_TABS: {
   labelEn: string;
   icon: LucideIcon;
 }[] = [
-  { to: "/backtest", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
-  { to: "/strategies", labelZh: "策略", labelEn: "Hub", icon: Activity },
+  { to: "/pro-chart", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
+  { to: "/radar", labelZh: "雷達", labelEn: "Radar", icon: Radar },
   { to: "/", labelZh: "首頁", labelEn: "Home", icon: LayoutDashboard },
   { to: "/demo-bot", labelZh: "模擬盤", labelEn: "Demo", icon: Radio },
 ];
@@ -142,7 +160,15 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
 
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = ALL_ITEMS.find((n) => n.to === pathname);
-  const activeGroup = NAV_GROUPS.find((g) => g.items.some((item) => item.to === pathname));
+  const { interfaceMode, liteModules, setInterfaceMode } = usePersonalOs();
+  const visibleGroups = useMemo(() => {
+    if (interfaceMode === "pro") return NAV_GROUPS;
+    return NAV_GROUPS.map((g) => ({
+      ...g,
+      items: g.items.filter((it) => liteModules[it.to] !== false),
+    })).filter((g) => g.items.length > 0);
+  }, [interfaceMode, liteModules]);
+  const activeGroup = visibleGroups.find((g) => g.items.some((item) => item.to === pathname));
   const { language } = useI18n();
   const isZh = language === "zh-TW";
   const isMobile = useIsMobile();
@@ -336,12 +362,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               </Link>
 
               <Link
-                to="/backtest"
+                to="/pro-chart"
                 className="catos-cta-pill inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-t2 font-semibold transition-all"
-                title={isZh ? "開啟 K 線與回測圖表工作區" : "Open Backtest Chart"}
+                title={isZh ? "開啟多幣專業圖表工作區" : "Open Pro Chart"}
               >
                 <CandlestickChart className="size-3.5" strokeWidth={2.2} />
-                <span>{isZh ? "專業圖表" : "Charts"}</span>
+                <span>{isZh ? "專業圖表" : "Pro Chart"}</span>
                 <ChevronRight className="size-3.5 -mr-0.5" strokeWidth={2.4} />
               </Link>
             </div>
@@ -355,9 +381,9 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 <Cat className="size-5" strokeWidth={2} />
               </Link>
               <Link
-                to="/backtest"
+                to="/pro-chart"
                 className="catos-cta-pill grid size-9 place-items-center rounded-full transition-all"
-                title={isZh ? "專業圖表（歷史回測）" : "Backtest Charts"}
+                title={isZh ? "專業圖表" : "Pro Charts"}
               >
                 <CandlestickChart className="size-4" strokeWidth={2.2} />
               </Link>
@@ -413,8 +439,8 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               </Link>
             )}
 
-            {/* 可獨立展開／同時多開的分類群組 */}
-            {NAV_GROUPS.map((group) => {
+            {/* 可獨立展開／同時多開的分類群組（依專業／簡易模式動態篩選） */}
+            {visibleGroups.map((group) => {
               const GroupIcon = group.icon;
               const isGroupActive = group.items.some((item) => item.to === pathname);
               const isOpen = Boolean(openGroups[group.key]);
@@ -561,8 +587,35 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
             })}
 
             {!collapsed ? (
-              <div className="flex items-center justify-between px-3 pt-1.5 text-t2 text-muted-foreground/75">
-                <span className="truncate">{isZh ? "CatOS 本機端" : "CatOS Local"}</span>
+              <div className="flex items-center justify-between gap-2 px-2 pt-1.5 text-t2 text-muted-foreground/75">
+                <div
+                  role="radiogroup"
+                  aria-label={isZh ? "專業與簡易模式切換" : "Pro or Lite mode"}
+                  className="inline-flex h-7 items-center rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+                >
+                  {(
+                    [
+                      { id: "lite", labelZh: "簡易", labelEn: "Lite" },
+                      { id: "pro", labelZh: "專業", labelEn: "Pro" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={interfaceMode === m.id}
+                      onClick={() => setInterfaceMode(m.id)}
+                      className={cn(
+                        "h-full rounded-full px-2.5 text-t1 font-medium transition-colors cursor-pointer",
+                        interfaceMode === m.id
+                          ? "bg-white/[0.14] text-foreground font-semibold"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {isZh ? m.labelZh : m.labelEn}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={toggleCollapsed}
@@ -785,7 +838,11 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                   </button>
                 </div>
 
-                {NAV_GROUPS.map((group) => {
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <ModeSelector className="w-full justify-between" />
+                </div>
+
+                {visibleGroups.map((group) => {
                   const GroupIcon = group.icon;
                   return (
                     <div key={group.key} className="space-y-1.5">
