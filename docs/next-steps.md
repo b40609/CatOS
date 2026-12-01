@@ -1,10 +1,14 @@
 # 下一步
 
-更新：2026-11-27。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-02。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 ## 現況
 
 - v1 local-sim、研究線、工作包 B（Kill-Switch 與新風控預設）都已完成並合併進 `main`。
+- **L2 調研三項落地（2026-12-02，未經獨立驗收，無改動 `catos/` 核心）**：
+  - **Layer A 互補範例策略庫擴充與 `/strategies` 唯讀呈現**：`strategies/` 新增 3 個官方追蹤範例（`example-rsi-reversion`、`example-dual-thrust`、`example-vol-rebalance`，均通過載入、成交與重啟一致性測試）並更新 `.gitignore` 白名單；前端 `#/strategies` 新增「研究與官方範例策略庫（唯讀）」卡片與來源篩選（全部／範例與資料夾／內建研究），`127.0.0.1:8770` 已即時呈現 11 個策略（4 範例＋7 內建）。
+  - **BTCDOM 五軸離線實證研究（維持 INVARIANTS P8 單合約底線）**：以 `tools/fetch_okx_multi_research.py` 抓齊 OKX 公開 11 檔（`BTC-USDT` 現貨＋10 檔 `USDT-SWAP`）4H 近 5 年 K 線（0 缺口）與 97.35%–99.42% 歷史資金費率至 `data/okx/btcdom-research/`（git 忽略），並以純 Decimal 引擎 `tools/btcdom_backtest.py` 跑完 11 組對照（`2022-04-01` 至 `2026-12-01`，10,230 根 4H）。實證結論：全期 Sharpe 僅 `0.036–0.339`、MDD `43.39%–89.95%`，正報酬主體（71%–89%）來自資金費套利，未達擴充核心為多合約的門檻，**維持 P8 單合約底線不變**。完整數據與反例見 `docs/reports/2026-12-02-btcdom-五軸實證研究報告.md` 與 `reports/btcdom-research-20261202/results.json`。
+  - **驗證**：後端 `1036/1036 OK`（含新增 11 項 `test_btcdom_backtest` 與 4 範例重啟一致性）、前端 `typecheck` 0 錯、`test` 36/36、`build` 成功、`simulation_integration_test` 14/14 PASS、隔離真瀏覽器 Chromium `1280×800` 與 WebKit `390×844` 全綠。
 - **M1 接 OKX 模擬盤**：程式完成、在模擬盤實測、獨立驗收通過（有觀察）。使用者 11-17 已核准正式設定並啟動正式 Bot，見下方「正式 Bot」。
 
 | 步驟 | 內容 | 狀態與證據 |

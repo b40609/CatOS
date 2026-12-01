@@ -546,5 +546,28 @@ class FolderReplayTests(Home):
             replay_consistency.compare_run(self.temp / "replay", series, research_catalog.SYNTHETIC_CONTRACT)
 
 
+class OfficialExampleFoldersTests(unittest.TestCase):
+    OFFICIAL_EXAMPLES = (
+        "example-sma-cross",
+        "example-rsi-reversion",
+        "example-dual-thrust",
+        "example-vol-rebalance",
+    )
+
+    def test_all_official_examples_load_trade_and_pass_restart_consistency(self):
+        with patch.dict(os.environ, {strategy_folder.HOME_ENV: str(strategy_folder.ROOT)}):
+            for sid in self.OFFICIAL_EXAMPLES:
+                with self.subTest(strategy_id=sid):
+                    spec = strategy_folder.load(sid)
+                    source_rel = spec.files[0]
+                    source_bytes = (spec.base / source_rel).read_bytes()
+                    cls = strategy_folder.build_class(spec, {source_rel: source_bytes})
+                    report = strategy_folder.check(spec, cls, dict(spec.defaults), Decimal("1"))
+                    self.assertTrue(report["ok"], report)
+                    self.assertTrue(report["bot_eligible"], report)
+                    self.assertTrue(report["exhaustive"], report)
+                    self.assertGreater(report["trades"], 0, f"{sid} had zero trades on synthetic bars")
+
+
 if __name__ == "__main__":
     unittest.main()

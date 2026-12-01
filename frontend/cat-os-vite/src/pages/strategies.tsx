@@ -1,5 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { ReplayPanel } from "@/components/catos/replay-panel";
@@ -7,8 +7,17 @@ import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
+import { researchApi, type ResearchStrategyMeta } from "@/adapters/research-api-adapter";
+import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
 import type { RegisteredStrategyDTO } from "@/contracts";
 import { formatDecimal, formatTimeframe, shortId, toPlotNumber } from "@/lib/format";
+import {
+  filterResearchCatalog,
+  paramLabel,
+  paramSpecs,
+  strategyArchetype,
+  type ResearchOriginFilter,
+} from "@/lib/research-strategies";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/strategies")({
@@ -107,7 +116,50 @@ function StrategyCenter() {
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
   const connection = useCatStore((s) => s.connection);
+  const { enabled: showcaseEnabled } = useShowcaseMode();
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [researchStrategies, setResearchStrategies] = useState<ResearchStrategyMeta[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [originFilter, setOriginFilter] = useState<ResearchOriginFilter>("all");
+
+  useEffect(() => {
+    if (showcaseEnabled) {
+      const bundle = getShowcaseBacktestBundle();
+      setResearchStrategies(bundle.catalog.strategies);
+      setCatalogError(null);
+      setCatalogLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    setCatalogError(null);
+    researchApi.getCatalog(controller.signal)
+      .then((cat) => {
+        if (!controller.signal.aborted) {
+          setResearchStrategies(cat.strategies);
+          setCatalogLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : "無法載入研究目錄";
+        setCatalogError(msg);
+        setResearchStrategies([]);
+        setCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [showcaseEnabled]);
+
+  const filteredCatalog = useMemo(
+    () => filterResearchCatalog(researchStrategies, originFilter),
+    [researchStrategies, originFilter],
+  );
+  const folderCount = useMemo(
+    () => researchStrategies.filter((s) => s.origin === "folder").length,
+    [researchStrategies],
+  );
+  const builtinCount = researchStrategies.length - folderCount;
 
   const active = strategies.find((s) => keyOf(s) === activeKey) ?? strategies[0] ?? null;
   const boundOf = (s: RegisteredStrategyDTO) =>
@@ -300,6 +352,98 @@ function StrategyCenter() {
       )}
 
       <div className="mt-3 space-y-3">
+        <Panel
+          title="研究與官方範例策略庫（唯讀）"
+          meta={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="num mr-1 text-t2 text-muted-foreground">
+                共 {researchStrategies.length} 個（範例與資料夾 {folderCount} · 內建研究 {builtinCount}）
+              </span>
+              {(
+                [
+                  { key: "all", label: "全部" },
+                  { key: "folder", label: "範例與資料夾" },
+                  { key: "builtin", label: "內建研究" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setOriginFilter(tab.key)}
+                  className={cn(
+                    "min-h-[36px] rounded-full border px-2.5 py-1 text-t2 transition-colors sm:min-h-0",
+                    originFilter === tab.key
+                      ? "border-primary/70 bg-primary/15 text-primary font-semibold"
+                      : "border-white/[0.08] text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          }
+        >
+          {catalogLoading ? (
+            <p className="py-6 text-center font-mono text-xs text-muted-foreground">正在載入研究策略目錄…</p>
+          ) : catalogError ? (
+            <p className="py-6 text-center font-mono text-xs text-down">研究目錄載入失敗：{catalogError}</p>
+          ) : filteredCatalog.length === 0 ? (
+            <p className="py-6 text-center font-mono text-xs text-muted-foreground">此篩選條件下尚無策略</p>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {filteredCatalog.map((item) => {
+                const archetype = strategyArchetype(item);
+                const specs = paramSpecs(item);
+                const isFolder = item.origin === "folder";
+                return (
+                  <article
+                    key={`${item.id}@${item.version}`}
+                    className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="label-xs truncate">{item.id}</p>
+                          <h3 className="mt-0.5 truncate text-sm font-semibold text-foreground">{item.name}</h3>
+                        </div>
+                        <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-t1 font-medium text-primary">
+                          {archetype.label}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-t1 text-muted-foreground">
+                        <span>{isFolder ? "strategies/ 資料夾" : "內建研究庫"}</span>
+                        <span>·</span>
+                        <span>{item.approval_state === "approved" ? "已核准" : "研究（上 Bot 須 CLI 核准）"}</span>
+                        <span>·</span>
+                        <span>{shortId(item.sha256, 8)}</span>
+                      </div>
+
+                      {item.description && (
+                        <p className="mt-2 line-clamp-3 text-t2 text-muted-foreground">{item.description}</p>
+                      )}
+                    </div>
+
+                    <div className="mt-3 border-t border-white/[0.06] pt-2.5 text-t2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="num truncate text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
+                          參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱指標 {paramLabel(item.warmup.covers)}
+                        </span>
+                        <Link
+                          to="/backtest"
+                          className="shrink-0 font-medium text-primary hover:underline"
+                        >
+                          前往回測
+                        </Link>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+
         <RiskCalculatorPanel />
         <ReplayPanel />
       </div>

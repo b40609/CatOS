@@ -23,11 +23,58 @@ export interface Axis {
 const LABELS: Record<string, string> = {
   period: 'SMA 週期', entry_bars: '進場通道', exit_bars: '出場通道',
   vol_scaling: '波動目標（1 開／0 關）', score_filter: '評分濾網（1 開／0 關）',
+  rsi_period: 'RSI 計算窗', trend_bars: '趨勢均線窗', oversold: '超賣門檻', overbought: '超買門檻',
+  range_bars: '區間震幅窗', k_bps: '突破係數 (bps)',
+  vol_bars: '波動計算窗', band_bps: '再平衡帶 (bps)', max_vol_bps: '避險波動上限 (bps)',
+  exit_mode: '出場模式', window_days: '回踩觀察天數',
 };
 const SHORT_NAMES: Record<string, string> = {
   [SMA_ID]: 'SMA', [DONCHIAN_ID]: 'Donchian', 'donchian-ensemble': 'Donchian 集成',
   'tsmom-multi': '時序動能', 'dcm-daily': 'DCM 日線',
+  'dcm-fade': 'DCM 假突破', 'dcm-pullback': 'DCM 回踩',
+  'example-sma-cross': 'SMA 交叉範例',
+  'example-rsi-reversion': 'RSI2 均值回歸',
+  'example-dual-thrust': 'Dual Thrust 突破',
+  'example-vol-rebalance': '波動控倉再平衡',
 };
+
+export type StrategyArchetypeKey = 'trend' | 'mean_reversion' | 'breakout' | 'vol_harvest' | 'custom';
+export type ResearchOriginFilter = 'all' | 'folder' | 'builtin';
+
+export interface StrategyArchetypeMeta {
+  key: StrategyArchetypeKey;
+  label: string;
+}
+
+const ARCHETYPES: Record<string, StrategyArchetypeMeta> = {
+  'sma-trend': { key: 'trend', label: '趨勢跟隨' },
+  'example-sma-cross': { key: 'trend', label: '趨勢格式範例' },
+  'donchian-breakout': { key: 'trend', label: '趨勢突破' },
+  'donchian-ensemble': { key: 'vol_harvest', label: '多週期集成' },
+  'tsmom-multi': { key: 'vol_harvest', label: '波動目標動能' },
+  'dcm-daily': { key: 'breakout', label: '日線通道突破' },
+  'dcm-pullback': { key: 'breakout', label: '突破後回踩' },
+  'dcm-fade': { key: 'mean_reversion', label: '日內均值回歸' },
+  'example-rsi-reversion': { key: 'mean_reversion', label: '均值回歸' },
+  'example-dual-thrust': { key: 'breakout', label: '波動區間突破' },
+  'example-vol-rebalance': { key: 'vol_harvest', label: '波動控倉再平衡' },
+};
+
+export function strategyArchetype(meta: ResearchStrategyMeta): StrategyArchetypeMeta {
+  return ARCHETYPES[meta.id] ?? {
+    key: 'custom',
+    label: meta.origin === 'folder' ? '自訂資料夾' : '內建研究',
+  };
+}
+
+export function filterResearchCatalog(
+  strategies: ResearchStrategyMeta[],
+  originFilter: ResearchOriginFilter,
+): ResearchStrategyMeta[] {
+  if (originFilter === 'all') return strategies;
+  if (originFilter === 'folder') return strategies.filter((s) => s.origin === 'folder');
+  return strategies.filter((s) => s.origin !== 'folder');
+}
 const TIMEFRAME_MS: Record<string, number> = {
   '1m': 60_000, '5m': 300_000, '15m': 900_000, '1H': 3_600_000, '4H': 14_400_000,
 };

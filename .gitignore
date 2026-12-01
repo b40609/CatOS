@@ -72,3 +72,6 @@ Desktop.ini
 /strategies/*
 !/strategies/README.md
 !/strategies/example-sma-cross/
+!/strategies/example-rsi-reversion/
+!/strategies/example-dual-thrust/
+!/strategies/example-vol-rebalance/
