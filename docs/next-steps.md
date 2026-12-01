@@ -8,7 +8,12 @@
 - **L2 調研三項落地（2026-12-02，未經獨立驗收，無改動 `catos/` 核心）**：
   - **Layer A 互補範例策略庫擴充與 `/strategies` 唯讀呈現**：`strategies/` 新增 3 個官方追蹤範例（`example-rsi-reversion`、`example-dual-thrust`、`example-vol-rebalance`，均通過載入、成交與重啟一致性測試）並更新 `.gitignore` 白名單；前端 `#/strategies` 新增「研究與官方範例策略庫（唯讀）」卡片與來源篩選（全部／範例與資料夾／內建研究），`127.0.0.1:8770` 已即時呈現 11 個策略（4 範例＋7 內建）。
   - **BTCDOM 五軸離線實證研究（維持 INVARIANTS P8 單合約底線）**：以 `tools/fetch_okx_multi_research.py` 抓齊 OKX 公開 11 檔（`BTC-USDT` 現貨＋10 檔 `USDT-SWAP`）4H 近 5 年 K 線（0 缺口）與 97.35%–99.42% 歷史資金費率至 `data/okx/btcdom-research/`（git 忽略），並以純 Decimal 引擎 `tools/btcdom_backtest.py` 跑完 11 組對照（`2022-04-01` 至 `2026-12-01`，10,230 根 4H）。實證結論：全期 Sharpe 僅 `0.036–0.339`、MDD `43.39%–89.95%`，正報酬主體（71%–89%）來自資金費套利，未達擴充核心為多合約的門檻，**維持 P8 單合約底線不變**。完整數據與反例見 `docs/reports/2026-12-02-btcdom-五軸實證研究報告.md` 與 `reports/btcdom-research-20261202/results.json`。
-  - **驗證**：後端 `1036/1036 OK`（含新增 11 項 `test_btcdom_backtest` 與 4 範例重啟一致性）、前端 `typecheck` 0 錯、`test` 36/36、`build` 成功、`simulation_integration_test` 14/14 PASS、隔離真瀏覽器 Chromium `1280×800` 與 WebKit `390×844` 全綠。
+  - **開箱核心策略四大引擎 5 年真實數據大考（2026-12-02，未經獨立驗收，`tools/core_engines_eval.py`）**：於同份 OKX 11 檔 4H 近 5 年真實資料＋真實資金費率完成 14 組引擎＋7 組開箱套餐橫評（`docs/reports/2026-12-02-開箱核心策略五大引擎實證研究報告.md`、`reports/core-engines-20261202/results.json`，單元測試 `test_core_engines_eval.py` 8/8 PASS）：
+    - **立刻零改核心可上線**：`E1a`（BTC 單幣 `tsmom-multi`，既有 `catos/research_daily.py`）4 年 `+69.28%`（CAGR `+14.38%`）、MDD `17.27%`、Sharpe `0.844`、4 年全正（2026 跌 `-30.4%` 仍賺 `+5.52%`），成本翻倍仍 `+61.46%`。
+    - **最值得優先升級（層級 2 單幣現貨＋永續）**：`E2a`（BTC 現貨＋永續長駐資金費套利）4.67 年 5 年全正、月勝率 93.0%（4 年窗 95.8%）、MDD `0.17%–0.46%`、Sharpe `8.11–9.47`、與趨勢策略相關係數 `-0.014`；合併 `E1a` 成極簡雙核心 **`P6`** 4 年 `+48.89%`（CAGR `+10.69%`）、MDD `8.95%`、Sharpe `1.089`、4 年全正。
+    - **次優先升級（層級 1 一帳戶多幣獨立 Bot）**：`E1f`（9 幣 Donchian 集成）9/9 全幣正報酬、MDD `10.49%`、Sharpe `1.098`；三核旗艦 **`P7`**（40% 套利 + 30% 9 幣 TSMOM + 30% 9 幣 Donchian）4 年 `+37.69%`、MDD 僅 `5.07%`、Sharpe `1.330`、Calmar `1.679`、4 年全正。
+    - **封存／保留**：BTCDOM `O4` 雙腿退現金版 4.67 年虧 `-41.88%`／`-32.20%`（徹底結案）；10 幣 14D 跨截面動能 4.67 年 `+215.85%` 但相位與手續費敏感，列二期研究。
+  - **驗證**：後端 `1036/1036 OK`（含 `test_btcdom_backtest` 11 項與 4 範例重啟一致性；另新增 `test_core_engines_eval` 8/8 PASS）、前端 `typecheck` 0 錯、`test` 36/36、`build` 成功、`simulation_integration_test` 14/14 PASS、隔離真瀏覽器 Chromium `1280×800` 與 WebKit `390×844` 全綠。
 - **M1 接 OKX 模擬盤**：程式完成、在模擬盤實測、獨立驗收通過（有觀察）。使用者 11-17 已核准正式設定並啟動正式 Bot，見下方「正式 Bot」。
 
 | 步驟 | 內容 | 狀態與證據 |
