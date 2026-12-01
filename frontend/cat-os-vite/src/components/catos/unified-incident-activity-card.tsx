@@ -826,7 +826,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   return (
     <div ref={cardRef} className={cn('flex flex-col h-full w-full select-none overflow-hidden bg-surface/40 font-mono', className)}>
       {/* 1. Header：自適應 5 核心分頁 */}
-      <div className="flex items-center justify-between px-3 h-9 bg-secondary/50 border-b border-border/80 shrink-0 gap-2">
+      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="activity_deck"
           title={isSuperNarrow ? '待處理 / 審計' : '待處理與事件審計'}

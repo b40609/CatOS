@@ -15,10 +15,10 @@ import {
 } from "@/state/personalOsStore";
 import { cn } from "@/lib/utils";
 
-const SURFACE_KEYS: SurfaceTone[] = ["noir", "oled", "carbon", "titanium", "midnight", "emerald-dark"];
-const ACCENT_KEYS: AccentColor[] = ["cyan", "silver", "emerald", "blue", "violet", "gold", "amber", "rose"];
+const SURFACE_KEYS: SurfaceTone[] = ["oled", "noir", "carbon", "titanium", "midnight", "emerald-dark"];
+const ACCENT_KEYS: AccentColor[] = ["amber", "gold", "cyan", "emerald", "blue", "violet", "rose", "silver"];
 const CONV_KEYS: ColorConvention[] = ["green-up", "red-up", "blue-up", "gold-up"];
-const FONT_KEYS: FontFamily[] = ["jetbrains", "sf-pro", "space-grotesk", "plex"];
+const FONT_KEYS: FontFamily[] = ["plex", "sf-pro", "jetbrains", "space-grotesk"];
 const SCALE_KEYS: FontScale[] = ["compact-85", "compact-92", "standard-100", "relaxed-112", "large-125"];
 
 export function OsPersonalizationPanel() {

@@ -192,7 +192,7 @@ export function ActivityPanel({ className, showHeader = true }: ActivityPanelPro
     <div className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface/40", className)}>
       {/* 1. 一體化 Header 與 Tab 切換 */}
       {showHeader && (
-        <div className="flex items-center justify-between px-3 h-9 bg-secondary/50 border-b border-border/80 shrink-0 gap-2">
+        <div className="flex items-center justify-between px-4 h-11 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
             cardId="positions"
             title="持倉明細與交易所風控"

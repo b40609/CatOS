@@ -1,81 +1,100 @@
 import { useState, useRef, useEffect } from "react";
+import { Link } from "@tanstack/react-router";
 import { useCatStore } from "@/state/catStore";
 import { stateAdapter } from "@/state/stateAdapter";
 import type { BotMode } from "@/contracts";
 import { cn } from "@/lib/utils";
+import { shortId } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import {
   Check,
-  FlaskConical,
-  Bot,
-  Zap,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Radio,
+  ShieldAlert,
   type LucideIcon,
 } from "lucide-react";
 
 interface ModeOption {
   key: BotMode;
-  label: string;
+  labelZh: string;
+  labelEn: string;
   tag: string;
   icon: LucideIcon;
-  desc: string;
-  dotClass: string;
-  badgeClass: string;
-  textClass: string;
+  descZh: string;
+  descEn: string;
+  dotColor: string;
+  available: boolean;
 }
 
 const MODES: ModeOption[] = [
   {
     key: "local",
-    label: "本機沙盒",
+    labelZh: "本機模擬",
+    labelEn: "Local Sim",
     tag: "LOCAL",
-    icon: FlaskConical,
-    desc: "本機沙盒展示 · 策略與風控模擬 (無真金風險)",
-    dotClass: "bg-amber-400",
-    badgeClass: "bg-amber-500/20 text-amber-400 border-amber-500/40",
-    textClass: "text-amber-400",
+    icon: Cpu,
+    descZh: "本機合成撮合與風控驗證（無交易所連線）",
+    descEn: "Local synthetic exchange & risk verification",
+    dotColor: "#24c078",
+    available: true,
   },
   {
     key: "demo",
-    label: "Demo 模擬",
+    labelZh: "OKX 模擬盤",
+    labelEn: "OKX Demo",
     tag: "DEMO",
-    icon: Bot,
-    desc: "OKX 模擬交易 · 專用子帳戶測試 (撮合行情同步)",
-    dotClass: "bg-cyan-400",
-    badgeClass: "bg-cyan-500/20 text-cyan-400 border-cyan-500/40",
-    textClass: "text-cyan-400",
+    icon: Radio,
+    descZh: "獨立 Bot 運行於 OKX Demo，見「模擬盤 Bot」頁",
+    descEn: "Dedicated OKX Demo Bot view in sidebar",
+    dotColor: "#4b91f1",
+    available: true,
   },
   {
     key: "live",
-    label: "Live 實盤",
-    tag: "LIVE",
-    icon: Zap,
-    desc: "OKX 實盤連線 · 真實 USDT-M SWAP 交易 (警戒模式)",
-    dotClass: "bg-rose-400",
-    badgeClass: "bg-rose-500/20 text-rose-400 border-rose-500/40",
-    textClass: "text-rose-400",
+    labelZh: "Live 實盤",
+    labelEn: "Live",
+    tag: "LOCKED",
+    icon: ShieldAlert,
+    descZh: "v1 尚未授權實盤連線與真實資金下單",
+    descEn: "Live trading is locked in v1",
+    dotColor: "#ef4a5c",
+    available: false,
   },
 ];
 
+const SLOT_LABEL: Record<string, string> = {
+  idle: "閒置",
+  starting: "啟動中",
+  running: "運行中",
+  stopping: "停止中",
+  recovery_required: "待恢復",
+  unavailable: "不可用",
+};
+
 /**
- * CatOS 環境模式切換器 (Mode Selector) - 定案方案 2：macOS Menu Bar 純 ICON 狀態燈
- * - 徹底消除「展示 ● 本機 ● Demo ● Live」文字平鋪冗餘
- * - 規格嚴格對齊控制中心（28x28px），頂部 Header 零文字干擾，極致釋放行情空間
- * - 支援多態動態圖標（FlaskConical / Bot / Zap）與右下角呼吸狀態光點
- * - 點擊展開 iOS 液態磨砂氣泡選單切換執行環境
+ * 頂列右側執行環境膠囊與服務狀態面板（取代原 28px 燒瓶小方框）
+ * - 圓角膠囊直接說明目前環境與連線狀態（靜態實心狀態點，無呼吸動畫）
+ * - 展開為 316px 高對比深黑浮層：環境切換、本機槽位摘要與模擬盤 Bot 直達入口
  */
 export function ModeSelector({ className }: { className?: string }) {
   const currentMode = useCatStore((s) => s.mode);
+  const service = useCatStore((s) => s.service);
+  const connection = useCatStore((s) => s.connection);
+  const { language } = useI18n();
+  const isZh = language === "zh-TW";
+
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const activeModeConfig = MODES.find((m) => m.key === currentMode) || MODES[0];
-  const ActiveIcon = activeModeConfig.icon;
 
   const handleSelect = (mode: BotMode) => {
     void stateAdapter.setMode(mode).catch(console.error);
     setIsOpen(false);
   };
 
-  // 點擊外部或 ESC 自動關閉下拉浮層
   useEffect(() => {
     if (!isOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -84,9 +103,7 @@ export function ModeSelector({ className }: { className?: string }) {
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setIsOpen(false);
-      }
+      if (e.key === "Escape") setIsOpen(false);
     };
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleKeyDown);
@@ -96,45 +113,93 @@ export function ModeSelector({ className }: { className?: string }) {
     };
   }, [isOpen]);
 
+  const statusDot =
+    connection.status === "ok"
+      ? "bg-emerald-400"
+      : connection.status === "mode_not_open"
+      ? "bg-sky-400"
+      : connection.status === "loading" || connection.status === "idle"
+      ? "bg-zinc-500"
+      : "bg-rose-400";
+
+  const statusShort =
+    connection.status === "ok"
+      ? isZh
+        ? "已連線"
+        : "Online"
+      : connection.status === "loading"
+      ? isZh
+        ? "連線中"
+        : "Connecting"
+      : connection.status === "mode_not_open"
+      ? isZh
+        ? "未開放"
+        : "Locked"
+      : isZh
+      ? "異常"
+      : "Offline";
+
+  const hasIssue =
+    connection.status === "error" ||
+    connection.status === "unavailable" ||
+    Boolean(service?.restart_required);
+
   return (
     <div ref={dropdownRef} className={cn("relative inline-flex items-center select-none", className)}>
-      {/* macOS Menu Bar 純 ICON 狀態燈觸發按鈕 */}
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
+        aria-expanded={isOpen}
+        aria-label={isZh ? `執行環境：${activeModeConfig.labelZh}` : `Environment: ${activeModeConfig.labelEn}`}
         className={cn(
-          "relative size-7 rounded-[7px] transition-all grid place-items-center cursor-pointer border select-none",
+          "inline-flex h-9 items-center gap-2 rounded-full border px-3 text-t3 font-medium transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
           isOpen
-            ? "bg-primary/20 text-primary border-primary/50 shadow-[0_0_12px_rgba(232,180,94,0.35)]"
-            : "bg-surface-raised/80 hover:bg-white/[0.08] border-border/80 hover:border-white/[0.16]",
-          activeModeConfig.textClass
+            ? "border-primary/60 bg-white/[0.09] text-foreground"
+            : hasIssue
+            ? "border-rose-500/40 bg-rose-500/[0.08] text-rose-200 hover:bg-rose-500/[0.14]"
+            : "border-white/[0.09] bg-white/[0.05] text-foreground hover:border-white/[0.18] hover:bg-white/[0.08]"
         )}
-        title={`執行環境：${activeModeConfig.label} (點擊切換)`}
-        aria-label={`環境切換 (${activeModeConfig.label})`}
       >
-        <ActiveIcon className="size-3.5" />
-        {/* 右下角微型狀態呼吸光點 */}
-        <span
+        <span className={cn("size-2 shrink-0 rounded-full", statusDot)} />
+        <span className="whitespace-nowrap">
+          {isZh ? activeModeConfig.labelZh : activeModeConfig.labelEn}
+        </span>
+        <span className="hidden xl:inline text-t2 text-muted-foreground whitespace-nowrap">
+          · {statusShort}
+        </span>
+        <ChevronDown
           className={cn(
-            "absolute bottom-1 right-1 size-1.5 rounded-full border border-background",
-            activeModeConfig.dotClass,
-            currentMode === "local" && "animate-pulse"
+            "size-3.5 text-muted-foreground transition-transform duration-150",
+            isOpen && "rotate-180 text-foreground"
           )}
         />
       </button>
 
-      {/* 下拉浮層 Popover (iOS 液態磨砂質感) */}
       {isOpen && (
         <div
+          role="dialog"
+          aria-label={isZh ? "執行環境切換" : "Execution environment"}
           onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-8.5 z-50 w-[240px] rounded-xl bg-[#12141a]/95 backdrop-blur-2xl border border-white/[0.14] shadow-[0_16px_40px_rgba(0,0,0,0.85)] p-2 flex flex-col gap-1 animate-in fade-in zoom-in-95 duration-150"
+          className="absolute right-0 top-11 z-50 w-[316px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-3"
         >
-          <div className="px-2 py-1 border-b border-white/[0.08] flex items-center justify-between text-t2 font-mono text-muted-foreground/80">
-            <span>交易執行環境 (Environment)</span>
-            <span className="text-t1 text-primary/80">OKX SWAP</span>
+          {/* 標題與即時服務摘要 */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div>
+              <div className="text-t4 font-semibold text-foreground">
+                {isZh ? "執行環境" : "Execution Environment"}
+              </div>
+              <p className="text-t2 text-muted-foreground mt-0.5">
+                {isZh ? "管理本機模擬服務與交易所邊界" : "Local engine & exchange boundary"}
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-2.5 py-1 text-t1 font-medium text-foreground/90">
+              <span className={cn("size-1.5 rounded-full", statusDot)} />
+              <span>{service ? SLOT_LABEL[service.slot] ?? service.slot : statusShort}</span>
+            </span>
           </div>
 
-          <div className="flex flex-col gap-1 pt-1">
+          {/* 環境選項清單 */}
+          <div className="space-y-1.5">
             {MODES.map((m) => {
               const isSelected = currentMode === m.key;
               const Icon = m.icon;
@@ -144,35 +209,64 @@ export function ModeSelector({ className }: { className?: string }) {
                   type="button"
                   onClick={() => handleSelect(m.key)}
                   className={cn(
-                    "flex items-start gap-2.5 px-2 py-2 rounded-lg text-left transition-all cursor-pointer border group",
+                    "w-full flex items-start gap-3 rounded-xl border p-2.5 text-left transition-all cursor-pointer",
                     isSelected
-                      ? `${m.badgeClass} shadow-xs font-semibold`
-                      : "border-transparent hover:bg-white/[0.06] text-foreground"
+                      ? "border-primary/60 bg-primary/[0.09]"
+                      : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.14] hover:bg-white/[0.05]"
                   )}
                 >
-                  <div
+                  <span
                     className={cn(
-                      "size-6 rounded-md flex items-center justify-center shrink-0 border mt-0.5",
+                      "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg border",
                       isSelected
-                        ? "bg-background/60 border-current"
-                        : "bg-white/[0.04] border-white/[0.08] text-muted-foreground group-hover:text-foreground"
+                        ? "border-primary/40 bg-primary/15 text-primary"
+                        : "border-white/[0.08] bg-white/[0.04] text-muted-foreground"
                     )}
                   >
-                    <Icon className="size-3.5" />
-                  </div>
+                    <Icon className="size-4" strokeWidth={1.75} />
+                  </span>
 
-                  <div className="flex flex-col min-w-0 flex-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold tracking-tight">{m.label}</span>
-                      {isSelected && <Check className="size-3 text-current" />}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-t3 font-semibold text-foreground">
+                        {isZh ? m.labelZh : m.labelEn}
+                      </span>
+                      {isSelected ? (
+                        <Check className="size-3.5 text-primary shrink-0" strokeWidth={2.5} />
+                      ) : !m.available ? (
+                        <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 text-t1 text-muted-foreground">
+                          {isZh ? "未開放" : "Locked"}
+                        </span>
+                      ) : null}
                     </div>
-                    <p className="text-t2 text-muted-foreground leading-tight font-sans mt-0.5 opacity-90">
-                      {m.desc}
+                    <p className="mt-0.5 text-t2 leading-snug text-muted-foreground">
+                      {isZh ? m.descZh : m.descEn}
                     </p>
                   </div>
                 </button>
               );
             })}
+          </div>
+
+          {/* 底部快速檢視：模擬盤入口與實例資訊 */}
+          <div className="border-t border-white/[0.07] pt-2.5 space-y-2">
+            <Link
+              to="/demo-bot"
+              onClick={() => setIsOpen(false)}
+              className="flex h-9 items-center justify-between rounded-xl bg-white/[0.04] px-3 text-t2 font-medium text-foreground/90 transition-colors hover:bg-white/[0.08]"
+            >
+              <span className="flex items-center gap-2">
+                <Radio className="size-3.5 text-primary" />
+                <span>{isZh ? "查看 OKX 模擬盤 Bot 運行狀態" : "Inspect OKX Demo Bot"}</span>
+              </span>
+              <ChevronRight className="size-3.5 text-muted-foreground" />
+            </Link>
+            {service && (
+              <div className="flex items-center justify-between px-1 text-t1 text-muted-foreground num">
+                <span>127.0.0.1:8770</span>
+                <span>instance {shortId(service.instance_id, 8)}</span>
+              </div>
+            )}
           </div>
         </div>
       )}

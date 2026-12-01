@@ -10,14 +10,17 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import {
+  Activity,
   LayoutDashboard,
   FlaskConical,
   SlidersHorizontal,
+  Route,
   ScanLine,
   ShieldCheck,
   ScrollText,
   Settings2,
   Bot,
+  Radio,
   LayoutGrid,
   AlertOctagon,
   RefreshCw,
@@ -42,10 +45,30 @@ export function CommandPalette() {
       if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        setOpen(true);
       }
     };
+    const openFromTrigger = () => setOpen(true);
     document.addEventListener("keydown", down);
-    return () => document.removeEventListener("keydown", down);
+    window.addEventListener("catos-open-command-palette", openFromTrigger);
+    return () => {
+      document.removeEventListener("keydown", down);
+      window.removeEventListener("catos-open-command-palette", openFromTrigger);
+    };
   }, []);
 
   const handleNav = (to: string) => {
@@ -68,26 +91,42 @@ export function CommandPalette() {
   return (
     <CommandDialog open={open} onOpenChange={setOpen}>
       <CommandInput placeholder="輸入指令或快捷搜尋 (例如: 回測, 風控, T-Split, sim-control-sma)..." />
-      <CommandList className="font-mono text-xs max-h-[380px]">
+      <CommandList className="text-xs max-h-[380px]">
         <CommandEmpty>找不到符合的指令或目標</CommandEmpty>
 
         {/* 1. 頁面導航 */}
-        <CommandGroup heading="頁面快速跳轉 (Navigation)">
+        <CommandGroup heading="頁面快速跳轉">
           <CommandItem onSelect={() => handleNav("/")} className="cursor-pointer">
             <LayoutDashboard className="mr-2 size-4 text-primary" />
-            <span>系統總覽 (Dashboard)</span>
+            <span>系統總覽</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/strategies")} className="cursor-pointer">
+            <Activity className="mr-2 size-4 text-primary" />
+            <span>策略中心</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/backtest")} className="cursor-pointer">
             <FlaskConical className="mr-2 size-4 text-primary" />
-            <span>歷史回測 (Backtesting)</span>
+            <span>歷史回測</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/optimization")} className="cursor-pointer">
             <SlidersHorizontal className="mr-2 size-4 text-primary" />
-            <span>參數優化 (Optuna Optimization)</span>
+            <span>參數優化</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/validation")} className="cursor-pointer">
+            <Route className="mr-2 size-4 text-primary" />
+            <span>滾動驗證</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/review")} className="cursor-pointer">
             <ScanLine className="mr-2 size-4 text-primary" />
-            <span>策略覆盤 (Strategy Review)</span>
+            <span>策略覆盤</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/bots")} className="cursor-pointer">
+            <Bot className="mr-2 size-4 text-primary" />
+            <span>實例監控</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/demo-bot")} className="cursor-pointer">
+            <Radio className="mr-2 size-4 text-primary" />
+            <span>模擬盤 Bot（OKX Demo）</span>
           </CommandItem>
           {/* 搜尋 kill-switch 等字時優先導到風控中心（Kill-Switch 總開關與鎖存狀態） */}
           <CommandItem
@@ -96,15 +135,15 @@ export function CommandPalette() {
             className="cursor-pointer"
           >
             <ShieldCheck className="mr-2 size-4 text-primary" />
-            <span>風控中心 (Risk & R1 Period)</span>
+            <span>風控中心</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/logs")} className="cursor-pointer">
             <ScrollText className="mr-2 size-4 text-primary" />
-            <span>系統日誌 (System Logs)</span>
+            <span>系統日誌</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/settings")} className="cursor-pointer">
             <Settings2 className="mr-2 size-4 text-primary" />
-            <span>系統設定 (Settings)</span>
+            <span>系統設定</span>
           </CommandItem>
         </CommandGroup>
 

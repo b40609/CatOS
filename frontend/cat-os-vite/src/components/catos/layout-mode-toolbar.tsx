@@ -2,21 +2,21 @@ import { useState, useEffect } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useLayoutStore } from "@/state/layoutStore";
 import { WidgetGalleryDrawer } from "./widget-gallery-drawer";
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
- * CatOS 頂部控制列 - macOS / iOS Control Center 風格純 ICON 按鈕
- * - 徹底剔除「幾卡幾頂部」冗餘標籤，螢幕每一像素皆服務於即時交易數據
- * - 28x28px 高密度磨砂微型按鈕，100% 對齊 macOS Menu Bar 控制中心直覺
- * - 支援全域快捷鍵 Alt + M / Alt + W (Mac: Option + M / W)
+ * 總覽頁頂部版面控制入口（與頂列 36px 嚴格等高、對標 Sentrix 無框線質感）
+ * - 點擊展開右側版面配置抽屜，支援全域快捷鍵 Alt + M / Alt + W
  */
 export function LayoutModeToolbar() {
   const { profiles, currentProfileId } = useLayoutStore();
   const [isHubOpen, setIsHubOpen] = useState(false);
+  const { language } = useI18n();
+  const isZh = language === "zh-TW";
 
   const activeProfile = profiles.find((p) => p.id === currentProfileId) || profiles[0];
 
-  // 支援全域快捷鍵 Alt + M 或 Alt + W 快速開啟 / 關閉控制中心
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key.toLowerCase() === "m" || e.key.toLowerCase() === "w")) {
@@ -31,24 +31,30 @@ export function LayoutModeToolbar() {
   return (
     <>
       <div className="flex items-center shrink-0 select-none">
-        {/* macOS Menu Bar 控制中心微型按鈕 */}
         <button
           type="button"
           onClick={() => setIsHubOpen((prev) => !prev)}
+          aria-expanded={isHubOpen}
+          aria-label={isZh ? "總覽版面配置" : "Overview layout"}
+          title={
+            isZh
+              ? `總覽版面配置 · 目前：${activeProfile?.shortName || activeProfile?.name || "標準"} (Alt+M)`
+              : `Layout · ${activeProfile?.shortName || "Default"} (Alt+M)`
+          }
           className={cn(
-            "size-7 rounded-[7px] transition-all grid place-items-center cursor-pointer border select-none",
+            "inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-t3 font-medium transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
             isHubOpen
-              ? "bg-primary text-primary-foreground border-primary shadow-[0_0_12px_rgba(232,180,94,0.35)]"
-              : "bg-surface-raised/80 hover:bg-white/[0.08] text-muted-foreground hover:text-foreground border-border/80 hover:border-white/[0.16]"
+              ? "bg-white/[0.12] text-foreground"
+              : "text-muted-foreground hover:bg-white/[0.08] hover:text-foreground"
           )}
-          title={`控制中心 · 目前：${activeProfile?.shortName || activeProfile?.name || "預設排版"} (Alt+M / Alt+W)`}
-          aria-label="控制中心"
         >
-          <SlidersHorizontal className="size-3.5" />
+          <SlidersHorizontal className="size-4" strokeWidth={1.75} />
+          <span className="hidden sm:inline whitespace-nowrap">
+            {isZh ? "版面" : "Layout"}
+          </span>
         </button>
       </div>
 
-      {/* CatOS 專屬 iOS/macOS 磨砂控制中心面板 */}
       <WidgetGalleryDrawer
         isOpen={isHubOpen}
         onClose={() => setIsHubOpen(false)}

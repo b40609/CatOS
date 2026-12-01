@@ -97,7 +97,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
   const { width: cardW, height: cardH } = bandDimensions;
   const isStacked =
     (cardW < 480 && cardH >= 260) || (cardH > 340 && cardH / Math.max(1, cardW) >= 0.78);
-  const isShort = !isStacked && cardH < 248;
+  const isShort = !isStacked && cardH < 260;
   const isNarrow = !isStacked && cardW < 560;
   const isWide = !isStacked && cardW >= 780;
 
@@ -340,7 +340,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
       )}
     >
       {showHeader && (
-        <div className="flex items-center justify-between px-3 h-9 bg-secondary/50 border-b border-border/80 shrink-0 gap-2">
+        <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
             cardId="equity"
             title="帳戶權益與損益"

@@ -6,6 +6,7 @@ import {
 } from "@/state/layoutStore";
 import {
   countLeaves,
+  getAllLeaves,
   moveAndSplit,
   finalizeTree,
   calculateTreeMinHeight,
@@ -14,6 +15,7 @@ import { TreeNodeRenderer } from "@/lib/layout-tree/tree-node-renderer";
 import type { LayoutNode, DropPosition } from "@/lib/layout-tree/types";
 import { ALL_CARDS } from "./card-registry";
 import { LayoutGrid, Plus, ArrowRight, Layers } from "lucide-react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 
 interface WorkspaceGridProps {
@@ -118,6 +120,7 @@ export function WorkspaceGrid({ renderCard }: WorkspaceGridProps) {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [isResizing, setIsResizing] = useState(false);
+  const isMobile = useIsMobile();
 
   // 實時流體排版預演 (Live Fluid Morphing) 狀態
   const [draggingInfo, setDraggingInfo] = useState<DraggingState | null>(null);
@@ -317,10 +320,52 @@ export function WorkspaceGrid({ renderCard }: WorkspaceGridProps) {
     return calculateTreeMinHeight(displayTree);
   }, [displayTree]);
 
+  // 行動端（< 768px）：結構性改為全寬垂直卡片流，避免桌機左右分割擠壓裁切
+  if (isMobile) {
+    const mobileLeaves = displayTree ? getAllLeaves(displayTree) : [];
+    const heightForCard = (id: CardId): string => {
+      switch (id) {
+        case "equity":
+          return "h-[360px]";
+        case "allocation":
+          return "h-[300px]";
+        case "bots":
+        case "positions":
+          return "h-[320px]";
+        case "pipeline":
+          return "h-[310px]";
+        default:
+          return "h-[380px]";
+      }
+    };
+
+    return (
+      <div className="flex w-full min-w-0 flex-col gap-3">
+        {mobileLeaves.length > 0 ? (
+          mobileLeaves.map((leaf) => (
+            <div
+              key={leaf.id}
+              data-leaf-id={leaf.id}
+              data-card-id={leaf.cardId}
+              className={cn(
+                "flex w-full min-w-0 flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-surface",
+                heightForCard(leaf.cardId)
+              )}
+            >
+              {renderCard(leaf.cardId)}
+            </div>
+          ))
+        ) : (
+          <EmptyWorkspacePrompt />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(
-        "relative flex flex-col w-full min-w-0 h-[calc(100dvh-76px)] min-h-[540px] overflow-y-auto overflow-x-hidden custom-scrollbar",
+        "relative flex flex-col w-full min-w-0 h-[calc(100dvh-88px)] min-h-[540px] overflow-y-auto overflow-x-hidden custom-scrollbar",
         draggingInfo ? "select-none" : "select-text"
       )}
     >

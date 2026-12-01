@@ -158,32 +158,28 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
         className="fixed inset-0 bg-black/20 backdrop-blur-[2px] transition-opacity cursor-pointer animate-in fade-in duration-200"
       />
 
-      {/* iOS 半透明磨砂浮動控制面板 (Frosted Glass Panel) */}
+      {/* 深黑微光浮動版面配置抽屜 */}
       <div
         ref={panelRef}
-        className="fixed top-3 bottom-3 right-3 w-[410px] max-w-[calc(100vw-24px)] z-10 flex flex-col rounded-2xl overflow-hidden select-none animate-in slide-in-from-right-8 duration-200 ease-out border border-white/[0.14] bg-[#0c0e14]/75 backdrop-blur-2xl shadow-[0_32px_80px_rgba(0,0,0,0.7),inset_0_1px_1px_rgba(255,255,255,0.18)]"
-        style={{
-          WebkitBackdropFilter: "blur(32px) saturate(180%)",
-          backdropFilter: "blur(32px) saturate(180%)",
-        }}
+        className="fixed top-3 bottom-3 right-3 w-[400px] max-w-[calc(100vw-24px)] z-10 flex flex-col rounded-2xl overflow-hidden select-none animate-in slide-in-from-right-8 duration-200 ease-out border border-white/[0.10] bg-popover/96 backdrop-blur-2xl shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
       >
-        {/* 1. macOS / iOS 風格頂部控制中心標題列 */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.08] bg-white/[0.02] shrink-0">
+        {/* 1. 頂部標題列 */}
+        <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/[0.07] shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="size-7 rounded-lg bg-primary/20 border border-primary/30 flex items-center justify-center text-primary shadow-[0_0_10px_rgba(232,180,94,0.2)]">
-              <SlidersHorizontal className="size-3.5" />
+            <div className="size-8 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
+              <SlidersHorizontal className="size-4" />
             </div>
             <div className="flex flex-col">
               <div className="flex items-center gap-2">
-                <span className="font-bold text-sm tracking-tight text-foreground font-sans">
-                  控制中心
+                <span className="font-semibold text-sm tracking-tight text-foreground">
+                  總覽版面配置
                 </span>
-                <span className="text-t2 font-mono px-1.5 py-0.2 rounded bg-primary/15 text-primary border border-primary/30 font-semibold">
+                <span className="text-t1 px-2 py-0.5 rounded-full bg-white/[0.07] text-foreground/90 font-medium">
                   {activeProfile?.shortName || activeProfile?.name || "預設排版"}
                 </span>
               </div>
-              <span className="text-t1 font-mono text-muted-foreground/75 leading-tight mt-0.5">
-                {totalMountedCount}/{totalAvailableModules} 組件運行中
+              <span className="text-t2 text-muted-foreground leading-tight mt-0.5 tabular-nums">
+                {totalMountedCount}/{totalAvailableModules} 個模組啟用中
               </span>
             </div>
           </div>
@@ -191,10 +187,10 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
           <button
             type="button"
             onClick={onClose}
-            className="size-7 rounded-full bg-white/[0.08] hover:bg-white/[0.18] text-muted-foreground hover:text-foreground transition-all grid place-items-center cursor-pointer border border-white/[0.08]"
-            title="關閉控制中心 (ESC)"
+            className="size-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-muted-foreground hover:text-foreground transition-colors grid place-items-center cursor-pointer"
+            title="關閉面板 (ESC)"
           >
-            <X className="size-3.5" />
+            <X className="size-4" />
           </button>
         </div>
 

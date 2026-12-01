@@ -883,7 +883,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
   return (
     <div ref={containerRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface/40 relative", className)}>
       {/* 1. 標題列：超窄自動隱藏狀態晶片並精簡 Tab，絕不擠爆 */}
-      <div className="flex items-center justify-between px-3 h-9 bg-secondary/50 border-b border-border/80 shrink-0 gap-2">
+      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="allocation"
           title="曝險額度"

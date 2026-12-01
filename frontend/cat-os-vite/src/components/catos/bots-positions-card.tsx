@@ -185,7 +185,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
   return (
     <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface/40", className)}>
       {showHeader && (
-        <div className="flex items-center justify-between px-3 h-9 bg-secondary/50 border-b border-border/80 shrink-0 gap-2">
+        <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
             cardId="bots"
             title="策略實例與持倉"

@@ -1,54 +1,81 @@
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronsUpDown,
   Copy,
   Globe,
-  KeyRound,
   Palette,
+  Radio,
   TrendingUp,
   User,
 } from "lucide-react";
 import { useState } from "react";
+import { useRouter } from "@/lib/router";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useI18n } from "@/lib/i18n";
-import { usePersonalOs } from "@/state/personalOsStore";
+import { ACCENT_PALETTE, SURFACE_PALETTE, usePersonalOs } from "@/state/personalOsStore";
 import { useCatStore, type ConnectionStatus } from "@/state/catStore";
 import { shortId } from "@/lib/format";
 import { PersonalOsModal } from "@/components/catos/personal-os-modal";
-import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { cn } from "@/lib/utils";
 
-// Engine status line: "Engine online" only when the last /state poll succeeded.
-const ENGINE_LABEL: Record<ConnectionStatus, string> = {
-  idle: "Engine idle",
-  loading: "Engine connecting",
-  ok: "Engine online",
-  error: "Engine error",
-  unavailable: "Engine unavailable",
-  mode_not_open: "Mode not open",
+const STATUS_ZH: Record<ConnectionStatus, string> = {
+  idle: "待機中",
+  loading: "連線中",
+  ok: "本機模擬 · 已連線",
+  error: "連線異常",
+  unavailable: "服務不可用",
+  mode_not_open: "模式未開放",
 };
 
-const itemCls =
-  "gap-2.5 rounded-lg px-2.5 py-2 text-sm text-foreground/90 transition-colors hover:bg-secondary/70 focus:bg-accent focus:text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground focus:[&_svg]:text-primary cursor-pointer";
+const STATUS_EN: Record<ConnectionStatus, string> = {
+  idle: "Idle",
+  loading: "Connecting",
+  ok: "Local · Online",
+  error: "Error",
+  unavailable: "Unavailable",
+  mode_not_open: "Locked",
+};
 
+const SLOT_ZH: Record<string, string> = {
+  idle: "閒置",
+  starting: "啟動中",
+  running: "運行中",
+  stopping: "停止中",
+  recovery_required: "待恢復",
+  unavailable: "不可用",
+};
+
+const menuRowCls =
+  "flex h-10 items-center gap-2.5 rounded-xl px-2.5 text-t3 font-medium text-foreground/90 transition-colors hover:bg-white/[0.06] focus:bg-white/[0.08] focus:text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground cursor-pointer";
+
+/**
+ * 左下角個人檔案與偏好選單（對標 Sentrix 帳號面板結構與視覺層級）
+ * - 觸發器：Sentrix 同款漸層球形頭像 + 單行零破版狀態（靜態實心狀態點，無呼吸動畫）
+ * - 彈出面板 320px：身分標頭 → 雙格執行摘要卡 → 4 組清晰入口 → 語言分段 → 預設收合的實例診斷資訊
+ */
 export function AccountMenu({ isFolded = false }: { isFolded?: boolean }) {
   const service = useCatStore((s) => s.service);
   const connection = useCatStore((s) => s.connection);
   const { language, setLanguage } = useI18n();
-  const engineOnline = connection.status === "ok";
-  const engineLabel = ENGINE_LABEL[connection.status];
-  const instanceId = service?.instance_id ?? null;
-  const instanceShort = instanceId ? shortId(instanceId, 8) : "no instance";
-  const [copied, setCopied] = useState(false);
+  const { navigate } = useRouter();
+  const isZh = language === "zh-TW";
 
-  // 個人化作業系統狀態 (Avatar, Name, Badge, Theme, Colors, Density, API)
+  const engineOnline = connection.status === "ok";
+  const statusLine = isZh ? STATUS_ZH[connection.status] : STATUS_EN[connection.status];
+  const instanceId = service?.instance_id ?? null;
+  const instanceShort = instanceId ? shortId(instanceId, 8) : "—";
+
+  const [copied, setCopied] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
+
   const {
     avatar,
     displayName,
@@ -60,7 +87,6 @@ export function AccountMenu({ isFolded = false }: { isFolded?: boolean }) {
     fontScale,
   } = usePersonalOs();
 
-  // 定案方案 A：macOS 系統偏好設定浮窗 (5 大專業 Tab)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<"presets" | "identity" | "theme" | "trading" | "api">("presets");
 
@@ -70,223 +96,289 @@ export function AccountMenu({ isFolded = false }: { isFolded?: boolean }) {
   };
 
   const effectiveName = displayName || "CatOS";
+  const avatarGlyph = avatar?.trim() ? avatar.trim() : Array.from(effectiveName)[0]?.toUpperCase() || "C";
+  const activeAccent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
+  const activeSurface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.oled;
+
+  const dotClass = engineOnline
+    ? "bg-emerald-400"
+    : connection.status === "loading" || connection.status === "idle"
+    ? "bg-zinc-500"
+    : connection.status === "mode_not_open"
+    ? "bg-sky-400"
+    : "bg-rose-400";
+
+  const convLabel =
+    colorConvention === "green-up"
+      ? isZh ? "綠漲" : "Green+"
+      : colorConvention === "red-up"
+      ? isZh ? "紅漲" : "Red+"
+      : colorConvention === "blue-up"
+      ? isZh ? "藍漲" : "Blue+"
+      : isZh ? "金漲" : "Gold+";
+
+  const scalePct = fontScale.split("-")[1] || "100";
 
   return (
     <>
-      <div className="px-2">
+      <div className={cn(isFolded ? "px-1.5" : "px-2.5")}>
         <DropdownMenu>
-          {/* 定案方案 2：純淨幽靈（Ghost）底座——完全零灰塊，滑鼠指過去背景純黑，文字純白提亮 + 圖標微彈 */}
           <DropdownMenuTrigger
+            aria-label={isZh ? "開啟個人檔案與設定選單" : "Open profile menu"}
             className={cn(
-              "group flex items-center outline-none select-none text-left bg-transparent hover:bg-transparent transition-all",
+              "group flex items-center rounded-xl outline-none select-none text-left transition-colors cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/60",
               isFolded
-                ? "size-10 justify-center mx-auto"
-                : "w-full gap-2.5 px-2.5 py-1.5"
+                ? "mx-auto size-11 justify-center hover:bg-white/[0.06]"
+                : "h-12 w-full gap-2.5 px-2 hover:bg-white/[0.05]"
             )}
-            title={isFolded ? `${effectiveName} · ${engineLabel} · ${instanceShort}` : undefined}
+            title={isFolded ? `${effectiveName} · ${statusLine}` : undefined}
           >
-            {/* 頭像 + 執行引擎呼吸燈狀態指示 (4 點鐘方位) */}
-            <div className="relative shrink-0 flex items-center justify-center">
+            {/* 漸層圓形頭像 + 靜態實心狀態點 */}
+            <div className="relative shrink-0">
               <span
                 className={cn(
-                  "flex items-center justify-center leading-none select-none text-foreground shrink-0 transition-transform duration-200 group-hover:scale-115",
-                  isFolded ? "size-10 text-xl" : "size-7 text-lg"
+                  "catos-avatar-orb grid place-items-center rounded-full font-semibold leading-none transition-transform duration-150 group-hover:scale-105",
+                  isFolded ? "size-9 text-sm" : "size-8 text-xs"
                 )}
               >
-                {avatar}
+                {avatarGlyph}
               </span>
               <span
                 className={cn(
-                  "absolute -bottom-0.5 -right-0.5 rounded-full bg-background p-0.5 shadow-xs flex items-center justify-center",
-                  isFolded ? "size-3.5" : "size-3"
+                  "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-sidebar",
+                  dotClass
                 )}
-                title={`本地執行引擎 (127.0.0.1:8770)：${engineLabel}`}
-              >
-                <PulseBeacon
-                  size={isFolded ? 4.5 : 3.5}
-                  variant={engineOnline ? "up" : connection.status === "loading" || connection.status === "idle" ? "warn" : "down"}
-                />
-              </span>
+                title={statusLine}
+              />
             </div>
 
             {!isFolded && (
               <>
-                <div className="flex min-w-0 flex-1 flex-col justify-center leading-tight">
+                <div className="min-w-0 flex-1 leading-tight">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="truncate text-t4 font-medium text-foreground/90 transition-colors group-hover:text-foreground group-hover:font-semibold">
+                    <span className="truncate text-t4 font-semibold text-foreground">
                       {effectiveName}
                     </span>
-                    <span className="shrink-0 rounded bg-primary/10 px-1 py-0.2 font-mono text-t1 text-primary border border-primary/20">
+                    <span className="shrink-0 rounded-full bg-white/[0.07] px-1.5 py-0.5 text-t1 font-medium text-muted-foreground">
                       {traderBadge}
                     </span>
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1 text-t2 font-mono text-muted-foreground/80 leading-tight">
-                    <span className={cn("font-semibold", engineOnline ? "text-up" : "text-muted-foreground")}>{engineLabel}</span>
-                    <span className="text-muted-foreground/40">·</span>
-                    <span className="truncate text-muted-foreground/60">{service ? `slot ${service.slot}` : instanceShort}</span>
+                  <div className="mt-0.5 truncate text-t2 text-muted-foreground">
+                    {statusLine}
                   </div>
                 </div>
-                <ChevronsUpDown className="size-3.5 text-muted-foreground transition-colors group-hover:text-primary shrink-0" />
+                <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground" />
               </>
             )}
           </DropdownMenuTrigger>
 
           <DropdownMenuContent
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="w-[20.5rem] rounded-2xl border border-border/70 bg-popover/90 p-1.5 shadow-2xl backdrop-blur-2xl"
+            side={isFolded ? "right" : "top"}
+            align={isFolded ? "end" : "start"}
+            sideOffset={10}
+            className="w-[320px] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
           >
-            {/* 用戶資訊卡片：單行優雅整合，自訂身分徽章，點擊頭像直接進入個人身分設定 */}
-            <div className="rounded-xl bg-secondary/35 p-3 mb-1.5">
-              <div className="flex items-center gap-3">
+            {/* 1. 身分標頭區（乾淨無 debug ID） */}
+            <div className="flex items-center gap-3 px-1 pb-3">
+              <button
+                type="button"
+                onClick={() => openPreferences("identity")}
+                title={isZh ? "編輯交易員個人檔案" : "Edit trader profile"}
+                className="catos-avatar-orb grid size-11 shrink-0 place-items-center rounded-full text-base font-bold transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+              >
+                {avatarGlyph}
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
+                  <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-t1 font-semibold text-primary">
+                    {traderBadge}
+                  </span>
+                </div>
+                <p className="mt-0.5 truncate text-t2 text-muted-foreground">
+                  {subAccountAlias} · {isZh ? "本機量化終端" : "Local Quant Terminal"}
+                </p>
+              </div>
+            </div>
+
+            {/* 2. Sentrix 同款淺層雙格摘要卡（把原本生硬雜訊整理成清晰狀態） */}
+            <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-white/[0.04] p-2.5">
+              <div className="min-w-0">
+                <div className="text-t1 text-muted-foreground">
+                  {isZh ? "執行服務" : "Engine"}
+                </div>
+                <div className="mt-1 flex items-center gap-1.5 text-t3 font-semibold text-foreground">
+                  <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+                  <span className="truncate">
+                    {engineOnline
+                      ? isZh ? "已連線" : "Online"
+                      : isZh ? "未就緒" : connection.status}
+                  </span>
+                </div>
+              </div>
+              <div className="min-w-0 border-l border-white/[0.07] pl-2.5">
+                <div className="text-t1 text-muted-foreground">
+                  {isZh ? "模擬槽位" : "Slot"}
+                </div>
+                <div className="mt-1 truncate text-t3 font-semibold text-foreground">
+                  {service
+                    ? isZh
+                      ? SLOT_ZH[service.slot] ?? service.slot
+                      : service.slot
+                    : "—"}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. 分組任務入口 */}
+            <DropdownMenuGroup className="space-y-0.5">
+              <DropdownMenuItem
+                onClick={() => openPreferences("identity")}
+                className={menuRowCls}
+              >
+                <User />
+                <span>{isZh ? "交易員個人檔案" : "Trader Profile"}</span>
+                <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">
+                  {effectiveName}
+                </span>
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => openPreferences("theme")}
+                className={menuRowCls}
+              >
+                <Palette />
+                <span>{isZh ? "主題與強調輔色" : "Theme & Accent"}</span>
+                <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: activeAccent.hex }}
+                  />
+                  <span>
+                    {activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}
+                  </span>
+                </span>
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => openPreferences("trading")}
+                className={menuRowCls}
+              >
+                <TrendingUp />
+                <span>{isZh ? "看盤漲跌色與字級" : "Market Colors & Scale"}</span>
+                <span className="ml-auto text-t2 font-medium text-up num">
+                  {convLabel} · {scalePct}%
+                </span>
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => navigate("/demo-bot")}
+                className={menuRowCls}
+              >
+                <Radio />
+                <span>{isZh ? "OKX 模擬盤 Bot" : "OKX Demo Bot"}</span>
+                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+
+            {/* 4. 介面語言分段切換 */}
+            <div className="mt-2.5 flex items-center justify-between rounded-xl bg-white/[0.04] px-2.5 py-2">
+              <span className="flex items-center gap-2 text-t2 font-medium text-muted-foreground">
+                <Globe className="size-3.5" />
+                <span>{isZh ? "介面語言" : "Language"}</span>
+              </span>
+              <div className="flex items-center rounded-lg bg-black/40 p-0.5">
                 <button
                   type="button"
-                  onClick={() => openPreferences("identity")}
-                  title={language === "zh-TW" ? "點擊變更頭像與交易員檔案" : "Change avatar & profile"}
-                  className="flex size-9 items-center justify-center text-2xl leading-none shrink-0 rounded-lg hover:bg-secondary/60 transition-transform active:scale-95"
+                  onClick={() => setLanguage("zh-TW")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-t2 font-medium transition-colors cursor-pointer",
+                    language === "zh-TW"
+                      ? "bg-white/[0.14] text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
                 >
-                  <span>{avatar}</span>
+                  繁中
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage("en")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-t2 font-medium transition-colors cursor-pointer",
+                    language === "en"
+                      ? "bg-white/[0.14] text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  EN
+                </button>
+              </div>
+            </div>
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
-                    <span className="shrink-0 rounded bg-secondary px-1.5 py-0.2 font-mono text-t1 text-muted-foreground/90 border border-border/40">
-                      {traderBadge}
-                    </span>
-                  </div>
-                  {/* 本機實例資訊：instance 前 8 碼（可複製完整 id）、build、slot、連線狀態 */}
-                  <div className="mt-0.5 flex items-center justify-between text-t3">
-                    <div className="flex items-center gap-1.5 min-w-0 font-mono">
-                      <span className="truncate text-muted-foreground">instance {instanceShort}</span>
+            {/* 5. 底部可折疊「實例診斷資訊」（預設收合，零視覺干擾） */}
+            <div className="mt-2.5 border-t border-white/[0.07] pt-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDiagOpen((v) => !v);
+                }}
+                aria-expanded={diagOpen}
+                className="flex h-8 w-full items-center justify-between rounded-lg px-2 text-t2 text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground cursor-pointer"
+              >
+                <span>{isZh ? "實例診斷資訊" : "Instance diagnostics"}</span>
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 transition-transform duration-150",
+                    diagOpen && "rotate-180"
+                  )}
+                />
+              </button>
+
+              {diagOpen && (
+                <div className="mt-1.5 space-y-1.5 rounded-xl bg-black/35 px-2.5 py-2 text-t1 num">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Instance</span>
+                    <div className="flex items-center gap-1.5 text-foreground/90">
+                      <span>{instanceShort}</span>
                       {instanceId && (
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            navigator.clipboard.writeText(instanceId);
+                            navigator.clipboard?.writeText(instanceId);
                             setCopied(true);
                             setTimeout(() => setCopied(false), 1200);
                           }}
-                          className="flex items-center text-muted-foreground hover:text-foreground transition-colors p-0.5"
-                          title={language === "zh-TW" ? "複製完整 instance id" : "Copy full instance id"}
+                          className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                          title={isZh ? "複製完整 instance id" : "Copy full instance id"}
                         >
-                          {copied ? <Check className="size-3 text-up" /> : <Copy className="size-3" />}
+                          {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
                         </button>
                       )}
-                      {copied && <span className="text-t1 text-up font-medium">copied</span>}
                     </div>
-                    <span className="font-mono text-t1 text-muted-foreground/70 shrink-0">
-                      {service ? `build ${shortId(service.build_id, 8)}${service.restart_required ? " · drift" : ""}` : subAccountAlias}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Build</span>
+                    <span className="text-foreground/90">
+                      {service ? `${shortId(service.build_id, 8)}${service.restart_required ? " · drift" : ""}` : "—"}
                     </span>
                   </div>
-                  <div className="mt-0.5 flex items-center justify-between font-mono text-t1 text-muted-foreground/70">
-                    <span>{service ? `slot ${service.slot}` : "slot unknown"}</span>
-                    <span className={engineOnline ? "text-up" : ""}>{connection.status}{connection.http_status ? ` · ${connection.http_status}` : ""}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Status</span>
+                    <span className={engineOnline ? "text-emerald-400" : "text-muted-foreground"}>
+                      {connection.status}
+                      {connection.http_status ? ` · ${connection.http_status}` : ""}
+                    </span>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
-
-            {/* 定案方案 A：macOS 系統偏好設定 4 大專業分頁入口 */}
-            <DropdownMenuGroup className="space-y-0.5">
-              {/* 1. 交易員身分 */}
-              <DropdownMenuItem
-                onClick={() => openPreferences("identity")}
-                className={itemCls}
-              >
-                <User />
-                <span>{language === "zh-TW" ? "交易員個人身分" : "Trader Identity"}</span>
-                <span className="ml-auto font-mono text-t2 text-muted-foreground">
-                  {effectiveName}
-                </span>
-              </DropdownMenuItem>
-
-              {/* 2. 系統主題 (獨立於漲跌色) */}
-              <DropdownMenuItem
-                onClick={() => openPreferences("theme")}
-                className={itemCls}
-              >
-                <Palette />
-                <span>{language === "zh-TW" ? "作業系統主題與強調色" : "System Theme & Accent"}</span>
-                <span className="ml-auto font-mono text-t2 text-muted-foreground uppercase">
-                  {surfaceTone} · {accentColor}
-                </span>
-              </DropdownMenuItem>
-
-              {/* 3. 看盤手感 (漲跌色彩慣例 · 完全獨立！) */}
-              <DropdownMenuItem
-                onClick={() => openPreferences("trading")}
-                className={itemCls}
-              >
-                <TrendingUp />
-                <span>{language === "zh-TW" ? "看盤色彩與字號密度" : "Trading Colors & Density"}</span>
-                <span className="ml-auto font-mono text-t2 text-up font-medium">
-                  {colorConvention === "green-up" ? "綠漲" : colorConvention === "red-up" ? "紅漲" : colorConvention === "blue-up" ? "天藍漲" : "金黃漲"} · {fontScale.split("-")[1] || "100"}%
-                </span>
-              </DropdownMenuItem>
-
-              {/* 4. OKX 專用子帳戶 API */}
-              <DropdownMenuItem
-                onClick={() => openPreferences("api")}
-                className={itemCls}
-              >
-                <KeyRound />
-                <span>{language === "zh-TW" ? "OKX 專用子帳戶 API" : "OKX Sub-Account API"}</span>
-                <span className="ml-auto rounded-full bg-secondary px-2 py-0.5 font-mono text-t2 text-muted-foreground">
-                  {language === "zh-TW" ? "未接線" : "not wired"}
-                </span>
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-
-            {/* 無框平滑滑動語言切換槽 Language Switcher */}
-            <div className="my-1.5 rounded-xl bg-secondary/40 p-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-2 text-muted-foreground">
-                  <Globe className="size-3.5" />
-                  <span>{language === "zh-TW" ? "介面語言" : "Language"}</span>
-                </span>
-                <div className="flex items-center rounded-lg bg-background/80 p-0.5 border border-border/50">
-                  <button
-                    type="button"
-                    onClick={() => setLanguage("zh-TW")}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-t3 transition-all",
-                      language === "zh-TW"
-                        ? "bg-secondary text-foreground shadow-xs font-semibold"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    繁中
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLanguage("en")}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-t3 transition-all",
-                      language === "en"
-                        ? "bg-secondary text-foreground shadow-xs font-semibold"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    EN
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <DropdownMenuSeparator className="my-1 bg-border/60" />
-
-            {/* v1：本機單人終端，沒有登入／帳號 */}
-            <p className="px-2.5 py-1 font-mono text-t1 text-muted-foreground/70">
-              {language === "zh-TW" ? "本機單人終端 · 無登入" : "Local single-user terminal · no sign-in"}
-            </p>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
 
-      {/* 定案方案 A: macOS 系統偏好設定浮窗 (4 大專業 Tab) */}
       <PersonalOsModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}

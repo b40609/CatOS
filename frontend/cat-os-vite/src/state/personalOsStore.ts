@@ -19,20 +19,30 @@ export interface ThemePreset {
 
 export const THEME_PRESETS: ThemePreset[] = [
   {
+    id: "sentrix-oled-amber",
+    nameZh: "純黑琥珀金（預設）",
+    nameEn: "OLED Amber",
+    descZh: "0 nit OLED 純黑畫布、微光炭黑卡片、暖琥珀金輔色與 IBM Plex 無襯線字體",
+    surfaceTone: "oled",
+    accentColor: "amber",
+    colorConvention: "green-up",
+    fontFamily: "plex",
+  },
+  {
     id: "catos-obsidian-cyan",
-    nameZh: "CatOS 黑曜冷青（預設）",
+    nameZh: "黑曜冷青終端",
     nameEn: "Obsidian Cyan",
-    descZh: "黑灰白精密終端基底，低疲勞冷青輔色，國際綠漲紅跌",
+    descZh: "極深黑曜底座、低疲勞冷青輔色，國際綠漲紅跌",
     surfaceTone: "noir",
     accentColor: "cyan",
     colorConvention: "green-up",
-    fontFamily: "jetbrains",
+    fontFamily: "plex",
   },
   {
     id: "oled-pure",
     nameZh: "極簡純黑白銀",
     nameEn: "OLED Monochrome",
-    descZh: "0 nit 絕對純黑搭配鈦晶銀白輔色，零色偏極致克制",
+    descZh: "絕對純黑搭配鈦晶銀白輔色，零色偏極致克制",
     surfaceTone: "oled",
     accentColor: "silver",
     colorConvention: "blue-up",
@@ -49,24 +59,14 @@ export const THEME_PRESETS: ThemePreset[] = [
     fontFamily: "sf-pro",
   },
   {
-    id: "carbon-blue",
-    nameZh: "碳纖電光藍",
-    nameEn: "Carbon Cobalt",
-    descZh: "啞光炭黑基底搭配機構鈷藍輔色，適合多螢幕長時看盤",
-    surfaceTone: "carbon",
-    accentColor: "blue",
-    colorConvention: "green-up",
-    fontFamily: "plex",
-  },
-  {
     id: "noir-gold",
-    nameZh: "Noir 經典香檳金",
+    nameZh: "黑曜經典香檳金",
     nameEn: "Noir Gold",
-    descZh: "經典黑曜石底座搭配暖金輔色，保留原始 catOS 配色",
+    descZh: "深邃黑曜石底座搭配香檳金輔色，沉穩交易質感",
     surfaceTone: "noir",
     accentColor: "gold",
     colorConvention: "green-up",
-    fontFamily: "jetbrains",
+    fontFamily: "plex",
   },
   {
     id: "matrix",
@@ -76,7 +76,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     surfaceTone: "emerald-dark",
     accentColor: "emerald",
     colorConvention: "red-up",
-    fontFamily: "jetbrains",
+    fontFamily: "plex",
   },
 ];
 
@@ -109,7 +109,8 @@ export interface PersonalOsState {
   applyPreset: (presetId: string) => void;
 }
 
-const STORAGE_KEY = "catos_personal_os_settings_v3";
+const STORAGE_KEY = "catos_personal_os_settings_v4";
+const LEGACY_STORAGE_KEY_V3 = "catos_personal_os_settings_v3";
 
 export const ACCENT_PALETTE: Record<
   AccentColor,
@@ -120,71 +121,89 @@ export const ACCENT_PALETTE: Record<
     primary: string;
     ring: string;
     foreground: string;
+    ctaFrom: string;
+    ctaTo: string;
   }
 > = {
+  amber: {
+    nameZh: "琥珀金",
+    nameEn: "Warm Amber",
+    hex: "#f08a3e",
+    primary: "#f08a3e",
+    ring: "rgba(240, 138, 62, 0.45)",
+    foreground: "#140c05",
+    ctaFrom: "#ffbe6b",
+    ctaTo: "#e67e30",
+  },
   gold: {
     nameZh: "經典金",
     nameEn: "Champagne Gold",
-    hex: "#f59e0b",
-    primary: "oklch(0.77 0.165 70)",
-    ring: "oklch(0.77 0.165 70 / 45%)",
-    foreground: "#000000",
+    hex: "#e8b45e",
+    primary: "#e8b45e",
+    ring: "rgba(232, 180, 94, 0.45)",
+    foreground: "#140e04",
+    ctaFrom: "#f6d28b",
+    ctaTo: "#d49b3d",
   },
   cyan: {
     nameZh: "賽博青",
     nameEn: "Cyber Cyan",
-    hex: "#06b6d4",
-    primary: "oklch(0.78 0.15 200)",
-    ring: "oklch(0.78 0.15 200 / 45%)",
-    foreground: "#000000",
+    hex: "#22d3ee",
+    primary: "#22d3ee",
+    ring: "rgba(34, 211, 238, 0.42)",
+    foreground: "#041317",
+    ctaFrom: "#67e8f9",
+    ctaTo: "#06b6d4",
   },
   emerald: {
     nameZh: "科技翠",
     nameEn: "Tech Emerald",
     hex: "#10b981",
-    primary: "oklch(0.78 0.15 150)",
-    ring: "oklch(0.78 0.15 150 / 45%)",
-    foreground: "#000000",
+    primary: "#10b981",
+    ring: "rgba(16, 185, 129, 0.42)",
+    foreground: "#03150e",
+    ctaFrom: "#34d399",
+    ctaTo: "#059669",
+  },
+  blue: {
+    nameZh: "電光藍",
+    nameEn: "Electric Blue",
+    hex: "#4b91f1",
+    primary: "#4b91f1",
+    ring: "rgba(75, 145, 241, 0.45)",
+    foreground: "#ffffff",
+    ctaFrom: "#74b0ff",
+    ctaTo: "#2f74de",
   },
   violet: {
     nameZh: "紫羅蘭",
     nameEn: "Neon Violet",
     hex: "#a855f7",
-    primary: "oklch(0.72 0.18 300)",
-    ring: "oklch(0.72 0.18 300 / 45%)",
+    primary: "#a855f7",
+    ring: "rgba(168, 85, 247, 0.45)",
     foreground: "#ffffff",
-  },
-  amber: {
-    nameZh: "琥珀橙",
-    nameEn: "Bloomberg Amber",
-    hex: "#f97316",
-    primary: "oklch(0.74 0.18 55)",
-    ring: "oklch(0.74 0.18 55 / 45%)",
-    foreground: "#000000",
-  },
-  blue: {
-    nameZh: "電光藍",
-    nameEn: "Electric Blue",
-    hex: "#3b82f6",
-    primary: "oklch(0.68 0.17 240)",
-    ring: "oklch(0.68 0.17 240 / 45%)",
-    foreground: "#ffffff",
+    ctaFrom: "#c084fc",
+    ctaTo: "#9333ea",
   },
   rose: {
     nameZh: "緋紅玫",
     nameEn: "Crimson Rose",
     hex: "#f43f5e",
-    primary: "oklch(0.68 0.20 15)",
-    ring: "oklch(0.68 0.20 15 / 45%)",
+    primary: "#f43f5e",
+    ring: "rgba(244, 63, 94, 0.45)",
     foreground: "#ffffff",
+    ctaFrom: "#fb7185",
+    ctaTo: "#e11d48",
   },
   silver: {
     nameZh: "鈦晶銀",
     nameEn: "Titanium Silver",
-    hex: "#cbd5e1",
-    primary: "oklch(0.85 0.02 260)",
-    ring: "oklch(0.85 0.02 260 / 45%)",
-    foreground: "#000000",
+    hex: "#e2e8f0",
+    primary: "#e2e8f0",
+    ring: "rgba(226, 232, 240, 0.42)",
+    foreground: "#090a0d",
+    ctaFrom: "#f8fafc",
+    ctaTo: "#cbd5e1",
   },
 };
 
@@ -198,68 +217,75 @@ export const SURFACE_PALETTE: Record<
     sidebar: string;
     surface: string;
     raised: string;
+    popover: string;
     border: string;
   }
 > = {
+  oled: {
+    nameZh: "OLED 極致純黑",
+    nameEn: "OLED Pure Black",
+    descZh: "0 nit 絕對純黑畫布配微光炭黑卡片，最高對比度與頂級深色質感",
+    bg: "#000000",
+    sidebar: "#060608",
+    surface: "#0e0e11",
+    raised: "#18181d",
+    popover: "#15151a",
+    border: "rgba(255, 255, 255, 0.08)",
+  },
   noir: {
     nameZh: "Noir 黑曜墨黑",
     nameEn: "Noir Obsidian",
-    descZh: "深邃黑曜石，catOS 標誌性經典旗艦底色",
-    bg: "#101114",
-    sidebar: "#141519",
-    surface: "#181a1f",
-    raised: "#21232a",
-    border: "rgba(255, 255, 255, 0.08)",
-  },
-  oled: {
-    nameZh: "OLED 極致純黑",
-    nameEn: "OLED Midnight",
-    descZh: "0 nit 絕對純黑，暗房交易員必備，零雜光極致對比",
-    bg: "#000000",
-    sidebar: "#070709",
-    surface: "#0f0f13",
-    raised: "#16161c",
-    border: "rgba(255, 255, 255, 0.1)",
-  },
-  titanium: {
-    nameZh: "Titanium 冷鈦灰",
-    nameEn: "Titanium Slate",
-    descZh: "Apple Pro 太空冷灰，現代精緻工程質感",
-    bg: "#15171c",
-    sidebar: "#1a1d24",
-    surface: "#20242c",
-    raised: "#2a2f3a",
-    border: "rgba(255, 255, 255, 0.09)",
-  },
-  midnight: {
-    nameZh: "Midnight 幽藍深空",
-    nameEn: "Deep Midnight",
-    descZh: "冷空幽藍色系，賽博極客與深夜看盤專屬",
-    bg: "#0a0e17",
-    sidebar: "#0f1420",
-    surface: "#141b2b",
-    raised: "#1c263c",
-    border: "rgba(56, 189, 248, 0.12)",
+    descZh: "深邃黑曜石微霧層次，柔和護眼的旗艦暗色底座",
+    bg: "#090a0d",
+    sidebar: "#0d0e12",
+    surface: "#131419",
+    raised: "#1c1e25",
+    popover: "#181a21",
+    border: "rgba(255, 255, 255, 0.085)",
   },
   carbon: {
     nameZh: "Carbon 碳纖暗黑",
     nameEn: "Carbon Matrix",
-    descZh: "炭黑啞光，彭博終端高密度數據質感",
-    bg: "#0d0d0f",
-    sidebar: "#121215",
+    descZh: "炭黑啞光，高密度數據閱讀專屬中性灰階",
+    bg: "#0d0d10",
+    sidebar: "#111115",
     surface: "#17171c",
-    raised: "#202026",
-    border: "rgba(255, 255, 255, 0.07)",
+    raised: "#212128",
+    popover: "#1c1c23",
+    border: "rgba(255, 255, 255, 0.08)",
+  },
+  titanium: {
+    nameZh: "Titanium 冷鈦灰",
+    nameEn: "Titanium Slate",
+    descZh: "太空冷灰精密層次，柔和低對比長時盯盤",
+    bg: "#12151a",
+    sidebar: "#161a21",
+    surface: "#1c2028",
+    raised: "#252b36",
+    popover: "#20252f",
+    border: "rgba(255, 255, 255, 0.095)",
+  },
+  midnight: {
+    nameZh: "Midnight 幽藍深空",
+    nameEn: "Deep Midnight",
+    descZh: "深海幽藍色系，深夜盯盤低眩光專屬",
+    bg: "#070b14",
+    sidebar: "#0b101c",
+    surface: "#101726",
+    raised: "#182236",
+    popover: "#141d2e",
+    border: "rgba(120, 175, 255, 0.12)",
   },
   "emerald-dark": {
     nameZh: "Void 墨玉深玄",
     nameEn: "Emerald Void",
-    descZh: "極暗墨玉綠底，駭客矩陣終端專屬暗調",
-    bg: "#07100b",
-    sidebar: "#0b1710",
-    surface: "#102017",
-    raised: "#162c20",
-    border: "rgba(16, 185, 129, 0.12)",
+    descZh: "極暗墨玉底色，高對比低疲勞暗調終端",
+    bg: "#050c08",
+    sidebar: "#08120c",
+    surface: "#0d1b13",
+    raised: "#14271d",
+    popover: "#102117",
+    border: "rgba(52, 211, 153, 0.12)",
   },
 };
 
@@ -369,29 +395,29 @@ export const FONT_FAMILIES: Record<
     cssFamily: string;
   }
 > = {
-  jetbrains: {
-    nameZh: "JetBrains Mono (工程級)",
-    nameEn: "JetBrains Mono",
-    descZh: "JetBrains Mono 代碼數字 + Work Sans 介面，專業量化首選",
-    cssFamily: "'JetBrains Mono', 'Work Sans', ui-sans-serif, system-ui, sans-serif",
+  plex: {
+    nameZh: "IBM Plex Sans（旗艦推薦）",
+    nameEn: "IBM Plex Sans",
+    descZh: "專業金融終端無襯線介面配清晰等寬數字，層次銳利易掃讀",
+    cssFamily: "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', sans-serif",
   },
   "sf-pro": {
-    nameZh: "Apple SF Pro / Inter (洗鍊)",
-    nameEn: "Apple SF Pro",
-    descZh: "macOS 乾淨現代排版，細膩銳利的字重階梯",
-    cssFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    nameZh: "System Sans（洗鍊原感）",
+    nameEn: "System Sans",
+    descZh: "macOS / Windows 原生俐落無襯線排版，細膩字重階梯",
+    cssFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', sans-serif",
+  },
+  jetbrains: {
+    nameZh: "幾何現代（精簡數據）",
+    nameEn: "Modern Sans + Mono",
+    descZh: "清爽無襯線介面搭配 JetBrains Mono 數值對齊，兼顧閱讀與密度",
+    cssFamily: "'IBM Plex Sans', 'Segoe UI', 'Noto Sans TC', sans-serif",
   },
   "space-grotesk": {
-    nameZh: "Space Grotesk (未來科技)",
+    nameZh: "Space Grotesk（科技幾何）",
     nameEn: "Space Grotesk",
-    descZh: "Space Grotesk 幾何現代 + Fira Code 科技等寬",
-    cssFamily: "'Space Grotesk', 'Fira Code', monospace, sans-serif",
-  },
-  plex: {
-    nameZh: "IBM Plex (彭博古典)",
-    nameEn: "IBM Plex",
-    descZh: "IBM Plex Mono 硬核等寬，華爾街量化終端古典氣質",
-    cssFamily: "'IBM Plex Mono', 'IBM Plex Sans', monospace, sans-serif",
+    descZh: "現代幾何無襯線搭配等寬數值，銳利數位終端風格",
+    cssFamily: "'Space Grotesk', 'IBM Plex Sans', 'Noto Sans TC', sans-serif",
   },
 };
 
@@ -400,7 +426,7 @@ export function applyDomSettings(
   accentColor: AccentColor,
   colorConvention: ColorConvention,
   fontScale: FontScale,
-  fontFamily: FontFamily = "jetbrains"
+  fontFamily: FontFamily = "plex"
 ) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
@@ -412,15 +438,17 @@ export function applyDomSettings(
   root.style.setProperty("--ui-font-scale", scale.uiScale);
   root.style.setProperty("--ui-content-scale", scale.uiScale);
 
-  // 2. 字體家族風格
-  const font = FONT_FAMILIES[fontFamily] || FONT_FAMILIES.jetbrains;
+  // 2. 字體家族風格（介面統一用乾淨無襯線，數字由 .num / .font-mono 獨立控管）
+  const font = FONT_FAMILIES[fontFamily] || FONT_FAMILIES.plex;
   root.style.setProperty("--font-primary-family", font.cssFamily);
+  root.style.setProperty("--font-sans", font.cssFamily);
+  root.style.setProperty("--font-display", font.cssFamily);
   if (body) {
     body.style.fontFamily = font.cssFamily;
   }
 
   // 3. 系統底座外觀 (同時覆寫變數與實體 DOM，確保 100% 即時反應)
-  const surf = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.noir;
+  const surf = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.oled;
   root.style.setProperty("--background", surf.bg);
   root.style.setProperty("--color-background", surf.bg);
   root.style.setProperty("--sidebar", surf.sidebar);
@@ -431,29 +459,33 @@ export function applyDomSettings(
   root.style.setProperty("--color-surface-raised", surf.raised);
   root.style.setProperty("--card", surf.surface);
   root.style.setProperty("--color-card", surf.surface);
-  root.style.setProperty("--popover", surf.raised);
-  root.style.setProperty("--color-popover", surf.raised);
+  root.style.setProperty("--popover", surf.popover);
+  root.style.setProperty("--color-popover", surf.popover);
   root.style.setProperty("--secondary", surf.raised);
   root.style.setProperty("--color-secondary", surf.raised);
   root.style.setProperty("--border", surf.border);
   root.style.setProperty("--color-border", surf.border);
+  root.style.setProperty("--sidebar-border", surf.border);
+  root.style.setProperty("--color-sidebar-border", surf.border);
 
   if (body) {
     body.style.backgroundColor = surf.bg;
   }
 
-  // 4. 系統強調光色 (與漲跌色徹底分開；連同舊 gold/accent token 一併跟隨)
-  const acc = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.cyan;
+  // 4. 系統強調光色 (與漲跌色徹底分開；同步更新柔光漸層 CTA 與焦點環)
+  const acc = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
   root.style.setProperty("--primary", acc.primary);
   root.style.setProperty("--color-primary", acc.primary);
   root.style.setProperty("--primary-foreground", acc.foreground);
   root.style.setProperty("--color-primary-foreground", acc.foreground);
   root.style.setProperty("--gold", acc.primary);
   root.style.setProperty("--color-gold", acc.primary);
-  root.style.setProperty("--gold-bright", acc.primary);
-  root.style.setProperty("--color-gold-bright", acc.primary);
-  root.style.setProperty("--accent", `color-mix(in oklab, ${acc.primary} 16%, ${surf.surface})`);
-  root.style.setProperty("--color-accent", `color-mix(in oklab, ${acc.primary} 16%, ${surf.surface})`);
+  root.style.setProperty("--gold-bright", acc.ctaFrom);
+  root.style.setProperty("--color-gold-bright", acc.ctaFrom);
+  root.style.setProperty("--cta-from", acc.ctaFrom);
+  root.style.setProperty("--cta-to", acc.ctaTo);
+  root.style.setProperty("--accent", `color-mix(in oklab, ${acc.primary} 14%, ${surf.surface})`);
+  root.style.setProperty("--color-accent", `color-mix(in oklab, ${acc.primary} 14%, ${surf.surface})`);
   root.style.setProperty("--accent-hex", acc.hex);
   root.style.setProperty("--ring", acc.ring);
   root.style.setProperty("--color-ring", acc.ring);
@@ -477,23 +509,37 @@ function loadInitialState(): Partial<PersonalOsState> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) return JSON.parse(raw);
+    // 無痛遷移 v3 個人身分與看盤設定，但自動啟用 v4 全新 OLED 純黑無襯線視覺基準
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY_V3);
+    if (legacy) {
+      const prev = JSON.parse(legacy) as Partial<PersonalOsState>;
+      const migratedAvatar = prev.avatar && prev.avatar !== "⚡" && prev.avatar !== "≡" ? prev.avatar : "";
+      return {
+        avatar: migratedAvatar,
+        displayName: prev.displayName,
+        subAccountAlias: prev.subAccountAlias,
+        traderBadge: prev.traderBadge,
+        colorConvention: prev.colorConvention,
+        fontScale: prev.fontScale,
+      };
+    }
   } catch {}
   return {};
 }
 
 const initial = loadInitialState();
-const defaultTone: SurfaceTone = (initial.surfaceTone as SurfaceTone) || "noir";
-const defaultAccent: AccentColor = (initial.accentColor as AccentColor) || "cyan";
+const defaultTone: SurfaceTone = (initial.surfaceTone as SurfaceTone) || "oled";
+const defaultAccent: AccentColor = (initial.accentColor as AccentColor) || "amber";
 const defaultColor: ColorConvention = (initial.colorConvention as ColorConvention) || "green-up";
 const defaultFont: FontScale = (initial.fontScale as FontScale) || "standard-100";
-const defaultFontFamily: FontFamily = (initial.fontFamily as FontFamily) || "jetbrains";
+const defaultFontFamily: FontFamily = (initial.fontFamily as FontFamily) || "plex";
 
 if (typeof document !== "undefined") {
   applyDomSettings(defaultTone, defaultAccent, defaultColor, defaultFont, defaultFontFamily);
 }
 
 export const usePersonalOs = create<PersonalOsState>((set, get) => ({
-  avatar: initial.avatar || "⚡",
+  avatar: initial.avatar ?? "",
   displayName: initial.displayName || "CatOS",
   subAccountAlias: initial.subAccountAlias || "OKX-SWAP-01",
   traderBadge: initial.traderBadge || "TRADER",
