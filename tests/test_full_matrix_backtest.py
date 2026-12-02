@@ -252,6 +252,118 @@ class FullMatrixBacktestTests(unittest.TestCase):
         self.assertEqual(len(aligned[1]), 1)
         self.assertEqual(aligned[1][0][1], D("-0.0001"))
 
+    def test_paired_carry_captures_altcoin_spot_basis_funding_and_interest(self):
+        t0 = 20_000 * DAY_MS + 16 * HOUR_MS  # spans 2 UTC days across 5 x 4H bars
+        step = fm.BAR_4H_MS
+        # Synthetic DOGE-USDT & DOGE-USDT-SWAP:
+        # Bar 0: signal opens +10000 spot & -10000 swap at Bar 1 open (= 1.00)
+        # Bar 2: both rally to 1.50 -> long spot worth 15000 > open_eq ~10000 -> incurs USDT debt interest;
+        #        swap pays +0.001 funding (earned by short swap!)
+        # Bar 3: basis widens: spot 1.50, swap 1.53 (+200 bps adverse basis for short perp -> MTM drops ~300)
+        # Bar 4: basis converges back to 1.50 / 1.50
+        spot_bars = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("1.00"), D("1.01"), D("0.99"), D("1.00")),
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("1.00"), D("1.02"), D("0.99"), D("1.00")),
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("1.50"), D("1.52"), D("1.48"), D("1.50")),
+            t0 + 3 * step: fm.bb.Bar(t0 + 3 * step, D("1.50"), D("1.52"), D("1.48"), D("1.50")),
+            t0 + 4 * step: fm.bb.Bar(t0 + 4 * step, D("1.50"), D("1.51"), D("1.49"), D("1.50")),
+        }
+        swap_bars = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("1.00"), D("1.01"), D("0.99"), D("1.00")),
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("1.00"), D("1.02"), D("0.99"), D("1.00")),
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("1.50"), D("1.52"), D("1.48"), D("1.50")),
+            t0 + 3 * step: fm.bb.Bar(t0 + 3 * step, D("1.50"), D("1.54"), D("1.49"), D("1.53")),
+            t0 + 4 * step: fm.bb.Bar(t0 + 4 * step, D("1.50"), D("1.51"), D("1.49"), D("1.50")),
+        }
+        bundle = {
+            "timeline": [t0 + i * step for i in range(5)],
+            "candles": {"DOGE-USDT": spot_bars, "DOGE-USDT-SWAP": swap_bars},
+            "funding": {"DOGE-USDT-SWAP": {t0 + 2 * step: D("0.001")}},
+        }
+        _, sm = fm._run_pair_carry_mode(
+            bundle,
+            spot_sym="DOGE-USDT",
+            swap_sym="DOGE-USDT-SWAP",
+            gated=False,
+            mode="maker_ideal",
+            eval_start_ms=t0,
+        )
+        self.assertFalse(sm["liquidated"])
+        self.assertEqual(sm["trades"], 2)  # 1 spot buy + 1 swap sell
+        # Short 10,000 DOGE-SWAP at mark 1.50 * 0.001 = +15.00 USDT funding earned
+        self.assertEqual(D(sm["funding_net_pnl"]), D("15.00"))
+        # Spot jumped to 15,000 while equity ~10,000 -> non-zero USDT debt interest charged
+        self.assertGreater(D(sm["margin_interest_paid"]), ZERO)
+
+    def test_paired_carry_no_false_liquidation_on_co_movement_but_catches_unhedged_leg(self):
+        t0 = 20_000 * DAY_MS + 20 * HOUR_MS  # spans 2 UTC days across 4 x 4H bars
+        step = fm.BAR_4H_MS
+        # Bar 1 opens paired 1x spot + 1x short swap at 1.00.
+        # Bar 2 has huge intra-bar range (low 0.60, high 1.80) moving TOGETHER on both spot and swap:
+        #   - Hedged pair must survive (equity ~10,000 minus 15% haircut on spot = ~7,300 >> MMR).
+        #   - If spot leg misses under maker_limit (unhedged short swap!), high 2.20 liquidates it!
+        spot_hedged = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("1.00"), D("1.01"), D("0.99"), D("1.00")),
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("1.00"), D("1.02"), D("0.98"), D("1.00")),
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("1.00"), D("1.80"), D("0.60"), D("1.10")),
+            t0 + 3 * step: fm.bb.Bar(t0 + 3 * step, D("1.10"), D("1.12"), D("1.08"), D("1.10")),
+        }
+        swap_hedged = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("1.00"), D("1.01"), D("0.99"), D("1.00")),
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("1.00"), D("1.02"), D("0.98"), D("1.00")),
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("1.00"), D("1.80"), D("0.60"), D("1.10")),
+            t0 + 3 * step: fm.bb.Bar(t0 + 3 * step, D("1.10"), D("1.12"), D("1.08"), D("1.10")),
+        }
+        bundle_ok = {
+            "timeline": [t0 + i * step for i in range(4)],
+            "candles": {"DOGE-USDT": spot_hedged, "DOGE-USDT-SWAP": swap_hedged},
+            "funding": {"DOGE-USDT-SWAP": {}},
+        }
+        _, sm_ok = fm._run_pair_carry_mode(
+            bundle_ok, spot_sym="DOGE-USDT", swap_sym="DOGE-USDT-SWAP",
+            gated=False, mode="maker_ideal", eval_start_ms=t0,
+        )
+        self.assertFalse(sm_ok["liquidated"])
+
+        # Now spot never dips below 1.00 on bar 1 (low=1.00 -> buy limit misses!),
+        # while swap ticks above 1.00 (high=1.02 -> short swap fills!), then bar 2 spikes to 2.20 -> LIQUIDATED!
+        spot_miss = dict(spot_hedged)
+        spot_miss[t0 + 1 * step] = fm.bb.Bar(t0 + 1 * step, D("1.00"), D("1.05"), D("1.00"), D("1.02"))
+        spot_miss[t0 + 2 * step] = fm.bb.Bar(t0 + 2 * step, D("1.02"), D("2.20"), D("1.01"), D("2.10"))
+        swap_spike = dict(swap_hedged)
+        swap_spike[t0 + 2 * step] = fm.bb.Bar(t0 + 2 * step, D("1.02"), D("2.20"), D("1.01"), D("2.10"))
+        bundle_liq = {
+            "timeline": [t0 + i * step for i in range(4)],
+            "candles": {"DOGE-USDT": spot_miss, "DOGE-USDT-SWAP": swap_spike},
+            "funding": {"DOGE-USDT-SWAP": {}},
+        }
+        _, sm_liq = fm._run_pair_carry_mode(
+            bundle_liq, spot_sym="DOGE-USDT", swap_sym="DOGE-USDT-SWAP",
+            gated=False, mode="maker_limit", eval_start_ms=t0,
+        )
+        self.assertTrue(sm_liq["liquidated"])
+
+    def test_basis_stats_exact_decimal_extremes(self):
+        t0 = 20_000 * DAY_MS
+        step = fm.BAR_4H_MS
+        spot = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("100"), D("100"), D("100"), D("100")),
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("100"), D("100"), D("100"), D("100")),
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("100"), D("100"), D("100"), D("100")),
+        }
+        swap = {
+            t0 + 0 * step: fm.bb.Bar(t0 + 0 * step, D("100"), D("100"), D("100"), D("99")),    # -100 bps
+            t0 + 1 * step: fm.bb.Bar(t0 + 1 * step, D("100"), D("100"), D("100"), D("100.5")), # +50 bps
+            t0 + 2 * step: fm.bb.Bar(t0 + 2 * step, D("100"), D("100"), D("100"), D("102")),   # +200 bps
+        }
+        st = fm.compute_basis_stats(spot, swap, t0)
+        self.assertEqual(st["bars"], 3)
+        self.assertEqual(st["mean_bps"], "50.00")
+        self.assertEqual(st["median_bps"], "50.00")
+        self.assertEqual(st["max_pos_bps"], "200.00")
+        self.assertEqual(st["min_neg_bps"], "-100.00")
+        self.assertEqual(st["pct_positive_basis"], "66.7")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -818,12 +818,20 @@ def run_multi_asset_exec(
     mode: str,
     apply_spot_margin_costs: bool,
     decide_fn,
+    spot_discounts: dict[str, Decimal] | None = None,
+    taker_fee: Decimal = TAKER_FEE,
+    taker_slip_bps: Decimal = TAKER_SLIP_BPS,
+    maker_fee: Decimal = MAKER_FEE,
+    perp_mmr: Decimal = bb.PERP_MMR,
+    usdt_daily_interest: Decimal = bb.OKX_USDT_DAILY_INTEREST,
+    paired_liquidation_check: bool = False,
 ) -> tuple[dict[int, Decimal], dict]:
     """Multi-asset causal 4H backtester supporting taker / maker_ideal / maker_limit / maker_chase."""
     with localcontext(ACCOUNTING_CTX):
         timeline: list[int] = bundle["timeline"]
         candles: dict[str, dict[int, bb.Bar]] = bundle["candles"]
         funding: dict[str, dict[int, Decimal]] = bundle["funding"]
+        discounts = spot_discounts if spot_discounts is not None else {"BTC-USDT": bb.OKX_BTC_DISCOUNT}
 
         eval_start_idx = 0
         for i, ms in enumerate(timeline):
@@ -833,7 +841,7 @@ def run_multi_asset_exec(
         else:
             raise ValueError(f"eval_start_ms {eval_start_ms} past end of timeline")
 
-        slip_frac = TAKER_SLIP_BPS / BPS
+        slip_frac = taker_slip_bps / BPS
         positions: dict[str, Decimal] = {}
         cash_usdt = initial_balance
         pending_target: tuple[dict[str, Decimal], dict[str, Decimal]] | None = None
@@ -848,6 +856,7 @@ def run_multi_asset_exec(
         maker_missed = 0
         chase_fills = 0
         liquidated = False
+        min_margin_buffer_pct: Decimal | None = None
 
         day_equity: dict[int, Decimal] = {}
         state: dict = {"eval_start_idx": eval_start_idx}
@@ -856,10 +865,10 @@ def run_multi_asset_exec(
         for idx in range(eval_start_idx, len(timeline)):
             ms = timeline[idx]
 
-            # 1. Funding
+            # 1. Funding (applies to SWAP instruments only, never SPOT)
             if not liquidated and positions:
                 for sym, qty in list(positions.items()):
-                    if qty == ZERO or sym == "BTC-USDT":
+                    if qty == ZERO or not sym.endswith("-SWAP"):
                         continue
                     fr = funding.get(sym, {}).get(ms)
                     if fr is not None:
@@ -871,40 +880,84 @@ def run_multi_asset_exec(
 
             # 2. Liquidation check
             if not liquidated and positions:
-                spot_qty = positions.get("BTC-USDT", ZERO)
-                btc_spot_bar = candles["BTC-USDT"][ms]
-                worst_spot = spot_qty * btc_spot_bar.low if spot_qty > ZERO else ZERO
-                worst_perp = ZERO
-                gross_worst = worst_spot
-                for sym, qty in positions.items():
-                    if sym == "BTC-USDT" or qty == ZERO:
-                        continue
-                    sbar = candles[sym].get(ms)
-                    if sbar is None:
-                        continue
-                    adverse_px = sbar.low if qty > ZERO else sbar.high
-                    worst_perp += qty * adverse_px
-                    gross_worst += abs(qty) * adverse_px
-                discount = bb.OKX_BTC_DISCOUNT if (apply_spot_margin_costs and spot_qty > ZERO) else ONE
-                worst_eq = cash_usdt + worst_spot * discount + worst_perp
-                if worst_eq <= gross_worst * bb.PERP_MMR:
-                    liquidated = True
-                    cash_usdt = ZERO
-                    positions.clear()
-                    pending_target = None
+                if paired_liquidation_check:
+                    # Synchronous 3-scenario check (bar high / bar low / bar close):
+                    # avoids false liquidation from pairing intra-bar spot.low with perp.high
+                    # at different moments, while accurately catching haircut squeeze,
+                    # basis blow-out, and unhedged single-leg liquidation!
+                    worst_ratio: Decimal | None = None
+                    for field in ("high", "low", "close"):
+                        eq_s = cash_usdt
+                        gross_s = ZERO
+                        for sym, qty in positions.items():
+                            if qty == ZERO:
+                                continue
+                            sbar = candles[sym].get(ms)
+                            if sbar is None:
+                                continue
+                            px = getattr(sbar, field)
+                            if not sym.endswith("-SWAP"):
+                                disc = discounts.get(sym, ONE) if (apply_spot_margin_costs and qty > ZERO) else ONE
+                                eq_s += qty * px * disc
+                                gross_s += abs(qty) * px * disc
+                            else:
+                                eq_s += qty * px
+                                gross_s += abs(qty) * px
+                        if gross_s > ZERO:
+                            ratio_pct = (eq_s / gross_s) * HUNDRED
+                            if worst_ratio is None or ratio_pct < worst_ratio:
+                                worst_ratio = ratio_pct
+                        if eq_s <= gross_s * perp_mmr:
+                            liquidated = True
+                            cash_usdt = ZERO
+                            positions.clear()
+                            pending_target = None
+                            break
+                    if worst_ratio is not None and (min_margin_buffer_pct is None or worst_ratio < min_margin_buffer_pct):
+                        min_margin_buffer_pct = worst_ratio
+                else:
+                    spot_qty = positions.get("BTC-USDT", ZERO)
+                    btc_spot_bar = candles["BTC-USDT"][ms]
+                    worst_spot = spot_qty * btc_spot_bar.low if spot_qty > ZERO else ZERO
+                    worst_perp = ZERO
+                    gross_worst = worst_spot
+                    for sym, qty in positions.items():
+                        if sym == "BTC-USDT" or qty == ZERO:
+                            continue
+                        sbar = candles[sym].get(ms)
+                        if sbar is None:
+                            continue
+                        adverse_px = sbar.low if qty > ZERO else sbar.high
+                        worst_perp += qty * adverse_px
+                        gross_worst += abs(qty) * adverse_px
+                    discount = discounts.get("BTC-USDT", bb.OKX_BTC_DISCOUNT) if (apply_spot_margin_costs and spot_qty > ZERO) else ONE
+                    worst_eq = cash_usdt + worst_spot * discount + worst_perp
+                    if worst_eq <= gross_worst * perp_mmr:
+                        liquidated = True
+                        cash_usdt = ZERO
+                        positions.clear()
+                        pending_target = None
 
-            # 3. USDT debt interest
-            if not liquidated and apply_spot_margin_costs and positions.get("BTC-USDT", ZERO) > ZERO:
-                spot_val = positions["BTC-USDT"] * candles["BTC-USDT"][ms].open
-                open_eq = cash_usdt + spot_val + sum(
-                    (q * candles[s][ms].open for s, q in positions.items() if s != "BTC-USDT" and ms in candles[s]),
-                    ZERO,
-                )
-                usdt_debt = max(ZERO, spot_val - open_eq)
-                if usdt_debt > ZERO:
-                    bar_int = usdt_debt * (bb.OKX_USDT_DAILY_INTEREST / ce.BARS_PER_DAY)
-                    cash_usdt -= bar_int
-                    interest_total += bar_int
+            # 3. USDT debt interest (whenever long spot market value exceeds account open equity)
+            if not liquidated and apply_spot_margin_costs:
+                spot_val = ZERO
+                perp_val = ZERO
+                for sym, qty in positions.items():
+                    if qty == ZERO or ms not in candles[sym]:
+                        continue
+                    px_o = candles[sym][ms].open
+                    if not sym.endswith("-SWAP"):
+                        if qty > ZERO:
+                            spot_val += qty * px_o
+                    else:
+                        perp_val += qty * px_o
+                if spot_val > ZERO:
+                    open_eq = cash_usdt + spot_val + perp_val
+                    usdt_debt = max(ZERO, spot_val - open_eq)
+                    if usdt_debt > ZERO:
+                        bar_int = usdt_debt * (usdt_daily_interest / ce.BARS_PER_DAY)
+                        cash_usdt -= bar_int
+                        interest_total += bar_int
 
             # 4. Execute pending rebalance
             if not liquidated and pending_target is not None:
@@ -926,11 +979,11 @@ def run_multi_asset_exec(
 
                     if mode == "taker":
                         fill_px = sbar.open * (ONE + slip_frac) if is_buy else sbar.open * (ONE - slip_frac)
-                        fee_r = TAKER_FEE
+                        fee_r = taker_fee
                         did_fill = True
                     elif mode == "maker_ideal":
                         fill_px = sbar.open
-                        fee_r = MAKER_FEE
+                        fee_r = maker_fee
                         did_fill = True
                         maker_attempts += 1
                         maker_filled += 1
@@ -945,13 +998,13 @@ def run_multi_asset_exec(
                         if hit:
                             maker_filled += 1
                             fill_px = limit_px
-                            fee_r = MAKER_FEE
+                            fee_r = maker_fee
                             did_fill = True
                         elif mode == "maker_chase":
                             maker_missed += 1
                             chase_fills += 1
                             fill_px = sbar.close * (ONE + slip_frac) if is_buy else sbar.close * (ONE - slip_frac)
-                            fee_r = TAKER_FEE
+                            fee_r = taker_fee
                             did_fill = True
                         else:
                             maker_missed += 1
@@ -1014,6 +1067,8 @@ def run_multi_asset_exec(
             if maker_attempts > 0
             else None
         )
+        if min_margin_buffer_pct is not None:
+            summary["min_margin_buffer_pct"] = str(round(min_margin_buffer_pct, 2))
         return day_equity, summary
 
 
@@ -1627,8 +1682,9 @@ def run_matrix_d_funding_10coins(data_root: Path) -> dict:
                 if len(q) == 30 and run_sum < worst_30d:
                     worst_30d = run_sum
 
+            spot_sym = sym.removesuffix("-SWAP")
             per_coin[sym] = {
-                "has_local_spot_4h": sym == "BTC-USDT-SWAP",
+                "has_local_spot_4h": (btcdom_dir / spot_sym / "candles_4h.csv").is_file(),
                 "events_4y": len(events_4y),
                 "cum_funding_4y_pct": str(round(cum_4y, 2)),
                 "ann_funding_4y_pct": str(round(ann_4y, 2)),
@@ -1681,6 +1737,367 @@ def run_matrix_d_funding_10coins(data_root: Path) -> dict:
             },
             "per_coin": per_coin,
         }
+
+
+# ---------------------------------------------------------------------------
+# Matrix E: 5-Coin True Dual-Leg (Spot + Short Swap) Carry & Basis Audit
+# ---------------------------------------------------------------------------
+
+SPOT_CARRY_5_PAIRS: tuple[tuple[str, str], ...] = (
+    ("BTC-USDT", "BTC-USDT-SWAP"),
+    ("DOGE-USDT", "DOGE-USDT-SWAP"),
+    ("LINK-USDT", "LINK-USDT-SWAP"),
+    ("XRP-USDT", "XRP-USDT-SWAP"),
+    ("ETH-USDT", "ETH-USDT-SWAP"),
+)
+
+# Conservative collateral haircut assumptions for OKX multi-currency cross margin.
+# BTC uses bb.OKX_BTC_DISCOUNT (0.98); non-BTC haircuts are conservative research
+# assumptions (live deployment must verify actual OKX tier discount rates).
+SPOT_CARRY_DISCOUNTS: dict[str, Decimal] = {
+    "BTC-USDT": bb.OKX_BTC_DISCOUNT,
+    "ETH-USDT": D("0.95"),
+    "XRP-USDT": D("0.85"),
+    "DOGE-USDT": D("0.85"),
+    "LINK-USDT": D("0.85"),
+}
+
+
+def compute_basis_stats(
+    spot_bars: dict[int, bb.Bar],
+    swap_bars: dict[int, bb.Bar],
+    start_ms: int,
+) -> dict:
+    """Compute exact Decimal 4H close basis = (swap - spot) / spot in bps."""
+    with localcontext(ACCOUNTING_CTX):
+        common_ms = sorted(ms for ms in (set(spot_bars) & set(swap_bars)) if ms >= start_ms)
+        if not common_ms:
+            raise ValueError("no overlapping spot/swap bars for basis stats")
+
+        samples: list[tuple[Decimal, int]] = []
+        pos_cnt = 0
+        for ms in common_ms:
+            sp = spot_bars[ms].close
+            sw = swap_bars[ms].close
+            if sp <= ZERO:
+                continue
+            bps = ((sw - sp) / sp) * BPS
+            samples.append((bps, ms))
+            if bps > ZERO:
+                pos_cnt += 1
+
+        n = len(samples)
+        vals = sorted(x[0] for x in samples)
+        mean_bps = sum(vals, ZERO) / D(n)
+        var_bps = sum(((v - mean_bps) * (v - mean_bps) for v in vals), ZERO) / D(max(1, n - 1))
+        std_bps = var_bps.sqrt() if var_bps > ZERO else ZERO
+
+        def pct(p: Decimal) -> Decimal:
+            idx = int(((D(n - 1) * p) / HUNDRED).to_integral_value(rounding=ROUND_HALF_EVEN))
+            idx = max(0, min(n - 1, idx))
+            return vals[idx]
+
+        max_bps, max_ms = max(samples, key=lambda x: x[0])
+        min_bps, min_ms = min(samples, key=lambda x: x[0])
+
+        return {
+            "bars": n,
+            "mean_bps": str(round(mean_bps, 2)),
+            "std_bps": str(round(std_bps, 2)),
+            "p01_bps": str(round(pct(D("1")), 2)),
+            "p05_bps": str(round(pct(D("5")), 2)),
+            "median_bps": str(round(pct(D("50")), 2)),
+            "p95_bps": str(round(pct(D("95")), 2)),
+            "p99_bps": str(round(pct(D("99")), 2)),
+            "max_pos_bps": str(round(max_bps, 2)),
+            "max_pos_utc": datetime.fromtimestamp(max_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+            "min_neg_bps": str(round(min_bps, 2)),
+            "min_neg_utc": datetime.fromtimestamp(min_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+            "pct_positive_basis": str(round(D(pos_cnt) / D(n) * HUNDRED, 1)),
+        }
+
+
+def _monthly_stats_from_curve(day_equity: dict[int, Decimal]) -> tuple[str, str]:
+    """Compute positive months count and worst monthly return % from a daily equity curve."""
+    with localcontext(ACCOUNTING_CTX):
+        days = sorted(day_equity)
+        if len(days) < 2:
+            return "0/0", "0.00"
+        by_ym: dict[tuple[int, int], list[tuple[int, Decimal]]] = {}
+        for dk in days:
+            dt = datetime.fromtimestamp(dk * 86400, tz=timezone.utc)
+            by_ym.setdefault((dt.year, dt.month), []).append((dk, day_equity[dk]))
+        ym_keys = sorted(by_ym)
+        prev_eq = by_ym[ym_keys[0]][0][1]
+        rets: list[Decimal] = []
+        for ym in ym_keys:
+            pts = by_ym[ym]
+            if len(pts) < 10:
+                # Skip tiny boundary stub month (< 10 days, e.g. Dec 1 cutoff)
+                prev_eq = pts[-1][1]
+                continue
+            end_eq = pts[-1][1]
+            r_pct = ((end_eq - prev_eq) / prev_eq * HUNDRED) if prev_eq > ZERO else ZERO
+            rets.append(r_pct)
+            prev_eq = end_eq
+        if not rets:
+            return "0/0", "0.00"
+        pos = sum(1 for r in rets if r > ZERO)
+        return f"{pos}/{len(rets)}", str(round(min(rets), 2))
+
+
+def _run_pair_carry_mode(
+    bundle: dict,
+    *,
+    spot_sym: str,
+    swap_sym: str,
+    gated: bool,
+    mode: str,
+    eval_start_ms: int,
+    spot_discounts: dict[str, Decimal] | None = None,
+    taker_fee: Decimal = TAKER_FEE,
+    taker_slip_bps: Decimal = TAKER_SLIP_BPS,
+    maker_fee: Decimal = MAKER_FEE,
+    perp_mmr: Decimal = bb.PERP_MMR,
+    usdt_daily_interest: Decimal = bb.OKX_USDT_DAILY_INTEREST,
+) -> tuple[dict[int, Decimal], dict]:
+    timeline = bundle["timeline"]
+    candles = bundle["candles"]
+    funding_sym = bundle["funding"].get(swap_sym, {})
+    ev_history: list[Decimal] = []
+    for ms in timeline:
+        if ms >= eval_start_ms:
+            break
+        fr = funding_sym.get(ms)
+        if fr is not None:
+            ev_history.append(fr)
+    ann_mult = D("1095")
+
+    def decide(idx: int, ms: int, close_eq: Decimal, positions: dict[str, Decimal], state: dict):
+        fr = funding_sym.get(ms)
+        if fr is not None:
+            ev_history.append(fr)
+        active = state.get("carry_active", not gated)
+        if gated and len(ev_history) >= 21:
+            ann_fr = (sum(ev_history[-21:], ZERO) / D("21")) * ann_mult
+            if active and ann_fr < ZERO:
+                active = False
+            elif not active and ann_fr >= D("0.03"):
+                active = True
+        state["carry_active"] = active
+        if not active:
+            return {} if positions else None
+        target = {spot_sym: close_eq, swap_sym: -close_eq}
+        if not positions:
+            return target
+        if (idx - state["eval_start_idx"]) % 42 != 0:
+            return None
+        spot_n = positions.get(spot_sym, ZERO) * candles[spot_sym][ms].close
+        perp_n = positions.get(swap_sym, ZERO) * candles[swap_sym][ms].close
+        if (
+            abs(spot_n - close_eq) / close_eq > D("0.05")
+            or abs(perp_n + close_eq) / close_eq > D("0.05")
+        ):
+            return target
+        return None
+
+    curve, sm = run_multi_asset_exec(
+        bundle,
+        eval_start_ms=eval_start_ms,
+        initial_balance=INITIAL_BALANCE,
+        mode=mode,
+        apply_spot_margin_costs=True,
+        decide_fn=decide,
+        spot_discounts=spot_discounts if spot_discounts is not None else SPOT_CARRY_DISCOUNTS,
+        taker_fee=taker_fee,
+        taker_slip_bps=taker_slip_bps,
+        maker_fee=maker_fee,
+        perp_mmr=perp_mmr,
+        usdt_daily_interest=usdt_daily_interest,
+        paired_liquidation_check=True,
+    )
+    with localcontext(ACCOUNTING_CTX):
+        net_pnl = D(sm["end_equity"]) - INITIAL_BALANCE
+        basis_reb_pnl = net_pnl - D(sm["funding_net_pnl"]) + D(sm["fees_paid"]) + D(sm["margin_interest_paid"])
+        sm["net_pnl"] = str(round(net_pnl, 2))
+        sm["basis_and_rebalance_pnl"] = str(round(basis_reb_pnl, 2))
+        pos_m, worst_m = _monthly_stats_from_curve(curve)
+        sm["pos_months"] = pos_m
+        sm["worst_month_pct"] = worst_m
+    return curve, sm
+
+
+def load_spot_carry_bundle(btcdom_dir: Path, pairs: tuple[tuple[str, str], ...] = SPOT_CARRY_5_PAIRS) -> dict:
+    candles: dict[str, dict[int, bb.Bar]] = {}
+    funding: dict[str, dict[int, Decimal]] = {}
+    manifests: dict[str, dict] = {}
+    common_times: set[int] | None = None
+
+    for spot_sym, swap_sym in pairs:
+        for sym, is_swap in ((spot_sym, False), (swap_sym, True)):
+            idir = btcdom_dir / sym
+            manifests[sym] = json.loads((idir / "manifest.json").read_text(encoding="utf-8"))
+            c = bb.load_candles_csv(idir / "candles_4h.csv")
+            candles[sym] = c
+            ts = set(c.keys())
+            common_times = ts if common_times is None else (common_times & ts)
+            if is_swap:
+                funding[sym] = bb.load_funding_csv(idir / "funding_full.csv")
+
+    timeline = sorted(common_times or ())
+    return {"timeline": timeline, "candles": candles, "funding": funding, "manifests": manifests}
+
+
+def run_matrix_e_multi_spot_carry(data_root: Path) -> dict:
+    btcdom_dir = data_root / "btcdom-research"
+    bundle = load_spot_carry_bundle(btcdom_dir, SPOT_CARRY_5_PAIRS)
+    modes_e = ("taker", "maker_ideal", "maker_limit", "maker_chase")
+
+    per_coin: dict[str, dict] = {}
+    # Store curves for portfolio combinations
+    curves_4y_always_chase: dict[str, dict[int, Decimal]] = {}
+    curves_full_always_chase: dict[str, dict[int, Decimal]] = {}
+    curves_4y_always_taker: dict[str, dict[int, Decimal]] = {}
+    curves_full_always_taker: dict[str, dict[int, Decimal]] = {}
+    curves_4y_gated_chase: dict[str, dict[int, Decimal]] = {}
+    curves_full_gated_chase: dict[str, dict[int, Decimal]] = {}
+    curves_4y_stress_2x: dict[str, dict[int, Decimal]] = {}
+    curves_4y_stress_3x_int: dict[str, dict[int, Decimal]] = {}
+    metas_4y_always_chase: list[dict] = []
+    metas_full_always_chase: list[dict] = []
+    metas_4y_always_taker: list[dict] = []
+    metas_full_always_taker: list[dict] = []
+    metas_4y_gated_chase: list[dict] = []
+    metas_full_gated_chase: list[dict] = []
+
+    for spot_sym, swap_sym in SPOT_CARRY_5_PAIRS:
+        coin = spot_sym.split("-")[0]
+        basis_4y = compute_basis_stats(bundle["candles"][spot_sym], bundle["candles"][swap_sym], COMMON_START_MS)
+        basis_full = compute_basis_stats(bundle["candles"][spot_sym], bundle["candles"][swap_sym], FULL_START_MS)
+
+        always_4y: dict[str, dict] = {}
+        always_full: dict[str, dict] = {}
+        gated_4y: dict[str, dict] = {}
+        gated_full: dict[str, dict] = {}
+
+        for m in modes_e:
+            c4a, s4a = _run_pair_carry_mode(bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode=m, eval_start_ms=COMMON_START_MS)
+            cfa, sfa = _run_pair_carry_mode(bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode=m, eval_start_ms=FULL_START_MS)
+            c4g, s4g = _run_pair_carry_mode(bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=True, mode=m, eval_start_ms=COMMON_START_MS)
+            cfg, sfg = _run_pair_carry_mode(bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=True, mode=m, eval_start_ms=FULL_START_MS)
+            always_4y[m] = s4a
+            always_full[m] = sfa
+            gated_4y[m] = s4g
+            gated_full[m] = sfg
+
+            if m == "maker_chase":
+                curves_4y_always_chase[coin] = c4a
+                metas_4y_always_chase.append(s4a)
+                curves_full_always_chase[coin] = cfa
+                metas_full_always_chase.append(sfa)
+                curves_4y_gated_chase[coin] = c4g
+                metas_4y_gated_chase.append(s4g)
+                curves_full_gated_chase[coin] = cfg
+                metas_full_gated_chase.append(sfg)
+            elif m == "taker":
+                curves_4y_always_taker[coin] = c4a
+                metas_4y_always_taker.append(s4a)
+                curves_full_always_taker[coin] = cfa
+                metas_full_always_taker.append(sfa)
+
+        # Stress tests (Maker-Chase, Always-On, Common 4Y + Full 4.67Y)
+        c_2x, st_2x_4y = _run_pair_carry_mode(
+            bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode="maker_chase",
+            eval_start_ms=COMMON_START_MS, taker_fee=D("0.0010"), taker_slip_bps=D("4"), maker_fee=D("0.0004"),
+        )
+        curves_4y_stress_2x[coin] = c_2x
+        _, st_hc_4y = _run_pair_carry_mode(
+            bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode="maker_chase",
+            eval_start_ms=COMMON_START_MS, spot_discounts={spot_sym: D("0.80")}, perp_mmr=D("0.05"),
+        )
+        _, st_hc_full = _run_pair_carry_mode(
+            bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode="maker_chase",
+            eval_start_ms=FULL_START_MS, spot_discounts={spot_sym: D("0.80")}, perp_mmr=D("0.05"),
+        )
+        c_3i, st_3i_4y = _run_pair_carry_mode(
+            bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode="maker_chase",
+            eval_start_ms=COMMON_START_MS, usdt_daily_interest=bb.OKX_USDT_DAILY_INTEREST * D("3"),
+        )
+        curves_4y_stress_3x_int[coin] = c_3i
+        _, st_3i_full = _run_pair_carry_mode(
+            bundle, spot_sym=spot_sym, swap_sym=swap_sym, gated=False, mode="maker_chase",
+            eval_start_ms=FULL_START_MS, usdt_daily_interest=bb.OKX_USDT_DAILY_INTEREST * D("3"),
+        )
+
+        per_coin[coin] = {
+            "spot_sym": spot_sym,
+            "swap_sym": swap_sym,
+            "assumed_collateral_discount": str(SPOT_CARRY_DISCOUNTS[spot_sym]),
+            "spot_bars": bundle["manifests"][spot_sym]["bars"],
+            "spot_candle_gaps": len(bundle["manifests"][spot_sym]["candle_gaps"]),
+            "basis_4y": basis_4y,
+            "basis_full_4_67y": basis_full,
+            "always_on": {"common_4y": always_4y, "full_4_67y": always_full},
+            "gated": {"common_4y": gated_4y, "full_4_67y": gated_full},
+            "stress_always_on_chase": {
+                "stress_2x_cost_4y": st_2x_4y,
+                "stress_haircut_80_mmr_5_4y": st_hc_4y,
+                "stress_haircut_80_mmr_5_full": st_hc_full,
+                "stress_3x_interest_4y": st_3i_4y,
+                "stress_3x_interest_full": st_3i_full,
+            },
+        }
+
+    def _combine(curves: dict[str, dict[int, Decimal]], coins: tuple[str, ...], metas: list[dict] | None = None) -> dict:
+        sub = {c: curves[c] for c in coins}
+        w = {c: ONE / D(len(coins)) for c in coins}
+        comb_curve, comb_sm = ce.combine_independent_buckets(sub, w, meta_list=metas)
+        pos_m, worst_m = _monthly_stats_from_curve(comb_curve)
+        comb_sm["pos_months"] = pos_m
+        comb_sm["worst_month_pct"] = worst_m
+        return comb_sm
+
+    all5 = ("BTC", "DOGE", "LINK", "XRP", "ETH")
+    top3 = ("BTC", "DOGE", "LINK")
+    portfolios = {
+        "btc_only_always_on_chase": {
+            "title": "基準：單 BTC 長駐雙腿套利（Maker-Chase）",
+            "common_4y": per_coin["BTC"]["always_on"]["common_4y"]["maker_chase"],
+            "full_4_67y": per_coin["BTC"]["always_on"]["full_4_67y"]["maker_chase"],
+        },
+        "top3_btc_doge_link_always_on_chase": {
+            "title": "3 幣精選等權長駐（BTC/DOGE/LINK，Maker-Chase）",
+            "common_4y": _combine(curves_4y_always_chase, top3),
+            "full_4_67y": _combine(curves_full_always_chase, top3),
+        },
+        "five_coin_always_on_chase": {
+            "title": "5 幣等權長駐（BTC/DOGE/LINK/XRP/ETH，Maker-Chase）",
+            "common_4y": _combine(curves_4y_always_chase, all5, metas_4y_always_chase),
+            "full_4_67y": _combine(curves_full_always_chase, all5, metas_full_always_chase),
+        },
+        "five_coin_always_on_taker": {
+            "title": "5 幣等權長駐（BTC/DOGE/LINK/XRP/ETH，Taker）",
+            "common_4y": _combine(curves_4y_always_taker, all5, metas_4y_always_taker),
+            "full_4_67y": _combine(curves_full_always_taker, all5, metas_full_always_taker),
+        },
+        "five_coin_gated_chase": {
+            "title": "5 幣等權負費率開關版（Maker-Chase）",
+            "common_4y": _combine(curves_4y_gated_chase, all5, metas_4y_gated_chase),
+            "full_4_67y": _combine(curves_full_gated_chase, all5, metas_full_gated_chase),
+        },
+        "five_coin_always_on_stress_2x_cost_4y": _combine(curves_4y_stress_2x, all5),
+        "five_coin_always_on_stress_3x_interest_4y": _combine(curves_4y_stress_3x_int, all5),
+    }
+
+    return {
+        "assumptions_note": (
+            "1x 現貨多頭 + 1x 永續空頭（獨立子帳戶），採用真實 OKX 4H 現貨與永續 K 線及 5 年完整資金費率；"
+            "抵押折算率（BTC 0.98 / ETH 0.95 / XRP·DOGE·LINK 0.85）與 USDT 借貸日息（0.0096%/日，年化 ~3.5%）為研究保守假設，"
+            "實盤上線前須依 OKX 帳戶實時折算率分級表與借幣利率表核對。"
+        ),
+        "per_coin": per_coin,
+        "portfolios": portfolios,
+    }
 
 
 def run_dual_thrust_audit(data_root: Path) -> dict:
@@ -1786,15 +2203,23 @@ def main(argv=None) -> int:
     parser.add_argument("--data-root", default="data/okx")
     parser.add_argument("--out-json", default="reports/full-matrix-20261202/results.json")
     parser.add_argument("--audit-dual-thrust-only", action="store_true")
+    parser.add_argument("--matrix-e-only", action="store_true")
     args = parser.parse_args(argv)
 
+    data_root = Path(args.data_root)
     out_path = Path(args.out_json)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if args.audit_dual_thrust_only:
-        result = run_dual_thrust_audit(Path(args.data_root))
+        result = run_dual_thrust_audit(data_root)
+    elif args.matrix_e_only:
+        result = run_matrix_e_multi_spot_carry(data_root)
     else:
-        result = run_all(Path(args.data_root))
-        result["dual_thrust_4h_audit"] = run_dual_thrust_audit(Path(args.data_root))
+        result = run_all(data_root)
+        result["dual_thrust_4h_audit"] = run_dual_thrust_audit(data_root)
+        btcdom_dir = data_root / "btcdom-research"
+        if all((btcdom_dir / sp / "candles_4h.csv").is_file() for sp, _ in SPOT_CARRY_5_PAIRS):
+            print("[5/5] Running Matrix E: 5-coin true dual-leg spot+swap carry & basis audit ...", flush=True)
+            result["matrix_e_spot_carry_5coins"] = run_matrix_e_multi_spot_carry(data_root)
     out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"SAVED -> {out_path} ({out_path.stat().st_size:,} bytes)", flush=True)
     return 0

@@ -488,12 +488,15 @@ def fetch_one_instrument(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Fetch OKX public 4H candles & full funding history.")
-    parser.add_argument("--inst-ids", nargs="+", default=list(DEFAULT_SWAPS))
+    parser.add_argument("--inst-ids", nargs="*", default=list(DEFAULT_SWAPS))
+    parser.add_argument("--spot-ids", nargs="*", default=[])
+    parser.add_argument("--skip-swaps", action="store_true")
     parser.add_argument("--bar", default="4H", choices=sorted(BAR_MS))
     parser.add_argument("--days", type=int, default=1825)
     parser.add_argument("--end-ms", type=int, default=None)
     parser.add_argument("--include-btc-spot", action="store_true")
     parser.add_argument("--output-dir", default="data/okx/btcdom-research")
+    parser.add_argument("--summary-name", default="bundle_summary.json")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
 
@@ -507,9 +510,14 @@ def main(argv=None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     client = PacedClient()
-    targets: list[tuple[str, str]] = [(s, "SWAP") for s in args.inst_ids]
-    if args.include_btc_spot:
-        targets.insert(0, ("BTC-USDT", "SPOT"))
+    targets: list[tuple[str, str]] = []
+    if not args.skip_swaps:
+        targets.extend((s, "SWAP") for s in args.inst_ids)
+    spot_list: list[str] = list(args.spot_ids)
+    if args.include_btc_spot and "BTC-USDT" not in spot_list:
+        spot_list.insert(0, "BTC-USDT")
+    for s in reversed(spot_list):
+        targets.insert(0, (s, "SPOT"))
 
     summaries = []
     for inst_id, inst_type in targets:
@@ -527,7 +535,7 @@ def main(argv=None) -> int:
         print(json.dumps(summary, ensure_ascii=False), flush=True)
 
     _atomic_write_json(
-        out_dir / "bundle_summary.json",
+        out_dir / args.summary_name,
         {
             "bar": args.bar,
             "requested_start_ms": start_ms,
