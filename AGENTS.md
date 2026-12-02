@@ -108,6 +108,8 @@
 - 2026-11-27 使用者對全專案優化檢視的決策題 3 回覆「3.同意建議」「3A（推薦）：告警直接接 OmniKeep 現有通知」。當時列給使用者的 3A 內容：告警直接接 OmniKeep 現有通知（Telegram／Web Push），跨家審查抓到的 4 個 P1 派回修；並授權模擬盤開機後自動接續（固定帶 10% 保底停損，觸發風控或 Kill-Switch 就停機告警）。範圍：只限 OKX 模擬盤與核准的正式部署設定（`catos/deployment_profiles/donchian-breakout-15m-192-48.json`），由 `tools/demo_bot_autostart.py` 與兩個排程執行；風控停機、Kill-Switch 與其他要人看過的停止原因不自動重開，只告警。代理決定、可推翻：(1) 因讀不到 OKX 或 K 線沒到而停下（`okx_read_failed`、`bar_not_published`、`bar_gap`）也算可接續；(2) 24 小時最多自動接續 3 次、間隔至少 10 分鐘；(3) 開新的 run 沒寫 `--disaster-stop` 就拒絕啟動，要 0 必須明寫 `0%`（審查 F4 的建議。INVARIANTS P6「預設 0% 表示不啟用」的條文沒有改，要不要改寫由使用者定案）；(4) 告警以子行程呼叫 OmniKeep 的 `app.owner_alert.send`，CatOS 不讀 OmniKeep 的設定與金鑰。代理不得解除 Kill-Switch、不得執行 `demo rearm` 的紅線不變；Live 仍未授權。
 - 2026-12-02 使用者對 L2 深度調研三項決議回覆「同意且完全授權、完全核准 以後不用再問我」：(1) 授權以 OKX 公開唯讀端點（`/api/v5/market/history-candles`、`/api/v5/public/funding-rate-history`、`/api/v5/public/instruments`、`/api/v5/public/market-data-history` 及其回傳之 `static.okx.com` 官方月檔 ZIP）抓取 10 檔 `USDT-SWAP`（`BTC`、`ETH`、`SOL`、`XRP`、`DOGE`、`ADA`、`LINK`、`AVAX`、`BNB`、`TRX`）及 `BTC-USDT` 現貨 4H 最近 5 年 K 線與完整歷史資金費率，用於方案二離線研究驗證與多週期 BTCDOM 優化回測；不用金鑰、不碰帳戶、維持每次請求間隔至少 0.25 秒、資料僅存本機 `data/okx/`（git 忽略）。(2) 授權擴充 Layer A 預設範例策略，於 `strategies/` 新增低相關官方追蹤教學範例並更新 `.gitignore` 白名單，同時於前端 `/strategies` 策略中心唯讀呈現研究庫與範例策略。(3) 維持 INVARIANTS P8 單合約執行底線不變；若離線多週期回測達標再依實證評估研究層多合約擴充。既有一切金鑰、實盤、核准（`strategy approve`）、`demo rearm` 與 `kill clear` 紅線不變。
 
+- 2026-12-02 使用者同意 P0 模擬盤與自動接續排程由 15m Donchian 切換為 BTC 日線策略，並親自核准 `core-tsmom-1d-btc-5k.json`（`bf837041602b4ed2d46240b823f7c83a`）。沿用 11-27 的排程限制與 10% 保底停損。
+
 ## INVARIANTS
 
 - 所有 OKX SWAP 委託（含平倉與緊急路徑）由 Supervisor 強制注入 `"tag": "41cb53c54d6dABDE"`，Worker 不得修改或省略。

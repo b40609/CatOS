@@ -126,7 +126,7 @@ class ContinuesAnInterruptionTests(_Base):
         args = demo_bot._parser().parse_args(["--profile", str(autostart.PROFILE), "--disaster-stop",
                                               autostart.DISASTER_STOP])
         self.assertEqual(str(args.disaster_stop), "0.1")
-        self.assertTrue(autostart.PROFILE.is_file())
+        self.assertEqual(autostart.PROFILE.name, "core-tsmom-1d-btc-5k.json")
 
 
 class NeverRestartsARiskStopTests(_Base):
@@ -186,7 +186,8 @@ class NeverRestartsARiskStopTests(_Base):
         self.assertEqual((self.decide()["action"], self.decide()["reason"]), ("refuse", "status_unreadable"))
 
     def test_only_the_approved_profile_is_continued(self):
-        self.lost(profile=dict(APPROVED, timeframe_ms=300_000))  # e.g. the 5m test deployment
+        retired = autostart.PROFILE.with_name("donchian-breakout-15m-192-48.json")
+        self.lost(profile=strategy_approvals.load_profile(retired))
         result = self.gate()
         self.assertEqual((result["action"], result["reason"], self.launched), ("refuse", "profile_differs", []))
         self.setUp()
@@ -216,7 +217,10 @@ class LeavesAloneTests(_Base):
                                            bot=NeverRestartsARiskStopTests.fail.__get__(self)), 0)
 
     def test_a_bot_whose_process_lives_is_not_started_twice(self):
-        self.run_folder(updated=ago(minutes=50), heartbeat=ago(seconds=20))  # no bars, but the process is there
+        # A daily strategy can legitimately wait most of a day for the next close.
+        self.run_folder(updated=ago(hours=23), heartbeat=ago(seconds=20))
+        self.assertEqual(self.decide()["reason"], "already_running")
+        self.run_folder(updated=ago(days=3), heartbeat=ago(seconds=20))
         self.assertEqual((self.decide()["action"], self.decide()["reason"]), ("skip", "alive_but_stalled"))
         directory = self.run_folder(updated=ago(minutes=4), position="1")
         base_beat = {"time": ago(seconds=20), "pid": 1, "position": "1", "protection": {

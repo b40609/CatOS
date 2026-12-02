@@ -150,16 +150,18 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 
 **策略在模擬盤上跑（Bot）**
 
-1. 核准一份部署設定（只能由你在終端機操作，代理不能代做；2026-11-16 之前的核准只涵蓋本機重播，不算數）。內建的 15 分鐘 Donchian 設定：
+回測與研究可直接使用策略。第一次把一份部署設定放上模擬盤時才需要本人核准，策略版本、程式內容或部署設定變動時要重新核准。已啟動的 BTC 日線 Bot 每天在台北時間 08:00 收盤後判斷一次，平時空倉等待也是正常狀態。到「模擬盤 Bot」可以查看運行狀態、部位和成交紀錄。
+
+1. 核准一份部署設定（只能由你在終端機操作，代理不能代做；2026-11-16 之前的核准只涵蓋本機重播，不算數）。目前排程接續的是 BTC 日線策略的 5,000 USDT 設定。同一份有效核准在下次啟動時可沿用。
 
 ```bash
-.venv/Scripts/python.exe -m catos.cli strategy approve --strategy donchian-breakout --version donchian-parameters-v1 --sha256 <用 strategy identity 查到的 64 碼> --profile catos/deployment_profiles/donchian-breakout-15m-192-48.json
+.venv/Scripts/python.exe -m catos.cli strategy approve --strategy core-tsmom-1d --version v1 --sha256 afabb68902fcdad88200cf1012b669e4f17f113106dd8b0482936b387061158c --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json
 ```
 
 2. 啟動（前景執行，視窗要開著；從 `C:\dev\CatOS` 執行，才會用到你的正式核准與 Kill-Switch）：
 
 ```bash
-.venv/Scripts/python.exe -m catos.cli demo bot --profile catos/deployment_profiles/donchian-breakout-15m-192-48.json --disaster-stop 10%
+.venv/Scripts/python.exe -m catos.cli demo bot --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json --disaster-stop 10%
 ```
 
 - 啟動前整個模擬盤帳戶要沒有掛單（包含其他合約）、其他合約沒有部位，否則不啟動。同一個 OKX 帳戶同時只能跑一個 Bot。
@@ -182,7 +184,7 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 | --- | --- |
 | `CatOS-DemoBot-Guardian-5m` | 每 5 分鐘執行 `tools/demo_bot_guardian.py`，只讀 run 資料夾，不連 OKX、不啟動也不停止 Bot。回報：寫 running 但超過兩根 K 線沒更新或心跳停了；不是你要它停的停止；有部位但 OKX 上沒有已確認的保底停損超過 3 分鐘；你要它停但部位還留著（提醒一次）；自動接續的排程超過 15 分鐘沒跑 |
 | `CatOS-DemoBot-Autostart-5m` | 每 5 分鐘執行 `tools/demo_bot_autostart.py`（閘門），只讀 run 資料夾與 Kill-Switch 紀錄。程序不見（重開機、當機）、啟動沒跑起來、或因讀不到 OKX／K 線沒到而停下 → 啟動下面那個排程。風控停機（`risk_flat`、`manual_kill`、清倉失敗）、其他任何停止原因、程式錯誤、Kill-Switch 觸發或讀不到、上一次不是正式設定、24 小時超過 3 次 → 不重開，只告警。你要它停的、還活著的 → 不動。也監看 Guardian 有沒有在跑 |
-| `CatOS-DemoBot-Run` | 沒有觸發器，由閘門（或你手動 `schtasks /Run /TN CatOS-DemoBot-Run`）啟動。再判一次，然後執行 `demo bot --profile catos/deployment_profiles/donchian-breakout-15m-192-48.json --disaster-stop 10%`（設定檔與 10% 寫死在工具裡），輸出逐行寫進 `outputs/demo-bot-guardian/bot-output.log` |
+| `CatOS-DemoBot-Run` | 沒有觸發器，由閘門（或你手動 `schtasks /Run /TN CatOS-DemoBot-Run`）啟動。再判一次，然後執行 `demo bot --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json --disaster-stop 10%`（設定檔與 10% 寫死在工具裡），輸出逐行寫進 `outputs/demo-bot-guardian/bot-output.log` |
 
 - 告警先跳這台電腦的 Windows 通知；`~/.catos/owner-alert.json` 存在時再經 OmniKeep 發到手機（Telegram／Web Push／LINE，看你在 OmniKeep 設了哪些）。內容是 `{"omnikeep_root": "<OmniKeep 資料夾>", "python": "<OmniKeep 用的 python.exe>"}`。CatOS 用那個 Python 在子行程呼叫 OmniKeep 的 `app.owner_alert.send`，只取回各管道送達幾則，不讀 OmniKeep 的設定或金鑰。OmniKeep 不在、失敗或沒有任何管道送達：記下原因，本機通知照發，之後每 5 分鐘補送（約一小時後改等 6 小時重發）。同一個問題 6 小時重發一次，解除時手機收到一則「狀況解除」。
 - 紀錄在 `outputs/demo-bot-guardian/`：`last_check.json`、`alerts.jsonl`（Guardian）、`autostart_check.json`、`autostart.jsonl`（閘門與每次啟動）、`errors.log`（兩支工具自己出錯；出錯也會告警）。模擬盤頁在監看超過 15 分鐘沒跑、或帶倉無停損時會標出來。

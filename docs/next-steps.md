@@ -15,9 +15,9 @@
     - **封存／保留**：BTCDOM `O4` 雙腿退現金版 4.67 年虧 `-41.88%`／`-32.20%`（徹底結案）；10 幣 14D 跨截面動能 4.67 年 `+215.85%` 但相位與手續費敏感，列二期研究。
   - **P0 開箱核心策略落地與 P1 雙腿對沖設計提案（2026-12-02，未經獨立驗收）**：
     - **P0 `core-tsmom-1d` 落地（`strategies/core-tsmom-1d/`）**：有限視窗（366 根 1D UTC，60 日有限樣本標準差、零 EWMA）多尺度波動目標時序動能（30／91／365 日，25% 年化波動目標、硬限 45% 單幣曝險以對齊 CatOS `0.50x` 風控、20% 再平衡緩衝帶），新增兩份部署設定 `catos/deployment_profiles/core-tsmom-1d-btc-5k.json`（5 張／5,000 USDT）與 `core-tsmom-1d-btc-10k.json`（10 張／10,000 USDT），並納入 `.gitignore` 白名單與前端 `/strategies` 唯讀目錄（`127.0.0.1:8770/api/research/catalog` 已即時呈現 12 個策略）。
-    - **1D UTC 週期與預熱翻頁擴充**：`strategy_approvals.TIMEFRAMES_MS`、`research_datasets.BAR_MS`、`okx_demo.DemoClient.BARS`（`86_400_000: "1Dutc"`）與前端 `research-strategies.ts` 補齊日線支援；`okx_demo.DemoClient.closed_candles` 保留 `limit <= 299` 原單頁路徑，對 `299 < limit <= 512` 以 `after` 游標往回翻頁（仍只呼既定白名單 `/api/v5/market/candles`，最多 4 頁；OKX 官方上限為最近 1,440 根，**實際模擬盤連線拉取 366 根 1Dutc 待使用者核准啟動時實測**）；`local_sim_replay._observe_replay` 對日內 `<1D` 完全沿用 R4 台北 00:00 合成基準，對 `>=1D` 改採「當日首根已收盤觀測建立台北日基準（R1 語義）」（註：1D 重播每日僅 08:00 台北單一觀測點，不含盤中 1m，故盤中日損 Soft/Hard 保護須靠實跑 `demo_bot.py` 每分鐘盤中巡檢與 P6 10% 條件停損）。
+    - **1D UTC 週期與預熱翻頁擴充**：`strategy_approvals.TIMEFRAMES_MS`、`research_datasets.BAR_MS`、`okx_demo.DemoClient.BARS`（`86_400_000: "1Dutc"`）與前端 `research-strategies.ts` 補齊日線支援；`okx_demo.DemoClient.closed_candles` 保留 `limit <= 299` 原單頁路徑，對 `299 < limit <= 512` 以 `after` 游標往回翻頁（仍只呼既定白名單 `/api/v5/market/candles`，最多 4 頁；OKX 官方上限為最近 1,440 根，**12-02 切換前後完成模擬盤唯讀檢查，取得連續 366 根已收盤 UTC 日線**）；`local_sim_replay._observe_replay` 對日內 `<1D` 完全沿用 R4 台北 00:00 合成基準，對 `>=1D` 改採「當日首根已收盤觀測建立台北日基準（R1 語義）」（註：1D 重播每日僅 08:00 台北單一觀測點，不含盤中 1m，故盤中日損 Soft/Hard 保護須靠實跑 `demo_bot.py` 每分鐘盤中巡檢與 P6 10% 條件停損）。
     - **5 年真實 1D 隔離重播＋逐筆 0 誤差＋位元組重複性驗證**：以 OKX 5 年真實 BTC-USDT-SWAP 聚合 1,824 根 1D UTC K 線（366 預熱＋1,458 評估日）於隔離暫存根跑完 `5k`（284 腿／221 合併／63 反手，期末權益 `7734.806834` USDT，0 拒單，`fill_digest=dd23db88…`）與 `10k`（275 腿／209 合併／66 反手，期末權益 `15477.6150475` USDT，0 拒單，`fill_digest=d6e0e103…`），兩組 10/10 一致性檢查全過（誤差 0），且 `5k` 650 根重複重播 `compare_repeat` 位元組全數相同。
-    - **P1 設計提案**：已產出 `docs/p1-spot-swap-carry-proposal.md`（層級 2 單幣現貨＋永續對沖執行層，採 R4 專用 `acctLv=3` 子帳戶＋獨立 `pair_state.sqlite3`、零 Virtual Lots、不改單合約帳本 schema 7），含 5 項待使用者拍板事項（未動工、未連 OKX、未改寫 INVARIANTS）。
+    - **P1 設計提案**：已產出 `docs/p1-spot-swap-carry-proposal.md`（層級 2 單幣現貨＋永續對沖執行層，採 R4 專用 `acctLv=3` 子帳戶＋獨立 `pair_state.sqlite3`、零 Virtual Lots、不改單合約帳本 schema 7），使用者已同意五項建議。階段 0 等專用子帳戶就緒後執行。
   - **驗證**：後端 `1054/1054 OK`（含新增 `test_okx_demo.ClosedCandlesPaginationTests` 與 `test_strategy_folder.OfficialExampleFoldersTests` 日線重播測試）、前端 `typecheck` 0 錯、`test` 36/36、`build` 成功（`dist/assets/index-BL2PhHvh.js`）、`simulation_integration_test` 14/14 PASS。
 - **M1 接 OKX 模擬盤**：程式完成、在模擬盤實測、獨立驗收通過（有觀察）。使用者 11-17 已核准正式設定並啟動正式 Bot，見下方「正式 Bot」。
 
@@ -29,6 +29,9 @@
 | 4 | Kill／Hard 在模擬盤平倉 | 完成。11-16 Kill 後 4 秒平倉（ordId 4105108293048061952）；11-17 修正後同樣 4 秒平倉（ordId 4105971616673157120，14 筆成交），部位 0 |
 
 ## 正式 Bot（2026-11-17 起）
+
+- **2026-12-02 日線交接**。使用者核准 BTC 日線 5,000 USDT 設定（核准編號 `bf837041602b4ed2d46240b823f7c83a`）。15m Donchian 收到正常停止請求並以 `operator_stop_file` 空倉結束。停止前後分別核對舊帳本部位 0、未結清委託 0，OKX Demo 帳戶部位、掛單與條件單均為 0，權益 4961.139984730466 USDT。日線 run `c901dc07901d44218c4fc5d56153c64c` 於台北時間 10:34 完成 366 根日線預熱，`/api/workspace/demo-bot` 可查目前狀態。排程讀取新設定，`--dry-run` 實測回傳 `skip / already_running`，沿用 10% 保底停損。
+- **模擬盤啟用體驗待改**。使用者目前要離開策略頁、使用 PowerShell、辨識設定檔與 64 碼雜湊，再自行確認是否啟動。驗收目標為已連妥 Demo 的首次使用者能在產品內讀懂策略會做什麼、用多少模擬金、何時出場，親自確認後直接看到運行狀態、下一次決策時間或具體阻擋原因。程式自動核對版本、部位、掛單與帳本。現行 P1 條文指定由本人在 CLI 核准，新增介面核准路徑須先就該條變更取得同意。
 
 - **2026-11-27 04:22 台北已重開**：新 run `outputs/okx-demo-bot/16330199a3cc4766adaf18e39726a5f1`，沿用正式設定（15m、Donchian 192／48、1 張、`--disaster-stop 10%`），預熱 192 根完成、空倉運行中，每分鐘更新 `heartbeat.json`。重開前已以 `demo status` 唯讀確認模擬盤空倉、0 掛單、0 條件單。
 - **前一個 run `d7a712eb…` 停擺紀錄**：2026-11-19 14:46 台北啟動，於 **2026-11-20 10:14** 台北因手動重開機（系統事件 1074；同日 14:20、14:22 又重開兩次）中斷，最後一根 K 線為 11-20 10:00（第 269 根，帳本空倉、0 筆成交）；11-27 新 run 啟動時已自動將其 `status.json` 標記為 `stopped`（`process_lost`）。測試 run `5ff76d05`（11-19 換回正式設定前以固定 tag 只減倉市價單平倉）帳本少記最後一筆平倉，不會再接續。
@@ -49,7 +52,7 @@
   - 現場 Bot（PID 44708，11-27 04:22 啟動）跑的是修補前的程式，這輪沒有重開它；心跳帶停損狀態、Kill 清倉不重入要等它下次重開才生效。
 - 帳戶紀錄 `~/.catos/okx-demo-accounts/dfa73b44….json` 在 11-17 11:21 新建，之後的 run 沿用。
 - 看狀態：讀 run 資料夾的 `status.json`、`heartbeat.json`、`events.jsonl`。停止：Ctrl+C（部位保留）、run 資料夾建 `stop.request`，或 `kill engage`（會平倉，之後要使用者解除）。
-- 重新啟動：`.venv\Scripts\python.exe -m catos.cli demo bot --profile catos\deployment_profiles\donchian-breakout-15m-192-48.json --disaster-stop 10%`。有部位時會接續同一個 run（限制見「已知缺口」）；接續時若未指定 `--disaster-stop` 會自動沿用 manifest 的比例，要撤掉須明示 `--disaster-stop 0%`；核准仍有效就不用重做。
+- 重新啟動：`.venv\Scripts\python.exe -m catos.cli demo bot --profile catos\deployment_profiles\core-tsmom-1d-btc-5k.json --disaster-stop 10%`。有部位時會接續同一個 run（限制見「已知缺口」）；接續時若未指定 `--disaster-stop` 會自動沿用 manifest 的比例，要撤掉須明示 `--disaster-stop 0%`；核准仍有效就不用重做。
 
 ## 模擬盤測試 Bot（2026-11-18）
 
@@ -138,9 +141,6 @@
 
 ## 等使用者決定
 
-- **P0 核心策略核准與 P1 雙腿對沖提案（2026-12-02）**：
-  - **P0 `core-tsmom-1d` 上模擬盤（由你本人以 CLI 核准，代理不得代核准）**：來源 `sha256=afabb68902fcdad88200cf1012b669e4f17f113106dd8b0482936b387061158c`，設定檔 `catos/deployment_profiles/core-tsmom-1d-btc-5k.json`（5,000 USDT／5 張）或 `core-tsmom-1d-btc-10k.json`（10,000 USDT／10 張）；另需你決定是否要停止現行 15m Donchian 模擬盤 Bot（`16330199…`）並改跑 `core-tsmom-1d`（以及是否一併改自動接續排程 `tools/demo_bot_autostart.py`）。
-  - **P1 現貨＋永續對沖執行層（`docs/p1-spot-swap-carry-proposal.md`）**：待你拍板 5 題（① 獨立 OKX 模擬盤子帳戶並手動切 `acctLv=3`；② 採 R4 專用配對執行層＋獨立 `pair_state.sqlite3`；③ 核准 INVARIANTS 三條增補；④ 長駐＋30 日累計負費率 `-0.50%` 慢速安全閥；⑤ 授權階段 0 `M2-0` 模擬盤 0.01 BTC 探針試單驗證 `[待驗證]` 欄位）。
 - 模擬盤無人看守（2026-11-27）：
   - 重開機後沒人登入就不會接續也不會告警：三個排程都是「登入後才執行」。要改成未登入也跑（S4U，不存密碼）得用系統管理員權限註冊，代理在非提權下被拒（`存取被拒`）。要做的話由你在系統管理員 PowerShell 對三個排程各執行一次 `Set-ScheduledTask -TaskName <名稱> -Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U)`；S4U 下 Windows 通知跳不出來，只剩手機那條。
   - INVARIANTS P6 條文仍寫「預設 0% 表示不啟用」。程式現在是「開新的 run 沒寫比例就不啟動，0 要明寫」。建議把條文改成「每個 Bot 可獨立設定災難停損比例，0% 表示不啟用；開新的 run 必須明寫比例，沒寫不啟動」，要你拍板。

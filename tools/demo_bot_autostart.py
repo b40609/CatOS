@@ -56,7 +56,7 @@ import demo_bot_notify as notifier
 
 ROOT = guardian.ROOT
 STATE_DIR = guardian.STATE_DIR
-PROFILE = REPO / "catos" / "deployment_profiles" / "donchian-breakout-15m-192-48.json"
+PROFILE = REPO / "catos" / "deployment_profiles" / "core-tsmom-1d-btc-5k.json"
 DISASTER_STOP = "10%"  # fixed by the authorisation; never taken from a command line
 RUN_TASK = "CatOS-DemoBot-Run"
 DISABLED_FILE = "autostart.disabled"
