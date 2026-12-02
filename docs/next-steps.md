@@ -31,7 +31,11 @@
 ## 正式 Bot（2026-11-17 起）
 
 - **2026-12-02 日線交接**。使用者核准 BTC 日線 5,000 USDT 設定（核准編號 `bf837041602b4ed2d46240b823f7c83a`）。15m Donchian 收到正常停止請求並以 `operator_stop_file` 空倉結束。停止前後分別核對舊帳本部位 0、未結清委託 0，OKX Demo 帳戶部位、掛單與條件單均為 0，權益 4961.139984730466 USDT。日線 run `c901dc07901d44218c4fc5d56153c64c` 於台北時間 10:34 完成 366 根日線預熱，`/api/workspace/demo-bot` 可查目前狀態。排程讀取新設定，`--dry-run` 實測回傳 `skip / already_running`，沿用 10% 保底停損。
-- **模擬盤啟用體驗待改**。使用者目前要離開策略頁、使用 PowerShell、辨識設定檔與 64 碼雜湊，再自行確認是否啟動。驗收目標為已連妥 Demo 的首次使用者能在產品內讀懂策略會做什麼、用多少模擬金、何時出場，親自確認後直接看到運行狀態、下一次決策時間或具體阻擋原因。程式自動核對版本、部位、掛單與帳本。現行 P1 條文指定由本人在 CLI 核准，新增介面核准路徑須先就該條變更取得同意。
+- **2026-12-02 本機介面模擬盤核准與啟動落地（使用者「同意新增介面核准，CLI 保留給進階用戶」）**：
+  - 後端新增 `catos/demo_bot_control.py`（`GET /api/workspace/demo-bot/deployable`、`POST /preflight`、`POST /approve-and-start`、`POST /runs/{run_id}/stop`、`POST /approvals/{approval_id}/revoke`），並於 `catos/strategy_approvals.py` 加上併發 sidecar `.lock` 檔案鎖（與 CLI 共用同一條雜湊鏈）及 `catos/demo_bot_view.py` 補上 `next_decision_at_ms`。
+  - 前端新增 `demo-deploy-drawer.tsx` 與 `demo-bot-schedule.ts`，串接 `#/strategies`（每張可部署策略卡直開「啟用模擬盤」抽屜，核准清單支援介面撤銷）與 `#/demo-bot`（空狀態引導、啟用／切換策略、安全停止 Bot 不強制平倉，以及醒目顯示下一次策略判斷台北時間與倒數）。
+  - 安全與防呆：限定 `127.0.0.1`、同源 Origin、`X-CatOS-Instance`／`X-CatOS-Build`、5 分鐘一次性 `preflight_token`、本人輸入「啟動模擬盤」確認字、送出前二次核對磁碟 sha256／核准狀態／Kill-Switch／運行中 Bot，代理仍不得代按（見 `AGENTS.md` 紅線與 P1）。
+  - 跨家唯讀審查（Claude Opus 5.5 xhigh）：`PASS WITH OBSERVATIONS`（0 P0、2 P1、11 P2）；兩項 P1（前端改設定 180ms 視窗內舊憑證未清空、INVARIANTS P1 文案衝突）與 5 項關鍵 P2（沿用核准遭撤銷禁悄悄新建、預檢免取 OS 鎖、600ms debounce、停止／撤銷彈窗防誤點暗幕關閉、單策略預設失敗容錯）已全數修補並重驗通過；其餘 P2 觀察（如啟動 nonce 與 `run_in_threadpool` 細化）列為後續維護改善。
 
 - **2026-11-27 04:22 台北已重開**：新 run `outputs/okx-demo-bot/16330199a3cc4766adaf18e39726a5f1`，沿用正式設定（15m、Donchian 192／48、1 張、`--disaster-stop 10%`），預熱 192 根完成、空倉運行中，每分鐘更新 `heartbeat.json`。重開前已以 `demo status` 唯讀確認模擬盤空倉、0 掛單、0 條件單。
 - **前一個 run `d7a712eb…` 停擺紀錄**：2026-11-19 14:46 台北啟動，於 **2026-11-20 10:14** 台北因手動重開機（系統事件 1074；同日 14:20、14:22 又重開兩次）中斷，最後一根 K 線為 11-20 10:00（第 269 根，帳本空倉、0 筆成交）；11-27 新 run 啟動時已自動將其 `status.json` 標記為 `stopped`（`process_lost`）。測試 run `5ff76d05`（11-19 換回正式設定前以固定 tag 只減倉市價單平倉）帳本少記最後一筆平倉，不會再接續。

@@ -10,11 +10,14 @@ replay's capital and cost parameters). Records live in a git-ignored JSON Lines
 file; every line stores the sha256 of the previous line, so an edited, removed
 or reordered line breaks the chain and every read fails closed.
 
-Only the user approves or revokes, from an interactive terminal, by typing the
-full 64-character source sha256 and then ``approve``/``revoke``. Agents must not
-run those commands or edit the file (AGENTS.md 紅線). This is a procedural guard
-against wiring a research strategy into a Bot by accident, not a security
-boundary: a deliberate local program can still write the file.
+Only the user approves or revokes — either from an interactive terminal (typing
+the full 64-character source sha256 and ``approve``/``revoke``) or from the
+localhost CatOS UI after inspecting the strategy, capital, risk and automated
+preflight checks and typing the confirmation word (user authorised 2026-12-02).
+Agents must not run those commands, call the approval/start endpoints, or edit
+the file (AGENTS.md 紅線). This is a procedural guard against wiring a research
+strategy into a Bot by accident, not a security boundary: a deliberate local
+program can still write the file.
 
 ``CATOS_STRATEGY_APPROVALS`` overrides the file path. It exists for isolated
 tests and self-tests with test records; every replay records the path it used.
@@ -30,11 +33,13 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 from catos import research_catalog, strategy_folder
 
 ENV_PATH = "CATOS_STRATEGY_APPROVALS"
 DEFAULT_PATH = research_catalog.ROOT / "outputs" / "strategy-approvals" / "approvals.jsonl"
+PROFILES_DIR = research_catalog.ROOT / "catos" / "deployment_profiles"
 SCHEMA = "catos.strategy-approval"
 SCHEMA_VERSION = 1
 PROFILE_SCHEMA = "catos.strategy-deployment"
@@ -240,6 +245,21 @@ def load_profile(path):
     return validate_profile(_strict_json(_text(raw)))
 
 
+def list_deployment_profiles(directory=None):
+    """Valid deployment profile presets shipped under catos/deployment_profiles/."""
+    folder = PROFILES_DIR if directory is None else Path(directory)
+    if not folder.is_dir():
+        return []
+    presets = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            profile = load_profile(path)
+        except (ApprovalError, OSError, ValueError):
+            continue
+        presets.append({"filename": path.name, "path": str(path), "profile": profile})
+    return presets
+
+
 def _record_id(body):
     return _sha256(canonical({k: v for k, v in body.items() if k != "record_id"}).encode("utf-8"))[:32]
 
@@ -355,24 +375,70 @@ def find_active(profile, path=None):
     return matches[-1]
 
 
+class _FileLock:
+    """Exclusive sidecar lock so CLI and localhost UI never append to approvals.jsonl at once."""
+
+    def __init__(self, path):
+        self.path = Path(str(path) + ".lock")
+        self.stream = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        stream = self.path.open("a+b")
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                stream.seek(0, 2)
+                if stream.tell() == 0:
+                    stream.write(b"0")
+                    stream.flush()
+                stream.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    stream.close()
+                    raise ApprovalError("approval_file_busy") from None
+                time.sleep(0.05)
+        self.stream = stream
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.stream.seek(0)
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        finally:
+            self.stream.close()
+
+
 def _append(body, path):
     path = Path(path)
-    records = read_records(path)  # verifies the chain before extending it
-    prev = GENESIS
-    if records:
-        prev = _sha256(path.read_bytes().split(b"\n")[-2] + b"\n")
-    record = {**body, "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "prev_sha256": prev}
-    record["record_id"] = _record_id(record)
-    _check_record(record, prev)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    line = canonical(record).encode("utf-8") + b"\n"
-    with path.open("ab") as stream:
-        stream.write(line)
-        stream.flush()
-        os.fsync(stream.fileno())
-    if read_records(path)[-1] != record:
-        raise ApprovalError("approval_append_unverified")
-    return record
+    with _FileLock(path):
+        records = read_records(path)  # verifies the chain before extending it
+        prev = GENESIS
+        if records:
+            prev = _sha256(path.read_bytes().split(b"\n")[-2] + b"\n")
+        record = {**body, "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "prev_sha256": prev}
+        record["record_id"] = _record_id(record)
+        _check_record(record, prev)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = canonical(record).encode("utf-8") + b"\n"
+        with path.open("ab") as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if read_records(path)[-1] != record:
+            raise ApprovalError("approval_append_unverified")
+        return record
 
 
 def _now():

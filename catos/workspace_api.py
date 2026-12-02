@@ -126,17 +126,24 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
 
 
 def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_dist=None, replay_root=None,
-               demo_bot_root=None):
+               demo_bot_root=None, demo_bot_accounts_dir=None, demo_bot_client_factory=None,
+               demo_bot_launcher=None):
     from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
     from catos.replay_api import mount_replay
     app = mount_workspace(create_research_app(output_dir=output_dir),
                           evidence_root=evidence_root, ui_dist=ui_dist)
-    # Read-only approvals and Bot replay progress (step 2); writes stay CLI-only.
+    # Read-only approvals and Bot replay progress (step 2); UI approval/launch lives under /api/workspace/demo-bot.
     mount_replay(app, root=replay_root)
-    # Read-only OKX Demo Bot runs; starting and stopping stay in the terminal.
+    # OKX Demo Bot runs + localhost UI approval/preflight/launch/stop controls (user authorised 2026-12-02).
     from catos.demo_bot_view import mount_demo_bot
-    mount_demo_bot(app, root=demo_bot_root or ROOT / "outputs" / "okx-demo-bot")
+    mount_demo_bot(
+        app,
+        root=demo_bot_root or ROOT / "outputs" / "okx-demo-bot",
+        accounts_dir=demo_bot_accounts_dir,
+        client_factory=demo_bot_client_factory,
+        launcher=demo_bot_launcher,
+    )
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics
     mount_pro_analytics(app)

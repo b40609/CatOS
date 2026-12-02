@@ -1,6 +1,5 @@
 /**
- * Read-only OKX Demo Bot runs (GET /api/workspace/demo-bot, catos/demo_bot_view.py).
- * Starting and stopping the Bot stay in the terminal; nothing here mutates.
+ * OKX Demo Bot workspace DTOs (catos/demo_bot_view.py + catos/demo_bot_control.py).
  */
 import type { DecimalString } from './decimal';
 
@@ -17,6 +16,8 @@ export interface DemoBotRunSummaryDTO {
   bars: number;
   fills: number;
   position: DecimalString | null;
+  last_bar_open_ms?: number | null;
+  next_decision_at_ms?: number | null;
   updated_at_ms: number | null;
   finished_at_ms: number | null;
   strategy_id: string | null;
@@ -86,4 +87,177 @@ export interface DemoBotOverviewDTO {
   current: DemoBotRunDetailDTO | null;
   watch?: DemoBotWatchDTO;
   observed_at_ms: number;
+}
+
+export interface DeploymentProfileDTO {
+  schema: 'catos.strategy-deployment';
+  schema_version: 1;
+  strategy_id: string;
+  version: string;
+  parameters: Record<string, number>;
+  quantity: DecimalString;
+  inst_id: string;
+  timeframe_ms: number;
+  warmup_bars: number;
+  initial_balance: DecimalString;
+  fee_rate: DecimalString;
+  slippage_bps: DecimalString;
+}
+
+export interface DeployablePresetDTO {
+  id: string;
+  label: string;
+  profile: DeploymentProfileDTO;
+}
+
+export interface DeployableStrategyDTO {
+  strategy_id: string;
+  version: string;
+  name: string;
+  description: string;
+  what_it_does: string;
+  exit_rule: string;
+  origin: 'builtin' | 'folder' | string;
+  source_sha256: string;
+  manifest_sha256: string;
+  lookback_param: string;
+  warmup_limit: number;
+  parameters: { name: string; min: number; max: number }[];
+  constraints: [string, '<' | '<=', string][];
+  presets: DeployablePresetDTO[];
+  active_approvals: { approval_id: string; created_at: string; profile: DeploymentProfileDTO }[];
+}
+
+export interface DemoBotActiveRunBriefDTO {
+  run_id: string;
+  verdict: string;
+  problem: string | null;
+  state: string;
+  position: DecimalString | null;
+  bars: number;
+  strategy_id: string | null;
+  version: string | null;
+  timeframe_ms: number | null;
+  profile: DeploymentProfileDTO | Record<string, unknown>;
+}
+
+export interface DemoBotDeployableDTO {
+  contract: 'catos.demo-bot.v1';
+  instance_id: string;
+  build_id: string;
+  restart_required: boolean;
+  confirm_word: string;
+  revoke_word: string;
+  approvals_state: 'available' | 'unavailable';
+  authorized_instruments: string[];
+  allowed_timeframes_ms: number[];
+  risk_defaults: {
+    leverage_limit: DecimalString;
+    single_coin_share: DecimalString;
+    single_coin_leverage: DecimalString;
+    soft_loss_pct: DecimalString;
+    hard_loss_pct: DecimalString;
+    default_disaster_stop_pct: DecimalString;
+  };
+  autostart_profile_name: string;
+  active_run: DemoBotActiveRunBriefDTO | null;
+  strategies: DeployableStrategyDTO[];
+  folder_errors: { strategy_id: string; error: string }[];
+  observed_at_ms: number;
+}
+
+export interface DemoBotPreflightCheckDTO {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'block';
+  code: string | null;
+  detail: string;
+  hint: string | null;
+}
+
+export interface DemoBotPreflightDTO {
+  contract: 'catos.demo-bot.v1';
+  ready: boolean;
+  preflight_token: string | null;
+  expires_at_ms: number | null;
+  confirm_word: string;
+  blocking_run_id: string | null;
+  checks: DemoBotPreflightCheckDTO[];
+  blockers: DemoBotPreflightCheckDTO[];
+  account: {
+    connected: boolean;
+    note: string | null;
+    equity_usdt: DecimalString | null;
+    mark_price: DecimalString | null;
+    contract_value_btc: DecimalString | null;
+    estimated_max_notional_usdt: DecimalString | null;
+    estimated_leverage_ratio: DecimalString | null;
+    position: DecimalString | null;
+    pending_orders: number | null;
+    pending_algos: number | null;
+    other_instruments: string[];
+    soft_latched: boolean;
+  };
+  plan: {
+    strategy_id: string;
+    strategy_name: string;
+    version: string;
+    what_it_does: string;
+    exit_rule: string;
+    inst_id: string;
+    timeframe_ms: number;
+    timeframe_label: string;
+    quantity: DecimalString;
+    warmup_bars: number;
+    initial_balance: DecimalString;
+    parameters: Record<string, number>;
+    disaster_stop_pct: DecimalString;
+    disaster_stop_ratio: DecimalString;
+    next_decision_at_ms: number;
+    approval_needed: boolean;
+    existing_approval_id: string | null;
+    start_mode: 'new' | 'resume';
+    resume_run_id: string | null;
+    source_sha256: string;
+    manifest_sha256: string;
+    cli_approve_cmd: string;
+    cli_start_cmd: string;
+  };
+  observed_at_ms: number;
+}
+
+export interface DemoBotStartResponseDTO {
+  contract: 'catos.demo-bot.v1';
+  status: 'started';
+  approval_id: string;
+  approval_created: boolean;
+  run_id: string | null;
+  run_state: string;
+  position: DecimalString;
+  bars: number;
+  fills: number;
+  strategy_id: string;
+  version: string;
+  inst_id: string;
+  timeframe_ms: number;
+  disaster_stop_pct: DecimalString;
+  next_decision_at_ms: number;
+  pid: number | null;
+  observed_at_ms: number;
+}
+
+export interface DemoBotStopResponseDTO {
+  contract: 'catos.demo-bot.v1';
+  status: 'stopped' | 'stop_requested' | 'already_stopped';
+  run_id: string;
+  run_state: string;
+  stop_reason: string | null;
+  position: DecimalString | null;
+}
+
+export interface DemoBotRevokeResponseDTO {
+  contract: 'catos.demo-bot.v1';
+  status: 'revoked';
+  approval_id: string;
+  record_id: string;
 }

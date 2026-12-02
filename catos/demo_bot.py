@@ -99,12 +99,16 @@ AUTHORIZED_INSTRUMENTS = frozenset({"BTC-USDT-SWAP"})  # M1 agent decision: one 
 RESUME_CANDLES = 299      # one OKX market/candles page: the longest gap a resume bridges
 RESUME_QUERY_ROUNDS = 10  # uncertain orders left by the stopped run are queried this many times
 ACCOUNT_SCHEMA = "catos.okx-demo-account"
+ACCOUNTS_ENV = "CATOS_OKX_DEMO_ACCOUNTS"
 ACCOUNTS_DIRECTORY = None  # Resolved lazily (~/.catos/okx-demo-accounts); tests replace only this constant.
 
 
 def accounts_directory():
     """Fixed per user, not per output root: a different --output-root must not reset the basis or the latch."""
-    return ACCOUNTS_DIRECTORY if ACCOUNTS_DIRECTORY is not None else Path.home() / ".catos" / "okx-demo-accounts"
+    if ACCOUNTS_DIRECTORY is not None:
+        return ACCOUNTS_DIRECTORY
+    override = os.environ.get(ACCOUNTS_ENV)
+    return Path(override) if override else Path.home() / ".catos" / "okx-demo-accounts"
 REARM_WORD = "解除"
 
 

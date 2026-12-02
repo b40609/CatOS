@@ -22,6 +22,8 @@ if __name__ == "__main__":
     os.environ["CATOS_STRATEGY_APPROVALS"] = str(root / "approvals.jsonl")
     os.environ["CATOS_STRATEGY_HOME"] = str(root / "strategy-home")
     os.environ["CATOS_LOCK_DIRECTORY"] = str(root / "locks")
+    os.environ["CATOS_OKX_DEMO_CREDENTIALS"] = str(root / "okx-demo-credentials.json")
+    os.environ["CATOS_OKX_DEMO_ACCOUNTS"] = str(root / "okx-demo-accounts")
     account_lock.LOCK_DIRECTORY = root / "locks"
     app = create_app(
         output_dir=root / "research",
@@ -29,6 +31,7 @@ if __name__ == "__main__":
         simulation_root=root / "simulation",
         replay_root=root / "replay",
         demo_bot_root=root / "demo-bot",
+        demo_bot_accounts_dir=root / "okx-demo-accounts",
     )
     # "real" keeps the bounded synthetic runner (8 bars, 1 s each) for end-to-end checks;
     # the default held runner never touches a Supervisor or SQLite.

@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Panel } from "@/components/catos/shell";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { revokeDemoBotApproval } from "@/adapters/demo-bot-api-adapter";
 import { fetchReplayOverview } from "@/adapters/replay-api-adapter";
-import type { ReplayOverviewDTO, ReplayRunDTO } from "@/contracts/replay";
+import type { ReplayApprovalDTO, ReplayOverviewDTO, ReplayRunDTO } from "@/contracts/replay";
+import { describeDemoControlError } from "@/lib/demo-bot-schedule";
 import { formatDateTimeWithYear, formatDecimal, formatTimeframe, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -25,36 +28,62 @@ function progress(run: ReplayRunDTO) {
   return `${run.bars_done} / ${run.bars}（${pct}%）`;
 }
 
-/** Read-only: approval records and Bot replays. Approve, revoke and replay stay CLI-only. */
-export function ReplayPanel() {
+/** Approval records (localhost UI or CLI approve/revoke) and read-only Bot replays. */
+export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
   const [data, setData] = useState<ReplayOverviewDTO | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revoking, setRevoking] = useState<ReplayApprovalDTO | null>(null);
+  const [revokeWord, setRevokeWord] = useState("");
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
+
+  const loadOnce = useCallback(async (signal?: AbortSignal) => {
+    const result = await fetchReplayOverview(signal);
+    if (signal?.aborted) return;
+    if (result.ok) {
+      setData(result.data);
+      setError(null);
+    } else {
+      setError(result.error);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      const result = await fetchReplayOverview(controller.signal);
-      if (controller.signal.aborted) return;
-      if (result.ok) {
-        setData(result.data);
-        setError(null);
-      } else {
-        setError(result.error);
+    const loop = async () => {
+      await loadOnce(controller.signal);
+      if (!controller.signal.aborted) {
+        timer = setTimeout(loop, POLL_MS);
       }
-      timer = setTimeout(load, POLL_MS);
     };
-    void load();
+    void loop();
     return () => {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [loadOnce]);
+
+  async function submitRevoke() {
+    if (!revoking || revokeWord.trim() !== "撤銷") return;
+    setRevokeBusy(true);
+    setRevokeError(null);
+    const res = await revokeDemoBotApproval(revoking.approval_id, revokeWord.trim());
+    setRevokeBusy(false);
+    if (!res.ok) {
+      setRevokeError(describeDemoControlError(res.error, res.meta).headline);
+      return;
+    }
+    setRevoking(null);
+    setRevokeWord("");
+    await loadOnce();
+    onRevoked?.();
+  }
 
   return (
     <Panel
       title="deployment · 研究策略上 Bot（核准與歷史重播）"
-      meta={<span className="label-xs">唯讀 · 核准與重播只用 CLI</span>}
+      meta={<span className="label-xs">本機介面或 CLI 核准 · 重播由 CLI 執行</span>}
     >
       {!data ? (
         <p className="py-4 text-center font-mono text-xs text-muted-foreground">
@@ -77,14 +106,29 @@ export function ReplayPanel() {
                       <span className="num truncate font-semibold text-foreground" title={a.approval_id}>
                         {a.strategy_id} · {params(a.parameters)} · {a.quantity} 張
                       </span>
-                      <span
-                        className={cn(
-                          "num shrink-0",
-                          a.state === "active" && a.source === "current" ? "text-up" : "text-down",
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            "num",
+                            a.state === "active" && a.source === "current" ? "text-up" : "text-down",
+                          )}
+                        >
+                          {a.state === "revoked" ? "已撤銷" : a.source === "current" ? "有效" : "來源已變更"}
+                        </span>
+                        {a.state === "active" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRevoking(a);
+                              setRevokeWord("");
+                              setRevokeError(null);
+                            }}
+                            className="rounded border border-white/[0.1] px-2 py-0.5 text-t1 text-muted-foreground hover:border-down/50 hover:text-down cursor-pointer"
+                          >
+                            撤銷
+                          </button>
                         )}
-                      >
-                        {a.state === "revoked" ? "已撤銷" : a.source === "current" ? "有效" : "來源已變更"}
-                      </span>
+                      </div>
                     </div>
                     <div className="num mt-0.5 flex flex-wrap gap-x-3 text-t2 text-muted-foreground">
                       <span>{a.inst_id} · {formatTimeframe(a.timeframe_ms)} · 預熱 {a.warmup_bars}</span>
@@ -152,6 +196,48 @@ export function ReplayPanel() {
           {data.issues.length > 0 && <p className="text-t2 text-down">{data.issues.join("、")}</p>}
         </div>
       )}
+
+      <Dialog open={revoking !== null} onOpenChange={(v) => { if (!v && !revokeBusy) setRevoking(null); }}>
+        <DialogContent className="max-w-md" onInteractOutside={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle>撤銷策略核准</DialogTitle>
+            <DialogDescription>
+              撤銷後，執行中使用這筆核准（{shortId(revoking?.approval_id)} · {revoking?.strategy_id}）的 Bot 會在下一根 K 線前停止，不會自動平倉。
+            </DialogDescription>
+          </DialogHeader>
+          <label className="space-y-1 text-xs">
+            <span className="block text-muted-foreground">請親自輸入「撤銷」確認（AI 代理不得代填）</span>
+            <input
+              type="text"
+              value={revokeWord}
+              onChange={(e) => setRevokeWord(e.target.value)}
+              placeholder="輸入「撤銷」"
+              aria-label="撤銷確認字"
+              disabled={revokeBusy}
+              className="min-h-[44px] w-full rounded-xl border border-border bg-background px-3 text-base text-foreground sm:min-h-[38px] sm:text-sm"
+            />
+          </label>
+          {revokeError && <p className="text-xs text-down" role="alert">{revokeError}</p>}
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={() => setRevoking(null)}
+              disabled={revokeBusy}
+              className="min-h-[40px] rounded-xl border border-border px-3.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void submitRevoke()}
+              disabled={revokeBusy || revokeWord.trim() !== "撤銷"}
+              className="min-h-[40px] rounded-xl border border-down/60 bg-down/15 px-3.5 text-xs font-semibold text-down hover:bg-down/25 disabled:opacity-40 cursor-pointer"
+            >
+              {revokeBusy ? "撤銷中…" : "確認撤銷核准"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Panel>
   );
 }

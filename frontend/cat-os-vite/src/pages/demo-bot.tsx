@@ -1,10 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { DemoBotInsights } from "@/components/catos/demo-bot-insights";
-import { fetchDemoBotOverview, fetchDemoBotRun } from "@/adapters/demo-bot-api-adapter";
+import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { fetchDemoBotOverview, fetchDemoBotRun, stopDemoBotRun } from "@/adapters/demo-bot-api-adapter";
 import { buildShowcaseDemoBotOverview, getShowcaseDemoBotRun, useShowcaseMode } from "@/adapters/showcase-mode";
 import type { DemoBotEventDTO, DemoBotOverviewDTO, DemoBotRunDetailDTO, DemoBotRunSummaryDTO } from "@/contracts/demo-bot";
+import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from "@/lib/demo-bot-schedule";
 import { formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId } from "@/lib/format";
 import { guardianSilent, isOperatorStop, unprotectedText } from "@/lib/status-truth";
 import { cn } from "@/lib/utils";
@@ -90,6 +94,28 @@ function DemoBotPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<DemoBotRunDetailDTO | null>(null);
+  const [deployOpen, setDeployOpen] = useState(false);
+  const [stopDialogOpen, setStopDialogOpen] = useState(false);
+  const [stopBusy, setStopBusy] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const loadOverview = useCallback(async (signal?: AbortSignal) => {
+    if (showcaseEnabled) {
+      setOverview(buildShowcaseDemoBotOverview());
+      setError(null);
+      return;
+    }
+    const result = await fetchDemoBotOverview(signal);
+    if (signal?.aborted) return;
+    if (result.ok) {
+      setOverview(result.data);
+      setError(null);
+      setNowTick(Date.now());
+    } else if (result.error !== "aborted") {
+      setError(result.error);
+    }
+  }, [showcaseEnabled]);
 
   useEffect(() => {
     setSelected(null);
@@ -100,15 +126,10 @@ function DemoBotPage() {
       return;
     }
     const controller = new AbortController();
-    const load = async () => {
-      const result = await fetchDemoBotOverview(controller.signal);
-      if (result.ok) { setOverview(result.data); setError(null); }
-      else if (result.error !== "aborted") setError(result.error);
-    };
-    void load();
-    const timer = window.setInterval(load, POLL_MS);
+    void loadOverview(controller.signal);
+    const timer = window.setInterval(() => void loadOverview(controller.signal), POLL_MS);
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [showcaseEnabled]);
+  }, [showcaseEnabled, loadOverview]);
 
   const currentId = overview?.current?.run_id ?? null;
   const viewing = selected ?? currentId;
@@ -126,20 +147,65 @@ function DemoBotPage() {
 
   const run = viewing && viewing !== currentId ? detail : overview?.current ?? null;
   const h = run ? health(run) : null;
+  const canStopCurrent =
+    !showcaseEnabled &&
+    Boolean(run && run.run_id === currentId && (run.state === "running" || run.state === "starting") && !run.stale);
+  const nextDecision = formatNextDecision(run?.next_decision_at_ms, nowTick);
+
+  async function handleStopCurrent() {
+    if (!run) return;
+    setStopBusy(true);
+    setStopError(null);
+    const res = await stopDemoBotRun(run.run_id);
+    setStopBusy(false);
+    if (!res.ok) {
+      setStopError(describeDemoControlError(res.error, res.meta).headline);
+      return;
+    }
+    setStopDialogOpen(false);
+    await loadOverview();
+  }
 
   return (
     <AppShell>
       <div className="mx-auto w-full max-w-[1640px]">
-      <PageHead code="OKX DEMO" title="OKX 模擬盤 Bot" desc="已核准策略之模擬盤唯讀觀測、保底停損價位梯與每日成交活動"
-                right={h && (
-                  <span className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-t2 font-medium",
-                    h.tone === "text-up" ? "bg-up/12 text-up" : h.tone === "text-down" ? "bg-down/14 text-down" : h.tone === "text-warn" ? "bg-warn/14 text-warn" : "bg-white/[0.06] text-muted-foreground"
-                  )}>
-                    <span className={cn("size-1.5 rounded-full", h.tone === "text-up" ? "bg-up" : h.tone === "text-down" ? "bg-down" : h.tone === "text-warn" ? "bg-warn" : "bg-muted-foreground")} />
-                    <span>{h.label}</span>
-                  </span>
-                )} />
+      <PageHead code="OKX DEMO" title="OKX 模擬盤 Bot" desc="模擬盤策略核准啟停、即時運行觀測、保底停損價位梯與成交活動"
+                right={
+                  <div className="flex flex-wrap items-center gap-2">
+                    {h && (
+                      <span className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-t2 font-medium",
+                        h.tone === "text-up" ? "bg-up/12 text-up" : h.tone === "text-down" ? "bg-down/14 text-down" : h.tone === "text-warn" ? "bg-warn/14 text-warn" : "bg-white/[0.06] text-muted-foreground"
+                      )}>
+                        <span className={cn("size-1.5 rounded-full", h.tone === "text-up" ? "bg-up" : h.tone === "text-down" ? "bg-down" : h.tone === "text-warn" ? "bg-warn" : "bg-muted-foreground")} />
+                        <span>{h.label}</span>
+                      </span>
+                    )}
+                    {canStopCurrent && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStopError(null);
+                          setStopDialogOpen(true);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-xs font-medium text-foreground transition-colors hover:border-warn/50 hover:text-warn cursor-pointer"
+                      >
+                        <Square className="size-3" />
+                        <span>停止 Bot</span>
+                      </button>
+                    )}
+                    {!showcaseEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => setDeployOpen(true)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-black transition-opacity hover:opacity-90 cursor-pointer"
+                      >
+                        <Play className="size-3" />
+                        <span>{canStopCurrent ? "切換策略" : "啟用模擬盤策略"}</span>
+                      </button>
+                    )}
+                  </div>
+                } />
 
       {error && <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
       {overview && guardianSilent(overview.runs, overview.watch) && (
@@ -149,8 +215,32 @@ function DemoBotPage() {
             : "監看程式在這台電腦沒有跑過"}。Bot 停下或部位沒有停損時不會有人通知你
         </div>
       )}
-      {!run && !error && <div className="px-4 py-10 text-center text-t3 text-muted-foreground font-sans">
-        {overview ? "還沒有模擬盤 Bot 的 run" : "讀取中…"}</div>}
+      {!run && !error && (
+        <div className="mb-3 rounded-2xl border border-white/[0.08] bg-surface px-6 py-10 text-center space-y-3">
+          <div className="text-base font-semibold text-foreground">
+            {overview ? "尚未啟動 OKX 模擬盤策略" : "讀取模擬盤狀態中…"}
+          </div>
+          {overview && (
+            <>
+              <p className="mx-auto max-w-lg text-xs leading-relaxed text-muted-foreground">
+                可直接在此選擇策略、查看模擬資金與風控底線，系統會自動核對版本、部位與掛單；親自確認後即啟動模擬盤 Bot，不需切換終端機。
+              </p>
+              {!showcaseEnabled && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDeployOpen(true)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-black transition-opacity hover:opacity-90 cursor-pointer"
+                  >
+                    <Play className="size-4" />
+                    <span>選擇策略並啟用模擬盤</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {run && h && (
         <>
@@ -168,6 +258,20 @@ function DemoBotPage() {
             <div className="mb-3 rounded-2xl border border-white/[0.08] bg-surface px-4 py-2.5 text-t2 font-sans">
               <span className="text-muted-foreground">停止原因 </span><span className="font-mono text-foreground">{run.stop_reason}</span>
               {run.stop_hint && <div className="mt-0.5 text-muted-foreground">{run.stop_hint}</div>}
+            </div>
+          )}
+          {nextDecision && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-primary/25 bg-primary/[0.06] px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-foreground">
+                <Clock className="size-3.5 shrink-0 text-primary" />
+                <span>
+                  下一次策略判斷：<strong className="font-semibold text-primary">{nextDecision.label}</strong>
+                  <span className="ml-2 text-muted-foreground">（{nextDecision.countdown}）</span>
+                </span>
+              </div>
+              <span className="font-mono text-t1 text-muted-foreground">
+                {run.strategy_id} · {formatTimeframeZh(run.timeframe_ms)} · 平時空倉等待屬正常狀態
+              </span>
             </div>
           )}
 
@@ -266,6 +370,56 @@ function DemoBotPage() {
         </>
       )}
       </div>
+
+      <DemoDeployDrawer
+        open={deployOpen}
+        initialStrategyId={run?.strategy_id ?? undefined}
+        showcaseBlocked={showcaseEnabled}
+        onClose={() => setDeployOpen(false)}
+        onChanged={() => void loadOverview()}
+      />
+
+      <Dialog open={stopDialogOpen} onOpenChange={(v) => { if (!v && !stopBusy) setStopDialogOpen(false); }}>
+        <DialogContent className="max-w-md" onInteractOutside={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle>正常停止模擬盤 Bot</DialogTitle>
+            <DialogDescription>
+              這會向 run {shortId(run?.run_id)}（{run?.strategy_id}）送出正常停止訊號（operator_stop_file），Bot 會在幾秒內收尾停下，並保留目前模擬盤部位（不強制平倉）。若需要立即清倉平掉部位，請改用 Kill-Switch。
+            </DialogDescription>
+          </DialogHeader>
+          {run && (
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">目前部位</span>
+                <span className="font-mono text-foreground">{position(run.position)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">停止後自動接續排程</span>
+                <span className="text-foreground">尊重人工停止，不會自動重開</span>
+              </div>
+            </div>
+          )}
+          {stopError && <p className="text-xs text-down" role="alert">{stopError}</p>}
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={() => setStopDialogOpen(false)}
+              disabled={stopBusy}
+              className="min-h-[40px] rounded-xl border border-border px-3.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleStopCurrent()}
+              disabled={stopBusy}
+              className="min-h-[40px] rounded-xl border border-warn/60 bg-warn/15 px-4 text-xs font-semibold text-warn hover:bg-warn/25 disabled:opacity-40 cursor-pointer"
+            >
+              {stopBusy ? "送出停止中…" : "確認停止模擬盤 Bot"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AppShell>
   );
 }

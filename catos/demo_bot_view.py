@@ -1,12 +1,10 @@
-"""Read-only view of OKX Demo Bot runs for the UI (GET only; nothing is written or sent).
+"""OKX Demo Bot workspace routes: read-only run views plus localhost UI approval/launch controls.
 
-Reads the run folders the Bot writes (manifest.json, status.json, events.jsonl). It never
-connects to OKX, never reads credentials, and has no control endpoints: starting and
-stopping the Bot stay in the terminal (CLI).
-
-It also reads what the two scheduled tasks last wrote (``outputs/demo-bot-guardian``), so the
-page can say when nobody is watching the Bot: a Guardian that stopped running is otherwise
-invisible (review F3, 2026-11-27).
+Reads the run folders the Bot writes (manifest.json, status.json, events.jsonl) and the
+two scheduled tasks' traces (``outputs/demo-bot-guardian``). Control routes
+(``/api/workspace/demo-bot/deployable``, ``preflight``, ``approve-and-start``,
+``runs/{run_id}/stop``, ``approvals/{approval_id}/revoke``) are mounted via
+``catos/demo_bot_control.py`` (user authorised 2026-12-02).
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ import re
 
 from fastapi import HTTPException
 
+from catos.demo_bot_control import DemoBotControlService, mount_demo_bot_control, next_decision_ms
 from catos.demo_bot_liveness import UNPROTECTED_GRACE_MS, protection_gap, read_heartbeat, running_problem
 
 CONTRACT = "catos.demo-bot.v1"
@@ -85,12 +84,16 @@ def _summary(run_dir, now_ms):
     # Holding a position with no confirmed disaster stop on OKX for over the grace (review F2).
     gap = protection_gap(run_dir, status, heartbeat) if status.get("state") == "running" else None
     unprotected = gap is not None and (gap[0] is None or now_ms - gap[0] > UNPROTECTED_GRACE_MS)
+    state = status.get("state", "unknown")
+    last_bar_open_ms = status.get("last_bar_open_ms")
     return dict(
         run_id=run_dir.name, created_at_ms=_iso_ms(manifest.get("created_at")),
-        state=status.get("state", "unknown"), stale=liveness is not None, liveness=liveness,
+        state=state, stale=liveness is not None, liveness=liveness,
         unprotected=unprotected, unprotected_why=gap[1] if unprotected else None,
         stop_reason=status.get("stop_reason"),
         bars=status.get("bars", 0), fills=status.get("fills", 0), position=status.get("position"),
+        last_bar_open_ms=last_bar_open_ms,
+        next_decision_at_ms=next_decision_ms(state, liveness is not None, tf, last_bar_open_ms, now_ms),
         updated_at_ms=updated, finished_at_ms=_iso_ms(status.get("finished_at")),
         strategy_id=profile.get("strategy_id"), version=profile.get("version"),
         parameters=profile.get("parameters"), timeframe_ms=tf, quantity=profile.get("quantity"),
@@ -169,9 +172,41 @@ def _now_ms():
     return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
-def mount_demo_bot(app, *, root, watch_dir=None):
+def mount_demo_bot(
+    app,
+    *,
+    root,
+    watch_dir=None,
+    loaded_build=None,
+    build_fn=None,
+    approvals_path=None,
+    kill_path=None,
+    accounts_dir=None,
+    client_factory=None,
+    launcher=None,
+    handshake_timeout_s=6.0,
+    poll_interval_s=0.25,
+):
     root = Path(root)
     watch_dir = root.parent / "demo-bot-guardian" if watch_dir is None else Path(watch_dir)
+    if build_fn is None:
+        from catos.workspace_api import workspace_build
+        build_fn = workspace_build
+    if loaded_build is None:
+        loaded_build = build_fn()
+    control = DemoBotControlService(
+        root=root,
+        build_fn=build_fn,
+        loaded_build=loaded_build,
+        approvals_path=approvals_path,
+        kill_path=kill_path,
+        accounts_dir=accounts_dir,
+        client_factory=client_factory,
+        launcher=launcher,
+        handshake_timeout_s=handshake_timeout_s,
+        poll_interval_s=poll_interval_s,
+    )
+    mount_demo_bot_control(app, control)
 
     def run_dirs():
         if not root.is_dir():

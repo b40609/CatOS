@@ -1,15 +1,18 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
+import { Play } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
+import { fetchDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
 import { researchApi, type ResearchStrategyMeta } from "@/adapters/research-api-adapter";
 import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
-import type { RegisteredStrategyDTO } from "@/contracts";
+import type { DemoBotDeployableDTO, RegisteredStrategyDTO } from "@/contracts";
 import { formatDecimal, formatTimeframe, shortId, toPlotNumber } from "@/lib/format";
 import {
   filterResearchCatalog,
@@ -122,6 +125,36 @@ function StrategyCenter() {
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [originFilter, setOriginFilter] = useState<ResearchOriginFilter>("all");
+  const [deployable, setDeployable] = useState<DemoBotDeployableDTO | null>(null);
+  const [deployDrawerStrategy, setDeployDrawerStrategy] = useState<string | null>(null);
+  const [deployDrawerOpen, setDeployDrawerOpen] = useState(false);
+
+  const reloadDeployable = useCallback(() => {
+    if (showcaseEnabled) {
+      setDeployable(null);
+      return;
+    }
+    void fetchDemoBotDeployable().then((res) => {
+      if (res.ok) setDeployable(res.data);
+    });
+  }, [showcaseEnabled]);
+
+  useEffect(() => {
+    if (showcaseEnabled) {
+      setDeployable(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchDemoBotDeployable(controller.signal).then((res) => {
+      if (!controller.signal.aborted && res.ok) setDeployable(res.data);
+    });
+    return () => controller.abort();
+  }, [showcaseEnabled]);
+
+  const deployableById = useMemo(
+    () => new Map((deployable?.strategies ?? []).map((s) => [s.strategy_id, s])),
+    [deployable],
+  );
 
   useEffect(() => {
     if (showcaseEnabled) {
@@ -353,7 +386,7 @@ function StrategyCenter() {
 
       <div className="mt-3 space-y-3">
         <Panel
-          title="研究與官方範例策略庫（唯讀）"
+          title="研究與官方範例策略庫"
           meta={
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="num mr-1 text-t2 text-muted-foreground">
@@ -395,6 +428,12 @@ function StrategyCenter() {
                 const archetype = strategyArchetype(item);
                 const specs = paramSpecs(item);
                 const isFolder = item.origin === "folder";
+                const deployMeta = deployableById.get(item.id);
+                const isRunningDemo =
+                  deployable?.active_run?.strategy_id === item.id &&
+                  (deployable.active_run.verdict === "alive" || deployable.active_run.verdict === "starting");
+                const hasApproval = (deployMeta?.active_approvals.length ?? 0) > 0;
+                const canDeploy = Boolean(deployMeta) && !showcaseEnabled;
                 return (
                   <article
                     key={`${item.id}@${item.version}`}
@@ -414,7 +453,15 @@ function StrategyCenter() {
                       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-t1 text-muted-foreground">
                         <span>{isFolder ? "strategies/ 資料夾" : "內建研究庫"}</span>
                         <span>·</span>
-                        <span>{item.approval_state === "approved" ? "已核准" : "研究（上 Bot 須 CLI 核准）"}</span>
+                        <span className={cn(isRunningDemo ? "text-up font-semibold" : hasApproval ? "text-primary" : "")}>
+                          {isRunningDemo
+                            ? "OKX 模擬盤運行中"
+                            : hasApproval
+                              ? "已核准（可直接啟用）"
+                              : deployMeta
+                                ? "可部署至 OKX 模擬盤"
+                                : "僅供回測研究"}
+                        </span>
                         <span>·</span>
                         <span>{shortId(item.sha256, 8)}</span>
                       </div>
@@ -427,14 +474,34 @@ function StrategyCenter() {
                     <div className="mt-3 border-t border-white/[0.06] pt-2.5 text-t2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="num truncate text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
-                          參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱指標 {paramLabel(item.warmup.covers)}
+                          參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
                         </span>
-                        <Link
-                          to="/backtest"
-                          className="shrink-0 font-medium text-primary hover:underline"
-                        >
-                          前往回測
-                        </Link>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Link
+                            to="/backtest"
+                            className="font-medium text-muted-foreground hover:text-foreground hover:underline"
+                          >
+                            回測
+                          </Link>
+                          {canDeploy && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeployDrawerStrategy(item.id);
+                                setDeployDrawerOpen(true);
+                              }}
+                              className={cn(
+                                "inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-t2 font-medium transition-colors cursor-pointer",
+                                isRunningDemo
+                                  ? "border-up/40 bg-up/10 text-up hover:bg-up/20"
+                                  : "border-primary/50 bg-primary/12 text-primary hover:bg-primary/20",
+                              )}
+                            >
+                              <Play className="size-3" />
+                              <span>{isRunningDemo ? "檢視部署" : "啟用模擬盤"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </article>
@@ -445,8 +512,16 @@ function StrategyCenter() {
         </Panel>
 
         <RiskCalculatorPanel />
-        <ReplayPanel />
+        <ReplayPanel onRevoked={reloadDeployable} />
       </div>
+
+      <DemoDeployDrawer
+        open={deployDrawerOpen}
+        initialStrategyId={deployDrawerStrategy}
+        showcaseBlocked={showcaseEnabled}
+        onClose={() => setDeployDrawerOpen(false)}
+        onChanged={reloadDeployable}
+      />
     </AppShell>
   );
 }

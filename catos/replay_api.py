@@ -100,7 +100,7 @@ def replay_overview(root=None):
                           "source_sha256": research_catalog.strategy_spec(sid).sha256}
                          for sid, version in strategy_approvals.BOT_STRATEGIES],
             "approvals": approvals, "runs": runs, "issues": issues,
-            "notice": "核准與重播只能用 CLI（python -m catos.cli strategy …／replay …）；這裡唯讀。"}
+            "notice": "核准與撤銷可由你本人在 CatOS 本機介面或終端機完成（進階用戶保留 CLI）；歷史重播由 CLI 執行。"}
 
 
 def mount_replay(app, *, root=None):
