@@ -55,7 +55,7 @@ ENDPOINTS = (
 # Kept out of ENDPOINTS: candle dataset manifests list exactly those three endpoints.
 TIERS_ENDPOINT = "/api/v5/public/position-tiers"
 TIERS_INST_IDS = ("BTC-USDT-SWAP",)
-BAR_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1H": 3_600_000, "4H": 14_400_000}
+BAR_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1H": 3_600_000, "4H": 14_400_000, "1Dutc": 86_400_000}
 MANIFEST_FIELDS = {
     "schema", "schema_version", "dataset_id", "source", "inst_id", "bar", "timeframe_ms",
     "start_ms", "end_ms", "bars", "fetched_at_ms", "endpoints", "requests", "files",

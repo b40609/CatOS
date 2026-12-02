@@ -548,6 +548,7 @@ class FolderReplayTests(Home):
 
 class OfficialExampleFoldersTests(unittest.TestCase):
     OFFICIAL_EXAMPLES = (
+        "core-tsmom-1d",
         "example-sma-cross",
         "example-rsi-reversion",
         "example-dual-thrust",
@@ -567,6 +568,54 @@ class OfficialExampleFoldersTests(unittest.TestCase):
                     self.assertTrue(report["bot_eligible"], report)
                     self.assertTrue(report["exhaustive"], report)
                     self.assertGreater(report["trades"], 0, f"{sid} had zero trades on synthetic bars")
+
+    def test_core_tsmom_1d_deployment_profiles_validate_and_pass_folder_check(self):
+        profiles_dir = strategy_folder.ROOT / "catos" / "deployment_profiles"
+        with patch.dict(os.environ, {strategy_folder.HOME_ENV: str(strategy_folder.ROOT)}):
+            for filename in ("core-tsmom-1d-btc-5k.json", "core-tsmom-1d-btc-10k.json"):
+                with self.subTest(profile=filename):
+                    profile = approvals.load_profile(profiles_dir / filename)
+                    self.assertEqual(profile["strategy_id"], "core-tsmom-1d")
+                    self.assertEqual(profile["timeframe_ms"], 86_400_000)
+                    self.assertEqual(profile["warmup_bars"], 366)
+                    artifact, manifest_sha = approvals.deployment_identity(profile)
+                    report = approvals.folder_check(profile, artifact, manifest_sha)
+                    self.assertTrue(report["ok"] and report["bot_eligible"] and report["exhaustive"], report)
+
+    def test_core_tsmom_1d_local_sim_replay_crosses_taipei_days_with_zero_diff(self):
+        import asyncio
+
+        day_ms = 86_400_000
+        start_ms = 1_704_067_200_000  # 2024-01-01T00:00Z
+        synthetic = strategy_folder.synthetic_bars(420)
+        bars_1d = tuple(
+            research.Candle(start_ms + i * day_ms, b.open, b.high, b.low, b.close)
+            for i, b in enumerate(synthetic)
+        )
+        contract = research.ContractSpec("BTC-USDT-SWAP", D("0.01"), D("0.1"), D("0.01"), D("0.01"))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            env = {
+                strategy_folder.HOME_ENV: str(strategy_folder.ROOT),
+                approvals.ENV_PATH: str(tmp / "approvals.jsonl"),
+            }
+            with patch.dict(os.environ, env), patch.object(account_lock, "LOCK_DIRECTORY", tmp / "locks"):
+                profile = approvals.load_profile(
+                    strategy_folder.ROOT / "catos" / "deployment_profiles" / "core-tsmom-1d-btc-5k.json"
+                )
+                artifact, _ = approvals.deployment_identity(profile)
+                record = approvals.approve(
+                    strategy_id="core-tsmom-1d", version="v1", sha256=artifact["sha256"],
+                    profile=profile, confirm=yes,
+                )
+                run_dir = tmp / "replay-1d"
+                summary = asyncio.run(local_sim_replay.replay_bars(
+                    record=record, contract=contract, bars=bars_1d, output_dir=run_dir,
+                ))
+                self.assertEqual(summary["status"]["state"], "completed", summary["status"])
+                report = replay_consistency.compare_run(run_dir, bars_1d, contract)
+                self.assertTrue(report["passed"], json.dumps(report["checks"], ensure_ascii=False))
+                self.assertGreater(report["counts"]["bot_fills"], 0)
 
 
 if __name__ == "__main__":

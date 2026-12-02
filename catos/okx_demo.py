@@ -579,23 +579,55 @@ class DemoClient:
             result.extend(self._algo_row(r) for r in rows)
         return result
 
-    BARS = {300_000: "5m", 900_000: "15m", 3_600_000: "1H", 14_400_000: "4H"}
+    BARS = {300_000: "5m", 900_000: "15m", 3_600_000: "1H", 14_400_000: "4H", 86_400_000: "1Dutc"}
+    MAX_CLOSED_CANDLES = 512  # aligns with ipc.MAX_BOT_LOOKBACK
 
     def closed_candles(self, inst_id: str, timeframe_ms: int, limit: int) -> list[dict]:
-        """最近已收盤 K 線，由舊到新（OKX market/candles，最多 300 根；confirm=1 才算收盤）。"""
-        if timeframe_ms not in self.BARS or not 1 <= limit <= 299:
+        """最近已收盤 K 線，由舊到新（OKX market/candles；confirm=1 才算收盤）。
+
+        limit <= 299 維持單頁請求；299 < limit <= 512 以 after 游標往回翻頁（最多 4 頁，
+        仍只呼叫白名單端點 /api/v5/market/candles）。"""
+        if timeframe_ms not in self.BARS or not 1 <= limit <= self.MAX_CLOSED_CANDLES:
             raise DemoError("K 線週期或根數不支援")
-        rows = self._request("GET", "/api/v5/market/candles",
-                             {"instId": _inst(inst_id), "bar": self.BARS[timeframe_ms], "limit": str(limit + 1)})
-        result = []
-        for r in rows:
-            if not isinstance(r, list) or len(r) < 9:
-                raise DemoError("K 線格式不對")
-            if r[8] != "1":
-                continue
-            result.append({"open_time_ms": int(r[0]), "open": Decimal(r[1]), "high": Decimal(r[2]),
-                           "low": Decimal(r[3]), "close": Decimal(r[4])})
-        result.sort(key=lambda bar: bar["open_time_ms"])
+        inst = _inst(inst_id)
+        bar_label = self.BARS[timeframe_ms]
+        if limit <= 299:
+            rows = self._request("GET", "/api/v5/market/candles",
+                                 {"instId": inst, "bar": bar_label, "limit": str(limit + 1)})
+            result = []
+            for r in rows:
+                if not isinstance(r, list) or len(r) < 9:
+                    raise DemoError("K 線格式不對")
+                if r[8] != "1":
+                    continue
+                result.append({"open_time_ms": int(r[0]), "open": Decimal(r[1]), "high": Decimal(r[2]),
+                               "low": Decimal(r[3]), "close": Decimal(r[4])})
+            result.sort(key=lambda bar: bar["open_time_ms"])
+            return result[-limit:]
+
+        collected: dict[int, dict] = {}
+        after: int | None = None
+        for _ in range(4):
+            params = {"instId": inst, "bar": bar_label, "limit": "300"}
+            if after is not None:
+                params["after"] = str(after)
+            rows = self._request("GET", "/api/v5/market/candles", params)
+            if not rows:
+                break
+            oldest: int | None = None
+            for r in rows:
+                if not isinstance(r, list) or len(r) < 9:
+                    raise DemoError("K 線格式不對")
+                ts = int(r[0])
+                oldest = ts if oldest is None else min(oldest, ts)
+                if r[8] != "1":
+                    continue
+                collected[ts] = {"open_time_ms": ts, "open": Decimal(r[1]), "high": Decimal(r[2]),
+                                 "low": Decimal(r[3]), "close": Decimal(r[4])}
+            if len(collected) >= limit or oldest is None or (after is not None and oldest >= after):
+                break
+            after = oldest
+        result = [collected[ts] for ts in sorted(collected)]
         return result[-limit:]
 
     def account_snapshot(self) -> dict:

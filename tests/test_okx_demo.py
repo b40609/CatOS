@@ -325,5 +325,47 @@ class CredentialFileTests(unittest.TestCase):
         self.assertIn("找不到金鑰檔", err.getvalue())
 
 
+class ClosedCandlesPaginationTests(unittest.TestCase):
+    def _row(self, ts_ms, px, confirm="1"):
+        return [str(ts_ms), str(px), str(px), str(px), str(px), "0", "0", "0", confirm]
+
+    def test_1dutc_paginates_past_299_bars_and_deduplicates_ascending(self):
+        day_ms = 86_400_000
+        start = 1_700_000_000_000 - (1_700_000_000_000 % day_ms)
+        # 420 closed daily bars + 1 live unconfirmed bar at the newest end
+        all_rows = [self._row(start + i * day_ms, 50000 + i, "1") for i in range(420)]
+        all_rows.append(self._row(start + 420 * day_ms, 50420, "0"))
+        all_rows.reverse()  # OKX returns newest first
+        calls = []
+
+        class PagingSender:
+            def send(self, method, target, headers, body):
+                calls.append(target)
+                from urllib.parse import parse_qs, urlsplit
+                qs = parse_qs(urlsplit(target).query)
+                self.assertEqual_bar = qs["bar"][0]
+                after = int(qs["after"][0]) if "after" in qs else None
+                limit = int(qs["limit"][0])
+                filtered = [r for r in all_rows if after is None or int(r[0]) < after][:limit]
+                return 200, json.dumps({"code": "0", "data": filtered}).encode()
+
+        creds = okx_demo.Credentials("k", "s", "p")
+        client = okx_demo.DemoClient(creds, PagingSender(), sleep=lambda _s: None)
+        bars = client.closed_candles("BTC-USDT-SWAP", day_ms, 366)
+        self.assertEqual(len(bars), 366)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("bar=1Dutc", calls[0])
+        self.assertIn("after=", calls[1])
+        self.assertEqual(bars[0]["open_time_ms"], start + (420 - 366) * day_ms)
+        self.assertEqual(bars[-1]["open_time_ms"], start + 419 * day_ms)
+        self.assertTrue(all(b["open_time_ms"] - a["open_time_ms"] == day_ms for a, b in zip(bars, bars[1:])))
+
+    def test_closed_candles_rejects_above_max_bot_lookback(self):
+        creds = okx_demo.Credentials("k", "s", "p")
+        client = okx_demo.DemoClient(creds, sleep=lambda _s: None)
+        with self.assertRaises(DemoError):
+            client.closed_candles("BTC-USDT-SWAP", 86_400_000, 513)
+
+
 if __name__ == "__main__":
     unittest.main()

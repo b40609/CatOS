@@ -75,3 +75,4 @@ Desktop.ini
 !/strategies/example-rsi-reversion/
 !/strategies/example-dual-thrust/
 !/strategies/example-vol-rebalance/
+!/strategies/core-tsmom-1d/

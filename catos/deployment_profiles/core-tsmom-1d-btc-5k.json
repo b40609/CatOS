@@ -1,0 +1,21 @@
+{
+  "schema": "catos.strategy-deployment",
+  "schema_version": 1,
+  "strategy_id": "core-tsmom-1d",
+  "version": "v1",
+  "parameters": {
+    "fast_days": 30,
+    "mid_days": 91,
+    "slow_bars": 366,
+    "vol_days": 60,
+    "target_vol_pct": 25,
+    "max_lev_pct": 45
+  },
+  "quantity": "5",
+  "inst_id": "BTC-USDT-SWAP",
+  "timeframe_ms": 86400000,
+  "warmup_bars": 366,
+  "initial_balance": "5000",
+  "fee_rate": "0.0005",
+  "slippage_bps": "2"
+}

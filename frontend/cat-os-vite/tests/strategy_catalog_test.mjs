@@ -38,6 +38,9 @@ test('strategyArchetype classifies complementary example and builtin regimes', a
   });
 
   assert.equal(mod.strategyArchetype(mk('donchian-breakout', 'builtin')).key, 'trend');
+  assert.equal(mod.strategyArchetype(mk('core-tsmom-1d')).key, 'vol_harvest');
+  assert.equal(mod.shortName('core-tsmom-1d'), '核心 BTC 日線動能');
+  assert.equal(mod.paramLabel('slow_bars'), '長動能窗 (根數)');
   assert.equal(mod.strategyArchetype(mk('example-rsi-reversion')).key, 'mean_reversion');
   assert.equal(mod.strategyArchetype(mk('example-dual-thrust')).key, 'breakout');
   assert.equal(mod.strategyArchetype(mk('example-vol-rebalance')).key, 'vol_harvest');

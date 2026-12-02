@@ -125,6 +125,39 @@ class _Events:
         self.handle.close()
 
 
+async def _observe_replay(supervisor, view, mark, clock, events, initial_equity, timeframe_ms):
+    """For intraday bars (<1D), reuse R4's exact Taipei-midnight synthetic basis.
+    For 1D UTC bars (close at 08:00 Taipei, never landing on 00:00 Taipei), establish
+    the Taipei-day basis on the day's first closed-bar observation (R1 semantics, same
+    as catos/demo_bot.py)."""
+    if timeframe_ms < risk.DAY_MS:
+        await observe(supervisor, view, mark, clock, events, initial_equity)
+        return
+    clock.time_ms = view.time_ms
+    day = risk.taipei_day(view.time_ms)
+    previous = supervisor.risk_state.basis
+    if previous is None or previous.day != day:
+        equity = initial_equity if previous is None else view.equity
+        digest_hex = hashlib.sha256(json_text(dict(
+            account_id=supervisor.account_id, time_ms=view.time_ms,
+            equity=str(equity), position=str(view.position), mark=str(mark),
+        )).encode("utf-8")).hexdigest()
+        basis = risk.make_demo_observed_basis(
+            account_alias=supervisor.account_id, environment="local-sim",
+            observed_at_ms=view.time_ms, equity=equity,
+            observation_digest=digest_hex, evidence_id=f"replay-day-{day}",
+        )
+        await supervisor.commit_day_basis(basis)
+        events.event("day_basis", synthetic_time_ms=view.time_ms, basis=basis.to_wire())
+    state = supervisor.observe_risk(risk.Snapshot(
+        supervisor.risk_state.seq + 1, view.time_ms, view.time_ms + timeframe_ms,
+        view.equity, view.equity, view.position, mark, basis=supervisor.risk_state.basis,
+        valuation_known=True, flows_known=True, margin_ok=True, position_verified=True))
+    await supervisor.persist_controls()
+    if state.reasons or state.mode != "RUN" or state.health != "HEALTHY":
+        raise RuntimeError("synthetic_risk_halt: " + ",".join(sorted(state.reasons)))
+
+
 async def _reconcile(supervisor, position, evidence_id):
     await supervisor.reconcile(Reconciliation(
         supervisor.revision, evidence_id, position, 0, 0, 0, True,
@@ -267,7 +300,7 @@ async def replay_bars(*, record, contract, bars, output_dir, risk_limits=None, p
         raise ReplayStopped("manual_kill:" + fired)
 
     async def observe_again(view):
-        await observe(supervisor, view, view_mark[0], clock, events, balance)
+        await _observe_replay(supervisor, view, view_mark[0], clock, events, balance, tf)
 
     view_mark = [None]
     try:
@@ -327,7 +360,7 @@ async def replay_bars(*, record, contract, bars, output_dir, risk_limits=None, p
                 view = await durable_view(supervisor, config, now_ms, bar.close)
                 view_mark[0] = bar.close
                 try:
-                    await observe(supervisor, view, bar.close, clock, events, balance)
+                    await _observe_replay(supervisor, view, bar.close, clock, events, balance, tf)
                 except RuntimeError as exc:
                     if str(exc).startswith("synthetic_risk_halt"):
                         raise ReplayStopped("risk_halt:" + str(exc).split(":", 1)[1].strip()) from None

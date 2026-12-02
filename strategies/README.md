@@ -2,8 +2,9 @@
 
 這裡的每個子資料夾是一個策略。研究服務每次讀檔都會重算 sha256，結果綁定這個雜湊；檔案改了就是新版本。研究（回測、優化、滾動驗證）不需要核准。上 Bot 要使用者本人在終端機核准，Agent 不得代為核准。
 
-這個資料夾在 git 裡只追蹤這份說明和 4 個互補型態範例（皆為教學與基準範本，非獲利保證）；你自己的策略不會被推上公開 repo：
+這個資料夾在 git 裡只追蹤這份說明、4 個互補型態教學範例，以及經 5 年真實數據實證的官方開箱核心策略（非獲利保證）；你自己的策略不會被推上公開 repo：
 
+- `core-tsmom-1d/`：核心開箱策略——BTC 日線（1D UTC）多尺度波動目標時序動能（30／91／365 日有限視窗，硬限 45% 單幣曝險以對齊 CatOS 0.50x 風控，多／空；對應部署設定 `catos/deployment_profiles/core-tsmom-1d-btc-5k.json` 與 `core-tsmom-1d-btc-10k.json`）
 - `example-sma-cross/`：趨勢均線交叉（格式示範，多／空）
 - `example-rsi-reversion/`：RSI2 順勢均值回歸（15m／1H 過度反應回歸，多／空）
 - `example-dual-thrust/`：Dual Thrust 波動區間突破（15m／1H／4H 日內區間突破，多／空）
@@ -76,7 +77,7 @@ Bot 重啟時，只用最近 `lookback` 根 K 線重建策略。所以策略狀�
 ### 使用者核准的步驟（Agent 只能把這些寫給使用者）
 
 1. 在主資料夾確認策略身分：`.venv/Scripts/python.exe -m catos.cli strategy identity`。核准時 `--sha256` 填這裡印出的 `sha256`（來源），不是 `manifest_sha256`。
-2. 存一份部署設定 JSON，放哪裡都可以（建議放在策略資料夾外，例如 `strategies/<id>-4h.json`）。週期可用 5m、15m、1H、4H（`timeframe_ms` 為 300000、900000、3600000、14400000），`warmup_bars` 至少等於 lookback 參數的值，lookback 不超過 512：
+2. 存一份部署設定 JSON，放哪裡都可以（建議放在策略資料夾外，例如 `strategies/<id>-4h.json`）。週期可用 5m、15m、1H、4H、1D UTC（`timeframe_ms` 為 300000、900000、3600000、14400000、86400000），`warmup_bars` 至少等於 lookback 參數的值，lookback 不超過 512：
 
    ```json
    {

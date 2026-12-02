@@ -26,12 +26,15 @@ const LABELS: Record<string, string> = {
   rsi_period: 'RSI 計算窗', trend_bars: '趨勢均線窗', oversold: '超賣門檻', overbought: '超買門檻',
   range_bars: '區間震幅窗', k_bps: '突破係數 (bps)',
   vol_bars: '波動計算窗', band_bps: '再平衡帶 (bps)', max_vol_bps: '避險波動上限 (bps)',
+  fast_days: '短動能天數', mid_days: '中動能天數', slow_bars: '長動能窗 (根數)',
+  vol_days: '波動計算天數', target_vol_pct: '目標年化波動 (%)', max_lev_pct: '單幣曝險上限 (%)',
   exit_mode: '出場模式', window_days: '回踩觀察天數',
 };
 const SHORT_NAMES: Record<string, string> = {
   [SMA_ID]: 'SMA', [DONCHIAN_ID]: 'Donchian', 'donchian-ensemble': 'Donchian 集成',
   'tsmom-multi': '時序動能', 'dcm-daily': 'DCM 日線',
   'dcm-fade': 'DCM 假突破', 'dcm-pullback': 'DCM 回踩',
+  'core-tsmom-1d': '核心 BTC 日線動能',
   'example-sma-cross': 'SMA 交叉範例',
   'example-rsi-reversion': 'RSI2 均值回歸',
   'example-dual-thrust': 'Dual Thrust 突破',
@@ -48,6 +51,7 @@ export interface StrategyArchetypeMeta {
 
 const ARCHETYPES: Record<string, StrategyArchetypeMeta> = {
   'sma-trend': { key: 'trend', label: '趨勢跟隨' },
+  'core-tsmom-1d': { key: 'vol_harvest', label: '波動目標動能' },
   'example-sma-cross': { key: 'trend', label: '趨勢格式範例' },
   'donchian-breakout': { key: 'trend', label: '趨勢突破' },
   'donchian-ensemble': { key: 'vol_harvest', label: '多週期集成' },
@@ -76,7 +80,7 @@ export function filterResearchCatalog(
   return strategies.filter((s) => s.origin !== 'folder');
 }
 const TIMEFRAME_MS: Record<string, number> = {
-  '1m': 60_000, '5m': 300_000, '15m': 900_000, '1H': 3_600_000, '4H': 14_400_000,
+  '1m': 60_000, '5m': 300_000, '15m': 900_000, '1H': 3_600_000, '4H': 14_400_000, '1Dutc': 86_400_000,
 };
 const DAY_MS = 86_400_000;
 const SYNTHETIC_SOURCE = 'synthetic_closed_bars';

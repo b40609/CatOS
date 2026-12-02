@@ -58,7 +58,7 @@ APPROVE_FIELDS = frozenset({
 REVOKE_FIELDS = frozenset({
     "schema", "schema_version", "record_id", "prev_sha256", "action", "created_at", "approval_id",
 })
-TIMEFRAMES_MS = frozenset({300_000, 900_000, 3_600_000, 14_400_000})
+TIMEFRAMES_MS = frozenset({300_000, 900_000, 3_600_000, 14_400_000, 86_400_000})
 
 
 class ApprovalError(ValueError):
