@@ -147,6 +147,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics
     mount_pro_analytics(app)
+    # Read-only CatOS Pro live public-market & macro intel endpoints (user authorised 2026-12-02).
+    from catos.live_intel import mount_live_intel
+    mount_live_intel(app)
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 

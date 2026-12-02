@@ -2,10 +2,12 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { init, dispose, type Chart, type KLineData } from "klinecharts";
 import {
+  AlertTriangle,
   ArrowUpRight,
   Bot,
   Layers,
   Plus,
+  Radio,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -13,6 +15,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import {
+  fetchLiveCandles,
   fetchProCandles,
   fetchProCatalog,
   fetchProSmcAnalysis,
@@ -108,6 +111,23 @@ function fmtPrice(v: number | null | undefined) {
   return v.toLocaleString("en-US", { maximumFractionDigits: 5 });
 }
 
+function fmtUsdCompact(v: number | null | undefined) {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return "—";
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function fmtCountdown(sec: number | null | undefined) {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec <= 0) return null;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return `${String(h).padStart(2, "0")}h ${String(m).padStart(2, "0")}m`;
+}
+
+const LIVE_INTERVALS = ["5m", "15m", "1H", "4H", "1D"];
+
 function ProChartPage() {
   const { language } = useI18n();
   const isZh = language === "zh-TW";
@@ -119,6 +139,7 @@ function ProChartPage() {
   const accent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
   const conv = COLOR_CONVENTIONS[colorConvention] || COLOR_CONVENTIONS["green-up"];
 
+  const [dataSource, setDataSource] = useState<"live" | "archive">("live");
   const [symbols, setSymbols] = useState<ProSymbolMeta[]>([]);
   const [tabs, setTabs] = useState<ChartTab[]>([
     { id: "t-btc", symbol: "BTC-USDT-SWAP", interval: "4H" },
@@ -156,29 +177,37 @@ function ProChartPage() {
     () => symbols.find((s) => s.symbol === activeTab.symbol),
     [symbols, activeTab.symbol]
   );
-  const availableIntervals = currentSymbolMeta?.intervals ?? ["4H"];
+  const archiveIntervals = currentSymbolMeta?.intervals ?? ["4H"];
+  const availableIntervals = dataSource === "live" ? LIVE_INTERVALS : archiveIntervals;
 
-  const reloadData = () => {
+  const reloadData = (forceRefresh = false) => {
     setLoading(true);
     setError(null);
+    const smcInterval = archiveIntervals.includes(activeTab.interval)
+      ? activeTab.interval
+      : "4H";
+    const candlesPromise =
+      dataSource === "live"
+        ? fetchLiveCandles(activeTab.symbol, activeTab.interval, 300, forceRefresh)
+        : fetchProCandles(activeTab.symbol, activeTab.interval, 360);
     Promise.all([
-      fetchProCandles(activeTab.symbol, activeTab.interval, 360),
-      fetchProSmcAnalysis(activeTab.symbol, activeTab.interval).catch(() => null),
+      candlesPromise,
+      fetchProSmcAnalysis(activeTab.symbol, smcInterval).catch(() => null),
     ])
       .then(([candlesData, smcData]) => {
         setPayload(candlesData);
         setSmc(smcData);
       })
       .catch((err: Error) => {
-        setError(err.message || "無法載入本機 K 線資料");
+        setError(err.message || "無法載入 K 線資料");
       })
       .finally(() => setLoading(false));
   };
 
   useEffect(() => {
-    reloadData();
+    reloadData(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab.symbol, activeTab.interval]);
+  }, [activeTab.symbol, activeTab.interval, dataSource]);
 
   // Init KLineChart once
   useEffect(() => {
@@ -286,6 +315,7 @@ function ProChartPage() {
       "15m": { type: "minute", span: 15 },
       "1H": { type: "hour", span: 1 },
       "4H": { type: "hour", span: 4 },
+      "1D": { type: "day", span: 1 },
     };
     chart.setPeriod(periodMap[payload.interval] ?? { type: "hour", span: 4 });
     chart.setDataLoader({
@@ -360,6 +390,19 @@ function ProChartPage() {
       ? Math.max(0, Math.min(100, ((summary.price - summary.low_24h) / (summary.high_24h - summary.low_24h)) * 100))
       : 50;
   const activeBundle = INDICATOR_BUNDLES.find((b) => b.id === bundleId) || INDICATOR_BUNDLES[0];
+  const isLiveOk = dataSource === "live" && payload?.mode === "okx_public_live" && payload?.status !== "degraded";
+  const isLiveDegraded = dataSource === "live" && (payload?.status === "degraded" || payload?.mode === "local_archive_fallback");
+  const countdownText = fmtCountdown(summary?.countdown_sec);
+  const fetchedTimeLabel = payload?.fetched_at
+    ? new Date(payload.fetched_at).toLocaleTimeString("zh-TW", { hour12: false })
+    : null;
+
+  const switchDataSource = (next: "live" | "archive") => {
+    setDataSource(next);
+    if (next === "archive" && !archiveIntervals.includes(activeTab.interval)) {
+      updateActiveTab({ interval: archiveIntervals.includes("4H") ? "4H" : archiveIntervals[0] });
+    }
+  };
 
   return (
     <AppShell>
@@ -409,10 +452,74 @@ function ProChartPage() {
             </button>
           </div>
 
-          <div className="text-t1 text-muted-foreground">
-            {isZh ? "資料來源：本機授權 OKX 歷史歸檔（離線唯讀）" : "Source: Local Authorized OKX Archive"}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="radiogroup"
+              aria-label="K 線資料來源"
+              className="inline-flex h-7 items-center rounded-full border border-white/[0.10] bg-white/[0.04] p-0.5"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={dataSource === "live"}
+                onClick={() => switchDataSource("live")}
+                className={cn(
+                  "inline-flex h-full items-center gap-1.5 rounded-full px-2.5 text-t1 font-medium cursor-pointer transition-colors",
+                  dataSource === "live"
+                    ? "bg-primary/20 text-primary font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Radio className="size-3" />
+                <span>{isZh ? "OKX 即時公開" : "OKX Live"}</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={dataSource === "archive"}
+                onClick={() => switchDataSource("archive")}
+                className={cn(
+                  "inline-flex h-full items-center gap-1 rounded-full px-2.5 text-t1 font-medium cursor-pointer transition-colors",
+                  dataSource === "archive"
+                    ? "bg-white/[0.14] text-foreground font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <span>{isZh ? "本機歸檔" : "Archive"}</span>
+              </button>
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-t1 text-muted-foreground num">
+              <span
+                className={cn(
+                  "size-1.5 rounded-full shrink-0",
+                  dataSource === "archive"
+                    ? "bg-muted-foreground/70"
+                    : isLiveOk
+                    ? "bg-emerald-400"
+                    : "bg-amber-400"
+                )}
+              />
+              <span>
+                {dataSource === "archive"
+                  ? "離線歷史歸檔"
+                  : isLiveOk
+                  ? `OKX 即時${fetchedTimeLabel ? ` · ${fetchedTimeLabel}` : ""}`
+                  : isLiveDegraded
+                  ? "外網不可達 · 已降級本機歸檔"
+                  : "連線中"}
+              </span>
+            </div>
           </div>
         </div>
+
+        {isLiveDegraded && (
+          <div className="panel flex items-center gap-2 border-amber-500/35 bg-amber-500/[0.07] px-3.5 py-2 text-t2 text-amber-200">
+            <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+            <span>
+              OKX 公開即時行情暫時無法取得（{payload?.live_error ?? "網路異常"}），已自動降級顯示本機授權歷史歸檔，請勿視為即時報價。
+            </span>
+          </div>
+        )}
 
         {/* 2. 報價與核心數據帶 */}
         <section className="panel px-4 py-3">
@@ -424,9 +531,12 @@ function ProChartPage() {
                 onChange={(e) => {
                   const nextSym = e.target.value;
                   const meta = symbols.find((s) => s.symbol === nextSym);
-                  const nextIv = meta?.intervals.includes(activeTab.interval)
-                    ? activeTab.interval
-                    : "4H";
+                  const nextIv =
+                    dataSource === "live"
+                      ? activeTab.interval
+                      : meta?.intervals.includes(activeTab.interval)
+                      ? activeTab.interval
+                      : "4H";
                   updateActiveTab({ symbol: nextSym, interval: nextIv });
                 }}
                 className="h-9 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
@@ -463,7 +573,7 @@ function ProChartPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-5 text-t2">
+            <div className="flex flex-wrap items-center gap-4 text-t2">
               <div>
                 <div className="text-t1 text-muted-foreground">24H 區間</div>
                 <div className="mt-0.5 flex items-center gap-2 num">
@@ -479,7 +589,9 @@ function ProChartPage() {
               </div>
 
               <div>
-                <div className="text-t1 text-muted-foreground">最新資金費率 / 年化</div>
+                <div className="text-t1 text-muted-foreground">
+                  資金費率 / 年化{countdownText ? ` · 結算 ${countdownText}` : ""}
+                </div>
                 <div className="mt-0.5 font-semibold num">
                   <span className={(summary?.funding_rate_pct ?? 0) >= 0 ? "text-amber-300" : "text-emerald-400"}>
                     {summary ? `${summary.funding_rate_pct >= 0 ? "+" : ""}${summary.funding_rate_pct.toFixed(4)}%` : "—"}
@@ -489,6 +601,15 @@ function ProChartPage() {
                   </span>
                 </div>
               </div>
+
+              {(summary?.oi_usd || summary?.vol_24h_usd) && (
+                <div>
+                  <div className="text-t1 text-muted-foreground">未平倉 OI · 24H 成交額</div>
+                  <div className="mt-0.5 font-semibold num text-foreground">
+                    {fmtUsdCompact(summary?.oi_usd)} · {fmtUsdCompact(summary?.vol_24h_usd)}
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div className="text-t1 text-muted-foreground">RSI(14) · ATR%</div>
@@ -588,7 +709,7 @@ function ProChartPage() {
                 ))}
                 <button
                   type="button"
-                  onClick={reloadData}
+                  onClick={() => reloadData(true)}
                   aria-label="重新載入圖表"
                   className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
                 >
@@ -630,7 +751,8 @@ function ProChartPage() {
               <div ref={chartHostRef} className="size-full" />
               {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">
-                  載入 {activeTab.symbol} {activeTab.interval} 真實歷史 K 線中…
+                  載入 {activeTab.symbol} {activeTab.interval}{" "}
+                  {dataSource === "live" ? "OKX 公開即時 K 線中…" : "本機歷史歸檔 K 線中…"}
                 </div>
               )}
               {error && (

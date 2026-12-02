@@ -110,6 +110,7 @@
 
 - 2026-12-02 使用者同意 P0 模擬盤與自動接續排程由 15m Donchian 切換為 BTC 日線策略，並親自核准 `core-tsmom-1d-btc-5k.json`（`bf837041602b4ed2d46240b823f7c83a`）。沿用 11-27 的排程限制與 10% 保底停損。
 - 2026-12-02 使用者對「新增本機介面親自確認並啟動模擬盤」提問回覆「同意新增介面核准，CLI 保留給進階用戶」：開放使用者在 CatOS 本機介面（`127.0.0.1:8770`）檢視策略說明、模擬資金、風險與系統自動預檢（版本雜湊、重啟一致性、Kill-Switch、運行中 Bot 與 OKX 模擬盤帳戶部位／掛單／條件單／帳本）後，親自輸入確認字完成核准（或沿用有效核准）並啟動模擬盤 Bot，以及正常停止與撤銷核准；CLI 保留給進階用戶，共用同一份雜湊鏈核准紀錄（加 sidecar 檔案鎖）；代理仍不得代為核准、撤銷或啟動；Live 仍未授權。
+- 2026-12-02 使用者回覆「2.現在可以開始 同意所有建議與授權」「3.同意建議 可以開工」：正式授權 CatOS 專業版後端（`catos/live_intel.py`）以**零金鑰公開唯讀端點**（具記憶體 TTL 快取、超時保護與失敗降級，不寫入帳本、不碰帳戶憑證、不下單）即時讀取並計算：(a) OKX 公開行情／即時 K 線／即時資金費率／即時未平倉量（`www.okx.com/api/v5/market/tickers`、`market/candles`、`public/funding-rate`、`public/open-interest`）；(b) Deribit／OKX 加密期權公開簿（GEX、Max Pain、PCR）；(c) Hyperliquid 鏈上公開永續市場（`api.hyperliquid.xyz/info` `metaAndAssetCtxs`，含 OKX vs Hyperliquid 跨所費率差）；(d) FRED 公開 CSV（`WALCL`、`WTREGEN`、`RRPONTSYD`、`SOFR`、`IORB`、`DGS10`、`DGS30`）與 CFTC 公開 CME 比特幣期貨 TFF COT（`publicreporting.cftc.gov/resource/gpe5-46if.json`）；(e) Yahoo Finance 公開圖表端點（美股大盤指數、加密概念股與 11 大板塊 ETF RS 輪動）。同日亦授權：(1) 呼叫 `tools/demo_bot_notify.external` 發送一則測試告警至 OmniKeep 手機通知驗證鏈路（CatOS 仍不讀 OmniKeep 金鑰）；(2) 清理無引用草稿 `frontend/cat-os-vite/public/palette-pick.html` 與舊測試 fixture 殘留資料夾／確認非現場持有之測試孤兒鎖檔（絕不動正式資料根與運行中 BTC 日線模擬盤 Bot）。Live、代理代為核准／撤銷／解除總開關／`demo rearm` 等紅線不變。
 
 ## INVARIANTS
 

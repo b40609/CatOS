@@ -24,6 +24,11 @@
     - **5 年真實 1D 隔離重播＋逐筆 0 誤差＋位元組重複性驗證**：以 OKX 5 年真實 BTC-USDT-SWAP 聚合 1,824 根 1D UTC K 線（366 預熱＋1,458 評估日）於隔離暫存根跑完 `5k`（284 腿／221 合併／63 反手，期末權益 `7734.806834` USDT，0 拒單，`fill_digest=dd23db88…`）與 `10k`（275 腿／209 合併／66 反手，期末權益 `15477.6150475` USDT，0 拒單，`fill_digest=d6e0e103…`），兩組 10/10 一致性檢查全過（誤差 0），且 `5k` 650 根重複重播 `compare_repeat` 位元組全數相同。
     - **P1 設計提案**：已產出 `docs/p1-spot-swap-carry-proposal.md`（層級 2 單幣現貨＋永續對沖執行層，採 R4 專用 `acctLv=3` 子帳戶＋獨立 `pair_state.sqlite3`、零 Virtual Lots、不改單合約帳本 schema 7），使用者已同意五項建議。階段 0 等專用子帳戶就緒後執行。
   - **驗證**：後端 `1054/1054 OK`（含新增 `test_okx_demo.ClosedCandlesPaginationTests` 與 `test_strategy_folder.OfficialExampleFoldersTests` 日線重播測試）、前端 `typecheck` 0 錯、`test` 36/36、`build` 成功（`dist/assets/index-BL2PhHvh.js`）、`simulation_integration_test` 14/14 PASS。
+- **專業版即時公開行情與四大外網情報工作台落地（2026-12-02，使用者「2.同意所有建議與授權」「3.同意建議 可以開工」，純公開唯讀情報與前端介面，未經獨立驗收）**：
+  - 後端新增 `catos/live_intel.py`（掛載至 `catos/workspace_api.py`，零金鑰、記憶體 TTL 快取、超時與降級保護，不碰憑證、帳本與下單），提供 6 組即時公開端點：`/api/pro/live/okx-market`、`/api/pro/live/candles`（5m–1D + 即時資金費率/OI，外網斷線自動降級本機歸檔）、`/api/pro/live/options`（Deribit + OKX OI，計算 GEX / Call Wall / Put Wall / Gamma Flip / Max Pain / PCR）、`/api/pro/live/hyperliquid`（235 檔鏈上永續 + OKX vs Hyperliquid 跨所費率套利）、`/api/pro/live/macro`（FRED 7 條流動性與利率序列循序抓取 + CFTC CME 比特幣期貨 156 週 COT）、`/api/pro/live/us-stocks`（Yahoo Finance 4 大指數、7 檔加密概念股、11 大板塊 RRG 輪動）。離線單元測試 `tests/test_live_intel.py` 5/5 PASS。
+  - 前端串接：`#/pro-chart` 預設改走 OKX 即時公開行情（支援 `5m/15m/1H/4H/1D`、OI/成交額/結算倒數、一鍵切回本機歸檔、斷線誠實橘色降級條）；`#/radar` 支援 OKX 即時報價疊加與新增「OKX 全市場熱門 Top 20」分頁；`#/intel-hub` 升級為 4 大真實即時情報工作台（`live-intel-panels.tsx` 含 52 週淨流動性 SVG、26 週 COT 雙線圖、履約價雙向 GEX 條圖、跨所費率套利表、11 大板塊 RRG 四象限散點圖）＋既有「精簡版模組篩選器」。
+  - 維運與清理（2026-12-02 核准執行）：實發 OmniKeep 端到端測試告警成功（`telegram=1, web_push=2`）；刪除無引用草稿 `frontend/cat-os-vite/public/palette-pick.html`（已核對與版控備份位元組一致）；清除 111 個舊 `outputs/workspace-w6/w8-fixture-test-*` 暫存測試夾；歸檔 54 個綁定已刪除暫存 DB 的孤兒測試鎖檔至 `outputs/cleanup-backup-20261202/orphan-locks/`（保留 43 個現存／正式鎖檔不動）；S4U 排程升級因非系統管理員權限須由使用者於管理員 PowerShell 執行一行指令。
+  - 驗證：後端 `1077/1077 OK`（`454.2s`）、前端 `typecheck` 0 錯、`test` 39/39（含 `check:tokens`）、`build` 成功、`simulation_integration_test` 14/14 PASS、隔離埠真瀏覽器桌機 Chromium (`1280x800`) 與行動端 WebKit (`390x844`) 7 頁/分頁全過（0 console/page/HTTP 錯誤、橫向溢位 0px、手機輸入框 `>= 16px`）。`127.0.0.1:8770` 已平滑重啟上線（PID `9548`，`restart_required: false`），現場 BTC 日線 Bot（PID `9804`/`47208`，`c901dc07…`）零干擾。
 - **M1 接 OKX 模擬盤**：程式完成、在模擬盤實測、獨立驗收通過（有觀察）。使用者 11-17 已核准正式設定並啟動正式 Bot，見下方「正式 Bot」。
 
 | 步驟 | 內容 | 狀態與證據 |
@@ -55,7 +60,7 @@
 - 獨立存活監看（Guardian）與唯讀核對（2026-11-27）：共用存活規則在 `catos/demo_bot_liveness.py`（`status.json` 逾兩根 K 線未更新判 `bars_stalled`、`heartbeat.json` 逾 5 分鐘未更新判 `process_lost`）。Windows 工作排程器 `CatOS-DemoBot-Guardian-5m` 以使用者帳號每 5 分鐘執行 `tools/demo_bot_guardian.py`，逾時或非人工停止就跳 Windows 本機通知並寫入 `outputs/demo-bot-guardian/alerts.jsonl` 與 `last_check.json`。另有 `.venv/Scripts/python.exe tools/demo_bot_watch.py`（依成交重算均價與停損價，已納入 `stalled` 判定與 `bars` 指紋；舊的每小時 T3 排程於 11-20 17:55 最後一次執行後已清空停用，不再由 AI 對話輪詢）。
 - **告警接手機、自動接續、審查 P1 修補（2026-11-27，使用者核准 3A）**：用法與限制寫在 README「沒人看著的時候」。
   - Guardian 多看四件事：有部位但 OKX 上沒有已確認的保底停損超過 3 分鐘（新 Bot 看心跳裡的 `protection`，11-27 04:22 啟動的這個舊程序從 `events.jsonl` 推導）、人工停止但留倉（提醒一次）、不是最新資料夾但仍寫 running 的 run、自動接續排程超過 15 分鐘沒跑。Guardian 自己出錯（含 `catos` 匯入失敗）也會告警。
-  - 告警管道：本機 Windows 通知＋OmniKeep（`tools/demo_bot_notify.py`，設定在 `~/.catos/owner-alert.json`）。**還沒有實際發過一則到手機**（禁止未經確認對外發送）：呼叫契約用假的 OmniKeep 在子行程實測過，真的 OmniKeep 只做了匯入檢查。第一次真的告警發生時才知道手機收不收得到，建議找個時間由使用者同意後演練一次。
+  - 告警管道：本機 Windows 通知＋OmniKeep（`tools/demo_bot_notify.py`，設定在 `~/.catos/owner-alert.json`）。2026-12-02 已依使用者核准實發端到端測試告警，回報 `omnikeep:line=0,telegram=1,web_push=2` 送達通過（CatOS 全程未讀 OmniKeep 設定或金鑰）。
   - 自動接續：`CatOS-DemoBot-Autostart-5m`（閘門）＋`CatOS-DemoBot-Run`（Bot 自己的排程）。只有程序不見、啟動沒跑起來、讀不到 OKX／K 線沒到這幾種才啟動，固定 `--disaster-stop 10%`；風控停機、Kill-Switch 與其他原因只告警。**實際由排程把 Bot 帶起來這條路還沒走過**（現場 Bot 一直活著，不能為了測試把它停掉）；走過的是閘門對現場判定「已在跑」、Bot 排程被手動觸發時同樣判定不啟動。
   - 開新的 run 沒寫 `--disaster-stop` 會拒絕啟動（`disaster_stop_required`），要 0 明寫 `0%`。
   - 現場 Bot（PID 44708，11-27 04:22 啟動）跑的是修補前的程式，這輪沒有重開它；心跳帶停損狀態、Kill 清倉不重入要等它下次重開才生效。

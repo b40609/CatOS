@@ -7,12 +7,16 @@ import {
   Filter,
   Flame,
   Radar,
+  Radio,
   RefreshCw,
   Sparkles,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import {
+  fetchLiveOkxMarket,
   fetchProRadar,
+  type LiveOkxMarketResponse,
+  type LiveOkxTickerRow,
   type ProRadarResponse,
   type ProRadarRow,
 } from "@/adapters/pro-analytics-adapter";
@@ -22,7 +26,7 @@ export const Route = createFileRoute("/radar")({
   component: RadarPage,
 });
 
-type RadarTab = "overview" | "accum" | "crowding" | "custom";
+type RadarTab = "overview" | "live-top20" | "accum" | "crowding" | "custom";
 type SortKey = "change_24h_pct" | "change_7d_pct" | "rsi_4h" | "funding_apr_pct" | "atr_pct_4h";
 
 function fmtNum(v: number, digits = 2, signed = false) {
@@ -30,16 +34,51 @@ function fmtNum(v: number, digits = 2, signed = false) {
   return signed && v > 0 ? `+${s}` : s;
 }
 
+function fmtPrice(v: number) {
+  if (!Number.isFinite(v)) return "—";
+  if (v >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 1 });
+  if (v >= 100) return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (v >= 1) return v.toFixed(4);
+  return v.toFixed(5);
+}
+
+function fmtUsd(v: number | null | undefined) {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return "—";
+  if (v >= 1e9) return `$${(v / 1e9).toFixed(2)}B`;
+  if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  if (v >= 1e3) return `$${(v / 1e3).toFixed(0)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
+function fmtCountdown(sec: number | null | undefined) {
+  if (sec === null || sec === undefined || sec <= 0) return "—";
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return `${String(h).padStart(2, "0")}h${String(m).padStart(2, "0")}m`;
+}
+
+interface MergedRadarRow extends ProRadarRow {
+  liveOverlay: boolean;
+  oi_usd?: number;
+  vol_24h_usd?: number;
+  countdown_sec?: number | null;
+}
+
 function RadarPage() {
   const [tab, setTab] = useState<RadarTab>("overview");
   const [activeTemplate, setActiveTemplate] = useState("all");
   const [sortKey, setSortKey] = useState<SortKey>("change_24h_pct");
   const [sortDesc, setSortDesc] = useState(true);
-  const [data, setData] = useState<ProRadarResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [useLiveOverlay, setUseLiveOverlay] = useState(true);
 
-  const load = (tpl = activeTemplate) => {
+  const [data, setData] = useState<ProRadarResponse | null>(null);
+  const [liveMarket, setLiveMarket] = useState<LiveOkxMarketResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+
+  const loadRadar = (tpl = activeTemplate) => {
     setLoading(true);
     setError(null);
     fetchProRadar(tpl)
@@ -48,18 +87,68 @@ function RadarPage() {
       .finally(() => setLoading(false));
   };
 
+  const loadLive = (refresh = false) => {
+    setLiveLoading(true);
+    setLiveError(null);
+    fetchLiveOkxMarket(refresh)
+      .then((res) => {
+        setLiveMarket(res);
+        if (res.status === "degraded") {
+          setLiveError(res.errors?.join(" / ") || "OKX 公開行情暫時不可達");
+        }
+      })
+      .catch((err: Error) => setLiveError(err.message || "OKX 公開即時行情連線失敗"))
+      .finally(() => setLiveLoading(false));
+  };
+
   useEffect(() => {
-    load(activeTemplate);
+    loadRadar(activeTemplate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTemplate]);
 
-  const sortedRows = useMemo<ProRadarRow[]>(() => {
+  useEffect(() => {
+    loadLive(false);
+  }, []);
+
+  const liveBySymbol = useMemo(() => {
+    const map = new Map<string, LiveOkxTickerRow>();
+    for (const r of liveMarket?.core_rows ?? []) map.set(r.symbol, r);
+    for (const r of liveMarket?.top_volume_rows ?? []) {
+      if (!map.has(r.symbol)) map.set(r.symbol, r);
+    }
+    return map;
+  }, [liveMarket]);
+
+  const mergedRows = useMemo<MergedRadarRow[]>(() => {
     const src = tab === "custom" ? (data?.rows ?? []) : (data?.all_rows ?? []);
-    return [...src].sort((a, b) => {
+    return src.map((row) => {
+      const lv = useLiveOverlay ? liveBySymbol.get(row.symbol) : undefined;
+      if (!lv) return { ...row, liveOverlay: false };
+      return {
+        ...row,
+        price: lv.last > 0 ? lv.last : row.price,
+        change_24h_pct: lv.change_24h_pct,
+        funding_rate_pct: lv.funding_rate_pct ?? row.funding_rate_pct,
+        funding_apr_pct: lv.funding_apr_pct ?? row.funding_apr_pct,
+        oi_usd: lv.oi_usd,
+        vol_24h_usd: lv.vol_24h_usd,
+        countdown_sec: lv.countdown_sec,
+        liveOverlay: true,
+      };
+    });
+  }, [data, tab, useLiveOverlay, liveBySymbol]);
+
+  const sortedRows = useMemo<MergedRadarRow[]>(() => {
+    if (tab === "accum") {
+      return [...mergedRows].sort(
+        (a, b) => Math.abs(b.funding_apr_pct) - Math.abs(a.funding_apr_pct)
+      );
+    }
+    return [...mergedRows].sort((a, b) => {
       const diff = a[sortKey] - b[sortKey];
       return sortDesc ? -diff : diff;
     });
-  }, [data, tab, sortKey, sortDesc]);
+  }, [mergedRows, tab, sortKey, sortDesc]);
 
   const crowdingRows = useMemo(() => {
     const src = data?.all_rows ?? [];
@@ -76,8 +165,19 @@ function RadarPage() {
     }
   };
 
+  const handleRefreshAll = () => {
+    loadRadar(activeTemplate);
+    loadLive(true);
+  };
+
+  const isLiveConnected = Boolean(liveMarket && liveMarket.status !== "degraded" && !liveError);
+  const liveTimeStr = liveMarket?.fetched_at
+    ? new Date(liveMarket.fetched_at).toLocaleTimeString("zh-TW", { hour12: false })
+    : null;
+
   const tabs: { id: RadarTab; label: string }[] = [
-    { id: "overview", label: "全市場行情與結構" },
+    { id: "overview", label: "主力 10 檔行情與結構" },
+    { id: "live-top20", label: "OKX 全市場熱門 Top 20" },
     { id: "accum", label: "吸籌與資金費率極值" },
     { id: "crowding", label: "多空擁擠雙向排行" },
     { id: "custom", label: "自訂雷達（11 套專家範本）" },
@@ -89,23 +189,73 @@ function RadarPage() {
         {/* 頂部控制列 */}
         <section className="panel p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
-                <Radar className="size-4.5 text-primary" />
-                <span>Sentrix 同級行情雷達與自訂條件選幣</span>
-              </h1>
-              <p className="mt-0.5 text-t2 text-muted-foreground">
-                對本機授權 OKX 10 檔主力永續合約最新切面即時運算動能、RSI、ATR 波動分位、資金費率年化與 11 套專家雷達條件。
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Radar className="size-4.5 text-primary shrink-0" />
+                <span className="text-base font-semibold text-foreground">
+                  行情雷達與自訂條件選幣
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.10] bg-white/[0.03] px-2.5 py-0.5 text-t1 text-muted-foreground num">
+                  <span
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      isLiveConnected ? "bg-emerald-400" : liveLoading ? "bg-muted-foreground/60" : "bg-amber-400"
+                    )}
+                  />
+                  {isLiveConnected
+                    ? `OKX 公開即時 · ${liveMarket?.total_usdt_swaps ?? 0} 檔永續${liveTimeStr ? ` · ${liveTimeStr}` : ""}`
+                    : liveLoading
+                    ? "同步 OKX 公開行情中"
+                    : "OKX 離線 · 顯示本機切面"}
+                </span>
+              </div>
+              <p className="mt-1 text-t2 text-muted-foreground">
+                結合 OKX 公開即時報價／未平倉 OI／即時資金費率，與本機授權 10 檔 4H 歷史結構、RSI、ATR 波動分位及 11 套專家選幣條件。
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => load(activeTemplate)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t2 text-foreground/90 hover:bg-white/[0.08] cursor-pointer"
-            >
-              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-              <span>重算切面</span>
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="radiogroup"
+                aria-label="報價疊加模式"
+                className="inline-flex h-8 items-center rounded-full border border-white/[0.10] bg-white/[0.04] p-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={useLiveOverlay}
+                  onClick={() => setUseLiveOverlay(true)}
+                  className={cn(
+                    "inline-flex h-full items-center gap-1 rounded-full px-2.5 text-t1 font-medium cursor-pointer",
+                    useLiveOverlay ? "bg-primary/20 text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <Radio className="size-3" />
+                  <span>疊加 OKX 即時</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!useLiveOverlay}
+                  onClick={() => setUseLiveOverlay(false)}
+                  className={cn(
+                    "inline-flex h-full items-center rounded-full px-2.5 text-t1 font-medium cursor-pointer",
+                    !useLiveOverlay ? "bg-white/[0.14] text-foreground font-semibold" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <span>純本機切面</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRefreshAll}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t2 text-foreground/90 hover:bg-white/[0.08] cursor-pointer"
+              >
+                <RefreshCw className={cn("size-3.5", (loading || liveLoading) && "animate-spin")} />
+                <span>即時同步</span>
+              </button>
+            </div>
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] pt-3">
@@ -133,7 +283,115 @@ function RadarPage() {
           </div>
         )}
 
-        {/* Tab 4: 11 套自訂雷達範本選擇器 */}
+        {liveError && (
+          <div className="panel flex items-center gap-2 border-amber-500/35 bg-amber-500/[0.06] px-4 py-2.5 text-t2 text-amber-200">
+            <AlertTriangle className="size-4 shrink-0 text-amber-400" />
+            <span>
+              OKX 公開即時行情同步失敗（{liveError}），以下主力表維持顯示本機授權歸檔切面。
+            </span>
+          </div>
+        )}
+
+        {/* Tab 2: OKX 全市場熱門 Top 20（純即時公開資料） */}
+        {tab === "live-top20" && (
+          <section className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3">
+              <div className="flex items-center gap-2 text-t4 font-semibold text-foreground">
+                <Radio className="size-4 text-primary" />
+                <span>OKX 全市場 USDT 永續 24H 成交額 Top 20</span>
+              </div>
+              <span className="text-t1 text-muted-foreground num">
+                共掃描 {liveMarket?.total_usdt_swaps ?? 0} 檔合約 · 零金鑰唯讀公開端點
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-t2">
+                <thead>
+                  <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
+                    <th className="px-3.5 py-2.5 font-medium">#</th>
+                    <th className="px-3.5 py-2.5 font-medium">合約</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">最新價</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">24H 漲跌</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">24H 成交額</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">未平倉 OI</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">即時資金費率 / 年化</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">結算倒數</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.06] num">
+                  {(liveMarket?.top_volume_rows ?? []).map((r, idx) => (
+                    <tr key={r.symbol} className="hover:bg-white/[0.03] transition-colors">
+                      <td className="px-3.5 py-2.5 text-muted-foreground">{idx + 1}</td>
+                      <td className="px-3.5 py-2.5">
+                        <span className="font-semibold text-foreground">{r.base}</span>
+                        <span className="ml-1.5 text-t1 text-muted-foreground">USDT-SWAP</span>
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-medium text-foreground">
+                        {fmtPrice(r.last)}
+                      </td>
+                      <td
+                        className={cn(
+                          "px-3.5 py-2.5 text-right font-semibold",
+                          r.change_24h_pct >= 0 ? "text-up" : "text-down"
+                        )}
+                      >
+                        {fmtNum(r.change_24h_pct, 2, true)}%
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right text-foreground/90">
+                        {fmtUsd(r.vol_24h_usd)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right text-foreground/90">
+                        {fmtUsd(r.oi_usd)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right">
+                        {r.funding_rate_pct !== null && r.funding_apr_pct !== null ? (
+                          <div>
+                            <span
+                              className={
+                                r.funding_rate_pct < 0
+                                  ? "text-emerald-400 font-semibold"
+                                  : "text-foreground"
+                              }
+                            >
+                              {fmtNum(r.funding_rate_pct, 4, true)}%
+                            </span>
+                            <span className="ml-1.5 text-t1 text-muted-foreground">
+                              ({fmtNum(r.funding_apr_pct, 1, true)}%)
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right text-muted-foreground">
+                        {fmtCountdown(r.countdown_sec)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-right font-sans">
+                        <Link
+                          to="/pro-chart"
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.10] px-2 text-t1 text-foreground/85 hover:bg-white/[0.06]"
+                        >
+                          <CandlestickChart className="size-3" />
+                          <span>看圖</span>
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {!liveLoading && (liveMarket?.top_volume_rows?.length ?? 0) === 0 && (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-8 text-center text-t3 text-muted-foreground">
+                        目前無法取得 OKX 公開行情，請稍後點擊「即時同步」重試。
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* Tab 5: 11 套自訂雷達範本選擇器 */}
         {tab === "custom" && data && (
           <section className="panel p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -199,7 +457,7 @@ function RadarPage() {
           </section>
         )}
 
-        {/* Tab 3: 多空擁擠雙向條形圖（對標 Sentrix /tool/crowding） */}
+        {/* Tab 4: 多空擁擠雙向條形圖（對標 Sentrix /tool/crowding） */}
         {tab === "crowding" && (
           <section className="panel p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -207,7 +465,7 @@ function RadarPage() {
                 <Flame className="size-4 text-primary" />
                 <span>合約多空擁擠度雙向排行（左：軋空風險 ｜ 右：多殺多風險）</span>
               </div>
-              <span className="text-t1 text-muted-foreground">虛線門檻 45 為偏擠警戒線 · 評分不是預測</span>
+              <span className="text-t1 text-muted-foreground">門檻 45 為偏擠警戒線 · 評分不是預測</span>
             </div>
 
             <div className="divide-y divide-white/[0.06]">
@@ -255,47 +513,49 @@ function RadarPage() {
           </section>
         )}
 
-        {/* 主表格（適用於 全市場行情 / 吸籌費率極值 / 自訂雷達結果） */}
-        {tab !== "crowding" && (
+        {/* 主表格（適用於 主力 10 檔 / 吸籌費率極值 / 自訂雷達結果） */}
+        {tab !== "crowding" && tab !== "live-top20" && (
           <section className="panel overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-t2">
                 <thead>
                   <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
                     <th className="px-3.5 py-2.5 font-medium">幣種 / 結構</th>
-                    <th className="px-3 py-2.5 font-medium text-right">收盤價</th>
-                    <th className="px-3 py-2.5 font-medium text-right">
+                    <th className="px-3.5 py-2.5 font-medium text-right">
+                      {useLiveOverlay && isLiveConnected ? "OKX 最新價 / OI" : "歸檔收盤價"}
+                    </th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">
                       <button type="button" onClick={() => toggleSort("change_24h_pct")} className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer">
                         <span>24H</span>
                         <ArrowUpDown className="size-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-2.5 font-medium text-right">
+                    <th className="px-3.5 py-2.5 font-medium text-right">
                       <button type="button" onClick={() => toggleSort("change_7d_pct")} className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer">
                         <span>7D</span>
                         <ArrowUpDown className="size-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-2.5 font-medium text-right">
+                    <th className="px-3.5 py-2.5 font-medium text-right">
                       <button type="button" onClick={() => toggleSort("rsi_4h")} className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer">
                         <span>RSI(4H)</span>
                         <ArrowUpDown className="size-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-2.5 font-medium text-right">
+                    <th className="px-3.5 py-2.5 font-medium text-right">
                       <button type="button" onClick={() => toggleSort("funding_apr_pct")} className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer">
                         <span>資金費率 / 年化</span>
                         <ArrowUpDown className="size-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-2.5 font-medium text-right">
+                    <th className="px-3.5 py-2.5 font-medium text-right">
                       <button type="button" onClick={() => toggleSort("atr_pct_4h")} className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer">
                         <span>ATR% / 乖離</span>
                         <ArrowUpDown className="size-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-2.5 font-medium">風險提醒 / 命中範本</th>
-                    <th className="px-3 py-2.5 font-medium text-right">操作</th>
+                    <th className="px-3.5 py-2.5 font-medium">風險提醒 / 命中範本</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06] num">
@@ -304,23 +564,26 @@ function RadarPage() {
                       <td className="px-3.5 py-2.5">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-foreground">{row.base}</span>
-                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-t1 text-muted-foreground">
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-t1 text-muted-foreground font-sans">
                             {row.regime}
                           </span>
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-right font-medium text-foreground">
-                        {row.price >= 100
-                          ? row.price.toLocaleString("en-US", { maximumFractionDigits: 2 })
-                          : row.price.toFixed(4)}
+                      <td className="px-3.5 py-2.5 text-right">
+                        <div className="font-medium text-foreground">{fmtPrice(row.price)}</div>
+                        {row.liveOverlay && (
+                          <div className="text-t1 text-muted-foreground">
+                            OI {fmtUsd(row.oi_usd)}
+                          </div>
+                        )}
                       </td>
-                      <td className={cn("px-3 py-2.5 text-right font-semibold", row.change_24h_pct >= 0 ? "text-up" : "text-down")}>
+                      <td className={cn("px-3.5 py-2.5 text-right font-semibold", row.change_24h_pct >= 0 ? "text-up" : "text-down")}>
                         {fmtNum(row.change_24h_pct, 2, true)}%
                       </td>
-                      <td className={cn("px-3 py-2.5 text-right", row.change_7d_pct >= 0 ? "text-up" : "text-down")}>
+                      <td className={cn("px-3.5 py-2.5 text-right", row.change_7d_pct >= 0 ? "text-up" : "text-down")}>
                         {fmtNum(row.change_7d_pct, 2, true)}%
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3.5 py-2.5 text-right">
                         <span
                           className={cn(
                             "font-medium",
@@ -334,21 +597,24 @@ function RadarPage() {
                           {row.rsi_4h.toFixed(1)}
                         </span>
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3.5 py-2.5 text-right">
                         <div className={row.funding_rate_pct < 0 ? "text-emerald-400 font-semibold" : "text-foreground"}>
                           {fmtNum(row.funding_rate_pct, 4, true)}%
                         </div>
-                        <div className="text-t1 text-muted-foreground">
-                          年化 {fmtNum(row.funding_apr_pct, 1, true)}% · {row.funding_trend}
+                        <div className="text-t1 text-muted-foreground font-sans">
+                          年化 {fmtNum(row.funding_apr_pct, 1, true)}% ·{" "}
+                          {row.liveOverlay && row.countdown_sec
+                            ? `結算 ${fmtCountdown(row.countdown_sec)}`
+                            : row.funding_trend}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3.5 py-2.5 text-right">
                         <div>{row.atr_pct_4h.toFixed(2)}%</div>
                         <div className="text-t1 text-muted-foreground">
                           {fmtNum(row.extension_atr, 2, true)} ATR
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 font-sans">
+                      <td className="px-3.5 py-2.5 font-sans">
                         {row.risk_flags.length > 0 ? (
                           <div className="flex flex-wrap gap-1">
                             {row.risk_flags.map((f) => (
@@ -367,7 +633,7 @@ function RadarPage() {
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-3.5 py-2.5 text-right font-sans">
                         <div className="inline-flex items-center gap-1.5">
                           <Link
                             to="/pro-chart"

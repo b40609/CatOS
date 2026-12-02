@@ -81,7 +81,7 @@ const NAV_GROUPS: NavigationGroup[] = [
       { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
       { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
       { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
-      { to: "/intel-hub", name: "精簡版與情報", sub: "Lite & Intel", short: "精簡" },
+      { to: "/intel-hub", name: "即時情報與精簡", sub: "Live Intel", short: "情報" },
     ],
   },
   {

@@ -60,10 +60,18 @@ export interface ProCandlesResponse {
     low_24h: number;
     funding_rate_pct: number;
     funding_apr_pct: number;
+    next_funding_ms?: number | null;
+    countdown_sec?: number | null;
+    oi_usd?: number | null;
+    vol_24h_usd?: number | null;
     rsi14: number | null;
     atr_pct: number | null;
     as_of_ms: number;
   };
+  status?: "ok" | "partial" | "degraded";
+  mode?: "okx_public_live" | "local_archive_fallback" | "unavailable";
+  fetched_at?: string;
+  live_error?: string;
   key_levels: {
     resistances: number[];
     supports: number[];
@@ -353,4 +361,287 @@ export function fetchProResearchSuite(
     heatmap_symbol: heatmapSymbol,
   });
   return reqJson<ProResearchSuiteResponse>(`/api/pro/research-suite?${q.toString()}`);
+}
+
+// ============================================================================
+// Live Public Market & Macro Intelligence (/api/pro/live/*)
+// ============================================================================
+
+export interface LiveOkxTickerRow {
+  symbol: string;
+  base: string;
+  last: number;
+  open_24h: number;
+  high_24h: number;
+  low_24h: number;
+  change_24h_pct: number;
+  vol_24h_usd: number;
+  oi_usd: number;
+  oi_coin: number;
+  funding_rate_pct: number | null;
+  funding_apr_pct: number | null;
+  next_funding_ms: number | null;
+  countdown_sec: number | null;
+  ts_ms: number;
+}
+
+export interface LiveOkxMarketResponse {
+  status: "ok" | "partial" | "degraded";
+  source: string;
+  fetched_at: string;
+  total_usdt_swaps: number;
+  core_rows: LiveOkxTickerRow[];
+  top_volume_rows: LiveOkxTickerRow[];
+  errors: string[];
+}
+
+export interface LiveOptionsExpiryRow {
+  expiry: string;
+  expiry_date: string;
+  dte: number;
+  call_oi: number;
+  put_oi: number;
+  total_oi_usd: number;
+  pcr: number;
+  max_pain: number;
+  max_pain_dist_pct: number;
+  in_gex_window: boolean;
+}
+
+export interface LiveOptionsGexStrike {
+  strike: number;
+  call_gex_m: number;
+  put_gex_m: number;
+  net_gex_m: number;
+  call_oi: number;
+  put_oi: number;
+}
+
+export interface LiveOptionsResponse {
+  status: "ok" | "partial" | "degraded";
+  currency: string;
+  source: string;
+  fetched_at: string;
+  spot_price: number;
+  summary: {
+    contracts_count?: number;
+    total_call_oi?: number;
+    total_put_oi?: number;
+    total_oi_usd?: number;
+    pcr?: number;
+    atm_iv_pct?: number | null;
+    volume_24h_usd?: number;
+    net_gex_m?: number;
+    regime?: "positive_gamma" | "negative_gamma";
+    regime_zh?: string;
+    call_wall?: number | null;
+    put_wall?: number | null;
+    gamma_flip?: number | null;
+    nearest_expiry?: string | null;
+    nearest_max_pain?: number | null;
+    okx_reference_oi_coin?: number | null;
+    gex_window_expiries?: string[];
+  };
+  expiries: LiveOptionsExpiryRow[];
+  gex_by_strike: LiveOptionsGexStrike[];
+  methodology?: string;
+  errors: string[];
+}
+
+export interface LiveHyperliquidMarketRow {
+  coin: string;
+  mark_px: number;
+  oracle_px: number;
+  change_24h_pct: number;
+  oi_coin: number;
+  oi_usd: number;
+  vol_24h_usd: number;
+  funding_1h_pct: number;
+  funding_apr_pct: number;
+  premium_pct: number;
+  max_leverage: number;
+}
+
+export interface LiveCrossExchangeArbRow {
+  base: string;
+  okx_symbol: string;
+  okx_price: number;
+  hl_price: number;
+  price_basis_bps: number;
+  okx_apr_pct: number;
+  hl_apr_pct: number;
+  spread_apr_pct: number;
+  direction: string;
+  okx_oi_usd: number;
+  hl_oi_usd: number;
+  hl_vol_24h_usd: number;
+}
+
+export interface LiveHyperliquidResponse {
+  status: "ok" | "partial" | "degraded";
+  source: string;
+  fetched_at: string;
+  summary: {
+    listed_perps?: number;
+    total_oi_usd?: number;
+    total_oi_double_sided_usd?: number;
+    total_vol_24h_usd?: number;
+    top30_avg_apr_pct?: number;
+    positive_funding_count?: number;
+    negative_funding_count?: number;
+    oi_note?: string;
+  };
+  top_markets: LiveHyperliquidMarketRow[];
+  cross_exchange_arb: LiveCrossExchangeArbRow[];
+  errors: string[];
+}
+
+export interface LiveMacroResponse {
+  status: "ok" | "partial" | "degraded";
+  source: string;
+  fetched_at: string;
+  regime: {
+    score: number;
+    label: string;
+    factors: {
+      id: string;
+      name: string;
+      weight: number;
+      score: number;
+      value: string;
+      note: string;
+    }[];
+  };
+  liquidity: {
+    as_of: string | null;
+    net_liquidity_b: number | null;
+    walcl_b: number | null;
+    tga_b: number | null;
+    rrp_b: number | null;
+    chg_1w_b: number | null;
+    chg_4w_b: number | null;
+    chg_13w_b: number | null;
+    series: {
+      date: string;
+      walcl_b: number;
+      tga_b: number;
+      rrp_b: number;
+      net_liquidity_b: number;
+    }[];
+  };
+  rates: {
+    sofr: number | null;
+    sofr_date: string | null;
+    iorb: number | null;
+    sofr_iorb_spread_bps: number | null;
+    dgs10: number | null;
+    dgs10_date: string | null;
+    dgs30: number | null;
+    curve_30_10_bps: number | null;
+  };
+  cftc_btc_cot: {
+    summary: {
+      report_date: string;
+      contract_size_btc: number;
+      open_interest: number;
+      open_interest_btc: number;
+      asset_mgr_net: number;
+      asset_mgr_wow: number;
+      asset_mgr_percentile: number;
+      lev_money_net: number;
+      lev_money_wow: number;
+      lev_money_percentile: number;
+      history_weeks: number;
+    } | null;
+    series: {
+      date: string;
+      open_interest: number;
+      open_interest_btc: number;
+      asset_mgr_net: number;
+      lev_money_net: number;
+    }[];
+  };
+  errors: string[];
+}
+
+export interface LiveUsStocksResponse {
+  status: "ok" | "partial" | "degraded";
+  source: string;
+  fetched_at: string;
+  indices: {
+    symbol: string;
+    name: string;
+    price: number;
+    change_1d_pct: number;
+    change_5d_pct: number;
+    change_20d_pct: number;
+    high_52w: number;
+    from_52w_high_pct: number;
+  }[];
+  crypto_equities: {
+    symbol: string;
+    name: string;
+    price: number;
+    change_1d_pct: number;
+    change_5d_pct: number;
+    change_20d_pct: number;
+    from_52w_high_pct: number;
+  }[];
+  sector_rotation: {
+    symbol: string;
+    name: string;
+    price: number;
+    change_1d_pct: number;
+    change_5d_pct: number;
+    change_20d_pct: number;
+    rs_ratio: number;
+    rs_momentum: number;
+    quadrant: "leading" | "weakening" | "improving" | "lagging";
+    quadrant_zh: string;
+  }[];
+  methodology?: string;
+  errors: string[];
+}
+
+export function fetchLiveOkxMarket(refresh = false): Promise<LiveOkxMarketResponse> {
+  const q = refresh ? "?refresh=true" : "";
+  return reqJson<LiveOkxMarketResponse>(`/api/pro/live/okx-market${q}`);
+}
+
+export function fetchLiveCandles(
+  symbol: string,
+  interval = "4H",
+  limit = 300,
+  refresh = false
+): Promise<ProCandlesResponse> {
+  const q = new URLSearchParams({
+    symbol,
+    interval,
+    limit: String(limit),
+    refresh: String(refresh),
+  });
+  return reqJson<ProCandlesResponse>(`/api/pro/live/candles?${q.toString()}`);
+}
+
+export function fetchLiveOptions(
+  currency: "BTC" | "ETH" = "BTC",
+  refresh = false
+): Promise<LiveOptionsResponse> {
+  const q = new URLSearchParams({ currency, refresh: String(refresh) });
+  return reqJson<LiveOptionsResponse>(`/api/pro/live/options?${q.toString()}`);
+}
+
+export function fetchLiveHyperliquid(refresh = false): Promise<LiveHyperliquidResponse> {
+  const q = refresh ? "?refresh=true" : "";
+  return reqJson<LiveHyperliquidResponse>(`/api/pro/live/hyperliquid${q}`);
+}
+
+export function fetchLiveMacro(refresh = false): Promise<LiveMacroResponse> {
+  const q = refresh ? "?refresh=true" : "";
+  return reqJson<LiveMacroResponse>(`/api/pro/live/macro${q}`);
+}
+
+export function fetchLiveUsStocks(refresh = false): Promise<LiveUsStocksResponse> {
+  const q = refresh ? "?refresh=true" : "";
+  return reqJson<LiveUsStocksResponse>(`/api/pro/live/us-stocks${q}`);
 }
