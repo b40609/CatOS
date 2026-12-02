@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Play, CheckCircle2, ArrowUpRight, ArrowDownLeft, AlertCircle, RefreshCw, Layers, Clock, XCircle, Loader2 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -524,6 +525,8 @@ function BacktestPage() {
           </div>
         }
       />
+
+      {!showcaseEnabled && <CorePortfolioBacktestLabPanel mode="backtest" />}
 
       <div className="space-y-3">
         {/* ==================== 狀態指示與版本橫幅 ==================== */}

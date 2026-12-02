@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Pause, Play, Cpu, Layers, ShieldCheck, Clock, Server } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { CorePortfolioPaperReconcilePanel } from "@/components/catos/core-portfolio-panels";
 import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { cn } from "@/lib/utils";
 import { useInspectorStore } from "@/state/inspectorStore";
@@ -320,6 +321,8 @@ function BotManagement() {
           </div>
         )}
       </div>
+
+      <CorePortfolioPaperReconcilePanel />
     </AppShell>
   );
 }

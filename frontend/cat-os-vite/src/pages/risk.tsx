@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
 import { Lock, OctagonX, ShieldCheck, Unlock } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioRiskActionsPanel } from "@/components/catos/core-portfolio-panels";
 import { KillSwitchPanel } from "@/components/catos/kill-switch-panel";
 import { RISK_STATUS_META } from "@/components/catos/v0-bot-table";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
@@ -190,6 +191,8 @@ function RiskManagement() {
       >
         <KillSwitchPanel />
       </Panel>
+
+      <CorePortfolioRiskActionsPanel />
 
       {/* ==================== R1 風控期間基準 ==================== */}
       <Panel

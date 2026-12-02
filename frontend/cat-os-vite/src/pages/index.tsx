@@ -8,6 +8,7 @@ import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card"
 import { AllocationDonutCard } from "@/components/catos/allocation-donut-card";
 import { LayoutModeToolbar } from "@/components/catos/layout-mode-toolbar";
 import { UnifiedIncidentActivityCard } from "@/components/catos/unified-incident-activity-card";
+import { CorePortfolioOverviewBand } from "@/components/catos/core-portfolio-panels";
 import { WorkspaceGrid } from "@/components/catos/workspace-grid";
 import type { CardId } from "@/state/layoutStore";
 import { useCatStore } from "@/state/catStore";
@@ -256,6 +257,9 @@ function Dashboard() {
         <div className="mx-auto w-full max-w-[1640px] space-y-3">
           {/* 一句話風控與總體判讀條 */}
           <DecisionSummaryStrip />
+
+          {/* 開箱預設四大實證策略組合 · 全倉疊加與免金鑰 Paper 總覽 */}
+          <CorePortfolioOverviewBand />
 
           {/* 第一層：12 欄黃金分割 — 大權益曲線 (7) + 曝險圓環 (5) */}
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">

@@ -43,9 +43,12 @@ npm run build</pre>
 
 def workspace_build():
     digest = hashlib.sha256()
-    for path in sorted((ROOT / "catos").glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
+    for folder in ("catos", "catos_lite"):
+        pkg_dir = ROOT / folder
+        if pkg_dir.is_dir():
+            for path in sorted(pkg_dir.glob("*.py")):
+                digest.update(f"{folder}/{path.name}".encode())
+                digest.update(path.read_bytes())
     return digest.hexdigest()
 
 
@@ -127,7 +130,10 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
 
 def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_dist=None, replay_root=None,
                demo_bot_root=None, demo_bot_accounts_dir=None, demo_bot_client_factory=None,
-               demo_bot_launcher=None):
+               demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
+               portfolio_demo_sender=None, portfolio_kill_switch_path=None,
+               portfolio_demo_credentials_path=None):
+    import os
     from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
     from catos.replay_api import mount_replay
@@ -143,6 +149,47 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         accounts_dir=demo_bot_accounts_dir,
         client_factory=demo_bot_client_factory,
         launcher=demo_bot_launcher,
+    )
+    # Out-of-the-box 4-engine v3 cross-margin portfolio (Paper + OKX Demo + 3x3 plateau + folder approval).
+    from catos_lite.api import mount_portfolio_routes
+    iso_hint = portfolio_root or demo_bot_root or simulation_root or output_dir
+    is_isolated = iso_hint is not None
+    if portfolio_root is not None:
+        resolved_portfolio_root = Path(portfolio_root)
+    elif iso_hint is not None:
+        resolved_portfolio_root = Path(iso_hint).resolve().parent / "core-portfolio"
+    else:
+        resolved_portfolio_root = ROOT / "outputs" / "core-portfolio"
+
+    resolved_portfolio_ks = portfolio_kill_switch_path
+    if resolved_portfolio_ks is None and is_isolated and not os.environ.get("CATOS_KILL_SWITCH"):
+        resolved_portfolio_ks = Path(resolved_portfolio_root) / "kill-switch.jsonl"
+
+    resolved_portfolio_creds = portfolio_demo_credentials_path
+    if (
+        resolved_portfolio_creds is None
+        and is_isolated
+        and not os.environ.get("CATOS_PORTFOLIO_DEMO_CREDENTIALS")
+    ):
+        resolved_portfolio_creds = Path(resolved_portfolio_root) / "isolated-no-demo-creds.json"
+
+    resolved_main_accounts = demo_bot_accounts_dir
+    if resolved_main_accounts is None and is_isolated and not os.environ.get("CATOS_OKX_DEMO_ACCOUNTS"):
+        resolved_main_accounts = Path(resolved_portfolio_root) / "isolated-main-accounts"
+
+    mount_portfolio_routes(
+        app,
+        project_root=ROOT,
+        data_dir=portfolio_data_dir,
+        work_dir=Path(resolved_portfolio_root),
+        dist_dir=Path(ui_dist) if ui_dist is not None else UI_DIST,
+        external_kill_switch_path=Path(resolved_portfolio_ks) if resolved_portfolio_ks is not None else None,
+        demo_credentials_path=Path(resolved_portfolio_creds) if resolved_portfolio_creds is not None else None,
+        main_bot_accounts_dir=Path(resolved_main_accounts) if resolved_main_accounts is not None else None,
+        demo_sender=portfolio_demo_sender,
+        prefixes=("/api/portfolio", "/api/lite"),
+        lazy=True,
+        pro_modules_loaded=True,
     )
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics

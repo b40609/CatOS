@@ -28,22 +28,13 @@ start.bat
 
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
-### CatOS Lite（1,000 U 精簡版，免金鑰即刻體驗）
+### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
 
-想跳過 18 頁完整版、直接用 5 頁終端體驗 1,000 USDT 三池策略（400 U 套利＋450 U 方向三核＋150 U 備用金）與固定參數回測：
+啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）開箱即預設搭載經 4.92 年 OKX 真實歷史數據驗證的四大策略與三檔全倉疊加預設（穩健複利 `2.0x`／推薦開箱 `3.0x`／極限進取 `4.0x`）：
 
-```bash
-start-lite.bat
-```
-
-或手動建置與啟動獨立服務（只綁 `127.0.0.1:8780`，不干擾 `8770` 完整版與現場 Bot）：
-
-```bash
-npm --prefix frontend/cat-os-vite run build:lite
-.venv\Scripts\python.exe -m catos_lite serve --host 127.0.0.1 --port 8780
-```
-
-詳見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+- **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：預設 `20%` 疊加、`Maker-Chase` 與跳漲成對縮倉保護。
+- **方向三核（共享 `80%` 全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
+- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`，與單幣模擬盤 Bot 完全隔離）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
 
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 

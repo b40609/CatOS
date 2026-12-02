@@ -51,7 +51,7 @@
 - 不讀取、不輸出、不保存真實金鑰或憑證內容；不對外送出實盤下單、撤單或帳戶修改請求。只用假資料、FakeExchange 或明確授權的 Demo。
 - 埠被占用時，不停止來源不明的程序，也不自動換埠。
 - 不宣稱沒執行過的測試通過；跳過或做不到的步驟要講明。
-- 代理不得執行策略核准或撤銷指令（`python -m catos.cli strategy approve／revoke`），不得呼叫本機介面的策略核准／啟動／撤銷端點（`POST /api/workspace/demo-bot/approve-and-start`、`POST /api/workspace/demo-bot/approvals/{approval_id}/revoke`），不得在正式介面替使用者代按確認，也不得編輯正式核准紀錄（`outputs/strategy-approvals/approvals.jsonl`）。測試與自測只用隔離路徑的測試紀錄（`CATOS_STRATEGY_APPROVALS`、`demo_bot_root`、`CATOS_OKX_DEMO_ACCOUNTS` 與假 OKX／假啟動器）。（2026-12-02 隨介面核准授權擴充）
+- 代理不得執行策略核准或撤銷指令（`python -m catos.cli strategy approve／revoke`），不得呼叫本機介面的策略核准／啟動／撤銷或全倉組合模擬盤交易端點（`POST /api/workspace/demo-bot/approve-and-start`、`POST /api/workspace/demo-bot/approvals/{approval_id}/revoke`、`POST /api/portfolio/strategies/folder/{folder}/approve`、`POST /api/portfolio/strategies/folder/{approval_id}/revoke`、`POST /api/portfolio/demo/{test-roundtrip,rebalance,flatten,rearm}`），不得在正式介面替使用者代按確認，也不得編輯正式核准紀錄（`outputs/strategy-approvals/approvals.jsonl`、`outputs/core-portfolio/strategy-approvals/approvals.jsonl`）。測試與自測只用隔離路徑的測試紀錄（`CATOS_STRATEGY_APPROVALS`、`CATOS_PORTFOLIO_STRATEGY_APPROVALS`、`CATOS_PORTFOLIO_DEMO_CREDENTIALS`、`demo_bot_root`、`portfolio_root`、`CATOS_OKX_DEMO_ACCOUNTS` 與假 OKX／假啟動器）。（2026-12-02 隨介面核准與開箱四大策略收斂擴充）
 - 代理不得解除模擬盤 Bot 的 Soft 鎖住：不執行 `python -m catos.cli demo rearm`，不編輯或刪除 `~/.catos/okx-demo-accounts/` 下的帳戶紀錄。測試只用隔離路徑。（2026-11-17，M1 獨立驗收 D2）
 - 代理不得解除 Kill-Switch：不執行 `python -m catos.cli kill clear`，不呼叫 `POST /api/workspace/simulation/kill-switch/clear`，不在介面按「解除」，也不得編輯總開關紀錄（`outputs/controls/kill-switch.jsonl`）。觸發（engage）不受限。測試與自測只用隔離路徑（`CATOS_KILL_SWITCH`）。（2026-11-14，工作包 B）
 
@@ -114,6 +114,8 @@
 - 2026-12-02 使用者回覆「當然要補上後續 請立刻照建議執行」「如果以後不會用到就執行清理 不用再問我」：(1) 授權沿用 `tools/fetch_okx_multi_research.py` 既有 OKX 公開唯讀 GET 端點（`/api/v5/public/instruments`、`/api/v5/market/history-candles`，無金鑰、不碰帳戶、請求間隔 >= 0.25s）補抓 `DOGE-USDT`、`LINK-USDT`、`ETH-USDT`、`XRP-USDT` 四檔現貨 4H 近 5 年 K 線至本機 `data/okx/btcdom-research/`（git 忽略），用於 5 幣真實雙腿（現貨＋永續）資金費套利與基差離線研究回測；(2) 授權清理驗證後不再使用之 `.playwright-cli/` 暫存目錄。Live、核准、解鎖與憑證紅線不變。
 - 2026-12-02 使用者對 CatOS Lite 1,000 U 單帳戶規劃與跨家盲審回覆「完全同意所有授權 開啟就對了！」「同意建議一次開齊」「當然同意放寬上限」「1、3非常好 完全同意你的所有建議」「回測（包括策略歷史表現卡片）、參數優化至少都要有吧 如果用戶有他們自己的想法也要讓他們能在自己的Agent打造新策略」：(1) 授權以 OKX 公開唯讀端點（`/api/v5/public/instruments`、`/api/v5/market/history-candles`、`/api/v5/public/funding-rate-history`、`/api/v5/public/market-data-history` 及其官方月檔 ZIP，無金鑰、不碰帳戶、請求間隔 >= 0.25s）補抓 `BTC-USD-SWAP`、`DOGE-USD-SWAP`、`LINK-USD-SWAP` 幣本位近 5 年 4H K 線與歷史資金費率至本機 `data/okx/coinm-research/`（git 忽略）作離線對比研究；(2) 授權 `CatOS Lite` 於 OKX 模擬盤（Demo，建議獨立模擬盤子帳戶，絕不動現場運行中之 BTC 日線 Bot）連線交易 10 檔 `USDT-SWAP`（`BTC`、`ETH`、`SOL`、`XRP`、`DOGE`、`ADA`、`LINK`、`AVAX`、`BNB`、`TRX`）與 3 檔現貨（`BTC-USDT`、`DOGE-USDT`、`LINK-USDT`），一次開齊三核心進行 48 小時實機驗收；(3) 授權 `CatOS Lite` 採單帳戶 `acctLv=2` 獨立 5 頁前端（免金鑰 Paper、策略歷史卡、參數優化與 `strategies/` + stdio MCP Agent 策略擴充）並依 Astra 跨家盲審定案放寬方向倍率滑桿（Demo 預設 1.25x、0–2.00x、1.50x 紅區與後端壓測硬線）。**Live 實盤仍未授權並維持程式層硬鎖；既有一切金鑰、代理代為核准／撤銷／解除 Kill-Switch／`demo rearm` 紅線不變。**
 
+- 2026-12-02 使用者更正並拍板收斂單一產品線（「不應該跟你說要新創CatOS Lite我要的是跟CatOS一模一樣的介面然後預設有這些策略」，並確認三項推薦方案）：(1) 廢除 `CatOS Lite` 分叉與 5 頁簡陋前端（刪除 `frontend/cat-os-vite/src/lite`、`lite.html`、`vite.config.lite.ts`、`start-lite.bat`），封存 GitHub 公開倉 `b40609/CatOS-Lite`（保留本機 `C:\dev\CatOS-Lite` 備份），全面收斂回唯一主專案 `CatOS`（`127.0.0.1:8770`）；(2) 放寬原 P8 單合約限制，將通過兩輪 Claude Opus 5.5 獨立驗收的 v3/Cut2 四大實證策略與全倉疊加引擎（`catos_lite/`，掛載於 `/api/portfolio/*`）直接整合進正統 `CatOS` 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）作為開箱預設，同時保留既有單策略研究與執行路徑（註：v3 三檔全倉疊加預設倍率 `2.0x / 3.0x / 4.0x` 開箱僅運行於本機免金鑰 Paper 模式；OKX Demo 模擬盤任何真實送單與倍率套用皆須使用者本人於介面檢視壓測結果並輸入確認字拍板，且嚴格阻斷非本組合引擎歸屬之外部倉位／委託）；(3) 3 個模擬盤自動接續／監看排程已由使用者以管理員權限寫入 `LogonType=S4U`，目前先維持 `Disabled` 待新模擬盤啟動後對接啟用。Live 實盤仍維持程式層硬鎖，一切金鑰與代核准／代下單／代解除鎖存紅線不變。
+
 ## INVARIANTS
 
 - 所有 OKX SWAP 委託（含平倉與緊急路徑）由 Supervisor 強制注入 `"tag": "41cb53c54d6dABDE"`，Worker 不得修改或省略。
@@ -134,7 +136,7 @@
 - Soft／Hard 日損與手動 Kill Switch 一律鎖存，當日不重設預算，僅限人工恢復；反彈、跨日、重啟或入金不自動解除。人工恢復仍不得覆蓋有效風險原因；原風險原因消失且恢復條件合格後，可隨時人工 re-arm；修改門檻不直接解除 latch。手動 Kill 由共用的總開關紀錄觸發（`catos/kill_switch.py`），每個持有 Supervisor 的程序在每根 K 線前檢查；local-sim（含歷史重播）觸發後鎖存並停止、不模擬清倉（2026-11-14 定案）；OKX 模擬盤 Bot 觸發後鎖存，經 Supervisor 以只減倉市價單清倉到 OKX 部位為 0 再停止（2026-11-16，M1）；模擬盤 Bot 的 Hard 也寫入共用的總開關紀錄（來源 `demo-bot`，只有使用者能解除），Soft 鎖存與當日基準存在帳戶層級的紀錄，重啟沿用，由使用者以 `demo rearm` 人工恢復（2026-11-17，M1 獨立驗收）。
 - 風控與額度保留原子化；UNKNOWN 不盲目重送或釋放額度；重啟先對帳且保留硬熔斷。
 - P6 已確認：每個 Bot 可獨立設定災難停損比例，不同幣種可不同，預設 0% 表示不啟用。使用 OKX 交易所端整倉停損作斷線／主機故障時最後保險；正常仍由策略自身停損處理，不取代帳戶級 Soft／Hard。觸發來源採 mark；tick 向提早觸發方向取整（多倉向上、空倉向下）；非零比例改為 0% 時必須等完整取消終態才完成停用，UNKNOWN 期間禁增倉並告警。部位平均成本改變時更新；保護建立／更新失敗時禁止繼續增加曝險並告警，不做自動減持。儲存失效繞過持久化的 emergency 下單通道仍延後，不宣稱離線精確帳戶日損清倉。
-- P8：現行 v1 執行仍為單合約單 Bot、`cross`＋`net_mode`。Virtual Lots 原型（IPC v2、S2 快照持久化、S3 合成逐筆成交帳務）已於 2026-11-12 依使用者決定刪除；帳本保留 6 張空的 lot 表以維持 schema 7，不升級使用者既有 DB。
+- P8：單策略 `Supervisor`／`Worker` 路徑維持單合約單 Bot、`cross`＋`net_mode` 與帳本 schema 7 不變（Virtual Lots 原型已於 2026-11-12 刪除）；2026-12-02 依使用者決策放寬多策略組合限制，於同一 `127.0.0.1:8770` 正統介面並列搭載獨立 SQLite WAL 拆帳帳本之開箱四大策略全倉疊加引擎（`catos_lite/`，單一寫入者淨額合併執行 10 檔 `USDT-SWAP` 與 3 檔現貨、雙向 30%／單幣 40% 現貨賣不掉硬壓測與共用 Kill-Switch）。
 
 ## 設計邊界
 

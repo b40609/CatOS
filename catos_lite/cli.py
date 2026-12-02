@@ -29,9 +29,9 @@ def main(argv=None) -> int:
     pv = sub.add_parser("serve", help="Start standalone CatOS Lite 5-page UI & API (localhost only)")
     pv.add_argument("--host", default="127.0.0.1")
     pv.add_argument("--port", type=int, default=8780)
-    pv.add_argument("--data-dir", default="data/okx/btcdom-research")
+    pv.add_argument("--data-dir", default="")
     pv.add_argument("--work-dir", default="outputs/catos-lite-ui")
-    pv.add_argument("--dist-dir", default="frontend/cat-os-vite/dist-lite")
+    pv.add_argument("--dist-dir", default="frontend/dist")
 
     args = parser.parse_args(argv)
     if args.cmd in ("plan", "paper-run"):
@@ -73,7 +73,7 @@ def main(argv=None) -> int:
 
         app = create_lite_app(
             project_root=Path.cwd(),
-            data_dir=Path(args.data_dir),
+            data_dir=Path(args.data_dir) if args.data_dir else None,
             work_dir=Path(args.work_dir),
             dist_dir=Path(args.dist_dir),
         )

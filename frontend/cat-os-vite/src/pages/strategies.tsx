@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
 import { Play } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioStrategySection } from "@/components/catos/core-portfolio-panels";
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
@@ -222,7 +223,7 @@ function StrategyCenter() {
       <PageHead
         code="module / strategy-center"
         title="策略中心"
-        desc="manifest 登錄策略 · 載入前核對來源 sha256 · v1 無上傳"
+        desc="開箱預設四大實證策略全倉疊加 · manifest 登錄策略 · 載入前核對來源 sha256"
         right={
           <span className="num text-t3 text-muted-foreground">
             登錄 <span className="text-primary font-semibold">{strategies.length}</span> · 綁定 Bot{" "}
@@ -230,6 +231,8 @@ function StrategyCenter() {
           </span>
         }
       />
+
+      {!showcaseEnabled && <CorePortfolioStrategySection />}
 
       {!active ? (
         <Panel title="registered strategies">

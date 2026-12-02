@@ -32,6 +32,10 @@ if __name__ == "__main__":
         replay_root=root / "replay",
         demo_bot_root=root / "demo-bot",
         demo_bot_accounts_dir=root / "okx-demo-accounts",
+        portfolio_root=root / "core-portfolio",
+        portfolio_data_dir=root / "empty-portfolio-data",
+        portfolio_kill_switch_path=Path(os.environ.get("CATOS_KILL_SWITCH", str(root / "kill-switch.jsonl"))),
+        portfolio_demo_credentials_path=root / "isolated-no-demo-creds.json",
     )
     # "real" keeps the bounded synthetic runner (8 bars, 1 s each) for end-to-end checks;
     # the default held runner never touches a Supervisor or SQLite.

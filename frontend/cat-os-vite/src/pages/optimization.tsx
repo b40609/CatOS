@@ -8,6 +8,7 @@ Loader2,
   AlertCircle,
 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -133,6 +134,8 @@ function OptimizationPage() {
           </div>
         }
       />
+
+      <CorePortfolioBacktestLabPanel mode="optimize" />
 
       <div className="space-y-3">
         {/* ==================== 頂部契約約束橫幅 (Scheme B 滿版純淨視野) ==================== */}

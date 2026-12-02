@@ -65,25 +65,12 @@ class ReconcileOutcome:
 
 
 def is_kill_switch_engaged(path: Path | None) -> bool:
-    """Read CatOS shared append-only kill-switch log (read-only; never clears)."""
-    if path is None or not path.is_file():
+    """Read CatOS shared append-only kill-switch log (strictly fail-closed via catos.kill_switch)."""
+    if path is None:
         return False
-    engaged = False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        text = line.strip()
-        if not text:
-            continue
-        try:
-            row = json.loads(text)
-        except json.JSONDecodeError:
-            # Fail-closed on corrupted kill-switch log
-            return True
-        action = str(row.get("action") or row.get("state") or "").lower()
-        if action in ("engage", "engaged", "kill", "triggered"):
-            engaged = True
-        elif action in ("clear", "cleared"):
-            engaged = False
-    return engaged
+    from catos.kill_switch import status as kill_switch_status
+
+    return bool(kill_switch_status(path)["engaged"])
 
 
 def _execute_maker_chase(
@@ -123,8 +110,9 @@ def _execute_maker_chase(
         if m_res.state not in ("CANCELED", "REJECTED"):
             c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=cl_m)
             orders.append(c_res)
-            if c_res.state == "UNKNOWN":
-                return orders, True, f"unknown_cancel:{inst_id}:{cl_m}"
+            # P2-2 FIX: Cancel MUST reach confirmed terminal state (FILLED/CANCELED/REJECTED) before chase!
+            if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{cl_m}"
             final_filled = c_res.filled_qty
         else:
             final_filled = m_res.filled_qty
@@ -224,11 +212,22 @@ def reconcile_targets(
             else:
                 target_map[t.inst_id] = t
 
-        # Separate paired spot+swap carry legs from directional/cross-sectional swap legs
+        # Separate PURE paired spot+swap carry legs (no directional overlap on the swap leg)
+        # When a carry coin's SWAP leg ALSO has directional exposure, keep SPOT+SWAP on the
+        # single-writer net path so the exact merged net target (carry + directional) is executed!
         carry_coins: set[str] = set()
         for sym, t in target_map.items():
             if not sym.endswith("-SWAP") and f"{sym}-SWAP" in target_map and "carry" in t.strategy_id:
-                carry_coins.add(sym.split("-")[0])
+                sw_t = target_map[f"{sym}-SWAP"]
+                sp_n = t.target_notional_usdt
+                sw_n = sw_t.target_notional_usdt
+                pure_hedge = (
+                    "+" not in sw_t.strategy_id
+                    and sw_n <= ZERO
+                    and abs(sp_n + sw_n) <= max(D("10"), abs(sp_n) * D("0.05"))
+                )
+                if pure_hedge:
+                    carry_coins.add(sym.split("-")[0])
 
         # 3. Build directional/portfolio planned orders (reduce first, then increase)
         reduces: list[PlannedOrder] = []

@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioDemoPanel } from "@/components/catos/core-portfolio-panels";
 import { DemoBotInsights } from "@/components/catos/demo-bot-insights";
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -206,6 +207,8 @@ function DemoBotPage() {
                     )}
                   </div>
                 } />
+
+      {!showcaseEnabled && <CorePortfolioDemoPanel />}
 
       {error && <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
       {overview && guardianSilent(overview.runs, overview.watch) && (
