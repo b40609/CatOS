@@ -10,6 +10,7 @@ venv/
 htmlcov/
 build/
 dist/
+dist-lite/
 node_modules/
 .vite/
 *.egg-info/

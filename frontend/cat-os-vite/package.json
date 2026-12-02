@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:lite": "vite --config vite.config.lite.ts",
     "build": "tsc && vite build",
+    "build:lite": "tsc --noEmit && vite build --config vite.config.lite.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:tokens": "node scripts/check-tokens.mjs",

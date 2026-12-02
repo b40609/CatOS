@@ -28,6 +28,23 @@ start.bat
 
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
+### CatOS Lite（1,000 U 精簡版，免金鑰即刻體驗）
+
+想跳過 18 頁完整版、直接用 5 頁終端體驗 1,000 USDT 三池策略（400 U 套利＋450 U 方向三核＋150 U 備用金）與固定參數回測：
+
+```bash
+start-lite.bat
+```
+
+或手動建置與啟動獨立服務（只綁 `127.0.0.1:8780`，不干擾 `8770` 完整版與現場 Bot）：
+
+```bash
+npm --prefix frontend/cat-os-vite run build:lite
+.venv\Scripts\python.exe -m catos_lite serve --host 127.0.0.1 --port 8780
+```
+
+詳見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 
 ### 接上 AI Agent

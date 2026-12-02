@@ -1,4 +1,4 @@
-"""Minimal CLI entrypoint for CatOS Lite (plan / paper-run / status)."""
+"""Minimal CLI entrypoint for CatOS Lite (plan / paper-run / status / serve)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .runner import run_paper_cycle
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m catos_lite", description="CatOS Lite headless execution CLI")
+    parser = argparse.ArgumentParser(prog="python -m catos_lite", description="CatOS Lite execution & standalone UI CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     for name in ("plan", "paper-run"):
@@ -25,6 +25,13 @@ def main(argv=None) -> int:
 
     ps = sub.add_parser("status", help="Show latest CatOS Lite paper state")
     ps.add_argument("--work-dir", default="outputs/catos-lite-paper")
+
+    pv = sub.add_parser("serve", help="Start standalone CatOS Lite 5-page UI & API (localhost only)")
+    pv.add_argument("--host", default="127.0.0.1")
+    pv.add_argument("--port", type=int, default=8780)
+    pv.add_argument("--data-dir", default="data/okx/btcdom-research")
+    pv.add_argument("--work-dir", default="outputs/catos-lite-ui")
+    pv.add_argument("--dist-dir", default="frontend/cat-os-vite/dist-lite")
 
     args = parser.parse_args(argv)
     if args.cmd in ("plan", "paper-run"):
@@ -54,6 +61,23 @@ def main(argv=None) -> int:
             print(f"尚未執行過 paper-run（找不到 {wdir} 下的子帳戶狀態檔）")
             return 0
         print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "serve":
+        if args.host not in ("127.0.0.1", "localhost"):
+            print("拒絕啟動：CatOS Lite 僅允許綁定 127.0.0.1 / localhost。", file=sys.stderr)
+            return 2
+        import uvicorn
+
+        from .api import create_lite_app
+
+        app = create_lite_app(
+            project_root=Path.cwd(),
+            data_dir=Path(args.data_dir),
+            work_dir=Path(args.work_dir),
+            dist_dir=Path(args.dist_dir),
+        )
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
     return 1
 

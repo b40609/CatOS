@@ -98,7 +98,10 @@
 ## 六、現有進度與待拍板開工項目
 
 - **Phase 0（已落地 `3a6ba445`）**：`catos_lite/` 獨立純 Decimal 引擎骨架與 `tests/test_catos_lite.py`（7/7 PASS，零干擾 `catos/` 與現場運行中 BTC 日線 Bot）。
-- **跨家盲審與實證（本日完成）**：OKX 幣本位 3 幣近 5 年真實數據抓取與對比實測、Codex Astra `xhigh` 兩階段防迎合盲審（Stage 1 + Stage 2 皆完成並歸檔）。
-- **接下來（待使用者最後確認此定案藍圖即開工）**：
-  1. 啟動 **Phase 1 第一刀**：對齊本藍圖重構 `catos_lite/` 資金池與逐倉對帳模型（400 套利 / 450 方向 / 150 備用＋虛擬拆帳＋即時壓測 API）並建置 **獨立 5 頁 CatOS Lite 前端（免金鑰 1,000 U Paper 體驗）**。
-  2. 啟動 **Phase 1 第二刀**：實作 `OkxDemoBroker`（需使用者指定／建立一組獨立 OKX Demo 子帳戶金鑰，不動現場 BTC 日線 Bot）並跑完 48 小時 6 大阻斷級驗收 ＋ 跨家獨立驗收（涉及金流執行層）。
+- **跨家盲審與實證（`71b051af`）**：OKX 幣本位 3 幣近 5 年真實數據抓取與對比實測、Codex Astra `xhigh` 兩階段防迎合盲審（Stage 1 + Stage 2 皆完成並歸檔）。
+- **Phase 1 第一刀（已落地交付，純 Paper／介面／壓測引擎、未經獨立驗收）**：
+  - 後端新增 `catos_lite/{config,risk,ledger,backtest_lite,api}.py`（SQLite WAL 虛擬拆帳帳本、單一寫入者、三池 400/450/150 隔離與 150 U 鎖定備用金、合約槓桿 vs 方向倍率獨立控制、30%/40% 硬壓測＋50% 揭露＋套利 +25% 跳漲成對縮倉、固定參數純 Decimal 回測、`strategies/` 唯讀掃描與 AI Agent stdio MCP 接入範本）＋ `start-lite.bat`（獨立綁定 `127.0.0.1:8780`，零匯入完整版 `catos/`）。
+  - 前端新增獨立入口 `frontend/cat-os-vite/{lite.html,vite.config.lite.ts,src/lite/**}`（`npm run build:lite` 3.48s 產出 71.47 kB 業務包至 `dist-lite/`，零耦合完整版 13 頁 Pro 外圍），交付 5 頁純黑微光終端（總覽與啟停免金鑰 1,000 U Paper、策略與配置含歷史卡＋即時壓測、交易與風控四鍵分離＋實倉對帳、回測與優化、連線與 AI Agent 擴充）。
+  - 驗收：`test_catos_lite` + `test_catos_lite_v2` 14/14 OK（含零耦合 AST 守門測試）、全套後端 1092/1093（`test_local_sim_control` 單獨重跑 27/27 OK）、前端 `typecheck` 0 錯、`npm test` 39/39、`build:lite` 與 `build` 皆成功、`simulation_integration_test` 14/14 PASS、真瀏覽器 Chromium `1280×800` 與 WebKit `390×844` 全 5 頁互動＋冷重啟恢復全過（0 console/page/5xx 錯、0px 橫向溢位、手機輸入框 16px、底部導覽 56px）。
+- **接下來（Phase 1 第二刀）**：
+  - 實作 `catos_lite/okx_demo_broker.py`（接使用者新開之獨立 OKX Demo 子帳戶金鑰，強制 `x-simulated-trading: 1`，絕不動現場 BTC 日線 Bot），跑完 48 小時 6 大阻斷級清單 ＋ 跨家獨立驗收（涉及金流執行層），並補齊參數優化頁籤與 Agent 策略重啟一致性／本人核准寫入流水線。
