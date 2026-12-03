@@ -31,6 +31,7 @@ import hmac
 import http.client
 import json
 import os
+import sys
 from pathlib import Path
 import re
 import sqlite3
@@ -228,15 +229,64 @@ def _taipei_today(now_utc: datetime | None = None) -> str:
 
 
 def resolve_credentials_path() -> Path:
-    """Strictly isolated credential path for the 4-engine portfolio (NEVER falls back to main single-coin Bot key)."""
+    """Portfolio credential path: dedicated file first, else the main single-coin Bot's demo key.
+
+    2026-12-03 使用者指示「只是要測試而已直接用共用主線 Bot 的金鑰就好」：沒有組合專用金鑰檔時，
+    改用主線 Bot 的金鑰（同 `catos/okx_demo.py` 的找法）。兩套引擎同帳戶時，主線 Bot 執行中由
+    preflight 擋下（見 `_main_bot_lock_held`）。
+    """
     portfolio_raw = os.environ.get(PORTFOLIO_CREDENTIALS_ENV)
     if portfolio_raw:
         return Path(portfolio_raw)
     portfolio_json = Path.home() / ".catos" / "okx-demo-portfolio.json"
     portfolio_txt = Path.home() / ".catos" / "okx-demo-portfolio.txt"
-    if not portfolio_json.exists() and portfolio_txt.exists():
+    if portfolio_json.exists():
+        return portfolio_json
+    if portfolio_txt.exists():
         return portfolio_txt
+    # 與 catos/okx_demo.py credentials_path() 相同順序（catos_lite 不 import catos）
+    main_raw = os.environ.get("CATOS_OKX_DEMO_CREDENTIALS")
+    candidates = (
+        [Path(main_raw)]
+        if main_raw
+        else [Path.home() / ".catos" / "okx-demo.json", Path.home() / "Desktop" / "OKX_API.txt"]
+    )
+    for main_path in candidates:
+        if main_path.exists():
+            return main_path
     return portfolio_json
+
+
+def _main_bot_lock_held(lock_path: Path) -> bool:
+    """True when a running main demo Bot holds its account lock (catos/demo_bot.py AccountGuard)."""
+    try:
+        handle = lock_path.open("r+b")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        handle.seek(0)
+        if sys.platform == "win32":
+            import msvcrt
+
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        handle.close()
 
 
 def resolve_main_bot_accounts_dir(override: Path | None = None) -> Path:
@@ -281,7 +331,7 @@ def load_demo_credential_sets(path: Path | None = None) -> tuple[list[DemoCreden
         raw = resolved.read_bytes()
     except FileNotFoundError:
         raise DemoBrokerError(
-            f"找不到全倉組合專用 OKX Demo 金鑰檔：{resolved}（為保護主線單幣模擬盤 Bot 不受干擾，組合引擎不自動共用主線金鑰；請建立獨立 OKX Demo 子帳戶金鑰存於 ~/.catos/okx-demo-portfolio.json）"
+            f"找不到 OKX Demo 金鑰檔：{resolved}（組合專用 ~/.catos/okx-demo-portfolio.json 與主線 Bot 金鑰都不存在）"
         ) from None
     except OSError:
         raise DemoBrokerError(f"無法讀取 OKX Demo 金鑰檔：{resolved}") from None
@@ -1700,9 +1750,13 @@ def preflight_demo_account(
             blockers.append("OKX account/config 未回傳帳戶 uid，依 fail-closed 原則無法驗證子帳戶隔離，拒絕操作。")
         else:
             m_dir = resolve_main_bot_accounts_dir(main_bot_accounts_dir)
-            if (m_dir / f"{uid_digest}.json").exists() or (m_dir / f"{uid_digest}.lock").exists():
+            if _main_bot_lock_held(m_dir / f"{uid_digest}.lock"):
                 blockers.append(
-                    "偵測到此 OKX Demo 帳戶（uid 指紋吻合）已綁定主線單幣模擬盤 Bot，依隔離底線禁止兩套引擎共用同一模擬盤帳戶（防範主線 Bot 空倉時遭組合單觸發停機）；請為全倉組合使用獨立 OKX Demo 子帳戶。"
+                    "主線單幣模擬盤 Bot 正在這個 OKX Demo 帳戶上執行，兩套引擎不能同時用同一帳戶；請先在介面停止主線 Bot 再預檢。"
+                )
+            elif (m_dir / f"{uid_digest}.json").exists() or (m_dir / f"{uid_digest}.lock").exists():
+                warnings.append(
+                    "這個 OKX Demo 帳戶與主線單幣 Bot 共用（2026-12-03 測試用）。主線 Bot 目前沒在跑；組合有部位時重開主線 Bot，它會把組合部位視為陌生部位而禁止加倉。"
                 )
 
         if unresolved_own:

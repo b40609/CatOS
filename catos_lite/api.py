@@ -752,7 +752,7 @@ def mount_portfolio_routes(
                     "summary": (
                         f"已偵測本機模擬盤金鑰檔（{cred_path.name}，強制帶 x-simulated-trading: 1）。點擊「連線預檢 OKX Demo」即時核對帳戶權益、最小張數與資金費帳單。"
                         if cred_exists
-                        else "尚未偵測到全倉組合專用模擬盤金鑰檔（預設尋找 ~/.catos/okx-demo-portfolio.json，與主線單幣 Bot 完全隔離）。"
+                        else "尚未偵測到模擬盤金鑰檔（先找 ~/.catos/okx-demo-portfolio.json，沒有就用主線單幣 Bot 的金鑰）。"
                     ),
                 },
                 {

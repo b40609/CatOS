@@ -7,6 +7,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import shutil
 import tempfile
@@ -721,20 +722,26 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             self.assertEqual(next_day_res["day_baseline_usdt"], "795.00")
 
     def test_r3_p1_1r_isolated_credentials_uid_guard_and_unknown_fill_preservation(self):
-        """Opus R2 P1-1R & P2-1 regressions: no fallback to main Bot credentials, block shared uid even when flat, preserve partial fill on UNKNOWN."""
+        """Credential fallback to main Bot key (2026-12-03), block shared uid while main Bot runs, preserve partial fill on UNKNOWN."""
         creds = DemoCredentials("K1", "S1", "P1")
         snap = _fresh_real_snapshot(self.synth_store)
 
-        # 1) P1-1R Defense 1: resolve_credentials_path NEVER falls back to CATOS_OKX_DEMO_CREDENTIALS or OKX_API.txt
+        # 1) 2026-12-03 使用者指示：沒有組合專用金鑰檔時改用主線 Bot 的金鑰；兩者都沒有才回組合專用預設路徑
         old_p = os.environ.pop("CATOS_PORTFOLIO_DEMO_CREDENTIALS", None)
         old_m = os.environ.get("CATOS_OKX_DEMO_CREDENTIALS")
+        home_portfolio = Path.home() / ".catos" / "okx-demo-portfolio.json"
         try:
-            os.environ["CATOS_OKX_DEMO_CREDENTIALS"] = "C:/fake/main_bot_creds.json"
-            resolved = resolve_credentials_path()
-            self.assertIn("okx-demo-portfolio", resolved.name)
-            self.assertNotIn("OKX_API.txt", resolved.name)
-            self.assertNotEqual(str(resolved), "C:/fake/main_bot_creds.json")
+            with tempfile.TemporaryDirectory() as ctd:
+                main_file = Path(ctd) / "main_bot_creds.json"
+                os.environ["CATOS_OKX_DEMO_CREDENTIALS"] = str(main_file)
+                if not home_portfolio.exists() and not home_portfolio.with_suffix(".txt").exists():
+                    self.assertIn("okx-demo-portfolio", resolve_credentials_path().name)
+                    main_file.write_text("{}", encoding="utf-8")
+                    self.assertEqual(resolve_credentials_path(), main_file)
+                os.environ["CATOS_PORTFOLIO_DEMO_CREDENTIALS"] = "C:/fake/portfolio.json"
+                self.assertEqual(resolve_credentials_path(), Path("C:/fake/portfolio.json"))
         finally:
+            os.environ.pop("CATOS_PORTFOLIO_DEMO_CREDENTIALS", None)
             if old_p is not None:
                 os.environ["CATOS_PORTFOLIO_DEMO_CREDENTIALS"] = old_p
             if old_m is None:
@@ -749,8 +756,29 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             # FakeOkxDemoSender uses uid="99991234" -> write matching main Demo Bot state digest!
             uid_digest = hashlib.sha256(b"okx-demo:99991234").hexdigest()[:32]
             (main_accts / f"{uid_digest}.json").write_text("{}", encoding="utf-8")
+            lock_path = main_accts / f"{uid_digest}.lock"
+            lock_path.write_bytes(b"\0")
 
-            # 2) P1-1R Defense 2: Even on a 100% FLAT account, sharing uid with main Demo Bot blocks preflight, rebalance & roundtrip!
+            # Shared account but main Bot not running -> warning only, no blocker
+            idle_pf = preflight_demo_account(
+                OkxDemoBroker(creds, sender=FakeOkxDemoSender(equity_usdt="4961.14"), post_only_wait_s=0.0),
+                LitePortfolioConfig(),
+                store=DemoExecutionStore(troot / "work-idle"),
+                main_bot_accounts_dir=main_accts,
+            )
+            self.assertFalse(any("主線單幣模擬盤 Bot" in b for b in idle_pf["blockers"]))
+            self.assertTrue(any("主線單幣 Bot 共用" in w for w in idle_pf["warnings"]))
+
+            # Main Bot running (holds the account lock) -> blocked
+            lock_handle = lock_path.open("r+b")
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            # 2) Running main Demo Bot on the same uid blocks preflight, rebalance & roundtrip even when flat
             flat_sender = FakeOkxDemoSender(equity_usdt="4961.14")
             flat_broker = OkxDemoBroker(creds, sender=flat_sender, post_only_wait_s=0.0)
             store = DemoExecutionStore(troot / "work")
@@ -774,6 +802,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
                 run_demo_min_roundtrip_test(flat_broker, store, main_bot_accounts_dir=main_accts)
             post_orders = [r for r in flat_sender.requests if r["target"] == "/api/v5/trade/order" and r["method"] == "POST"]
             self.assertEqual(len(post_orders), 0)
+            lock_handle.close()
 
             # 3) R2 P2-1: Partial fill (5 SOL) followed by UNKNOWN (0 filled_qty) MUST preserve 5 SOL ownership & reconcile on recovery!
             store2 = DemoExecutionStore(troot / "work2")
