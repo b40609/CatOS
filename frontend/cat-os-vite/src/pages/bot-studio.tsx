@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import { Bot, Layers, Play, Scale, ShieldAlert, TrendingUp } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
 import {
   fetchProCatalog,
   postProBotSimulate,
@@ -176,6 +177,7 @@ function BotStudioPage() {
 
   return (
     <AppShell>
+      <ResearchToolsSubNav active="bot-studio" />
       <div className="space-y-4">
         {/* 頂部機型選擇 */}
         <section className="panel p-4">

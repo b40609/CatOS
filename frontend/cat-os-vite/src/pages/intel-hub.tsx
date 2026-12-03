@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
 import {
   HyperliquidArbPanel,
   MacroLiquidityPanel,
@@ -175,6 +176,7 @@ function IntelHubPage() {
 
   return (
     <AppShell>
+      <ResearchToolsSubNav active="intel-hub" />
       <div className="space-y-4">
         {/* 頂部分頁控制列（無冗餘重複大標題） */}
         <section className="panel p-4 space-y-3">

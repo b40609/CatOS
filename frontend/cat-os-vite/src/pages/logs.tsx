@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Pause, Play, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { SystemSubNav } from "@/components/catos/section-subnav";
 import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
 import { MAX_STORED_EVENTS, useCatStore } from "@/state/catStore";
@@ -97,6 +98,7 @@ function LogsPage() {
 
   return (
     <AppShell>
+      <SystemSubNav active="logs" />
       <PageHead
         code="syslog // stream"
         title="系統日誌"

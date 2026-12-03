@@ -6,6 +6,8 @@ export type ColorConvention = "green-up" | "red-up" | "blue-up" | "gold-up";
 export type FontScale = "compact-85" | "compact-92" | "standard-100" | "relaxed-112" | "large-125";
 export type FontFamily = "jetbrains" | "sf-pro" | "space-grotesk" | "plex";
 export type InterfaceMode = "pro" | "lite";
+export type OverviewLayout = "focus" | "workspace";
+export type PinnedTopControl = "refresh" | "layout" | "showcase";
 
 export const DEFAULT_LITE_MODULES: Record<string, boolean> = {
   "/pro-chart": true,
@@ -108,8 +110,11 @@ export interface PersonalOsState {
   subAccountAlias: string;
   traderBadge: string;
 
-  // 2. Workspace Mode (專業版全模組 vs 簡易精簡版)
+  // 2. Workspace Mode (專業版全模組 vs 簡易精簡版 + 作業系統桌面排版)
   interfaceMode: InterfaceMode;
+  overviewLayout: OverviewLayout;
+  showStatusBar: boolean;
+  pinnedTopControls: PinnedTopControl[];
   liteModules: Record<string, boolean>;
 
   // 3. System Theme (作業系統主題 · 與漲跌色完全獨立！)
@@ -126,6 +131,9 @@ export interface PersonalOsState {
   setAvatarId: (avatarId: string) => void;
   setCustomAvatarUrl: (url: string) => void;
   setInterfaceMode: (mode: InterfaceMode) => void;
+  setOverviewLayout: (layout: OverviewLayout) => void;
+  setShowStatusBar: (show: boolean) => void;
+  togglePinnedTopControl: (id: PinnedTopControl) => void;
   toggleLiteModule: (route: string) => void;
   resetLiteModules: () => void;
   setDisplayName: (name: string) => void;
@@ -577,6 +585,21 @@ export const usePersonalOs = create<PersonalOsState>((set, get) => ({
   traderBadge: initial.traderBadge || "TRADER",
 
   interfaceMode: initial.interfaceMode === "lite" ? "lite" : "pro",
+  overviewLayout: (() => {
+    if (initial.overviewLayout === "workspace" || initial.overviewLayout === "focus") {
+      return initial.overviewLayout;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        if (window.localStorage.getItem("catos_overview_view_v1") === "pro") return "workspace";
+      } catch {}
+    }
+    return "focus";
+  })(),
+  showStatusBar: typeof initial.showStatusBar === "boolean" ? initial.showStatusBar : true,
+  pinnedTopControls: Array.isArray(initial.pinnedTopControls)
+    ? (initial.pinnedTopControls.filter((x): x is PinnedTopControl => x === "refresh" || x === "layout" || x === "showcase"))
+    : [],
   liteModules: { ...DEFAULT_LITE_MODULES, ...(initial.liteModules || {}) },
 
   surfaceTone: defaultTone,
@@ -602,6 +625,23 @@ export const usePersonalOs = create<PersonalOsState>((set, get) => ({
 
   setInterfaceMode: (interfaceMode) => {
     set({ interfaceMode });
+    save(get());
+  },
+
+  setOverviewLayout: (overviewLayout) => {
+    set({ overviewLayout });
+    save(get());
+  },
+
+  setShowStatusBar: (showStatusBar) => {
+    set({ showStatusBar });
+    save(get());
+  },
+
+  togglePinnedTopControl: (id) => {
+    const cur = get().pinnedTopControls;
+    const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+    set({ pinnedTopControls: next });
     save(get());
   },
 
@@ -692,6 +732,9 @@ function save(state: PersonalOsState) {
       subAccountAlias: state.subAccountAlias,
       traderBadge: state.traderBadge,
       interfaceMode: state.interfaceMode,
+      overviewLayout: state.overviewLayout,
+      showStatusBar: state.showStatusBar,
+      pinnedTopControls: state.pinnedTopControls,
       liteModules: state.liteModules,
       surfaceTone: state.surfaceTone,
       accentColor: state.accentColor,

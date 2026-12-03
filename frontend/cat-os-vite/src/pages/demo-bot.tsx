@@ -23,10 +23,10 @@ const POLL_MS = 15_000;
 type Health = { label: string; tone: string };
 
 function health(run: DemoBotRunSummaryDTO): Health {
-  if (run.state === "running" && run.stale) return { label: "無回應", tone: "text-down" };
-  if (run.state === "running" && run.unprotected) return { label: "帶倉無停損", tone: "text-down" };
-  if (run.state === "running") return { label: "運行中", tone: "text-up" };
-  if (run.state === "failed") return { label: "錯誤停止", tone: "text-down" };
+  if (run.state === "running" && run.stale) return { label: "無回應", tone: "text-bad" };
+  if (run.state === "running" && run.unprotected) return { label: "帶倉無停損", tone: "text-bad" };
+  if (run.state === "running") return { label: "運行中", tone: "text-ok" };
+  if (run.state === "failed") return { label: "錯誤停止", tone: "text-bad" };
   if (run.state === "stopped" && !isOperatorStop(run.stop_reason)) return { label: "異常停止", tone: "text-warn" };
   if (run.state === "stopped") return { label: "已停止", tone: "text-muted-foreground" };
   return { label: run.state, tone: "text-muted-foreground" };
@@ -71,7 +71,7 @@ function eventDetail(e: DemoBotEventDTO): string {
 
 function Cell({ label, value, tone, sub }: { label: string; value: string; tone?: string; sub?: string }) {
   return (
-    <div className="rounded-2xl border border-white/[0.07] bg-surface px-4 py-3 min-w-0">
+    <div className="rounded-md border border-white/[0.07] bg-surface px-4 py-3 min-w-0">
       <div className="text-t2 font-sans text-muted-foreground">{label}</div>
       <div className={cn("mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums truncate", tone ?? "text-foreground")}>{value}</div>
       {sub && <div className="mt-0.5 text-t1 font-mono text-muted-foreground/80 truncate">{sub}</div>}
@@ -210,23 +210,23 @@ function DemoBotPage() {
                   </div>
                 ) : undefined} />
 
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-t3 text-muted-foreground">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/[0.07] bg-surface px-4 py-2.5 text-t3 text-muted-foreground">
         <span>四大策略已改成各自獨立啟停、每天自動調倉，請到「策略」頁管理。這頁只管單幣 BTC Bot。</span>
         <Link to="/strategies" className="text-primary hover:underline">前往策略 →</Link>
       </div>
 
       {tab === "single" && (<>
 
-      {error && <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
+      {error && <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
       {overview && guardianSilent(overview.runs, overview.watch) && (
-        <div className="mb-3 rounded-2xl border border-warn/35 bg-warn/10 px-4 py-2.5 text-t2 font-sans text-warn">
+        <div className="mb-3 rounded-md border border-warn/35 bg-warn/10 px-4 py-2.5 text-t2 font-sans text-warn">
           監看沒在跑：{overview.watch?.guardian.checked_at_ms
             ? `監看程式最後一次檢查是 ${formatDateTime(overview.watch.guardian.checked_at_ms)}`
             : "監看程式在這台電腦沒有跑過"}。Bot 停下或部位沒有停損時不會有人通知你
         </div>
       )}
       {!run && !error && (
-        <div className="mb-3 rounded-2xl border border-white/[0.08] bg-surface px-6 py-10 text-center space-y-3">
+        <div className="mb-3 rounded-md border border-white/[0.08] bg-surface px-6 py-10 text-center space-y-3">
           <div className="text-base font-semibold text-foreground">
             {overview ? "尚未啟動 OKX 模擬盤策略" : "讀取模擬盤狀態中…"}
           </div>
@@ -255,23 +255,23 @@ function DemoBotPage() {
       {run && h && (
         <>
           {run.stale && (
-            <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
+            <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
               {formatDateTime(run.updated_at_ms)} 之後沒有更新，程序可能已結束
             </div>
           )}
           {run.unprotected && (
-            <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
+            <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
               有部位，但 OKX 上沒有已確認的保底停損條件單（{unprotectedText(run.unprotected_why)}）；電腦當機或斷線時這個部位沒有停損
             </div>
           )}
           {run.stop_reason && (
-            <div className="mb-3 rounded-2xl border border-white/[0.08] bg-surface px-4 py-2.5 text-t2 font-sans">
+            <div className="mb-3 rounded-md border border-white/[0.08] bg-surface px-4 py-2.5 text-t2 font-sans">
               <span className="text-muted-foreground">停止原因 </span><span className="font-mono text-foreground">{run.stop_reason}</span>
               {run.stop_hint && <div className="mt-0.5 text-muted-foreground">{run.stop_hint}</div>}
             </div>
           )}
           {nextDecision && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-primary/25 bg-primary/[0.06] px-4 py-2.5 text-xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/25 bg-primary/[0.06] px-4 py-2.5 text-xs">
               <div className="flex items-center gap-2 text-foreground">
                 <Clock className="size-3.5 shrink-0 text-primary" />
                 <span>

@@ -64,15 +64,15 @@ export function NotificationsPopover() {
         aria-label={isZh ? "系統通知與事件" : "Notifications"}
         title={isZh ? "系統通知與事件" : "Notifications"}
         className={cn(
-          "relative grid size-9 place-items-center rounded-full transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+          "relative grid size-8 place-items-center rounded-md border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
           isOpen
-            ? "bg-white/[0.12] text-foreground"
-            : "text-foreground/85 hover:bg-white/[0.08] hover:text-foreground"
+            ? "border-primary/50 bg-primary/15 text-primary"
+            : "border-transparent text-foreground/80 hover:border-border hover:bg-white/[0.06] hover:text-foreground"
         )}
       >
-        <Bell className="size-[18px]" strokeWidth={1.75} />
+        <Bell className="size-4" strokeWidth={1.75} />
         {hasAlert && (
-          <span className="absolute right-2 top-2 size-1.5 rounded-full bg-rose-500 ring-2 ring-background" />
+          <span className="absolute right-1.5 top-1.5 size-1.5 rounded-xs bg-bad ring-2 ring-background" />
         )}
       </button>
 
@@ -80,7 +80,7 @@ export function NotificationsPopover() {
         <div
           role="dialog"
           aria-label={isZh ? "近期系統事件" : "Recent events"}
-          className="absolute right-0 top-11 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-2.5"
+          className="absolute right-0 top-10 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-2.5"
         >
           <div className="flex items-center justify-between px-1">
             <span className="text-t4 font-semibold text-foreground">

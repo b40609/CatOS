@@ -19,8 +19,8 @@ export function InstanceCard({ inst, data, onChanged }: { inst: StrategyInstance
   const lr = inst.last_run;
   const card = inst.history_card;
   return (
-    <div className={cn("group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-surface", st.tone === "bad" ? "border-bad/40" : "border-white/[0.07]")}>
-      <div className="h-1 w-full" style={{ background: color, opacity: inst.state === "stopped" ? 0.35 : 0.9 }} />
+    <div className={cn("group relative flex min-w-0 flex-col overflow-hidden rounded-md border bg-surface", st.tone === "bad" ? "border-bad/45" : "border-border")}>
+      <div className="h-0.5 w-full" style={{ background: color, opacity: inst.state === "stopped" ? 0.35 : 0.9 }} />
       <div className="flex flex-1 flex-col gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Link to={`/strategy/${inst.strategy_id}`} className="text-t4 font-semibold text-foreground hover:text-primary">
@@ -52,7 +52,7 @@ export function InstanceCard({ inst, data, onChanged }: { inst: StrategyInstance
             </div>
           </>
         ) : (
-          <div className="grid grid-cols-3 gap-2 rounded-xl border border-white/[0.05] bg-white/[0.015] p-2.5">
+          <div className="grid grid-cols-3 gap-2 rounded-md border border-border/70 bg-background/60 p-2.5">
             <Stat label="歷史回測" value={<span className="font-mono text-up">{card?.return_4y ?? "—"}</span>} />
             <Stat label="最大回撤" value={<span className="font-mono">{card?.mdd ?? "—"}</span>} />
             <Stat label="Sharpe" value={<span className="font-mono">{card?.sharpe ?? "—"}</span>} />
@@ -83,7 +83,7 @@ export function SingleBotCard({ run }: { run: DemoBotRunSummaryDTO | null }) {
   const running = run?.state === "running" && !run?.stale;
   const pos = run?.position ? toPlotNumber(run.position) : 0;
   return (
-    <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-surface">
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-white/[0.08] bg-surface">
       <div className="h-1 w-full bg-zinc-400/70" />
       <div className="flex flex-1 flex-col gap-2.5 p-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -115,7 +115,7 @@ export function MyStrategiesSection({ data, error, onChanged, singleBot }: { dat
   const [tab, setTab] = useState<"active" | "stopped" | "all">("all");
   if (!data) {
     return (
-      <div className="mb-3 rounded-2xl border border-white/[0.07] bg-surface">
+      <div className="mb-3 rounded-md border border-border bg-surface">
         <EmptyHint text={error ? `讀不到策略狀態：${error}` : "讀取中…"} />
       </div>
     );
@@ -124,8 +124,19 @@ export function MyStrategiesSection({ data, error, onChanged, singleBot }: { dat
   const stopped = data.instances.filter((i) => !active.includes(i));
   const list = tab === "active" ? active : tab === "stopped" ? stopped : data.instances;
   const running = data.instances.filter((i) => i.state === "running").length;
+  const singleBotRunning = singleBot?.state === "running";
   return (
     <section className="mb-4 space-y-3">
+      {singleBotRunning && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn/40 bg-warn/10 px-3.5 py-2 text-t2 text-foreground">
+          <span>
+            舊版單幣 Bot（<strong className="font-mono">{singleBot?.strategy_id}</strong>）目前處於運行中狀態。
+          </span>
+          <Link to="/demo-bot" className="inline-flex items-center gap-1 rounded border border-warn/50 bg-background/70 px-2 py-0.5 font-mono text-t1 font-semibold text-warn hover:bg-warn/15">
+            前往管理 <ArrowRight className="size-3" />
+          </Link>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold text-foreground">我的策略</h2>
@@ -138,9 +149,9 @@ export function MyStrategiesSection({ data, error, onChanged, singleBot }: { dat
           value={tab}
           onChange={(v) => setTab(v as typeof tab)}
           items={[
-            { id: "all", label: `全部 ${data.instances.length + 1}` },
-            { id: "active", label: `運行／持倉 ${active.length}` },
-            { id: "stopped", label: `已停止 ${stopped.length}` },
+            { id: "all", label: `全部(${data.instances.length})` },
+            { id: "active", label: `運行(${active.length})` },
+            { id: "stopped", label: `已停(${stopped.length})` },
           ]}
         />
       </div>
@@ -148,27 +159,26 @@ export function MyStrategiesSection({ data, error, onChanged, singleBot }: { dat
         {list.map((i) => (
           <InstanceCard key={i.strategy_id} inst={i} data={data} onChanged={onChanged} />
         ))}
-        {tab !== "stopped" && <SingleBotCard run={singleBot} />}
         {tab !== "active" && (
-          <Link to="/bots" className="flex min-h-40 flex-col justify-between rounded-2xl border border-dashed border-white/[0.1] bg-white/[0.01] p-4 hover:border-primary/40 hover:bg-white/[0.03]">
+          <Link to="/bots" className="flex min-h-40 flex-col justify-between rounded-md border border-dashed border-border bg-surface/40 p-4 hover:border-primary/50 hover:bg-surface transition-colors">
             <div className="flex items-center gap-2 text-t4 font-semibold text-foreground">
-              <Cpu className="size-4 text-primary" /> 本機模擬
+              <Cpu className="size-4 text-primary" /> 本機重播模擬（進階）
               <EnvBadge env="paper" />
             </div>
-            <p className="text-t2 text-muted-foreground">不用金鑰，在本機用歷史 K 線重播單一策略。</p>
+            <p className="text-t2 text-muted-foreground">不用金鑰，在本機用歷史 K 線重播單一策略，或進入舊單幣 Bot 控制台。</p>
             <span className="inline-flex items-center gap-1 text-t2 text-primary">
-              打開 <ArrowRight className="size-3.5" />
+              開啟進階工具 <ArrowRight className="size-3.5" />
             </span>
           </Link>
         )}
         {tab !== "active" && (
-          <Link to="/backtest" className="flex min-h-40 flex-col justify-between rounded-2xl border border-dashed border-white/[0.1] bg-white/[0.01] p-4 hover:border-primary/40 hover:bg-white/[0.03]">
+          <Link to="/backtest" className="flex min-h-40 flex-col justify-between rounded-md border border-dashed border-border bg-surface/40 p-4 hover:border-primary/50 hover:bg-surface transition-colors">
             <div className="flex items-center gap-2 text-t4 font-semibold text-foreground">
-              <FlaskConical className="size-4 text-primary" /> 自己寫的策略
+              <FlaskConical className="size-4 text-primary" /> 自研策略（strategies/）
             </div>
-            <p className="text-t2 text-muted-foreground">讓 Agent 把策略寫進 strategies/，先回測、驗證，再到下方核准。</p>
+            <p className="text-t2 text-muted-foreground">把策略寫進 strategies/ 資料夾，完成歷史回測與滾動驗證後再核准上模擬盤。</p>
             <span className="inline-flex items-center gap-1 text-t2 text-primary">
-              去研究 <ArrowRight className="size-3.5" />
+              前往回測與驗證 <ArrowRight className="size-3.5" />
             </span>
           </Link>
         )}

@@ -3,6 +3,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { Loader2, RefreshCw, AlertCircle, Route as RouteIcon, Layers } from "lucide-react";
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from "recharts";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -360,6 +361,7 @@ function ValidationPage() {
 
   return (
     <AppShell>
+      <QuantLabSubNav active="validation" />
       <PageHead
         code="RESEARCH // WALK-FORWARD"
         title="滾動驗證"

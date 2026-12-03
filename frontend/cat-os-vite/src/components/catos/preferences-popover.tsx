@@ -53,11 +53,13 @@ export function PreferencesPopover() {
     colorConvention,
     fontScale,
     interfaceMode,
+    overviewLayout,
     setSurfaceTone,
     setAccentColor,
     setColorConvention,
     setFontScale,
     setInterfaceMode,
+    setOverviewLayout,
   } = usePersonalOs();
 
   const activeAccent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
@@ -90,27 +92,27 @@ export function PreferencesPopover() {
         aria-label={isZh ? "外觀與語言偏好" : "Appearance & language"}
         title={isZh ? `外觀與語言 · ${activeAccent.nameZh}` : `Appearance · ${activeAccent.nameEn}`}
         className={cn(
-          "relative grid size-9 place-items-center rounded-full transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+          "relative grid size-8 place-items-center rounded-md border transition-colors cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
           isOpen
-            ? "bg-white/[0.12] text-foreground"
-            : "text-foreground/85 hover:bg-white/[0.08] hover:text-foreground"
+            ? "border-primary/50 bg-primary/15 text-primary"
+            : "border-transparent text-foreground/80 hover:border-border hover:bg-white/[0.06] hover:text-foreground"
         )}
       >
-        <Settings className="size-[18px]" strokeWidth={1.75} />
+        <Settings className="size-4" strokeWidth={1.75} />
       </button>
 
       {isOpen && (
         <div
           role="dialog"
           aria-label={isZh ? "外觀與語言設定" : "Appearance settings"}
-          className="absolute right-0 top-11 z-50 w-[312px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/[0.10] bg-popover/98 p-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.85)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-3.5"
+          className="absolute right-0 top-10 z-50 w-[316px] max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover/98 p-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.85)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-3"
         >
           {/* 1. 語言分段 */}
           <div className="space-y-1.5">
             <div className="text-t2 font-medium text-muted-foreground">
               {isZh ? "語言" : "Language"}
             </div>
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.05] p-1">
+            <div className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
               {(
                 [
                   { id: "zh-TW", label: "繁體中文" },
@@ -124,10 +126,10 @@ export function PreferencesPopover() {
                     type="button"
                     onClick={() => setLanguage(opt.id)}
                     className={cn(
-                      "h-8 rounded-lg text-t3 font-medium transition-all cursor-pointer",
+                      "h-7 rounded border text-t2 font-medium transition-colors cursor-pointer",
                       active
-                        ? "bg-white/[0.14] text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
+                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
                     )}
                   >
                     {opt.label}
@@ -252,7 +254,7 @@ export function PreferencesPopover() {
             <div className="text-t2 font-medium text-muted-foreground">
               {isZh ? "漲跌色彩" : "Market colors"}
             </div>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/[0.05] p-1">
+            <div className="grid grid-cols-3 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
               {QUICK_CONVS.map((conv) => {
                 const active = colorConvention === conv.id;
                 const meta = COLOR_CONVENTIONS[conv.id];
@@ -262,19 +264,19 @@ export function PreferencesPopover() {
                     type="button"
                     onClick={() => setColorConvention(conv.id)}
                     className={cn(
-                      "flex h-8 items-center justify-center gap-1.5 rounded-lg text-t2 font-medium transition-all cursor-pointer",
+                      "flex h-7 items-center justify-center gap-1.5 rounded border text-t2 font-medium transition-colors cursor-pointer",
                       active
-                        ? "bg-white/[0.14] text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
+                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
                     )}
                   >
                     <span className="inline-flex items-center gap-0.5">
                       <span
-                        className="size-1.5 rounded-full"
+                        className="size-1.5 rounded-xs"
                         style={{ backgroundColor: meta.upHex }}
                       />
                       <span
-                        className="size-1.5 rounded-full"
+                        className="size-1.5 rounded-xs"
                         style={{ backgroundColor: meta.downHex }}
                       />
                     </span>
@@ -290,7 +292,7 @@ export function PreferencesPopover() {
             <div className="text-t2 font-medium text-muted-foreground">
               {isZh ? "介面密度" : "Density"}
             </div>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/[0.05] p-1">
+            <div className="grid grid-cols-3 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
               {QUICK_SCALES.map((sc) => {
                 const active = fontScale === sc.id;
                 return (
@@ -299,10 +301,10 @@ export function PreferencesPopover() {
                     type="button"
                     onClick={() => setFontScale(sc.id)}
                     className={cn(
-                      "h-8 rounded-lg text-t2 font-medium transition-all cursor-pointer",
+                      "h-7 rounded border text-t2 font-medium transition-colors cursor-pointer",
                       active
-                        ? "bg-white/[0.14] text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
+                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
                     )}
                   >
                     {isZh ? sc.labelZh : sc.labelEn}
@@ -312,16 +314,48 @@ export function PreferencesPopover() {
             </div>
           </div>
 
-          {/* 5.5 專業版 / 簡易精簡模式切換（對標 Sentrix 簡易/專業切換） */}
+          {/* 5.2 作業系統桌面排版（流式聚焦 / 多窗工作台） */}
           <div className="space-y-1.5">
             <div className="text-t2 font-medium text-muted-foreground">
-              {isZh ? "介面深度" : "Interface Mode"}
+              {isZh ? "桌面工作區排版" : "Desktop Layout"}
             </div>
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-white/[0.05] p-1">
+            <div className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
               {(
                 [
-                  { id: "pro", labelZh: "專業版（全模組）", labelEn: "Pro (All)" },
-                  { id: "lite", labelZh: "簡易精簡版", labelEn: "Lite" },
+                  { id: "focus" as const, labelZh: "流式聚焦", labelEn: "Focus Flow" },
+                  { id: "workspace" as const, labelZh: "多窗工作台", labelEn: "Multi-Pane OS" },
+                ]
+              ).map((ly) => {
+                const active = overviewLayout === ly.id;
+                return (
+                  <button
+                    key={ly.id}
+                    type="button"
+                    onClick={() => setOverviewLayout(ly.id)}
+                    className={cn(
+                      "h-7 rounded border text-t2 font-medium transition-colors cursor-pointer",
+                      active
+                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {isZh ? ly.labelZh : ly.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 5.5 側欄模組深度 */}
+          <div className="space-y-1.5">
+            <div className="text-t2 font-medium text-muted-foreground">
+              {isZh ? "側欄模組顯示" : "Sidebar Modules"}
+            </div>
+            <div className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
+              {(
+                [
+                  { id: "pro", labelZh: "完整工作台", labelEn: "Full OS" },
+                  { id: "lite", labelZh: "自訂精簡", labelEn: "Custom Lite" },
                 ] as const
               ).map((m) => {
                 const active = interfaceMode === m.id;
@@ -331,10 +365,10 @@ export function PreferencesPopover() {
                     type="button"
                     onClick={() => setInterfaceMode(m.id)}
                     className={cn(
-                      "h-8 rounded-lg text-t2 font-medium transition-all cursor-pointer",
+                      "h-7 rounded border text-t2 font-medium transition-colors cursor-pointer",
                       active
-                        ? "bg-white/[0.14] text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
+                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
+                        : "border-transparent text-muted-foreground hover:text-foreground"
                     )}
                   >
                     {isZh ? m.labelZh : m.labelEn}

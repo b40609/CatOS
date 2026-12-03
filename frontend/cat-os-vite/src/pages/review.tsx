@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { QuantLabSubNav } from "@/components/catos/section-subnav";
 
 export const Route = createFileRoute("/review")({
   head: () => ({
@@ -23,6 +24,7 @@ const WHERE_TO_LOOK = [
 function StrategyReviewPage() {
   return (
     <AppShell>
+      <QuantLabSubNav active="review" />
       <PageHead
         code="review // performance"
         title="策略覆盤"

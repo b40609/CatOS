@@ -1,4 +1,4 @@
-import { Check, Palette, Sliders, Type, TrendingUp } from "lucide-react";
+import { Check, LayoutGrid, Palette, Sliders, Sparkles, TrendingUp, Type } from "lucide-react";
 import {
   ACCENT_PALETTE,
   COLOR_CONVENTIONS,
@@ -28,11 +28,13 @@ export function OsPersonalizationPanel() {
     colorConvention,
     fontFamily,
     fontScale,
+    overviewLayout,
     setSurfaceTone,
     setAccentColor,
     setColorConvention,
     setFontFamily,
     setFontScale,
+    setOverviewLayout,
     applyPreset,
   } = usePersonalOs();
 
@@ -73,6 +75,70 @@ export function OsPersonalizationPanel() {
               -3.40%
             </span>
           </div>
+        </div>
+      </div>
+
+      {/* 作業系統桌面與工作區排版（CatOS 量化作業系統特色） */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+            <LayoutGrid className="size-3.5 text-primary" />
+            工作區桌面排版（總覽模式）
+          </span>
+          <span className="text-t1 font-mono text-muted-foreground">作業系統個人化 · 立即生效</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {(
+            [
+              {
+                id: "focus" as const,
+                title: "流式聚焦桌面（預設）",
+                sub: "FOCUS DESKTOP",
+                desc: "黃金比例 7:5 固定佈局：頂部判讀條、雙欄髮絲帳本權益卡、五視角環圈與我的策略實例，開站零調整。",
+                icon: Sparkles,
+              },
+              {
+                id: "workspace" as const,
+                title: "多窗分割工作台",
+                sub: "MULTI-PANE OS",
+                desc: "自由拖曳卡片順序、調整窗格比例、收合／開啟模組卡片並記憶個人化桌面佈局。",
+                icon: LayoutGrid,
+              },
+            ]
+          ).map((item) => {
+            const active = overviewLayout === item.id;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setOverviewLayout(item.id)}
+                className={cn(
+                  "flex items-start gap-2.5 rounded-md border p-3 text-left transition-colors cursor-pointer",
+                  active
+                    ? "border-primary/60 bg-primary/12 text-foreground"
+                    : "border-border/70 bg-background/50 text-muted-foreground hover:border-border hover:bg-surface-raised/60",
+                )}
+              >
+                <span
+                  className={cn(
+                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded border",
+                    active ? "border-primary/50 bg-primary/15 text-primary" : "border-border/70 bg-surface text-muted-foreground",
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">{item.title}</span>
+                    {active && <Check className="size-3.5 shrink-0 text-primary" />}
+                  </div>
+                  <div className="mt-0.5 font-mono text-t1 text-muted-foreground">{item.sub}</div>
+                  <p className="mt-1 text-t1 leading-relaxed text-muted-foreground">{item.desc}</p>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 

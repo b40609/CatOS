@@ -142,7 +142,7 @@ export function CorePortfolioOverviewBand() {
 
   if (error && !ov) {
     return (
-      <section className="rounded-2xl border border-warn/35 bg-surface px-4 py-3 text-xs text-warn">
+      <section className="rounded-md border border-warn/35 bg-surface px-4 py-3 text-xs text-warn">
         預設策略組合讀取異常：{safeText(error)}
       </section>
     );
@@ -160,7 +160,7 @@ export function CorePortfolioOverviewBand() {
       : "推薦開箱 3.0x 全倉疊加";
 
   return (
-    <section className="rounded-2xl border border-white/[0.07] bg-surface overflow-hidden">
+    <section className="rounded-md border border-white/[0.07] bg-surface overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/14 px-2.5 py-0.5 text-t2 font-medium text-primary">

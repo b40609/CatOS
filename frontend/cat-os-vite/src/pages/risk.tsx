@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
 import { Lock, OctagonX, ShieldCheck, Unlock } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { RiskLiveSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioRiskActionsPanel } from "@/components/catos/core-portfolio-panels";
 import { KillSwitchPanel } from "@/components/catos/kill-switch-panel";
 import { RISK_STATUS_META } from "@/components/catos/v0-bot-table";
@@ -162,6 +163,7 @@ function RiskManagement() {
 
   return (
     <AppShell>
+      <RiskLiveSubNav active="risk" />
       <PageHead
         code="guardian // risk-engine"
         title="風險控管中心"

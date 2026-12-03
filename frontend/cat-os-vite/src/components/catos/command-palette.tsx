@@ -11,21 +11,30 @@ import {
 } from "@/components/ui/command";
 import {
   Activity,
-  LayoutDashboard,
+  AlertOctagon,
+  ArrowLeftRight,
+  BarChart3,
+  Bot,
+  Building2,
   FlaskConical,
-  SlidersHorizontal,
+  Globe,
+  LayoutDashboard,
+  LayoutGrid,
+  Newspaper,
+  PanelBottom,
+  Radio,
   Route,
   ScanLine,
-  ShieldCheck,
   ScrollText,
   Settings2,
-  Bot,
-  Radio,
-  LayoutGrid,
-  AlertOctagon,
-  RefreshCw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Users,
+  Wallet,
 } from "lucide-react";
 import { useLayoutStore, type LayoutPresetId } from "@/state/layoutStore";
+import { usePersonalOs } from "@/state/personalOsStore";
 import { useInspectorStore } from "@/state/inspectorStore";
 import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES } from "@/contracts";
@@ -37,6 +46,7 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const { navigate } = useRouter();
   const { applyLayoutPreset } = useLayoutStore();
+  const { overviewLayout, showStatusBar, setOverviewLayout, setShowStatusBar } = usePersonalOs();
   const { selectBot } = useInspectorStore();
   const bots = useCatStore((s) => s.bots);
 
@@ -94,15 +104,84 @@ export function CommandPalette() {
       <CommandList className="text-xs max-h-[380px]">
         <CommandEmpty>找不到符合的指令或目標</CommandEmpty>
 
-        {/* 1. 頁面導航 */}
-        <CommandGroup heading="專業看盤與移植模組">
+        {/* 0. CatOS 作業系統控制 */}
+        <CommandGroup heading="CatOS 作業系統個人化">
+          <CommandItem
+            onSelect={() => {
+              setOverviewLayout(overviewLayout === "focus" ? "workspace" : "focus");
+              navigate("/");
+              setOpen(false);
+            }}
+            className="cursor-pointer"
+          >
+            {overviewLayout === "focus" ? <LayoutGrid className="mr-2 size-4 text-primary" /> : <Sparkles className="mr-2 size-4 text-primary" />}
+            <span>{overviewLayout === "focus" ? "切換桌面排版：多窗分割工作台" : "切換桌面排版：流式聚焦桌面"}</span>
+          </CommandItem>
+          <CommandItem
+            onSelect={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("catos-open-control-center"));
+            }}
+            className="cursor-pointer"
+          >
+            <SlidersHorizontal className="mr-2 size-4 text-primary" />
+            <span>開啟 CatOS 控制中心（主題 · 密度 · 頂列釘選）</span>
+          </CommandItem>
+          <CommandItem
+            onSelect={() => {
+              setShowStatusBar(!showStatusBar);
+              setOpen(false);
+            }}
+            className="cursor-pointer"
+          >
+            <PanelBottom className="mr-2 size-4 text-primary" />
+            <span>{showStatusBar ? "隱藏底部 OS 狀態列" : "顯示底部 OS 狀態列"}</span>
+          </CommandItem>
+        </CommandGroup>
+
+        <CommandSeparator />
+
+        {/* 1. 市場與情報導航 */}
+        <CommandGroup heading="市場與情報模組">
           <CommandItem onSelect={() => handleNav("/pro-chart")} className="cursor-pointer">
             <Activity className="mr-2 size-4 text-primary" />
             <span>專業圖表（多幣分頁 · KLineChart）</span>
           </CommandItem>
+          <CommandItem onSelect={() => handleNav("/markets")} className="cursor-pointer">
+            <BarChart3 className="mr-2 size-4 text-primary" />
+            <span>行情總覽（OKX 即時報價 · 漲跌 · 費率）</span>
+          </CommandItem>
           <CommandItem onSelect={() => handleNav("/radar")} className="cursor-pointer">
             <Radio className="mr-2 size-4 text-primary" />
-            <span>行情雷達與 11 套自訂選幣</span>
+            <span>異動雷達與 11 套自訂選幣</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/derivatives")} className="cursor-pointer">
+            <Activity className="mr-2 size-4 text-primary" />
+            <span>衍生品中心（期權 GEX · Hyperliquid · 費率 · CME）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/flows")} className="cursor-pointer">
+            <ArrowLeftRight className="mr-2 size-4 text-primary" />
+            <span>資金流中心（ETF · 現貨淨流入 · 穩定幣）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/us-stocks")} className="cursor-pointer">
+            <Building2 className="mr-2 size-4 text-primary" />
+            <span>美股市場（四大指數 · 11 板塊 RRG · 加密概念股）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/macro")} className="cursor-pointer">
+            <Globe className="mr-2 size-4 text-primary" />
+            <span>宏觀總經（FRED 淨流動性 · CFTC 持倉）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/news")} className="cursor-pointer">
+            <Newspaper className="mr-2 size-4 text-primary" />
+            <span>資訊早報（AI 早報對帳 · 財經日曆 · 公告）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/copy")} keywords={["mirror", "跟單", "鏡像"]} className="cursor-pointer">
+            <Users className="mr-2 size-4 text-primary" />
+            <span>鏈上鏡像（聰明錢排行 · 指定地址鏡像規則）</span>
+          </CommandItem>
+          <CommandItem onSelect={() => handleNav("/account")} className="cursor-pointer">
+            <Wallet className="mr-2 size-4 text-primary" />
+            <span>帳戶與執行（OKX 模擬盤權益 · 持倉 · 排程）</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/bot-studio")} className="cursor-pointer">
             <Bot className="mr-2 size-4 text-primary" />
@@ -114,15 +193,11 @@ export function CommandPalette() {
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/research-lab")} className="cursor-pointer">
             <FlaskConical className="mr-2 size-4 text-primary" />
-            <span>研究實驗室（槓桿存活 · 月報熱圖 · 5 合 1 計算機）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/intel-hub")} className="cursor-pointer">
-            <LayoutGrid className="mr-2 size-4 text-primary" />
-            <span>精簡版模組篩選器與擴充情報藍圖</span>
+            <span>研究與計算機（槓桿存活 · 月報熱圖 · 5 合 1 計算機）</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/live")} className="cursor-pointer">
-            <ShieldCheck className="mr-2 size-4 text-rose-400" />
-            <span>OKX 實盤安全門鎖與前置檢核</span>
+            <ShieldCheck className="mr-2 size-4 text-bad" />
+            <span>OKX 實盤閘門與安全硬鎖</span>
           </CommandItem>
         </CommandGroup>
 
@@ -222,14 +297,10 @@ export function CommandPalette() {
 
         <CommandSeparator />
 
-        {/* 5. 風控處置：Kill-Switch 導到風控中心，在那裡填原因並確認後才送出；對帳仍未接線 */}
+        {/* 5. 風控處置 */}
         <CommandGroup heading="風控與應急處置 (Risk & Safety)">
-          <CommandItem disabled className="text-muted-foreground">
-            <RefreshCw className="mr-2 size-4 text-muted-foreground" />
-            <span>帳戶與委託對帳 (Recon) · 未接線（v1 不連 OKX）</span>
-          </CommandItem>
           <CommandItem onSelect={() => handleNav("/risk")} keywords={["kill", "緊急停止"]} className="cursor-pointer">
-            <AlertOctagon className="mr-2 size-4 text-red-400" />
+            <AlertOctagon className="mr-2 size-4 text-bad" />
             <span>Emergency Kill-Switch · 前往風控中心</span>
           </CommandItem>
         </CommandGroup>

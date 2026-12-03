@@ -205,7 +205,7 @@ export function StrategySignalRulerCard({
   return (
     <div
       className={cn(
-        "rounded-2xl border border-white/[0.08] bg-surface p-4 flex flex-col gap-3.5 min-w-0",
+        "rounded-md border border-white/[0.08] bg-surface p-4 flex flex-col gap-3.5 min-w-0",
         className
       )}
       data-testid="strategy-signal-ruler-card"

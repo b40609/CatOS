@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ShieldCheck, Database, Terminal, Server, RefreshCw, Palette } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { SystemSubNav } from "@/components/catos/section-subnav";
 import { OsPersonalizationPanel } from "@/components/catos/os-personalization-panel";
 import { Button } from "@/components/ui/button";
 import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
@@ -67,6 +68,7 @@ function SettingsPage() {
 
   return (
     <AppShell>
+      <SystemSubNav active="settings" />
       <PageHead
         code="SYSTEM // SETTINGS"
         title="系統設定與執行約束"

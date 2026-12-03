@@ -77,7 +77,7 @@ function StrategyDetailPage() {
     return (
       <AppShell>
         <Back />
-        <div className="rounded-2xl border border-white/[0.07] bg-surface">
+        <div className="rounded-md border border-border bg-surface">
           <EmptyHint text={err ? `讀不到這個策略：${err}` : "讀取中…"} />
         </div>
       </AppShell>
@@ -96,8 +96,8 @@ function StrategyDetailPage() {
     <AppShell>
       <div className="mx-auto w-full max-w-[1400px] space-y-3">
         <Back />
-        <section className="overflow-hidden rounded-2xl border border-white/[0.07] bg-surface">
-          <div className="h-1 w-full" style={{ background: color }} />
+        <section className="overflow-hidden rounded-md border border-border bg-surface">
+          <div className="h-0.5 w-full" style={{ background: color }} />
           <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -112,7 +112,7 @@ function StrategyDetailPage() {
             <InstanceActions instance={inst} onChanged={changed} size="md" usedPct={data.alloc_used_pct} />
           </div>
           {st.tone === "bad" && lr && !lr.ok && (
-            <div className="mx-5 mb-4 rounded-xl border border-bad/30 bg-bad/10 px-3 py-2 text-t3 text-bad">
+            <div className="mx-5 mb-4 rounded-md border border-bad/35 bg-bad/10 px-3 py-2 text-t3 text-bad">
               上次調倉沒有成功（{formatDateTime(isoMs(lr.ts))}）：{lr.error ?? lr.halt_reason ?? "未知原因"}。排程今天會再試，最多 {data.scheduler.max_attempts ?? 4} 次。
             </div>
           )}
@@ -158,7 +158,7 @@ function StrategyDetailPage() {
                 <Health label="日損鎖定" ok={!data.disaster_latched} text={data.disaster_latched ? "鎖定中：只減不增" : "正常"} />
               </ul>
               {card && (
-                <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.015] p-3">
+                <div className="mt-4 rounded-md border border-border/70 bg-background/50 p-3">
                   <div className="text-t2 font-semibold text-foreground">歷史回測</div>
                   <div className="mt-1 grid grid-cols-3 gap-2 text-t2">
                     <div>
@@ -192,7 +192,7 @@ function StrategyDetailPage() {
                     const px = toPlotNumber(data.account?.marks?.[k] ?? inst.last_marks?.[k] ?? null);
                     const qty = toPlotNumber(q);
                     return (
-                      <div key={k} className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.015] px-3 py-2">
+                      <div key={k} className="flex items-center justify-between rounded-md border border-border/70 bg-background/50 px-3 py-2">
                         <div>
                           <div className="text-t3 font-medium text-foreground">{k}</div>
                           <div className={cn("text-t2", qty > 0 ? "text-up" : "text-down")}>{qty > 0 ? "多" : "空"} {formatDecimal(q, { digits: 4 })}</div>

@@ -17,7 +17,14 @@ const OptimizationPage = lazy(() => import('@/pages/optimization').then((m) => (
 const ValidationPage = lazy(() => import('@/pages/validation').then((m) => ({ default: m.Route.component })));
 const ReviewPage = lazy(() => import('@/pages/review').then((m) => ({ default: m.Route.component })));
 const ProChartPage = lazy(() => import('@/pages/pro-chart').then((m) => ({ default: m.Route.component })));
+const MarketsPage = lazy(() => import('@/pages/markets').then((m) => ({ default: m.Route.component })));
 const RadarPage = lazy(() => import('@/pages/radar').then((m) => ({ default: m.Route.component })));
+const DerivativesPage = lazy(() => import('@/pages/derivatives').then((m) => ({ default: m.Route.component })));
+const FlowsPage = lazy(() => import('@/pages/flows').then((m) => ({ default: m.Route.component })));
+const UsStocksPage = lazy(() => import('@/pages/us-stocks').then((m) => ({ default: m.Route.component })));
+const MacroPage = lazy(() => import('@/pages/macro').then((m) => ({ default: m.Route.component })));
+const NewsPage = lazy(() => import('@/pages/news').then((m) => ({ default: m.Route.component })));
+const CopyMirrorPage = lazy(() => import('@/pages/copy').then((m) => ({ default: m.Route.component })));
 const BotStudioPage = lazy(() => import('@/pages/bot-studio').then((m) => ({ default: m.Route.component })));
 const AiLabPage = lazy(() => import('@/pages/ai-lab').then((m) => ({ default: m.Route.component })));
 const ResearchLabPage = lazy(() => import('@/pages/research-lab').then((m) => ({ default: m.Route.component })));
@@ -39,7 +46,14 @@ const routeMap: Record<string, React.ComponentType> = {
   '/validation': ValidationPage,
   '/review': ReviewPage,
   '/pro-chart': ProChartPage,
+  '/markets': MarketsPage,
   '/radar': RadarPage,
+  '/derivatives': DerivativesPage,
+  '/flows': FlowsPage,
+  '/us-stocks': UsStocksPage,
+  '/macro': MacroPage,
+  '/news': NewsPage,
+  '/copy': CopyMirrorPage,
   '/bot-studio': BotStudioPage,
   '/ai-lab': AiLabPage,
   '/research-lab': ResearchLabPage,
@@ -50,8 +64,8 @@ const routeMap: Record<string, React.ComponentType> = {
 function RouteFallback() {
   return (
     <div className="min-h-[100dvh] w-full bg-background text-muted-foreground flex items-center justify-center">
-      <div className="flex items-center gap-2.5 rounded-full border border-white/[0.08] bg-surface px-4 py-2 text-xs font-sans">
-        <span className="size-2 rounded-full bg-primary" />
+      <div className="flex items-center gap-2.5 rounded-md border border-border bg-surface px-4 py-2 text-xs font-mono">
+        <span className="size-2 rounded-xs bg-primary" />
         <span>載入模組中…</span>
       </div>
     </div>

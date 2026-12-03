@@ -138,7 +138,7 @@ export function PersonalOsModal({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-border/70 bg-popover/98 shadow-2xl backdrop-blur-2xl text-foreground flex flex-col max-h-[92dvh]">
+      <div className="relative w-full max-w-2xl overflow-hidden rounded-md border border-border/70 bg-popover/98 shadow-2xl backdrop-blur-2xl text-foreground flex flex-col max-h-[92dvh]">
         
         {/* ==================== 頂部標題列 ==================== */}
         <header className="flex items-center justify-between border-b border-border/50 px-6 py-3.5 bg-secondary/30 shrink-0">

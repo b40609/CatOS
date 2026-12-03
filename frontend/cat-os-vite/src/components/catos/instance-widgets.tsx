@@ -87,9 +87,9 @@ export function Card({
   children: ReactNode;
 }) {
   return (
-    <section className={cn("min-w-0 overflow-hidden rounded-2xl border border-white/[0.07] bg-surface", className)}>
+    <section className={cn("min-w-0 overflow-hidden rounded-md border border-border bg-surface", className)}>
       {(title || meta) && (
-        <header className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2">
+        <header className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2">
           <div className="flex min-w-0 items-center gap-2 text-t4 font-semibold tracking-tight text-foreground">{title}</div>
           {meta && <div className="flex flex-wrap items-center gap-1.5">{meta}</div>}
         </header>
@@ -109,8 +109,8 @@ const TONE_CLASS = {
 
 export function Pill({ tone, children, dot }: { tone: keyof typeof TONE_CLASS; children: ReactNode; dot?: boolean }) {
   return (
-    <span className={cn("inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-t1 font-medium", TONE_CLASS[tone])}>
-      {dot && <span className={cn("size-1.5 rounded-full bg-current", tone === "ok" && "animate-pulse")} />}
+    <span className={cn("inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded border px-1.5 font-mono text-t1 font-medium", TONE_CLASS[tone])}>
+      {dot && <span className="size-1.5 rounded-xs bg-current" />}
       {children}
     </span>
   );
@@ -162,7 +162,7 @@ export function KpiTile({
   sparkColor?: string;
 }) {
   return (
-    <div className="relative min-w-0 overflow-hidden rounded-2xl border border-white/[0.07] bg-surface px-4 py-3">
+    <div className="relative min-w-0 overflow-hidden rounded-md border border-border bg-surface px-4 py-3">
       <div className="text-t2 text-muted-foreground">{label}</div>
       <div className="mt-1 text-xl font-semibold leading-tight tracking-tight text-foreground">{value}</div>
       {sub && <div className="mt-0.5 text-t2 text-muted-foreground">{sub}</div>}
@@ -459,7 +459,7 @@ export function ExposureCard({ data }: { data: InstancesResponse }) {
 
 export function SegTabs({ value, onChange, items }: { value: string; onChange: (v: string) => void; items: Array<{ id: string; label: ReactNode }> }) {
   return (
-    <div role="tablist" className="inline-flex h-7 items-center rounded-full border border-white/[0.08] bg-white/[0.03] p-0.5">
+    <div role="tablist" className="inline-flex items-center gap-0.5 rounded-md border border-border bg-background/80 p-0.5 select-none">
       {items.map((it) => (
         <button
           key={it.id}
@@ -468,8 +468,10 @@ export function SegTabs({ value, onChange, items }: { value: string; onChange: (
           aria-selected={value === it.id}
           onClick={() => onChange(it.id)}
           className={cn(
-            "h-full cursor-pointer whitespace-nowrap rounded-full px-2.5 text-t2 font-medium transition-colors",
-            value === it.id ? "bg-white/[0.13] text-foreground" : "text-muted-foreground hover:text-foreground",
+            "cursor-pointer whitespace-nowrap rounded border px-2 py-0.5 font-mono text-t2 leading-snug transition-colors tabular-nums",
+            value === it.id
+              ? "border-primary/50 bg-primary/15 text-primary font-semibold shadow-xs"
+              : "border-transparent text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
           )}
         >
           {it.label}
@@ -728,7 +730,19 @@ export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; li
 
 // ------------------------------------------------------------------ actions & dialogs
 
-export function InstanceActions({ instance, onChanged, size = "sm", usedPct }: { instance: StrategyInstance; onChanged: () => void; size?: "sm" | "md"; usedPct?: string }) {
+export function InstanceActions({
+  instance,
+  onChanged,
+  size = "sm",
+  usedPct,
+  iconOnly = true,
+}: {
+  instance: StrategyInstance;
+  onChanged: () => void;
+  size?: "sm" | "md";
+  usedPct?: string;
+  iconOnly?: boolean;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [enableOpen, setEnableOpen] = useState(false);
@@ -745,28 +759,77 @@ export function InstanceActions({ instance, onChanged, size = "sm", usedPct }: {
       onChanged();
     }
   };
-  const btn = size === "md" ? "h-8 px-3 text-t3" : "h-7 px-2.5 text-t2";
+  const btn = iconOnly
+    ? size === "md"
+      ? "size-8 justify-center"
+      : "size-7 justify-center"
+    : size === "md"
+      ? "h-8 px-3 text-t3"
+      : "h-7 px-2.5 text-t2";
   const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep" && Object.keys(instance.last_qty ?? {}).length > 0;
   return (
-    <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+    <div className="flex shrink-0 flex-nowrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
       {instance.state === "stopped" && (
-        <button type="button" onClick={() => setEnableOpen(true)} className={cn("inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90", btn)}>
-          <Play className="size-3.5" /> 啟用
+        <button
+          type="button"
+          title="啟用並開始每日自動調倉"
+          aria-label="啟用策略"
+          onClick={() => setEnableOpen(true)}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 transition-colors",
+            btn,
+          )}
+        >
+          <Play className="size-3.5" />
+          {!iconOnly && <span>啟用</span>}
         </button>
       )}
       {instance.state === "running" && (
-        <button type="button" disabled={!!busy} onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")} className={cn("inline-flex cursor-pointer items-center gap-1 rounded-full border border-white/[0.1] bg-white/[0.04] font-medium text-foreground hover:bg-white/[0.08] disabled:opacity-50", btn)}>
-          {busy === "pause" ? <Loader2 className="size-3.5 animate-spin" /> : <Pause className="size-3.5" />} 暫停
+        <button
+          type="button"
+          disabled={!!busy}
+          title="暫停自動調倉（部位留著不動）"
+          aria-label="暫停策略"
+          onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-background/80 font-medium text-foreground/90 hover:border-warn/60 hover:text-warn disabled:opacity-50 transition-colors",
+            btn,
+          )}
+        >
+          {busy === "pause" ? <Loader2 className="size-3.5 animate-spin" /> : <Pause className="size-3.5" />}
+          {!iconOnly && <span>暫停</span>}
         </button>
       )}
       {instance.state === "paused" && (
-        <button type="button" disabled={!!busy} onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")} className={cn("inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50", btn)}>
-          {busy === "resume" ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />} 繼續
+        <button
+          type="button"
+          disabled={!!busy}
+          title="繼續每日自動調倉"
+          aria-label="繼續策略"
+          onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 transition-colors",
+            btn,
+          )}
+        >
+          {busy === "resume" ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />}
+          {!iconOnly && <span>繼續</span>}
         </button>
       )}
       {(instance.state !== "stopped" || keepHeld) && (
-        <button type="button" disabled={!!busy} onClick={() => setStopOpen(true)} className={cn("inline-flex cursor-pointer items-center gap-1 rounded-full border border-bad/35 bg-bad/10 font-medium text-bad hover:bg-bad/15 disabled:opacity-50", btn)}>
-          <Square className="size-3" /> {keepHeld ? "平掉留著的部位" : "停止"}
+        <button
+          type="button"
+          disabled={!!busy}
+          title={keepHeld ? "平掉留著的部位" : "停止策略（可選平倉或保留部位）"}
+          aria-label={keepHeld ? "平掉留著的部位" : "停止策略"}
+          onClick={() => setStopOpen(true)}
+          className={cn(
+            "inline-flex cursor-pointer items-center gap-1 rounded border border-bad/40 bg-bad/10 font-medium text-bad hover:bg-bad/20 disabled:opacity-50 transition-colors",
+            btn,
+          )}
+        >
+          <Square className="size-3" />
+          {!iconOnly && <span>{keepHeld ? "平掉留著的部位" : "停止"}</span>}
         </button>
       )}
       <StopDialog instance={instance} open={stopOpen} onOpenChange={setStopOpen} onDone={onChanged} />
@@ -801,7 +864,7 @@ export function StopDialog({ instance, open, onOpenChange, onDone }: { instance:
       ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md rounded-2xl border-white/[0.1] bg-popover">
+      <DialogContent className="max-w-md rounded-md border-border bg-popover">
         <DialogTitle className="text-base">
           {keepHeld ? "平掉" : "停止"}「{STRATEGY_SHORT[instance.strategy_id] ?? instance.label}」
         </DialogTitle>
@@ -812,8 +875,8 @@ export function StopDialog({ instance, open, onOpenChange, onDone }: { instance:
               type="button"
               onClick={() => setMode(o.id)}
               className={cn(
-                "w-full cursor-pointer rounded-xl border px-4 py-3 text-left transition-colors",
-                (keepHeld || mode === o.id) ? "border-primary/60 bg-primary/10" : "border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05]",
+                "w-full cursor-pointer rounded-md border px-3.5 py-2.5 text-left transition-colors",
+                (keepHeld || mode === o.id) ? "border-primary/60 bg-primary/12" : "border-border/80 bg-background/50 hover:bg-white/[0.04]",
               )}
             >
               <div className="text-t4 font-semibold text-foreground">{o.title}</div>
@@ -822,11 +885,11 @@ export function StopDialog({ instance, open, onOpenChange, onDone }: { instance:
           ))}
         </div>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={() => onOpenChange(false)} className="h-9 cursor-pointer rounded-full border border-white/[0.1] px-4 text-t3 hover:bg-white/[0.05]">
+          <button type="button" onClick={() => onOpenChange(false)} className="h-8 cursor-pointer rounded-md border border-border px-3.5 text-t3 hover:bg-white/[0.05]">
             取消
           </button>
-          <button type="button" disabled={busy} onClick={submit} className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-bad px-4 text-t3 font-semibold text-white hover:bg-bad/90 disabled:opacity-60">
-            {busy && <Loader2 className="size-3.5 animate-spin" />} 確認
+          <button type="button" disabled={busy} onClick={submit} className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-bad px-3.5 text-t3 font-semibold text-white hover:bg-bad/90 disabled:opacity-60">
+            {busy && <Loader2 className="size-3.5 animate-spin" />} 確認停止
           </button>
         </div>
       </DialogContent>
@@ -884,7 +947,7 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
   const card = preview?.history_card ?? instance.history_card;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto rounded-2xl border-white/[0.1] bg-popover p-0">
+      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto rounded-md border-white/[0.1] bg-popover p-0">
         <div className="border-b border-white/[0.07] px-5 py-3.5">
           <DialogTitle className="text-base">啟用「{instance.meta?.name ?? instance.label}」</DialogTitle>
           <div className="mt-0.5 text-t3 text-muted-foreground">{instance.meta?.summary}</div>
@@ -1035,24 +1098,22 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
 
 // ------------------------------------------------------------------ strategy table (總覽)
 
-export function StrategyTable({ data, onChanged, singleBot }: { data: InstancesResponse; onChanged: () => void; singleBot?: DemoBotRunSummaryDTO | null }) {
+export function StrategyTable({ data, onChanged, singleBot: _singleBot }: { data: InstancesResponse; onChanged: () => void; singleBot?: DemoBotRunSummaryDTO | null }) {
   const now = useNow();
   const marks = data.account?.marks;
   const sorted = [...data.instances].sort((a, b) => rank(a) - rank(b));
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[860px] text-left text-t3">
+      <table className="w-full min-w-[540px] text-left text-t3">
         <thead className="text-t1 text-muted-foreground">
           <tr className="border-b border-white/[0.06]">
-            <th className="px-4 py-2 font-medium">策略</th>
-            <th className="px-2 py-2 font-medium">狀態</th>
-            <th className="px-2 py-2 text-right font-medium">資金 / 倍率</th>
-            <th className="px-2 py-2 text-right font-medium">部位名目</th>
-            <th className="px-2 py-2 text-right font-medium">估算損益</th>
-            <th className="px-2 py-2 font-medium">走勢</th>
-            <th className="px-2 py-2 font-medium">上次調倉</th>
-            <th className="px-2 py-2 font-medium">下次自動調倉</th>
-            <th className="px-4 py-2 font-medium" />
+            <th className="px-3.5 py-2 font-medium">策略</th>
+            <th className="px-2 py-2 font-medium whitespace-nowrap">狀態</th>
+            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">配置</th>
+            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">名目</th>
+            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">估算損益</th>
+            <th className="hidden px-2 py-2 font-medium xl:table-cell whitespace-nowrap">走勢</th>
+            <th className="px-3.5 py-2 text-right font-medium whitespace-nowrap">操作</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-white/[0.04]">
@@ -1060,53 +1121,55 @@ export function StrategyTable({ data, onChanged, singleBot }: { data: InstancesR
             const notional = shareNotional(i, marks);
             const spark = (i.pnl_curve ?? []).map(([, v]) => toPlotNumber(v));
             const lr = i.last_run;
+            const subline =
+              i.state === "running"
+                ? `下次 ${untilText(data.scheduler.next_run_at, now)}${lr ? ` · 上次 ${formatDateTime(isoMs(lr.ts))}` : ""}`
+                : i.state === "paused"
+                  ? "暫停中不調倉"
+                  : i.strategy_id === "carry_3_spot_swap" && data.spot_permission_missing
+                    ? "金鑰沒有現貨權限（OKX 50124）"
+                    : lr
+                      ? `上次 ${formatDateTime(isoMs(lr.ts))}`
+                      : "未啟動";
             return (
               <tr key={i.strategy_id} className="hover:bg-white/[0.02]">
-                <td className="px-4 py-2.5">
-                  <Link to={`/strategy/${i.strategy_id}`} className="group flex items-center gap-2">
-                    <span className="size-2 shrink-0 rounded-full" style={{ background: STRATEGY_COLOR[i.strategy_id] }} />
-                    <span className="font-medium text-foreground group-hover:text-primary">{i.meta?.name ?? i.label}</span>
-                    <EnvBadge env="demo" />
+                <td className="px-3.5 py-2.5 max-w-[220px]">
+                  <Link to={`/strategy/${i.strategy_id}`} className="group block min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="size-2 shrink-0 rounded-full" style={{ background: STRATEGY_COLOR[i.strategy_id] }} />
+                      <span className="truncate font-medium text-foreground group-hover:text-primary">{i.meta?.name ?? i.label}</span>
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-0.5 pl-4 truncate font-mono text-t1 tabular-nums",
+                        lr && !lr.ok ? "text-bad" : i.state === "paused" ? "text-warn" : "text-muted-foreground",
+                      )}
+                    >
+                      {subline}
+                    </div>
                   </Link>
                 </td>
-                <td className="px-2 py-2.5">
+                <td className="px-2 py-2.5 whitespace-nowrap">
                   <StatusPill instance={i} />
                 </td>
-                <td className="px-2 py-2.5 text-right font-mono tabular-nums text-foreground/85">
+                <td className="px-2 py-2.5 text-right font-mono tabular-nums text-foreground/85 whitespace-nowrap">
                   {i.state === "stopped" ? "—" : `${formatDecimal(i.alloc_pct, { digits: 0 })}% · ${formatDecimal(i.multiplier, { digits: 1 })}x`}
                 </td>
-                <td className="px-2 py-2.5 text-right font-mono tabular-nums">{notional > 0 ? fmtUsd(notional) : "—"}</td>
-                <td className="px-2 py-2.5 text-right">{i.state === "stopped" && notional === 0 ? <span className="text-muted-foreground">—</span> : <Money value={i.pnl_usdt} sign />}</td>
-                <td className="px-2 py-2.5">
-                  <div className="h-6 w-24">
+                <td className="px-2 py-2.5 text-right font-mono tabular-nums whitespace-nowrap">{notional > 0 ? fmtUsd(notional) : "—"}</td>
+                <td className="px-2 py-2.5 text-right whitespace-nowrap">{i.state === "stopped" && notional === 0 ? <span className="text-muted-foreground">—</span> : <Money value={i.pnl_usdt} sign />}</td>
+                <td className="hidden px-2 py-2.5 xl:table-cell">
+                  <div className="h-5 w-16">
                     <Sparkline points={spark} color={STRATEGY_COLOR[i.strategy_id]} />
                   </div>
                 </td>
-                <td className="px-2 py-2.5 text-t2">
-                  {lr ? (
-                    <span className={lr.ok ? "text-muted-foreground" : "text-bad"}>
-                      {formatDateTime(isoMs(lr.ts))} {lr.ok ? `· ${lr.executed ?? 0} 筆` : "· 失敗"}
-                    </span>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </td>
-                <td className="px-2 py-2.5 text-t2">
-                  {i.state === "running" ? (
-                    <span className="text-foreground/85">{untilText(data.scheduler.next_run_at, now)}</span>
-                  ) : i.state === "paused" ? (
-                    <span className="text-warn">暫停中不調倉</span>
-                  ) : (
-                    <span className="text-muted-foreground">{i.strategy_id === "carry_3_spot_swap" && data.spot_permission_missing ? "金鑰沒有現貨權限" : "—"}</span>
-                  )}
-                </td>
-                <td className="px-4 py-2.5">
-                  <InstanceActions instance={i} onChanged={onChanged} usedPct={data.alloc_used_pct} />
+                <td className="px-3.5 py-2.5 whitespace-nowrap">
+                  <div className="flex justify-end">
+                    <InstanceActions instance={i} onChanged={onChanged} usedPct={data.alloc_used_pct} />
+                  </div>
                 </td>
               </tr>
             );
           })}
-          {singleBot !== undefined && <SingleBotRow run={singleBot} />}
         </tbody>
       </table>
     </div>
@@ -1122,46 +1185,14 @@ function rank(i: StrategyInstance): number {
   return 4;
 }
 
-const BOT_STATE_ZH: Record<string, string> = { running: "運行中", starting: "啟動中", stopped: "已停止", failed: "失敗", unknown: "不明" };
-
-function SingleBotRow({ run }: { run: DemoBotRunSummaryDTO | null }) {
-  const running = run?.state === "running" && !run.stale;
-  const pos = run?.position ? toPlotNumber(run.position) : 0;
-  return (
-    <tr className="hover:bg-white/[0.02]">
-      <td className="px-4 py-2.5">
-        <Link to="/demo-bot" className="group flex items-center gap-2">
-          <span className="size-2 shrink-0 rounded-full bg-zinc-400" />
-          <span className="font-medium text-foreground group-hover:text-primary">單幣 Bot · {run?.strategy_id ?? "BTC 日線"}</span>
-          <EnvBadge env="demo" />
-        </Link>
-      </td>
-      <td className="px-2 py-2.5">
-        <Pill tone={running ? "ok" : run?.stale ? "bad" : "muted"} dot={running}>
-          {run?.stale ? "沒有回應" : BOT_STATE_ZH[run?.state ?? ""] ?? "已停止"}
-        </Pill>
-      </td>
-      <td className="px-2 py-2.5 text-right font-mono text-foreground/85">{run?.quantity ? `${run.quantity} 張` : "—"}</td>
-      <td className="px-2 py-2.5 text-right font-mono">{pos !== 0 ? `${run?.position}` : "—"}</td>
-      <td className="px-2 py-2.5 text-right text-muted-foreground">看詳情</td>
-      <td className="px-2 py-2.5" />
-      <td className="px-2 py-2.5 text-t2 text-muted-foreground">{run?.fills ? `${run.fills} 筆成交` : "—"}</td>
-      <td className="px-2 py-2.5 text-t2 text-muted-foreground">{run?.next_decision_at_ms ? formatDateTime(run.next_decision_at_ms) : "—"}</td>
-      <td className="px-4 py-2.5">
-        <Link to="/demo-bot" className="inline-flex h-7 items-center rounded-full border border-white/[0.1] bg-white/[0.04] px-2.5 text-t2 font-medium text-foreground hover:bg-white/[0.08]">
-          {running ? "管理" : "啟動"}
-        </Link>
-      </td>
-    </tr>
-  );
-}
-
-export function RefreshAccountButton({ onDone }: { onDone: () => void }) {
+export function RefreshAccountButton({ onDone, iconOnly = false }: { onDone: () => void; iconOnly?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
     <button
       type="button"
       disabled={busy}
+      title="更新 OKX 模擬盤帳戶快照"
+      aria-label="更新帳戶快照"
       onClick={async () => {
         setBusy(true);
         try {
@@ -1174,9 +1205,13 @@ export function RefreshAccountButton({ onDone }: { onDone: () => void }) {
           onDone();
         }
       }}
-      className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.04] px-2.5 text-t2 font-medium text-foreground hover:bg-white/[0.08] disabled:opacity-60"
+      className={cn(
+        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded border border-border bg-background/80 text-t2 font-medium text-foreground/90 hover:border-primary/45 hover:text-primary disabled:opacity-60 transition-colors",
+        iconOnly ? "size-7" : "h-7 px-2.5",
+      )}
     >
-      <RefreshCw className={cn("size-3.5", busy && "animate-spin")} /> 更新帳戶
+      <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
+      {!iconOnly && <span>更新帳戶</span>}
     </button>
   );
 }

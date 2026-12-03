@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Play, CheckCircle2, ArrowUpRight, ArrowDownLeft, AlertCircle, RefreshCw, Layers, Clock, XCircle, Loader2 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
@@ -479,6 +480,7 @@ function BacktestPage() {
 
   return (
     <AppShell>
+      <QuantLabSubNav active="backtest" />
       <PageHead
         code="RESEARCH // BACKTEST"
         title="歷史回測中心"
@@ -530,7 +532,7 @@ function BacktestPage() {
 
       <div className="space-y-3">
         {/* ==================== 狀態指示與版本橫幅 ==================== */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
           <div className="flex items-center gap-3 flex-wrap">
             <span className={cn(
               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-t1 font-mono font-semibold",
@@ -561,7 +563,7 @@ function BacktestPage() {
         </div>
 
         {errorMsg && (
-          <div className="flex items-center gap-2 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-xs font-sans text-down">
+          <div className="flex items-center gap-2 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-xs font-sans text-down">
             <AlertCircle className="size-4 shrink-0 text-down" />
             <span>{errorMsg}</span>
           </div>
@@ -576,7 +578,7 @@ function BacktestPage() {
           data-result-params={formatParams(activeRequest?.parameters)}
           data-result-net-pnl={perf?.net_pnl ?? ""}
           data-result-trade-count={perf?.trade_count ?? ""}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-surface px-4 py-3 text-xs"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-white/[0.07] bg-surface px-4 py-3 text-xs"
         >
           <div className="flex items-center gap-4 flex-wrap">
             <div className="flex flex-col">

@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
 import {
   fetchProCatalog,
   fetchProRadar,
@@ -191,6 +192,7 @@ function AiLabPage() {
 
   return (
     <AppShell>
+      <ResearchToolsSubNav active="ai-lab" />
       <div className="space-y-4">
         {/* 頂部導覽與模式選擇 */}
         <section className="panel p-4">

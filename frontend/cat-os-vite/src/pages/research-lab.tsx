@@ -19,6 +19,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
 import {
   fetchProCatalog,
   fetchProLeverageLab,
@@ -159,6 +160,7 @@ function ResearchLabPage() {
 
   return (
     <AppShell>
+      <ResearchToolsSubNav active="research-lab" />
       <div className="space-y-4">
         {/* 頂部導覽 */}
         <section className="panel p-4">

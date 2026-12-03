@@ -10,6 +10,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { RiskLiveSubNav } from "@/components/catos/section-subnav";
 import { useI18n } from "@/lib/i18n";
 import { useCatStore } from "@/state/catStore";
 import { cn } from "@/lib/utils";
@@ -101,6 +102,7 @@ function LiveGatePage() {
 
   return (
     <AppShell>
+      <RiskLiveSubNav active="live" />
       <div className="mx-auto max-w-5xl space-y-4">
         {/* 頂部狀態橫幅 */}
         <section className="panel p-5">

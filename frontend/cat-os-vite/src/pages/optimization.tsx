@@ -8,6 +8,7 @@ Loader2,
   AlertCircle,
 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
@@ -113,6 +114,7 @@ function OptimizationPage() {
 
   return (
     <AppShell>
+      <QuantLabSubNav active="optimization" />
       <PageHead
         code="RESEARCH // OPTIMIZATION"
         title="參數優化中心"

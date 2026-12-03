@@ -161,7 +161,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
       {/* 深黑微光浮動版面配置抽屜 */}
       <div
         ref={panelRef}
-        className="fixed top-3 bottom-3 right-3 w-[400px] max-w-[calc(100vw-24px)] z-10 flex flex-col rounded-2xl overflow-hidden select-none animate-in slide-in-from-right-8 duration-200 ease-out border border-white/[0.10] bg-popover/96 backdrop-blur-2xl shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
+        className="fixed top-3 bottom-3 right-3 w-[400px] max-w-[calc(100vw-24px)] z-10 flex flex-col rounded-md overflow-hidden select-none animate-in slide-in-from-right-8 duration-200 ease-out border border-white/[0.10] bg-popover/96 backdrop-blur-2xl shadow-[0_28px_72px_rgba(0,0,0,0.85)]"
       >
         {/* 1. 頂部標題列 */}
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/[0.07] shrink-0">

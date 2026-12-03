@@ -374,7 +374,7 @@ export function DemoDeployDrawer({
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-5 py-5 space-y-5 custom-scrollbar">
           {showcaseBlocked ? (
-            <div className="rounded-2xl border border-warn/35 bg-warn/10 p-4 text-sm text-warn">
+            <div className="rounded-md border border-warn/35 bg-warn/10 p-4 text-sm text-warn">
               目前處於「介面預覽假資料」模式，請先關閉預覽模式回到本機真實服務後，再執行模擬盤核准與啟動。
             </div>
           ) : started ? (
@@ -382,7 +382,7 @@ export function DemoDeployDrawer({
             <div className="space-y-4" data-testid="demo-deploy-launched">
               <div
                 className={cn(
-                  "rounded-2xl border p-4",
+                  "rounded-md border p-4",
                   liveState === "running"
                     ? "border-up/40 bg-up/10"
                     : liveState === "stopped" || liveState === "failed"
@@ -480,7 +480,7 @@ export function DemoDeployDrawer({
           ) : catalogLoading ? (
             <div className="py-12 text-center text-sm text-muted-foreground">正在讀取可部署策略與風控設定…</div>
           ) : catalogError ? (
-            <div className="rounded-2xl border border-down/35 bg-down/10 p-4 text-sm text-down">{catalogError}</div>
+            <div className="rounded-md border border-down/35 bg-down/10 p-4 text-sm text-down">{catalogError}</div>
           ) : !catalog || !selectedStrategy || !profile ? (
             <div className="py-12 text-center text-sm text-muted-foreground">目前沒有可部署至模擬盤的策略。</div>
           ) : (
@@ -510,7 +510,7 @@ export function DemoDeployDrawer({
               )}
 
               {/* Section 1: Plain-language explanation (What / Capital / Exit & Risk) */}
-              <section className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+              <section className="rounded-md border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-foreground">{selectedStrategy.name}</h3>
                   <span className="font-mono text-t1 text-muted-foreground">
@@ -697,16 +697,16 @@ export function DemoDeployDrawer({
                 </div>
 
                 {preflightLoading ? (
-                  <div className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-5 text-xs text-muted-foreground">
+                  <div className="rounded-md border border-white/[0.07] bg-white/[0.02] px-4 py-5 text-xs text-muted-foreground">
                     正在核對策略程式碼雜湊、重啟一致性與 OKX 模擬盤部位／掛單／條件單…
                   </div>
                 ) : preflightError ? (
-                  <div className="rounded-2xl border border-down/35 bg-down/10 px-4 py-3 text-xs text-down space-y-1">
+                  <div className="rounded-md border border-down/35 bg-down/10 px-4 py-3 text-xs text-down space-y-1">
                     <div className="font-semibold">{preflightError.headline}</div>
                     {preflightError.detailText && <p className="whitespace-pre-wrap text-down/90">{preflightError.detailText}</p>}
                   </div>
                 ) : preflight ? (
-                  <div className="divide-y divide-white/[0.06] rounded-2xl border border-white/[0.08] bg-white/[0.015]">
+                  <div className="divide-y divide-white/[0.06] rounded-md border border-white/[0.08] bg-white/[0.015]">
                     {preflight.checks.map((check) => (
                       <div key={check.id} className="px-4 py-3 text-xs">
                         <div className="flex items-start gap-2.5">
@@ -817,7 +817,7 @@ export function DemoDeployDrawer({
               )}
 
               {submitError && (
-                <div className="rounded-2xl border border-down/40 bg-down/10 p-3.5 text-xs text-down space-y-1.5" role="alert">
+                <div className="rounded-md border border-down/40 bg-down/10 p-3.5 text-xs text-down space-y-1.5" role="alert">
                   <div className="font-semibold">{submitError.headline}</div>
                   {submitError.detailText && (
                     <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-black/40 p-2 font-mono text-t1 text-down/90">
