@@ -40,6 +40,7 @@ import {
   type CorePortfolioOverview,
   type FolderStrategyItem,
   type PortfolioBacktestResponse,
+  type PortfolioDemoLedger,
   type PortfolioDemoRebalanceResult,
   type PortfolioDemoStatusResponse,
   type PortfolioExtensionsResponse,
@@ -48,7 +49,7 @@ import {
   type PortfolioTradingResponse,
   type StrategyVerifyResponse,
 } from "@/adapters/core-portfolio-adapter";
-import { formatDecimal, toneOf } from "@/lib/format";
+import { formatDateTime, formatDecimal, toneOf } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export const CORE_STRATEGY_OPTIONS = [
@@ -922,7 +923,7 @@ function StepCard({
         <span
           className={cn(
             "inline-flex size-6 items-center justify-center rounded-full text-xs font-semibold",
-            done ? "bg-up/20 text-up" : "bg-white/[0.08] text-foreground",
+            done ? "bg-ok/20 text-ok" : "bg-white/[0.08] text-foreground",
           )}
         >
           {done ? "✓" : n}
@@ -932,6 +933,84 @@ function StepCard({
       <p className="min-h-[2.5em] text-xs leading-relaxed text-muted-foreground">{hint}</p>
       <div className="mt-auto">{children}</div>
     </li>
+  );
+}
+
+const ORDER_STATE_ZH: Record<string, string> = {
+  FILLED: "成交",
+  PARTIAL: "部分成交",
+  LIVE: "掛單中",
+  CANCELED: "未成交已撤",
+  REJECTED: "被拒",
+  UNKNOWN: "結果不明",
+  SUBMITTING: "送出中",
+};
+
+function shortReason(reason: string | undefined): string {
+  if (!reason) return "";
+  if (reason.includes("50124")) return "金鑰沒有這個市場的交易權限";
+  if (reason === "filled" || reason === "canceled") return "";
+  return reason.length > 40 ? `${reason.slice(0, 40)}…` : reason;
+}
+
+function DemoRunStatus({ hist }: { hist: PortfolioDemoLedger | null }) {
+  if (!hist) {
+    return <div className="mb-3 text-xs text-muted-foreground">讀取運行紀錄中…</div>;
+  }
+  const orders = hist.orders.slice(0, 6);
+  const lastTs = orders[0]?.ts_utc;
+  const positions = Object.entries(hist.owned_positions ?? {});
+  return (
+    <div className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 text-xs">
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span className="text-sm font-semibold text-foreground">運行狀態</span>
+        <span className="text-warn">不會自動調倉：每天要自己按一次「預覽 → 確認送單」</span>
+      </div>
+      <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
+        <HairlineRow label="上次送單（台北）" value={lastTs ? formatDateTime(Date.parse(lastTs)) : "還沒送過"} />
+        <HairlineRow
+          label="本組合目前持有"
+          value={positions.length ? positions.map(([k, v]) => `${k} ${v}`).join("、") : "沒有部位"}
+        />
+      </div>
+      {orders.length > 0 && (
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full text-left font-mono text-t2">
+            <thead>
+              <tr className="border-b border-white/[0.06] text-t1 text-muted-foreground">
+                <th className="py-1 pr-3">時間</th>
+                <th className="py-1 pr-3">商品</th>
+                <th className="py-1 pr-3">方向</th>
+                <th className="py-1 pr-3">成交 / 要求</th>
+                <th className="py-1 pr-3">結果</th>
+                <th className="py-1">原因</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05]">
+              {orders.map((o) => (
+                <tr key={o.cl_ord_id}>
+                  <td className="py-1 pr-3 text-muted-foreground">{formatDateTime(Date.parse(o.ts_utc))}</td>
+                  <td className="py-1 pr-3 text-foreground">{o.inst_id}</td>
+                  <td className={cn("py-1 pr-3", o.side === "buy" ? "text-up" : "text-down")}>{o.side}</td>
+                  <td className="py-1 pr-3">
+                    {o.filled_qty} / {o.requested_qty}
+                  </td>
+                  <td
+                    className={cn(
+                      "py-1 pr-3 font-sans",
+                      o.state === "FILLED" ? "text-ok" : o.state === "REJECTED" || o.state === "UNKNOWN" ? "text-bad" : "text-muted-foreground",
+                    )}
+                  >
+                    {ORDER_STATE_ZH[o.state] ?? o.state}
+                  </td>
+                  <td className="py-1 font-sans text-muted-foreground">{shortReason(o.reason)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -950,6 +1029,20 @@ export function CorePortfolioDemoPanel() {
   const [rearmConfirm, setRearmConfirm] = useState("");
   const [presetId, setPresetId] = useState<string | null>(null);
   const [presetMult, setPresetMult] = useState<string | null>(null);
+
+  const [hist, setHist] = useState<PortfolioDemoLedger | null>(null);
+
+  const loadHist = useCallback(async () => {
+    try {
+      setHist(await corePortfolioApi.demoHistory());
+    } catch {
+      setHist(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHist();
+  }, [loadHist]);
 
   const loadPreset = useCallback(async () => {
     try {
@@ -985,6 +1078,7 @@ export function CorePortfolioDemoPanel() {
       const res = await corePortfolioApi.demoStatus();
       setStatus(res);
       toast.success("已完成 OKX 模擬盤帳戶預檢與資金費對帳");
+      void loadHist();
     } catch (err) {
       const payload = (err as { payload?: PortfolioDemoStatusResponse })?.payload;
       if (payload) setStatus(payload);
@@ -1013,6 +1107,7 @@ export function CorePortfolioDemoPanel() {
       const res = await corePortfolioApi.demoRebalance(false, execConfirm);
       setDryPlan(res.rebalance);
       setExecModalOpen(false);
+      void loadHist();
       setExecConfirm("");
       toast.success("已完成 OKX Demo 四大策略實機調倉");
       await handlePreflight();
@@ -1073,6 +1168,7 @@ export function CorePortfolioDemoPanel() {
   return (
     <div className="mb-4 space-y-3">
       <Panel title="四大策略組合 · OKX 模擬盤">
+        <DemoRunStatus hist={hist} />
         <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <StepCard
             n={1}
@@ -1165,7 +1261,7 @@ export function CorePortfolioDemoPanel() {
         </ol>
 
         {!status ? null : !status.connected || !pf ? (
-          <div className="mt-3 rounded-xl border border-down/40 bg-down/10 px-3.5 py-2.5 text-xs text-down">
+          <div className="mt-3 rounded-xl border border-bad/40 bg-bad/10 px-3.5 py-2.5 text-xs text-bad">
             連不上：{safeText(status.detail, "找不到 OKX 模擬盤金鑰")}
           </div>
         ) : (
@@ -1176,7 +1272,7 @@ export function CorePortfolioDemoPanel() {
                   帳戶：{safeText(status.connection?.account_config.label)}（acctLv=
                   {safeText(status.connection?.account_config.acctLv)}）
                 </span>
-                <span className={pf.ready_to_trade ? "text-up font-semibold" : "text-warn font-semibold"}>
+                <span className={pf.ready_to_trade ? "text-ok font-semibold" : "text-warn font-semibold"}>
                   {pf.ready_to_trade ? "預檢就緒" : "有阻斷項"}
                 </span>
               </div>
@@ -1191,7 +1287,7 @@ export function CorePortfolioDemoPanel() {
               <HairlineRow
                 label="1Dutc 訊號來源與新鮮度"
                 value={`${safeText(pf.signal_as_of_utc)} · ${pf.signal_fresh ? "新鮮可用" : "待刷新"}`}
-                tone={pf.signal_fresh ? "text-up" : "text-warn"}
+                tone={pf.signal_fresh ? "text-ok" : "text-warn"}
               />
               <HairlineRow
                 label="累計已對帳資金費帳單"
@@ -1202,7 +1298,7 @@ export function CorePortfolioDemoPanel() {
                 })}
               />
               {pf.disaster_latched && (
-                <div className="pt-2 flex items-center justify-between gap-2 rounded-xl border border-down/40 bg-down/10 px-3 py-2 text-xs text-down">
+                <div className="pt-2 flex items-center justify-between gap-2 rounded-xl border border-bad/40 bg-bad/10 px-3 py-2 text-xs text-bad">
                   <span>極端日損停新增鎖存已觸發（僅准減倉）</span>
                   <button
                     type="button"
@@ -1210,14 +1306,14 @@ export function CorePortfolioDemoPanel() {
                       setRearmConfirm("");
                       setRearmModalOpen(true);
                     }}
-                    className="rounded-lg border border-down/50 bg-background px-2.5 py-1 text-t1 text-foreground cursor-pointer"
+                    className="rounded-lg border border-bad/50 bg-background px-2.5 py-1 text-t1 text-foreground cursor-pointer"
                   >
                     本人解除鎖定
                   </button>
                 </div>
               )}
               {pf.blockers.length > 0 && (
-                <div className="pt-1 text-t2 text-down">{pf.blockers.join("；")}</div>
+                <div className="pt-1 text-t2 text-bad">{pf.blockers.join("；")}</div>
               )}
             </div>
 
@@ -1243,7 +1339,7 @@ export function CorePortfolioDemoPanel() {
                         <td className="py-1.5 pr-3">${safeText(c.target_usdt)}</td>
                         <td className="py-1.5 pr-3">{safeText(c.spot_qty)}</td>
                         <td className="py-1.5 pr-3">{safeText(c.swap_contracts)}</td>
-                        <td className={cn("py-1.5", c.feasible ? "text-up" : "text-warn")}>
+                        <td className={cn("py-1.5", c.feasible ? "text-ok" : "text-warn")}>
                           {c.feasible ? "可精準配對" : safeText(c.note)}
                         </td>
                       </tr>
@@ -1289,8 +1385,8 @@ export function CorePortfolioDemoPanel() {
                         <td className="py-1.5 pr-3 text-muted-foreground">
                           {safeText(o.exec_mode ?? o.order_type)}
                         </td>
-                        <td className="py-1.5 pr-3">{safeText(o.quantized_sz)}</td>
-                        <td className="py-1.5">{safeText(o.delta_notional_usdt)}</td>
+                        <td className="py-1.5 pr-3">{safeText(o.quantized_sz ?? o.qty)}</td>
+                        <td className="py-1.5">{safeText(o.delta_notional_usdt ?? o.delta_usdt)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1321,7 +1417,7 @@ export function CorePortfolioDemoPanel() {
               setFlattenConfirm("");
               setFlattenModalOpen(true);
             }}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-down/40 bg-down/10 px-2.5 text-t2 font-medium text-down hover:bg-down/20 disabled:opacity-40 cursor-pointer"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-bad/40 bg-bad/10 px-2.5 text-t2 font-medium text-bad hover:bg-bad/20 disabled:opacity-40 cursor-pointer"
           >
             <OctagonX className="size-3.5" />
             <span>全部平倉</span>
@@ -1429,7 +1525,7 @@ export function CorePortfolioDemoPanel() {
               type="button"
               disabled={busy || flattenConfirm.trim() !== "全平模擬盤"}
               onClick={() => void handleConfirmFlatten()}
-              className="h-9 rounded-xl bg-down px-4 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+              className="h-9 rounded-xl bg-bad px-4 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
             >
               確認全平模擬盤
             </button>

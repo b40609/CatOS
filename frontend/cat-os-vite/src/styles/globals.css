@@ -67,6 +67,9 @@
   --color-up: var(--up);
   --color-down: var(--down);
   --color-warn: var(--warn);
+  /* 狀態色（成功／失敗），不跟紅漲綠跌設定互換 */
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
   --color-info: var(--info);
 
   --color-chart-1: var(--gold);
@@ -118,6 +121,8 @@
   --down: #ef4a5c;
   --warn: #f5a524;
   --info: #4b91f1;
+  --ok: #24c078;
+  --bad: #ef4a5c;
 
   --destructive: #ef4a5c;
   --destructive-foreground: #fafafa;

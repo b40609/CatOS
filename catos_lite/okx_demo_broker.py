@@ -123,6 +123,9 @@ _CRED_LABELS = {
 _CRED_LINE_RE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
+PERMISSION_REJECT_CODE = "50124"
+
+
 class DemoBrokerError(Exception):
     """Sanitized error that NEVER exposes credentials or raw headers."""
 
@@ -144,7 +147,12 @@ class OkxDemoApiError(DemoBrokerError):
             and self.outer_code == "1"
             and self.s_code.startswith("51")
             and len(self.s_code) == 5
-        )
+        ) or self.is_permission_reject
+
+    @property
+    def is_permission_reject(self) -> bool:
+        """HTTP 200 with 50124 (API key has no trading permission for this market): OKX refused before matching."""
+        return self.http_status == 200 and PERMISSION_REJECT_CODE in (self.s_code, self.code)
 
 
 @dataclass(frozen=True, repr=False)
@@ -1500,9 +1508,12 @@ class DemoExecutionStore:
     def get_unresolved_orders(self) -> list[dict[str, str]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT cl_ord_id, inst_id, state FROM demo_orders WHERE state IN ('SUBMITTING', 'UNKNOWN', 'LIVE', 'PARTIAL')"
+                "SELECT cl_ord_id, inst_id, state, reason FROM demo_orders WHERE state IN ('SUBMITTING', 'UNKNOWN', 'LIVE', 'PARTIAL')"
             ).fetchall()
-            return [{"cl_ord_id": str(r["cl_ord_id"]), "inst_id": str(r["inst_id"]), "state": str(r["state"])} for r in rows]
+            return [
+                {"cl_ord_id": str(r["cl_ord_id"]), "inst_id": str(r["inst_id"]), "state": str(r["state"]), "reason": str(r["reason"] or "")}
+                for r in rows
+            ]
 
     def record_order(self, order: OrderResult) -> None:
         """Idempotently record order result while NEVER regressing known filled_qty down on ambiguous UNKNOWN updates."""
@@ -1707,10 +1718,32 @@ def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecution
     for item in store.get_unresolved_orders():
         cid = item["cl_ord_id"]
         iid = item["inst_id"]
+        permission_rejected = item["state"] == "UNKNOWN" and str(item.get("reason") or "").startswith(
+            f"ambiguous_submit:{PERMISSION_REJECT_CODE}:"
+        )
         try:
             q_res = broker.get_order(inst_id=iid, cl_ord_id=cid)
+        except OkxDemoApiError as exc:
+            if permission_rejected and exc.code == "51603":
+                # OKX refused with 50124 and confirms the order does not exist (51603)
+                store.record_order(
+                    OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
+                )
+                continue
+            still_unresolved.append(f"{iid}:{cid}")
+            continue
         except DemoBrokerError:
             still_unresolved.append(f"{iid}:{cid}")
+            continue
+        if q_res.reason == "order_not_found" and permission_rejected:
+            # OKX refused with 50124 (no permission for this market) and has no record of the order
+            store.record_order(
+                OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
+            )
+            continue
+        if q_res.reason == "order_not_found" and item["state"] == "UNKNOWN":
+            # Keep the original submit error in the ledger; still unresolved
+            still_unresolved.append(f"{iid}:{cid}(UNKNOWN)")
             continue
         if q_res.reason == "order_not_found" and item["state"] == "SUBMITTING":
             # Definite confirmation that write-ahead intent never reached OKX matching engine

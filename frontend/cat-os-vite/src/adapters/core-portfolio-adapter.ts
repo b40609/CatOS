@@ -488,8 +488,28 @@ export interface RebalanceOrderPlan {
   exec_mode?: string;
   delta_notional_usdt?: string;
   quantized_sz?: string;
+  qty?: string;
+  delta_usdt?: string;
   state?: string;
   note?: string;
+}
+
+export interface PortfolioDemoLedger {
+  orders: Array<{
+    cl_ord_id: string;
+    ts_utc: string;
+    inst_id: string;
+    side: string;
+    order_type: string;
+    requested_qty: string;
+    filled_qty: string;
+    avg_px: string;
+    fee_usdt: string;
+    state: string;
+    reason?: string;
+  }>;
+  total_funding_reconciled_usdt: string;
+  owned_positions?: Record<string, string>;
 }
 
 export interface PortfolioDemoRebalanceResult {
@@ -504,6 +524,7 @@ export interface PortfolioDemoRebalanceResult {
   reduce_only_mode?: boolean;
   planned_orders?: RebalanceOrderPlan[];
   submitted_orders?: Array<Record<string, unknown>>;
+  executed_orders?: Array<{ cl_ord_id: string; inst_id: string; side: string; order_type: string; filled_qty: string; avg_px: string; fee_usdt: string; state: string; reason?: string }>;
   skipped?: Array<Record<string, unknown>>;
   blockers?: string[];
   warnings?: string[];
@@ -538,6 +559,7 @@ const BASE = "/api/portfolio";
 export const corePortfolioApi = {
   overview: (signal?: AbortSignal) =>
     requestPortfolioJson<CorePortfolioOverview>(`${BASE}/overview`, { signal }),
+  demoHistory: () => requestPortfolioJson<PortfolioDemoLedger>(`${BASE}/demo/history`),
   strategies: (signal?: AbortSignal) =>
     requestPortfolioJson<PortfolioStrategiesResponse>(`${BASE}/strategies`, { signal }),
   previewConfig: (patch: Record<string, unknown>, signal?: AbortSignal) =>

@@ -596,6 +596,15 @@ def mount_portfolio_routes(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get("/demo/history")
+    def portfolio_demo_history() -> dict[str, Any]:
+        """Local ledger only (no OKX request): recent orders, events and engine-owned positions."""
+        with lock:
+            demo_store = _ctx()["demo_store"]
+            hist = demo_store.get_history(limit=20)
+            hist["owned_positions"] = {k: str(v) for k, v in demo_store.get_owned_positions_qty().items() if v}
+            return hist
+
     @router.get("/demo/status")
     def portfolio_demo_status() -> dict[str, Any]:
         """Explicitly triggered OKX Demo preflight (read-only; NEVER runs automatically in Paper mode)."""

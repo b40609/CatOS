@@ -24,6 +24,7 @@ from catos_lite.okx_demo_broker import (
     DemoCredentials,
     DemoExecutionStore,
     InstrumentSpec,
+    OkxDemoApiError,
     OkxDemoBroker,
     align_carry_pair_orders,
     check_market_signal_freshness,
@@ -31,6 +32,7 @@ from catos_lite.okx_demo_broker import (
     flatten_demo_account,
     preflight_demo_account,
     quantize_single_order,
+    reconcile_unresolved_demo_orders,
     resolve_credentials_path,
     run_demo_min_roundtrip_test,
 )
@@ -57,6 +59,7 @@ class FakeOkxDemoSender:
         post_only_50004_but_filled: bool = False,
         post_only_50004_unrecorded: bool = False,
         stuck_live_after_cancel: bool = False,
+        spot_order_50124: bool = False,
     ):
         self.acct_lv = acct_lv
         self.pos_mode = pos_mode
@@ -66,6 +69,7 @@ class FakeOkxDemoSender:
         self.post_only_50004_but_filled = post_only_50004_but_filled
         self.post_only_50004_unrecorded = post_only_50004_unrecorded
         self.stuck_live_after_cancel = stuck_live_after_cancel
+        self.spot_order_50124 = spot_order_50124
         self.requests: list[dict] = []
         self.orders_by_cl: dict[str, dict] = {}
         self.pending_orders: list[dict] = []
@@ -206,6 +210,12 @@ class FakeOkxDemoSender:
             sz = D(payload["sz"])
             cl_id = payload["clOrdId"]
             ord_type = payload.get("ordType", "market")
+
+            if self.spot_order_50124 and not iid.endswith("-SWAP"):
+                return 200, json.dumps({
+                    "code": "1", "msg": "All operations failed",
+                    "data": [{"clOrdId": cl_id, "sCode": "50124", "sMsg": "This API Key does not have trading permission for the market"}],
+                }).encode()
 
             if ord_type == "post_only" and self.post_only_50004_unrecorded:
                 return 200, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
@@ -463,6 +473,59 @@ class CatOSLiteCut2Tests(unittest.TestCase):
         net_broker = OkxDemoBroker(creds, sender=net_sender, post_only_wait_s=0.0)
         unk = net_broker.place_market(inst_id="DOGE-USDT-SWAP", side="buy", qty=D("1000"), cl_ord_id="netunk001")
         self.assertEqual(unk.state, "UNKNOWN")
+
+    def test_spot_permission_50124_is_definite_reject_and_unblocks_legacy_unknown(self):
+        """2026-12-03 Demo 實測：主線金鑰沒有現貨交易權限回 50124，不能卡成 UNKNOWN 擋住之後的調倉。"""
+        creds = DemoCredentials("K1", "S1", "P1")
+        sender = FakeOkxDemoSender(spot_order_50124=True)
+        broker = OkxDemoBroker(creds, sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td) / "work")
+            broker.bind_store(store)
+            res = broker.place_post_only(
+                inst_id="BTC-USDT", side="buy", qty=D("0.003"), price=D("90000"), cl_ord_id="mkrperm001"
+            )
+            self.assertEqual(res.state, "CANCELED")
+            self.assertIn("50124", res.reason)
+            mres = broker.place_market(inst_id="BTC-USDT", side="buy", qty=D("0.003"), cl_ord_id="mktperm001")
+            self.assertEqual(mres.state, "REJECTED")
+            self.assertEqual(store.get_unresolved_orders(), [])
+
+            # Ledger rows written before this fix (UNKNOWN + ambiguous_submit:50124) resolve on the next reconcile
+            store.record_order(
+                OrderResult(
+                    "mkrlegacy01", "BTC-USDT", "buy", "post_only", D("0.003"), ZERO, ZERO, ZERO, "UNKNOWN",
+                    reason="ambiguous_submit:50124:This API Key does not have trading permission for the market",
+                )
+            )
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            self.assertEqual(store.get_unresolved_orders(), [])
+
+            # Real OKX answers the order query with 51603 (order does not exist) instead of an empty list
+            store.record_order(
+                OrderResult(
+                    "mkrlegacy02", "BTC-USDT", "buy", "post_only", D("0.003"), ZERO, ZERO, ZERO, "UNKNOWN",
+                    reason="ambiguous_submit:50124:This API Key does not have trading permission for the market",
+                )
+            )
+            real_get_order = broker.get_order
+
+            def _raise_51603(*, inst_id, cl_ord_id):
+                raise OkxDemoApiError("51603", "Order does not exist", http_status=200, outer_code="1", s_code="51603")
+
+            broker.get_order = _raise_51603
+            try:
+                self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            finally:
+                broker.get_order = real_get_order
+            self.assertEqual(store.get_unresolved_orders(), [])
+
+            # Other UNKNOWN orders that OKX cannot find stay unresolved (never assumed rejected)
+            store.record_order(
+                OrderResult("mkrother001", "BTC-USDT", "buy", "post_only", D("0.003"), ZERO, ZERO, ZERO, "UNKNOWN",
+                            reason="ambiguous_submit:50004:Endpoint request timeout")
+            )
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
 
     def test_carry_and_directional_overlap_on_same_swap_nets_accurately(self):
         pb = PaperBroker(prices={"BTC-USDT": D("90000"), "BTC-USDT-SWAP": D("90000")}, initial_cash_usdt=D("5000"))
