@@ -319,7 +319,7 @@ export function CorePortfolioOverviewBand() {
 /**
  * 2) 策略中心 (#/strategies) 開箱四大預設策略、三檔全倉預設、即時壓測與資料夾策略核准
  */
-export function CorePortfolioStrategySection() {
+export function CorePortfolioStrategySection({ showConfig = true }: { showConfig?: boolean } = {}) {
   const [data, setData] = useState<PortfolioStrategiesResponse | null>(null);
   const [ext, setExt] = useState<PortfolioExtensionsResponse | null>(null);
   const [preview, setPreview] = useState<ConfigPreviewResponse | null>(null);
@@ -497,6 +497,7 @@ export function CorePortfolioStrategySection() {
 
   return (
     <div className="mb-4 space-y-3">
+      {showConfig && (
       <Panel
         title="開箱預設四大實證策略與全倉疊加配置"
         meta={
@@ -719,6 +720,7 @@ export function CorePortfolioStrategySection() {
           </div>
         </div>
       </Panel>
+      )}
 
       {/* AI Agent strategies/ 資料夾擴充驗證與本人核准 */}
       {ext && ext.folder_strategies.length > 0 && (

@@ -149,10 +149,10 @@ try {
   await check('dashboard DOM shows the real run and no NaN / mock values', async () => {
     const { text, shot } = await page('/', 'dashboard');
     for (const bad of FORBIDDEN) assert.ok(!text.includes(bad), `dashboard contains "${bad}"`);
-    assert.ok(text.includes('999.91'), 'dashboard equity missing');
-    assert.ok(text.includes('sim-control-sma'), 'dashboard bot id missing');
-    // Unwired/N-A states are explicit text, never placeholders (positions may be empty at a flat terminal state).
-    assert.ok(text.includes('未接線'), 'unwired close path not marked');
+    // 2026-12-03 redesign: the overview shows the OKX Demo strategies and account, not local-sim
+    // (local-sim lives on /bots, checked below). The isolated root has no Demo account snapshot.
+    assert.ok(text.includes('我的策略'), 'dashboard strategy table missing');
+    assert.ok(text.includes('BTC 日線動能') || text.includes('BTC 日線'), 'dashboard strategy rows missing');
     console.log(`screenshot ${shot}`);
   });
   await check('bots page DOM shows the real run and no NaN / mock values', async () => {

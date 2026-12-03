@@ -1,8 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { CorePortfolioDemoPanel } from "@/components/catos/core-portfolio-panels";
 import { DemoBotInsights } from "@/components/catos/demo-bot-insights";
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -91,7 +90,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
 
 function DemoBotPage() {
   const { enabled: showcaseEnabled } = useShowcaseMode();
-  const [tab, setTab] = useState<"portfolio" | "single">("portfolio");
+  const tab = "single" as "portfolio" | "single";
   const [overview, setOverview] = useState<DemoBotOverviewDTO | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -134,13 +133,7 @@ function DemoBotPage() {
   }, [showcaseEnabled, loadOverview]);
 
   const currentId = overview?.current?.run_id ?? null;
-  const singleActive = overview?.current?.state === "running" || overview?.current?.state === "starting";
-  const [tabTouched, setTabTouched] = useState(false);
 
-  // 單幣 Bot 還在跑（含無回應）時預設切到它，不讓警示藏在第二個分頁
-  useEffect(() => {
-    if (!tabTouched && singleActive) setTab("single");
-  }, [singleActive, tabTouched]);
   const viewing = selected ?? currentId;
 
   useEffect(() => {
@@ -217,39 +210,10 @@ function DemoBotPage() {
                   </div>
                 ) : undefined} />
 
-      <div role="tablist" className="mb-3 inline-flex rounded-xl border border-white/[0.08] bg-white/[0.03] p-1">
-        {([
-          ["portfolio", "四大策略組合"],
-          ["single", "單幣 BTC Bot（舊）"],
-        ] as const).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            onClick={() => {
-              setTabTouched(true);
-              setTab(id);
-            }}
-            className={cn(
-              "min-h-[36px] rounded-lg px-3.5 text-xs font-medium transition-colors cursor-pointer",
-              tab === id ? "bg-white/[0.1] text-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {label}
-            {id === "single" && singleActive && <span className="ml-1.5 inline-block size-1.5 rounded-full bg-up align-middle" />}
-          </button>
-        ))}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-t3 text-muted-foreground">
+        <span>四大策略已改成各自獨立啟停、每天自動調倉，請到「策略」頁管理。這頁只管單幣 BTC Bot。</span>
+        <Link to="/strategies" className="text-primary hover:underline">前往策略 →</Link>
       </div>
-
-      {tab === "portfolio" &&
-        (showcaseEnabled ? (
-          <div className="rounded-2xl border border-white/[0.08] bg-surface px-6 py-10 text-center text-xs text-muted-foreground">
-            展示模式不連 OKX 模擬盤。
-          </div>
-        ) : (
-          <CorePortfolioDemoPanel />
-        ))}
 
       {tab === "single" && (<>
 

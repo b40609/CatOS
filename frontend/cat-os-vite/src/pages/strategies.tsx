@@ -2,8 +2,10 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
 import { Play } from "lucide-react";
-import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { AppShell, Panel } from "@/components/catos/shell";
 import { CorePortfolioStrategySection } from "@/components/catos/core-portfolio-panels";
+import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
+import { useInstances, useSingleBot } from "@/components/catos/instance-widgets";
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
@@ -116,6 +118,8 @@ function StrategyCard({
 }
 
 function StrategyCenter() {
+  const instances = useInstances(15000);
+  const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
@@ -220,19 +224,16 @@ function StrategyCenter() {
 
   return (
     <AppShell>
-      <PageHead
-        code="module / strategy-center"
-        title="策略中心"
-        desc="開箱預設四大實證策略全倉疊加 · manifest 登錄策略 · 載入前核對來源 sha256"
-        right={
-          <span className="num text-t3 text-muted-foreground">
-            登錄 <span className="text-primary font-semibold">{strategies.length}</span> · 綁定 Bot{" "}
-            <span className="text-primary font-semibold">{boundTotal}</span>
-          </span>
-        }
-      />
+      <MyStrategiesSection data={instances.data} error={instances.error} onChanged={() => void instances.reload()} singleBot={singleBot.run} />
 
-      {!showcaseEnabled && <CorePortfolioStrategySection />}
+      <div className="mb-3 mt-6 flex flex-wrap items-baseline gap-2">
+        <h2 className="text-base font-semibold text-foreground">策略庫與研究</h2>
+        <span className="text-t2 text-muted-foreground">
+          登錄 {strategies.length} 個 · 綁定本機 Bot {boundTotal} 個 · Agent 寫進 strategies/ 的策略在這裡驗證與核准
+        </span>
+      </div>
+
+      {!showcaseEnabled && <CorePortfolioStrategySection showConfig={false} />}
 
       {!active ? (
         <Panel title="registered strategies">

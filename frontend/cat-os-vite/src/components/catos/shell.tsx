@@ -8,25 +8,19 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  Cpu,
   FlaskConical,
   LayoutDashboard,
   MoreHorizontal,
-  Radar,
-  Radio,
-  ScrollText,
   Search,
-  Settings2,
   ShieldCheck,
-  TrendingUp,
+  Wallet,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { usePersonalOs } from "@/state/personalOsStore";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
-import { ModeSelector } from "@/components/catos/mode-selector";
 import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
 import { PreferencesPopover } from "@/components/catos/preferences-popover";
 import { NotificationsPopover } from "@/components/catos/notifications-popover";
@@ -62,55 +56,63 @@ interface NavigationGroup {
 
 const HOME_ITEM: NavigationItem = {
   to: "/",
-  name: "系統總覽",
+  name: "總覽",
   sub: "Overview",
   short: "總覽",
 };
 
+interface TopItem extends NavigationItem {
+  icon: LucideIcon;
+  match: (p: string) => boolean;
+}
+
+/** 2026-12-03 整站重做：頂層五項 總覽／策略／帳戶／研究／系統；前三項直達，後兩項展開子頁。 */
+const TOP_ITEMS: TopItem[] = [
+  { ...HOME_ITEM, icon: LayoutDashboard, match: (p) => p === "/" },
+  {
+    to: "/strategies",
+    name: "策略",
+    sub: "Strategies",
+    short: "策略",
+    icon: Bot,
+    match: (p) => p === "/strategies" || p.startsWith("/strategy/") || p === "/demo-bot" || p === "/bots",
+  },
+  { to: "/account", name: "帳戶", sub: "Account", short: "帳戶", icon: Wallet, match: (p) => p === "/account" },
+];
+
 const NAV_GROUPS: NavigationGroup[] = [
   {
-    key: "pro",
-    titleZh: "專業看盤",
-    titleEn: "Pro Desk",
-    shortZh: "專業",
-    shortEn: "Pro",
-    icon: Radar,
-    items: [
-      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
-      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
-      { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
-      { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
-      { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
-      { to: "/intel-hub", name: "即時情報與精簡", sub: "Live Intel", short: "情報" },
-    ],
-  },
-  {
-    key: "strategy",
-    titleZh: "策略研究",
+    key: "research",
+    titleZh: "研究",
     titleEn: "Research",
     shortZh: "研究",
     shortEn: "Lab",
-    icon: TrendingUp,
+    icon: FlaskConical,
     items: [
-      { to: "/strategies", name: "策略中心", sub: "Strategy Hub", short: "策略" },
       { to: "/backtest", name: "歷史回測", sub: "Backtesting", short: "回測" },
       { to: "/optimization", name: "參數優化", sub: "Optimization", short: "優化" },
       { to: "/validation", name: "滾動驗證", sub: "Walk-Forward", short: "驗證" },
       { to: "/review", name: "策略覆盤", sub: "Strategy Review", short: "覆盤" },
+      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
+      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
+      { to: "/intel-hub", name: "即時情報", sub: "Live Intel", short: "情報" },
+      { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
+      { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
+      { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
     ],
   },
   {
-    key: "execution",
-    titleZh: "交易執行",
-    titleEn: "Execution",
-    shortZh: "執行",
-    shortEn: "Exec",
-    icon: Cpu,
+    key: "system",
+    titleZh: "系統",
+    titleEn: "System",
+    shortZh: "系統",
+    shortEn: "Sys",
+    icon: ShieldCheck,
     items: [
-      { to: "/bots", name: "本機模擬實例", sub: "Local Bots", short: "本機" },
-      { to: "/demo-bot", name: "OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
-      { to: "/live", name: "OKX 實盤", sub: "OKX Live", short: "實盤" },
       { to: "/risk", name: "風控中心", sub: "Risk Control", short: "風控" },
+      { to: "/live", name: "實盤閘門", sub: "OKX Live", short: "實盤" },
+      { to: "/logs", name: "系統日誌", sub: "Logs", short: "日誌" },
+      { to: "/settings", name: "系統設定", sub: "Settings", short: "設定" },
     ],
   },
 ];
@@ -122,13 +124,12 @@ const FOOTER_LINKS: {
   shortZh: string;
   shortEn: string;
   icon: LucideIcon;
-}[] = [
-  { to: "/logs", nameZh: "系統日誌", nameEn: "Logs", shortZh: "日誌", shortEn: "Logs", icon: ScrollText },
-  { to: "/settings", nameZh: "系統設定", nameEn: "Settings", shortZh: "設定", shortEn: "Set", icon: Settings2 },
-];
+}[] = [];
 
 const ALL_ITEMS: NavigationItem[] = [
-  HOME_ITEM,
+  ...TOP_ITEMS,
+  { to: "/demo-bot", name: "單幣 Bot", sub: "Single Bot", short: "單幣" },
+  { to: "/bots", name: "本機模擬", sub: "Local Bots", short: "本機" },
   ...NAV_GROUPS.flatMap((g) => g.items),
   ...FOOTER_LINKS.map((f) => ({ to: f.to, name: f.nameZh, sub: f.nameEn, short: f.shortZh })),
 ];
@@ -139,10 +140,10 @@ const MOBILE_PRIMARY_TABS: {
   labelEn: string;
   icon: LucideIcon;
 }[] = [
+  { to: "/", labelZh: "總覽", labelEn: "Home", icon: LayoutDashboard },
+  { to: "/strategies", labelZh: "策略", labelEn: "Strategies", icon: Bot },
+  { to: "/account", labelZh: "帳戶", labelEn: "Account", icon: Wallet },
   { to: "/pro-chart", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
-  { to: "/radar", labelZh: "雷達", labelEn: "Radar", icon: Radar },
-  { to: "/", labelZh: "首頁", labelEn: "Home", icon: LayoutDashboard },
-  { to: "/demo-bot", labelZh: "模擬盤", labelEn: "Demo", icon: Radio },
 ];
 
 export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
@@ -160,14 +161,8 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
 
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const current = ALL_ITEMS.find((n) => n.to === pathname);
-  const { interfaceMode, liteModules, setInterfaceMode } = usePersonalOs();
-  const visibleGroups = useMemo(() => {
-    if (interfaceMode === "pro") return NAV_GROUPS;
-    return NAV_GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter((it) => liteModules[it.to] !== false),
-    })).filter((g) => g.items.length > 0);
-  }, [interfaceMode, liteModules]);
+  const { interfaceMode, setInterfaceMode } = usePersonalOs();
+  const visibleGroups = NAV_GROUPS;
   const activeGroup = visibleGroups.find((g) => g.items.some((item) => item.to === pathname));
   const { language } = useI18n();
   const isZh = language === "zh-TW";
@@ -398,46 +393,44 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               collapsed ? "px-1.5 py-2.5 space-y-1.5" : "px-2.5 py-3 space-y-1"
             )}
           >
-            {/* 系統總覽直達入口 */}
-            {!collapsed ? (
-              <Link
-                to="/"
-                activeOptions={{ exact: true }}
-                className={cn(
-                  "flex h-10 items-center gap-2.5 rounded-xl border px-3 text-t4 transition-colors",
-                  pathname === "/"
-                    ? "border-primary/75 bg-primary/[0.08] font-semibold text-foreground"
-                    : "border-transparent font-medium text-foreground/80 hover:bg-white/[0.05] hover:text-foreground"
-                )}
-              >
-                <LayoutDashboard
-                  className={cn("size-[18px] shrink-0", pathname === "/" ? "text-primary" : "text-muted-foreground")}
-                  strokeWidth={1.8}
-                />
-                <span className="truncate">{isZh ? HOME_ITEM.name : HOME_ITEM.sub}</span>
-              </Link>
-            ) : (
-              <Link
-                to="/"
-                activeOptions={{ exact: true }}
-                onMouseEnter={() => setFlyout(null)}
-                className={cn(
-                  "mx-auto flex h-[50px] w-[58px] flex-col items-center justify-center gap-1 rounded-xl border transition-colors",
-                  pathname === "/"
-                    ? "border-primary/75 bg-primary/[0.10] text-foreground font-semibold"
-                    : "border-transparent text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
-                )}
-                title={isZh ? HOME_ITEM.name : HOME_ITEM.sub}
-              >
-                <LayoutDashboard
-                  className={cn("size-[18px]", pathname === "/" && "text-primary")}
-                  strokeWidth={1.8}
-                />
-                <span className="text-t1 leading-none">
-                  {isZh ? HOME_ITEM.short : "Home"}
-                </span>
-              </Link>
-            )}
+            {/* 頂層直達：總覽／策略／帳戶 */}
+            {TOP_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.match(pathname);
+              return !collapsed ? (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  activeOptions={{ exact: true }}
+                  className={cn(
+                    "flex h-10 items-center gap-2.5 rounded-xl border px-3 text-t4 transition-colors",
+                    active
+                      ? "border-primary/75 bg-primary/[0.08] font-semibold text-foreground"
+                      : "border-transparent font-medium text-foreground/80 hover:bg-white/[0.05] hover:text-foreground"
+                  )}
+                >
+                  <Icon className={cn("size-[18px] shrink-0", active ? "text-primary" : "text-muted-foreground")} strokeWidth={1.8} />
+                  <span className="truncate">{isZh ? item.name : item.sub}</span>
+                </Link>
+              ) : (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  activeOptions={{ exact: true }}
+                  onMouseEnter={() => setFlyout(null)}
+                  className={cn(
+                    "mx-auto flex h-[50px] w-[58px] flex-col items-center justify-center gap-1 rounded-xl border transition-colors",
+                    active
+                      ? "border-primary/75 bg-primary/[0.10] text-foreground font-semibold"
+                      : "border-transparent text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                  )}
+                  title={isZh ? item.name : item.sub}
+                >
+                  <Icon className={cn("size-[18px]", active && "text-primary")} strokeWidth={1.8} />
+                  <span className="text-t1 leading-none">{isZh ? item.short : item.sub}</span>
+                </Link>
+              );
+            })}
 
             {/* 可獨立展開／同時多開的分類群組（依專業／簡易模式動態篩選） */}
             {visibleGroups.map((group) => {
@@ -753,7 +746,6 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 <X className="size-3 shrink-0 opacity-75" />
               </button>
             )}
-            {!isMobile && <ModeSelector />}
             {!isMobile && (dashboardTools ?? (current?.to === "/" ? <CardManagerDropdown /> : null))}
             <PreferencesPopover />
             <NotificationsPopover />
@@ -838,9 +830,6 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <ModeSelector className="w-full justify-between" />
-                </div>
 
                 {visibleGroups.map((group) => {
                   const GroupIcon = group.icon;

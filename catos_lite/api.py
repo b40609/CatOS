@@ -11,6 +11,8 @@ Provides:
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -27,7 +29,27 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .backtest_lite import load_strategy_history_cards, run_fixed_param_backtest
-from .config import PRESET_PROFILES
+from .config import PRESET_PROFILES, STRATEGY_IDS, STRATEGY_LABELS
+from .demo_instances import (
+    ACCOUNT_KV,
+    EQUITY_CURVE_KV,
+    STOP_MODES,
+    STRATEGY_META,
+    PortfolioScheduler,
+    accrue_marks,
+    append_equity_point,
+    attribute_positions,
+    build_instance_targets,
+    committed_alloc_pct,
+    fetch_account_view,
+    load_instances,
+    record_failure,
+    record_run,
+    save_instances,
+    single_strategy_targets,
+    spot_permission_missing,
+    validate_params,
+)
 from .ledger import LitePaperEngine, MarketSeriesStore
 from .okx_demo_broker import (
     DemoBrokerError,
@@ -46,6 +68,7 @@ from .optimizer import run_plateau_optimization
 from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
+ZERO = D("0")
 LITE_VERSION = "0.4.0-demo-cut2"
 
 DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
@@ -159,6 +182,24 @@ class DemoFlattenRequest(BaseModel):
 class DemoRearmRequest(BaseModel):
     confirm_text: str = Field(default="")
     reason: str = Field(default="operator_demo_rearm")
+
+
+class InstanceStartRequest(BaseModel):
+    alloc_pct: str | None = Field(default=None)
+    multiplier: str | None = Field(default=None)
+
+
+class InstanceStopRequest(BaseModel):
+    mode: str = Field(default="flatten")
+
+
+class InstanceParamsRequest(BaseModel):
+    alloc_pct: str
+    multiplier: str | None = Field(default=None)
+
+
+class InstancesRebalanceRequest(BaseModel):
+    dry_run: bool = Field(default=True)
 
 
 _MARKET_STORE_CACHE: dict[Path, MarketSeriesStore] = {}
@@ -323,6 +364,8 @@ def mount_portfolio_routes(
     prefixes: tuple[str, ...] = ("/api/portfolio", "/api/lite"),
     lazy: bool = False,
     pro_modules_loaded: bool = False,
+    auto_scheduler: bool = False,
+    notifier: Any = None,
 ) -> FastAPI:
     root = (project_root or Path.cwd()).resolve()
     if data_dir is not None:
@@ -395,6 +438,145 @@ def mount_portfolio_routes(
             sender=demo_sender,
             post_only_wait_s=0.0 if demo_sender is not None else 2.0,
         )
+
+    def _latest_market_snap(broker: Any) -> dict[str, Any]:
+        market_store = _ctx()["market_store"]
+        if demo_sender is None and market_store.source == "okx_local_archive":
+            return refresh_market_snapshot_from_okx(broker, market_store)
+        return market_store.snapshot_at(len(market_store.common_days) - 1)
+
+    def _refresh_account() -> dict[str, Any]:
+        broker, _ = _connect_demo_from_config()
+        view = fetch_account_view(broker)
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            store.kv_set(ACCOUNT_KV, view)
+            append_equity_point(store, view["equity_usdt"])
+            instances = load_instances(store, c["engine"].get_config())
+            accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
+            save_instances(store, instances)
+        return view
+
+    def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
+        """Rebalance the OKX Demo book from the independent strategy instances (single writer, under lock)."""
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            instances = load_instances(store, cfg)
+            try:
+                broker, _ = _connect_demo_from_config()
+                snap = _latest_market_snap(broker)
+
+                def _builder(equity: Decimal, marks: dict[str, Decimal]):
+                    return build_instance_targets(cfg, snap, equity_usdt=equity, marks=marks, instances=instances)
+
+                res = execute_demo_rebalance(
+                    broker,
+                    store,
+                    config=cfg,
+                    market_snap=snap,
+                    kill_switch_path=_resolve_ks(),
+                    main_bot_accounts_dir=main_bot_accounts_dir,
+                    dry_run=dry_run,
+                    virtual_targets_builder=_builder,
+                )
+            except DemoBrokerError as exc:
+                if not dry_run:
+                    record_failure(instances, str(exc), trigger=trigger)
+                    save_instances(store, instances)
+                raise
+            if not dry_run:
+                marks = {k: D(v) for k, v in (res.get("mark_prices") or {}).items()}
+                accrue_marks(instances, marks)
+                record_run(instances, res, marks, trigger=trigger)
+                save_instances(store, instances)
+        if not dry_run:
+            try:
+                _refresh_account()
+            except (DemoBrokerError, OSError):
+                pass
+        return res
+
+    scheduler: PortfolioScheduler | None = None
+    if auto_scheduler:
+
+        def _scheduler_instances() -> dict[str, dict[str, Any]]:
+            with lock:
+                c = _ctx()
+                return load_instances(c["demo_store"], c["engine"].get_config())
+
+        scheduler = PortfolioScheduler(
+            work_dir=resolved_work,
+            get_store=lambda: _ctx()["demo_store"],
+            get_instances=_scheduler_instances,
+            run_rebalance=lambda trigger: _instances_rebalance(trigger),
+            refresh_account=_refresh_account,
+            notify=notifier,
+        )
+        previous_lifespan = app.router.lifespan_context
+        sched = scheduler
+
+        @asynccontextmanager
+        async def _lifespan(application):
+            async with previous_lifespan(application):
+                sched.start()
+                try:
+                    yield
+                finally:
+                    sched.stop()
+
+        app.router.lifespan_context = _lifespan
+    app.state.portfolio_scheduler = scheduler
+
+    def _scheduler_status(instances: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        if scheduler is None:
+            return {"enabled": False, "thread_alive": False, "next_run_at": None, "daily_run_time_taipei": "08:05"}
+        return scheduler.public_status(instances)
+
+    history_cards_cache: dict[str, Any] = {}
+
+    def _history_card(sid: str) -> dict[str, Any] | None:
+        if not history_cards_cache:
+            try:
+                for card in load_strategy_history_cards(root):
+                    history_cards_cache[str(card.get("strategy_id"))] = card
+            except (OSError, ValueError):
+                return None
+        return history_cards_cache.get(sid)
+
+    def _public_instance(sid: str, rec: dict[str, Any], *, curve_points: int = 400) -> dict[str, Any]:
+        out = {k: v for k, v in rec.items() if k not in ("pnl_curve", "runs")}
+        out["label"] = STRATEGY_LABELS.get(sid, sid)
+        out["meta"] = STRATEGY_META.get(sid, {})
+        out["pnl_curve"] = (rec.get("pnl_curve") or [])[-curve_points:]
+        out["runs"] = (rec.get("runs") or [])[-20:]
+        out["history_card"] = _history_card(sid)
+        return out
+
+    def _instance_or_404(instances: dict[str, dict[str, Any]], sid: str) -> dict[str, Any]:
+        if sid not in STRATEGY_IDS or sid not in instances:
+            raise HTTPException(status_code=404, detail=f"沒有這個策略：{sid}")
+        return instances[sid]
+
+    def _parse_dec(raw: str | None, default: Decimal, label: str) -> Decimal:
+        if raw is None or str(raw).strip() == "":
+            return default
+        try:
+            return D(str(raw).strip())
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"{label}不是數字：{raw}") from exc
+
+    def _now_iso() -> str:
+        return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _run_after_change(trigger: str) -> dict[str, Any]:
+        try:
+            res = _instances_rebalance(trigger)
+            return {"ok": bool(res.get("ok")), "rebalance": res}
+        except DemoBrokerError as exc:
+            return {"ok": False, "error": str(exc)}
 
     router = APIRouter(dependencies=[Depends(_guard_local_origin)])
 
@@ -663,29 +845,12 @@ def mount_portfolio_routes(
     def portfolio_demo_rebalance(req: DemoRebalanceRequest) -> dict[str, Any]:
         if not req.dry_run and req.confirm_text.strip() != "執行模擬盤調倉":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 委託前請正確輸入「執行模擬盤調倉」確認。")
+        try:
+            res = _instances_rebalance("manual", dry_run=req.dry_run)
+        except DemoBrokerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         with lock:
-            c = _ctx()
-            demo_store = c["demo_store"]
-            market_store = c["market_store"]
-            try:
-                broker, _ = _connect_demo_from_config()
-                cfg = c["engine"].get_config()
-                if demo_sender is None and market_store.source == "okx_local_archive":
-                    snap = refresh_market_snapshot_from_okx(broker, market_store)
-                else:
-                    snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-                res = execute_demo_rebalance(
-                    broker,
-                    demo_store,
-                    config=cfg,
-                    market_snap=snap,
-                    kill_switch_path=_resolve_ks(),
-                    main_bot_accounts_dir=main_bot_accounts_dir,
-                    dry_run=req.dry_run,
-                )
-                return {"rebalance": res, "history": demo_store.get_history(limit=25)}
-            except DemoBrokerError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"rebalance": res, "history": _ctx()["demo_store"].get_history(limit=25)}
 
     @router.post("/demo/flatten")
     def portfolio_demo_flatten(req: DemoFlattenRequest) -> dict[str, Any]:
@@ -734,8 +899,253 @@ def mount_portfolio_routes(
                 code = 409 if "今日日損仍達" in msg else 400
                 raise HTTPException(status_code=code, detail=msg) from exc
 
+    @router.get("/instances")
+    def portfolio_instances() -> dict[str, Any]:
+        """Local ledger only (no OKX request): instances, scheduler, cached account view, orders and events."""
+        from .reconciler import is_kill_switch_engaged
+
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            instances = load_instances(store, cfg)
+            account = store.kv_get(ACCOUNT_KV)
+            hist = store.get_history(limit=40)
+            risk = store.peek_risk_state(
+                ZERO if not account else D(str(account.get("equity_usdt") or "0")),
+                disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+            )
+            return {
+                "instances": [_public_instance(sid, instances[sid]) for sid in STRATEGY_IDS],
+                "scheduler": _scheduler_status(instances),
+                "account": account,
+                "equity_curve": (store.kv_get(EQUITY_CURVE_KV, []) or [])[-600:],
+                "attribution": attribute_positions(account, instances),
+                "recent_orders": hist["orders"],
+                "events": hist["events"],
+                "funding_total_usdt": hist["total_funding_reconciled_usdt"],
+                "spot_permission_missing": spot_permission_missing(store),
+                "alloc_used_pct": str(committed_alloc_pct(instances)),
+                "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
+                "disaster_latched": bool(risk.get("disaster_latched")),
+                "day_baseline_usdt": str(risk.get("day_baseline_equity") or ""),
+                "contract_leverage": str(cfg.contract_leverage),
+                "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+                "live_locked": True,
+            }
+
+    @router.get("/instances/{sid}")
+    def portfolio_instance_detail(sid: str) -> dict[str, Any]:
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            instances = load_instances(store, c["engine"].get_config())
+            rec = _instance_or_404(instances, sid)
+            return {
+                "instance": _public_instance(sid, rec, curve_points=2000),
+                "scheduler": _scheduler_status(instances),
+                "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
+            }
+
+    @router.post("/instances/{sid}/preview")
+    def portfolio_instance_preview(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
+        """Pure computation (no OKX request): what this strategy would hold with these settings."""
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            instances = load_instances(store, cfg)
+            rec = _instance_or_404(instances, sid)
+            alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
+            mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
+            errors = validate_params(instances, sid, alloc, mult)
+            account = store.kv_get(ACCOUNT_KV)
+            equity = (
+                D(str(account["equity_usdt"])) if account and account.get("equity_usdt") else cfg.total_capital_usdt
+            )
+            market_store = c["market_store"]
+            snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+            legs, _ = single_strategy_targets(
+                cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult
+            )
+            gross = sum((abs(v) for v in legs.values()), ZERO)
+            swap_gross = sum((abs(v) for k, v in legs.items() if k.endswith("-SWAP")), ZERO)
+            lev = cfg.contract_leverage
+            return {
+                "strategy_id": sid,
+                "alloc_pct": str(alloc),
+                "multiplier": str(mult),
+                "equity_usdt": str(round(equity, 2)),
+                "equity_source": "okx_demo_cache" if account else "config_total_capital",
+                "capital_usdt": str(round(equity * alloc / D("100"), 2)),
+                "legs": [
+                    {"inst_id": k, "notional_usdt": str(round(v, 2)), "side": "long" if v > ZERO else "short"}
+                    for k, v in sorted(legs.items(), key=lambda kv: -abs(kv[1]))
+                ],
+                "gross_usdt": str(round(gross, 2)),
+                "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
+                "signal_as_of_utc": snap.get("as_of_utc"),
+                "errors": errors,
+                "spot_permission_missing": sid == "carry_3_spot_swap" and spot_permission_missing(store),
+                "alloc_used_by_others_pct": str(committed_alloc_pct(instances, exclude=sid)),
+                "history_card": _history_card(sid),
+            }
+
+    @router.post("/instances/{sid}/start")
+    def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            instances = load_instances(store, cfg)
+            rec = _instance_or_404(instances, sid)
+            if rec.get("state") == "running":
+                raise HTTPException(status_code=409, detail="這個策略已經在運行中。")
+            alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
+            mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
+            errors = validate_params(instances, sid, alloc, mult)
+            if sid == "carry_3_spot_swap" and spot_permission_missing(store):
+                errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），收租會只剩空單腿；先到 OKX 開現貨權限再啟用。")
+            if errors:
+                raise HTTPException(status_code=422, detail="；".join(errors))
+            now = _now_iso()
+            if rec.get("state") == "stopped":
+                rec["pnl_usdt"] = "0"
+                rec["pnl_curve"] = [[now, "0"]]
+                rec["started_at"] = now
+                rec["stopped_at"] = None
+            rec.update(
+                {
+                    "state": "running",
+                    "stop_mode": "flatten",
+                    "alloc_pct": str(alloc),
+                    "multiplier": str(mult),
+                    "pending_run": True,
+                    "updated_at": now,
+                }
+            )
+            save_instances(store, instances)
+            store.log_event(
+                "info",
+                f"啟用策略：{STRATEGY_LABELS.get(sid, sid)}",
+                {"alloc_pct": str(alloc), "multiplier": str(mult)},
+            )
+        return _run_after_change("start")
+
+    @router.post("/instances/{sid}/pause")
+    def portfolio_instance_pause(sid: str) -> dict[str, Any]:
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            instances = load_instances(store, c["engine"].get_config())
+            rec = _instance_or_404(instances, sid)
+            if rec.get("state") != "running":
+                raise HTTPException(status_code=409, detail="只有運行中的策略可以暫停。")
+            rec["state"] = "paused"
+            rec["updated_at"] = _now_iso()
+            save_instances(store, instances)
+            store.log_event("info", f"暫停策略：{STRATEGY_LABELS.get(sid, sid)}（部位留著、不調倉）", {})
+            return {"ok": True, "instance": _public_instance(sid, rec)}
+
+    @router.post("/instances/{sid}/resume")
+    def portfolio_instance_resume(sid: str) -> dict[str, Any]:
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            instances = load_instances(store, c["engine"].get_config())
+            rec = _instance_or_404(instances, sid)
+            if rec.get("state") != "paused":
+                raise HTTPException(status_code=409, detail="只有已暫停的策略可以繼續。")
+            rec["state"] = "running"
+            rec["pending_run"] = True
+            rec["updated_at"] = _now_iso()
+            save_instances(store, instances)
+            store.log_event("info", f"繼續策略：{STRATEGY_LABELS.get(sid, sid)}", {})
+        return _run_after_change("resume")
+
+    @router.post("/instances/{sid}/stop")
+    def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:
+        if req.mode not in STOP_MODES:
+            raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            instances = load_instances(store, c["engine"].get_config())
+            rec = _instance_or_404(instances, sid)
+            already_keep = rec.get("state") == "stopped" and rec.get("stop_mode") == "keep"
+            if rec.get("state") == "stopped" and not (already_keep and req.mode == "flatten"):
+                raise HTTPException(status_code=409, detail="這個策略已經停止。")
+            now = _now_iso()
+            if not already_keep:
+                sessions = list(rec.get("sessions") or [])
+                sessions.append(
+                    {
+                        "started_at": rec.get("started_at"),
+                        "stopped_at": now,
+                        "pnl_usdt": rec.get("pnl_usdt"),
+                        "mode": req.mode,
+                    }
+                )
+                rec["sessions"] = sessions[-30:]
+                rec["stopped_at"] = now
+            rec["state"] = "stopped"
+            rec["stop_mode"] = req.mode
+            rec["pending_run"] = req.mode == "flatten" and bool(rec.get("last_qty"))
+            rec["updated_at"] = now
+            save_instances(store, instances)
+            store.log_event(
+                "warn",
+                f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",
+                {},
+            )
+            needs_run = bool(rec["pending_run"])
+            public = _public_instance(sid, rec)
+        if not needs_run:
+            return {"ok": True, "instance": public}
+        return _run_after_change("stop_flatten")
+
+    @router.post("/instances/{sid}/params")
+    def portfolio_instance_params(sid: str, req: InstanceParamsRequest) -> dict[str, Any]:
+        with lock:
+            c = _ctx()
+            store = c["demo_store"]
+            instances = load_instances(store, c["engine"].get_config())
+            rec = _instance_or_404(instances, sid)
+            alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
+            mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
+            errors = validate_params(instances, sid, alloc, mult)
+            if errors:
+                raise HTTPException(status_code=422, detail="；".join(errors))
+            rec["alloc_pct"] = str(alloc)
+            rec["multiplier"] = str(mult)
+            rec["updated_at"] = _now_iso()
+            save_instances(store, instances)
+            store.log_event(
+                "info",
+                f"修改策略參數：{STRATEGY_LABELS.get(sid, sid)}（下次調倉生效）",
+                {"alloc_pct": str(alloc), "multiplier": str(mult)},
+            )
+            return {"ok": True, "instance": _public_instance(sid, rec)}
+
+    @router.post("/instances/rebalance")
+    def portfolio_instances_rebalance(req: InstancesRebalanceRequest) -> dict[str, Any]:
+        try:
+            res = _instances_rebalance("manual", dry_run=req.dry_run)
+        except DemoBrokerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"rebalance": res}
+
+    @router.post("/account/refresh")
+    def portfolio_account_refresh() -> dict[str, Any]:
+        try:
+            view = _refresh_account()
+        except DemoBrokerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"account": view}
+
     @router.get("/extensions")
     def portfolio_extensions() -> dict[str, Any]:
+
         c = _ctx()
         demo_store = c["demo_store"]
         approval_ledger = c["approval_ledger"]

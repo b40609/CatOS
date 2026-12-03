@@ -21,6 +21,8 @@ const RadarPage = lazy(() => import('@/pages/radar').then((m) => ({ default: m.R
 const BotStudioPage = lazy(() => import('@/pages/bot-studio').then((m) => ({ default: m.Route.component })));
 const AiLabPage = lazy(() => import('@/pages/ai-lab').then((m) => ({ default: m.Route.component })));
 const ResearchLabPage = lazy(() => import('@/pages/research-lab').then((m) => ({ default: m.Route.component })));
+const AccountPage = lazy(() => import('@/pages/account').then((m) => ({ default: m.Route.component })));
+const StrategyDetailPage = lazy(() => import('@/pages/strategy-detail').then((m) => ({ default: m.Route.component })));
 const IntelHubPage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: m.Route.component })));
 
 const routeMap: Record<string, React.ComponentType> = {
@@ -42,6 +44,7 @@ const routeMap: Record<string, React.ComponentType> = {
   '/ai-lab': AiLabPage,
   '/research-lab': ResearchLabPage,
   '/intel-hub': IntelHubPage,
+  '/account': AccountPage,
 };
 
 function RouteFallback() {
@@ -57,7 +60,7 @@ function RouteFallback() {
 
 function RouterView() {
   const { path } = useRouter();
-  const Component = routeMap[path] || DashboardRoute.component;
+  const Component = routeMap[path] || (path.startsWith('/strategy/') ? StrategyDetailPage : DashboardRoute.component);
 
   // Initialize CatOS authoritative state once
   useEffect(() => {

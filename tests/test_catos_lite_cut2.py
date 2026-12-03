@@ -76,6 +76,8 @@ class FakeOkxDemoSender:
         self.algo_orders: list[dict] = []
         self.positions_contracts: dict[str, Decimal] = {}
         self.spot_balances: dict[str, Decimal] = {}
+        self.fills: list[dict] = []
+        self.order_query_50013 = False
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         assert headers.get("x-simulated-trading") == "1", f"Missing simulated header: {headers}"
@@ -255,6 +257,12 @@ class FakeOkxDemoSender:
                 # Order actually filled on exchange, yet gateway returned 50004 timeout!
                 return 200, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
             return 200, json.dumps({"code": "0", "data": [{"clOrdId": cl_id, "sCode": "0", "sMsg": ""}]}).encode()
+
+        if path == "/api/v5/trade/fills":
+            return 200, json.dumps({"code": "0", "data": list(self.fills)}).encode()
+
+        if path == "/api/v5/trade/order" and method == "GET" and self.order_query_50013:
+            return 200, json.dumps({"code": "50013", "msg": "Systems are busy. Please try again later.", "data": []}).encode()
 
         if path == "/api/v5/trade/order" and method == "GET":
             cl_id = target.split("clOrdId=")[1].split("&")[0]
@@ -525,6 +533,78 @@ class CatOSLiteCut2Tests(unittest.TestCase):
                 OrderResult("mkrother001", "BTC-USDT", "buy", "post_only", D("0.003"), ZERO, ZERO, ZERO, "UNKNOWN",
                             reason="ambiguous_submit:50004:Endpoint request timeout")
             )
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
+
+    def test_unknown_resolved_from_fills_when_order_query_is_busy(self):
+        """2026-12-03 Demo 實測：送單回 50013、之後查單一直 50013，但成交紀錄已有整筆成交 -> 照成交記 FILLED。"""
+        creds = DemoCredentials("K1", "S1", "P1")
+        sender = FakeOkxDemoSender()
+        broker = OkxDemoBroker(creds, sender=sender, post_only_wait_s=0.0)
+        sender.order_query_50013 = True
+        old_ts = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td) / "work")
+
+            def _unknown(cid, qty="10000", ts=None):
+                store.record_order(
+                    OrderResult(cid, "DOGE-USDT-SWAP", "sell", "post_only", D(qty), ZERO, ZERO, ZERO, "UNKNOWN",
+                                reason="OKX Demo 回應錯誤 50013：Systems are busy. Please try again later.")
+                )
+                if ts:
+                    with store._connect() as conn:
+                        conn.execute("UPDATE demo_orders SET ts_utc = ? WHERE cl_ord_id = ?", (ts, cid))
+
+            # 1) Fully filled per /trade/fills -> FILLED with size, average price and fee (any age)
+            _unknown("mkrbusy001", "10000")
+            sender.fills = [
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "fillSz": "6", "fillPx": "0.2",
+                 "fee": "-0.024", "feeCcy": "USDT"},
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "fillSz": "4", "fillPx": "0.21",
+                 "fee": "-0.0168", "feeCcy": "USDT"},
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "someoneelse", "side": "buy", "fillSz": "99", "fillPx": "0.2",
+                 "fee": "-1", "feeCcy": "USDT"},
+            ]
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            with store._connect() as conn:
+                row = conn.execute("SELECT * FROM demo_orders WHERE cl_ord_id = 'mkrbusy001'").fetchone()
+            self.assertEqual(row["state"], "FILLED")
+            self.assertEqual(D(row["filled_qty"]), D("10000"))
+            self.assertEqual(D(row["avg_px"]), D("0.204"))
+            self.assertEqual(D(row["fee_usdt"]), D("0.0408"))
+            self.assertEqual(row["reason"], "confirmed_by_fills")
+
+            # 2) Fresh order with no fills stays UNKNOWN (fills may not have propagated yet)
+            sender.fills = []
+            _unknown("mkrbusy002")
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
+
+            # 3) Still pending on OKX -> stays UNKNOWN even when old
+            _unknown("mkrbusy003", ts=old_ts)
+            sender.pending_orders = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy003", "state": "live"}]
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 2)
+            sender.pending_orders = []
+
+            # 4) Old, not pending, partial fill -> terminal CANCELED keeping the 3000 filled
+            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy003", "side": "sell", "fillSz": "3",
+                             "fillPx": "0.2", "fee": "-0.012", "feeCcy": "USDT"}]
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
+            with store._connect() as conn:
+                row = conn.execute("SELECT * FROM demo_orders WHERE cl_ord_id = 'mkrbusy003'").fetchone()
+            self.assertEqual((row["state"], D(row["filled_qty"])), ("CANCELED", D("3000")))
+
+            # 5) Old, not pending, no fills -> never traded
+            sender.fills = []
+            with store._connect() as conn:
+                conn.execute("UPDATE demo_orders SET ts_utc = ? WHERE cl_ord_id = 'mkrbusy002'", (old_ts,))
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            with store._connect() as conn:
+                row = conn.execute("SELECT * FROM demo_orders WHERE cl_ord_id = 'mkrbusy002'").fetchone()
+            self.assertEqual((row["state"], D(row["filled_qty"]), row["reason"]), ("CANCELED", ZERO, "not_pending_no_fills"))
+
+            # 6) A full fills page is not conclusive for partial/empty answers
+            _unknown("mkrbusy004", ts=old_ts)
+            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": f"x{i}", "side": "buy", "fillSz": "1", "fillPx": "0.2",
+                             "fee": "0", "feeCcy": "USDT"} for i in range(100)]
             self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
 
     def test_carry_and_directional_overlap_on_same_swap_nets_accurately(self):

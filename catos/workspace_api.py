@@ -4,12 +4,28 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
+import os
 import socket
 
 from fastapi import HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from catos.workspace_snapshot import LocalSimReader, SnapshotError
+
+
+def _portfolio_owner_alert(title: str, body: str) -> dict:
+    """Phone alert through OmniKeep (tools/demo_bot_notify.external); this computer's toast when that fails."""
+    import sys
+
+    tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import demo_bot_notify
+
+    res = demo_bot_notify.external(title, body)
+    if not res.get("ok"):
+        demo_bot_notify.toast(title, body)
+    return res
 
 ROOT = Path(__file__).resolve().parent.parent
 UI_DIST = ROOT / "frontend" / "cat-os-vite" / "dist"
@@ -190,6 +206,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         prefixes=("/api/portfolio", "/api/lite"),
         lazy=True,
         pro_modules_loaded=True,
+        # 2026-12-03: strategies run on their own daily schedule until the user stops them (production root only).
+        auto_scheduler=not is_isolated and os.environ.get("CATOS_PORTFOLIO_SCHEDULER", "1") != "0",
+        notifier=_portfolio_owner_alert,
     )
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics

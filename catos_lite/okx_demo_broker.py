@@ -124,6 +124,10 @@ _CRED_LINE_RE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
 PERMISSION_REJECT_CODE = "50124"
+# Fills fallback for UNKNOWN orders: /trade/fills keeps 3 days; wait for propagation before trusting "no fill".
+FILLS_PAGE_LIMIT = 100
+FILLS_CONFIRM_MIN_AGE_S = 600.0
+FILLS_CONFIRM_MAX_AGE_S = 2 * 86_400.0
 
 
 class DemoBrokerError(Exception):
@@ -1052,6 +1056,59 @@ class OkxDemoBroker:
             self._bound_store.record_order(res)
         return res
 
+    def confirm_order_from_fills(
+        self,
+        *,
+        inst_id: str,
+        cl_ord_id: str,
+        side: str,
+        order_type: str,
+        requested_qty: Decimal,
+        age_s: float,
+    ) -> OrderResult | None:
+        """Fallback when /trade/order cannot answer (2026-12-03 Demo: 50013 on query while the order had filled).
+
+        Uses the pending list plus /trade/fills for this clOrdId. Returns None (stay UNKNOWN) unless:
+        - fills cover the whole requested size -> FILLED (any age; fills only ever grow), or
+        - the order is not pending, the fills page is not full and
+          FILLS_CONFIRM_MIN_AGE_S <= age <= FILLS_CONFIRM_MAX_AGE_S -> CANCELED keeping the filled size (0 = never traded).
+        """
+        with localcontext(ACCOUNTING_CTX):
+            spec = self.get_spec(inst_id)
+            inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
+            pending = self._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": inst_id})
+            if any(str(p.get("clOrdId", "")) == cl_ord_id for p in pending):
+                return None
+            fills = self._request(
+                "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": inst_id, "limit": str(FILLS_PAGE_LIMIT)}
+            )
+            mine = [f for f in fills if str(f.get("clOrdId", "")) == cl_ord_id]
+            size = ZERO
+            notional = ZERO
+            fee_usdt = ZERO
+            for f in mine:
+                sz = _dec(f.get("fillSz"), ZERO)
+                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
+                px = _dec(f.get("fillPx"), ZERO)
+                fee = abs(_dec(f.get("fee"), ZERO))
+                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
+                size += sz_base
+                notional += sz_base * px
+            avg_px = notional / size if size > ZERO else ZERO
+            fill_side = str(mine[0].get("side", side)) if mine else side
+            if requested_qty > ZERO and size >= requested_qty:
+                return OrderResult(
+                    cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
+                    reason="confirmed_by_fills",
+                )
+            # A partial or empty answer is conclusive only when the page is not full and the age window is safe.
+            if len(fills) >= FILLS_PAGE_LIMIT or not (FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S):
+                return None
+            return OrderResult(
+                cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "CANCELED",
+                reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
+            )
+
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:
         return self._query_order_result(inst_id, cl_ord_id, "buy", "post_only", ZERO)
 
@@ -1508,10 +1565,20 @@ class DemoExecutionStore:
     def get_unresolved_orders(self) -> list[dict[str, str]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT cl_ord_id, inst_id, state, reason FROM demo_orders WHERE state IN ('SUBMITTING', 'UNKNOWN', 'LIVE', 'PARTIAL')"
+                "SELECT cl_ord_id, inst_id, state, reason, side, order_type, requested_qty, ts_utc FROM demo_orders"
+                " WHERE state IN ('SUBMITTING', 'UNKNOWN', 'LIVE', 'PARTIAL')"
             ).fetchall()
             return [
-                {"cl_ord_id": str(r["cl_ord_id"]), "inst_id": str(r["inst_id"]), "state": str(r["state"]), "reason": str(r["reason"] or "")}
+                {
+                    "cl_ord_id": str(r["cl_ord_id"]),
+                    "inst_id": str(r["inst_id"]),
+                    "state": str(r["state"]),
+                    "reason": str(r["reason"] or ""),
+                    "side": str(r["side"] or ""),
+                    "order_type": str(r["order_type"] or ""),
+                    "requested_qty": str(r["requested_qty"] or "0"),
+                    "ts_utc": str(r["ts_utc"] or ""),
+                }
                 for r in rows
             ]
 
@@ -1710,6 +1777,29 @@ def audit_demo_ownership(
         }
 
 
+def _record_from_fills(broker: OkxDemoBroker, store: DemoExecutionStore, item: dict[str, str]) -> bool:
+    """Resolve an UNKNOWN order from fills + pending list when the order query cannot answer; True if recorded."""
+    if item.get("state") != "UNKNOWN":
+        return False
+    try:
+        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        age_s = (datetime.now(timezone.utc) - submitted).total_seconds()
+        res = broker.confirm_order_from_fills(
+            inst_id=item["inst_id"],
+            cl_ord_id=item["cl_ord_id"],
+            side=item.get("side", ""),
+            order_type=item.get("order_type", ""),
+            requested_qty=_dec(item.get("requested_qty"), ZERO),
+            age_s=age_s,
+        )
+    except (DemoBrokerError, ValueError):
+        return False
+    if res is None:
+        return False
+    store.record_order(res)
+    return True
+
+
 def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecutionStore | None) -> list[str]:
     """Re-query any SUBMITTING/UNKNOWN/LIVE/PARTIAL own orders by clOrdId before ownership checks."""
     if store is None:
@@ -1730,9 +1820,13 @@ def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecution
                     OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
                 )
                 continue
+            if _record_from_fills(broker, store, item):
+                continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
         except DemoBrokerError:
+            if _record_from_fills(broker, store, item):
+                continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
         if q_res.reason == "order_not_found" and permission_rejected:
@@ -1742,6 +1836,8 @@ def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecution
             )
             continue
         if q_res.reason == "order_not_found" and item["state"] == "UNKNOWN":
+            if _record_from_fills(broker, store, item):
+                continue
             # Keep the original submit error in the ledger; still unresolved
             still_unresolved.append(f"{iid}:{cid}(UNKNOWN)")
             continue
@@ -2036,8 +2132,17 @@ def execute_demo_rebalance(
     dry_run: bool = False,
     now_utc: datetime | None = None,
     max_stale_days: int = 2,
+    virtual_targets_builder: Callable[
+        [Decimal, dict[str, Decimal]], tuple[dict[str, dict[str, Decimal]], dict[str, str], list[str]]
+    ]
+    | None = None,
 ) -> dict[str, Any]:
-    """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance."""
+    """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance.
+
+    ``virtual_targets_builder(equity, marks)`` (2026-12-03, independent strategy instances) supplies the
+    per-strategy virtual targets instead of the all-in-one config; everything after it (stress gate,
+    proportional scaling, quantiser, reconciler, latches) is unchanged.
+    """
     assert_mode_authorized(broker.mode)
     if is_kill_switch_engaged(kill_switch_path):
         raise DemoBrokerError("偵測到共用總開關已觸發，禁止任何 Demo 下單。")
@@ -2067,7 +2172,15 @@ def execute_demo_rebalance(
         now_utc=now_utc,
     )
 
-    ev = evaluate_config_and_stress(config, market_snap, total_equity_usdt=snap.equity_usdt)
+    builder_notes: list[str] = []
+    if virtual_targets_builder is not None:
+        forced_v, forced_modes, builder_notes = virtual_targets_builder(snap.equity_usdt, dict(snap.mark_prices))
+        ev = evaluate_config_and_stress(
+            config, market_snap, total_equity_usdt=snap.equity_usdt, forced_virtual_targets=forced_v
+        )
+        ev.exec_modes.update({k: v for k, v in forced_modes.items() if k in ev.exec_modes})
+    else:
+        ev = evaluate_config_and_stress(config, market_snap, total_equity_usdt=snap.equity_usdt)
     stress_scaled_factor: Decimal | None = None
     stress_reduce_only = False
     stress_reject_reasons: list[str] = []
@@ -2084,6 +2197,8 @@ def execute_demo_rebalance(
         if scale_f is not None and ev_scaled is not None and not risk_persist["disaster_latched"]:
             stress_scaled_factor = scale_f
             ev = ev_scaled
+            if virtual_targets_builder is not None:
+                ev.exec_modes.update({k: v for k, v in forced_modes.items() if k in ev.exec_modes})
             store.log_event(
                 "warn",
                 f"Demo 目標已自動等比例縮放至 {round(scale_f * HUNDRED, 1)}% 以符合可用保證金與壓測（同時放行全部減倉）",
@@ -2229,7 +2344,11 @@ def execute_demo_rebalance(
             for o in outcome.executed_orders
         ],
         "skipped": outcome.skipped,
-        "quant_notes": quant_notes,
+        "quant_notes": builder_notes + quant_notes,
+        "strategy_virtual_targets": {
+            sid: {inst: str(v) for inst, v in legs.items() if v != ZERO} for sid, legs in ev.virtual_targets.items()
+        },
+        "mark_prices": {k: str(v) for k, v in snap.mark_prices.items()},
         "alerts": outcome.alerts,
         "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
