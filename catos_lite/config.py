@@ -47,6 +47,32 @@ STRATEGY_LABELS: dict[str, str] = {
 }
 
 PRESET_PROFILES: dict[str, dict[str, Any]] = {
+    # 2026-12-03 使用者「同意建議」：OKX Demo 首輪 48h 先用 1.0x 驗證執行與對帳，穩定後再升 1.5x、2.0x（steady）。
+    # 1.0x／1.5x 的 4.92 年組合回測尚未重算，摘要不放未驗證數字。
+    "demo_first_1x": {
+        "id": "demo_first_1x",
+        "label": "模擬盤首跑（1.0x 全倉）",
+        "summary": "OKX Demo 首輪 48h 驗證用 · 先驗執行、對帳與告警，再逐級升 1.5x／2.0x · 組合回測數字未重算",
+        "td_mode": "cross",
+        "carry_spot_pct": "10",
+        "reserve_pct": "0",
+        "directional_multiplier": "1.00",
+        "single_coin_dir_cap_pct": "20",
+        "contract_leverage": "3",
+        "disaster_daily_loss_pct": "20",
+    },
+    "demo_step_1_5x": {
+        "id": "demo_step_1_5x",
+        "label": "模擬盤第二級（1.5x 全倉）",
+        "summary": "1.0x 首輪 48h 無異常後升級 · 組合回測數字未重算",
+        "td_mode": "cross",
+        "carry_spot_pct": "10",
+        "reserve_pct": "0",
+        "directional_multiplier": "1.50",
+        "single_coin_dir_cap_pct": "20",
+        "contract_leverage": "3",
+        "disaster_daily_loss_pct": "20",
+    },
     "steady": {
         "id": "steady",
         "label": "穩健複利（2.0x 全倉）",
