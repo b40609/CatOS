@@ -1077,7 +1077,7 @@ class OkxDemoBroker:
             spec = self.get_spec(inst_id)
             inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
             pending = self._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": inst_id})
-            if any(str(p.get("clOrdId", "")) == cl_ord_id for p in pending):
+            if len(pending) >= FILLS_PAGE_LIMIT or any(str(p.get("clOrdId", "")) == cl_ord_id for p in pending):
                 return None
             fills = self._request(
                 "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": inst_id, "limit": str(FILLS_PAGE_LIMIT)}

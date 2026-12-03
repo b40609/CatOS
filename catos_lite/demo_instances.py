@@ -696,6 +696,7 @@ class PortfolioScheduler:
         self.owner = self._acquire_lock()
         if not self.owner:
             return False
+        self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="catos-portfolio-scheduler", daemon=True)
         self._thread.start()
         return True
@@ -704,6 +705,10 @@ class PortfolioScheduler:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+            if self._thread.is_alive():
+                # Still mid-rebalance: keep the file lock so another process cannot start a second writer.
+                return
+            self._thread = None
         self._release_lock()
 
     def _release_lock(self) -> None:
