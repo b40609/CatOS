@@ -128,6 +128,9 @@ PERMISSION_REJECT_CODE = "50124"
 FILLS_PAGE_LIMIT = 100
 FILLS_CONFIRM_MIN_AGE_S = 600.0
 FILLS_CONFIRM_MAX_AGE_S = 2 * 86_400.0
+# Right after an ambiguous submit, look for the fills a few times before declaring UNKNOWN.
+SUBMIT_FILLS_CHECKS = 3
+SUBMIT_FILLS_WAIT_S = 1.0
 
 
 class DemoBrokerError(Exception):
@@ -873,6 +876,20 @@ class OkxDemoBroker:
                 return queried
         except DemoBrokerError:
             pass
+        # 2026-12-03 Demo: order submit and order query both answered 50013 while the order had filled.
+        # Fills only ever grow, so a full-size match is conclusive right away; anything less stays UNKNOWN.
+        for attempt in range(SUBMIT_FILLS_CHECKS):
+            if attempt:
+                self._sleep(SUBMIT_FILLS_WAIT_S)
+            try:
+                confirmed = self.confirm_order_from_fills(
+                    inst_id=inst_id, cl_ord_id=cl_ord_id, side=side, order_type=order_type,
+                    requested_qty=req_base_qty, age_s=0.0,
+                )
+            except DemoBrokerError:
+                continue
+            if confirmed is not None and confirmed.state == "FILLED":
+                return confirmed
         return OrderResult(
             cl_ord_id,
             inst_id,

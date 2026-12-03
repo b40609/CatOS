@@ -535,6 +535,28 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             )
             self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
 
+    def test_ambiguous_submit_confirms_full_fill_from_fills_in_same_run(self):
+        """2026-12-03 Demo：送單與查單都回錯誤但成交紀錄已有整筆 -> 當輪記 FILLED；只有部分成交仍是 UNKNOWN。"""
+        creds = DemoCredentials("K1", "S1", "P1")
+        sender = FakeOkxDemoSender(post_only_50004_unrecorded=True)
+        sender.order_query_50013 = True
+        sleeps: list[float] = []
+        broker = OkxDemoBroker(creds, sender=sender, post_only_wait_s=0.0, sleep=sleeps.append)
+        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit01", "side": "sell", "fillSz": "10",
+                         "fillPx": "0.2", "fee": "-0.4", "feeCcy": "USDT"}]
+        res = broker.place_post_only(
+            inst_id="DOGE-USDT-SWAP", side="sell", qty=D("10000"), price=D("0.2"), cl_ord_id="mkrsubmit01"
+        )
+        self.assertEqual((res.state, res.filled_qty, res.reason), ("FILLED", D("10000"), "confirmed_by_fills"))
+
+        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit02", "side": "sell", "fillSz": "4",
+                         "fillPx": "0.2", "fee": "-0.16", "feeCcy": "USDT"}]
+        res = broker.place_post_only(
+            inst_id="DOGE-USDT-SWAP", side="sell", qty=D("10000"), price=D("0.2"), cl_ord_id="mkrsubmit02"
+        )
+        self.assertEqual(res.state, "UNKNOWN")
+        self.assertEqual(sleeps.count(1.0), 2)
+
     def test_unknown_resolved_from_fills_when_order_query_is_busy(self):
         """2026-12-03 Demo 實測：送單回 50013、之後查單一直 50013，但成交紀錄已有整筆成交 -> 照成交記 FILLED。"""
         creds = DemoCredentials("K1", "S1", "P1")
