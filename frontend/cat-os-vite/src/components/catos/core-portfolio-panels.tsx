@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   Area,
@@ -897,6 +897,44 @@ export function CorePortfolioStrategySection() {
 /**
  * 3) OKX 模擬盤 (#/demo-bot) 開箱四大策略全倉疊加 · 模擬盤預檢與調倉控制台
  */
+const DEMO_PRESET_STEPS: ReadonlyArray<readonly [string, string]> = [
+  ["demo_first_1x", "1.0x 首跑"],
+  ["demo_step_1_5x", "1.5x"],
+  ["steady", "2.0x"],
+];
+
+function StepCard({
+  n,
+  title,
+  hint,
+  done,
+  children,
+}: {
+  n: number;
+  title: string;
+  hint: string;
+  done: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <li className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "inline-flex size-6 items-center justify-center rounded-full text-xs font-semibold",
+            done ? "bg-up/20 text-up" : "bg-white/[0.08] text-foreground",
+          )}
+        >
+          {done ? "✓" : n}
+        </span>
+        <span className="text-sm font-semibold text-foreground">{title}</span>
+      </div>
+      <p className="min-h-[2.5em] text-xs leading-relaxed text-muted-foreground">{hint}</p>
+      <div className="mt-auto">{children}</div>
+    </li>
+  );
+}
+
 export function CorePortfolioDemoPanel() {
   const [status, setStatus] = useState<PortfolioDemoStatusResponse | null>(null);
   const [dryPlan, setDryPlan] = useState<PortfolioDemoRebalanceResult | null>(null);
@@ -910,6 +948,36 @@ export function CorePortfolioDemoPanel() {
   const [flattenConfirm, setFlattenConfirm] = useState("");
   const [rearmModalOpen, setRearmModalOpen] = useState(false);
   const [rearmConfirm, setRearmConfirm] = useState("");
+  const [presetId, setPresetId] = useState<string | null>(null);
+  const [presetMult, setPresetMult] = useState<string | null>(null);
+
+  const loadPreset = useCallback(async () => {
+    try {
+      const res = await corePortfolioApi.strategies();
+      setPresetId(res.config.preset_id);
+      setPresetMult(res.config.directional_multiplier);
+    } catch {
+      setPresetId(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPreset();
+  }, [loadPreset]);
+
+  const handlePickPreset = async (pid: string) => {
+    setBusy(true);
+    try {
+      await corePortfolioApi.applyConfig({ preset_id: pid });
+      setDryPlan(null);
+      toast.success("已切換倍率，請重新預覽");
+      await loadPreset();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "切換倍率失敗");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePreflight = async () => {
     setBusy(true);
@@ -1004,19 +1072,22 @@ export function CorePortfolioDemoPanel() {
 
   return (
     <div className="mb-4 space-y-3">
-      <Panel
-        title="開箱四大策略全倉疊加 · OKX 模擬盤（Demo）控制台"
-        meta={
-          <span className="font-mono text-t1 text-primary">
-            強制 x-simulated-trading: 1 · 實盤程式層硬鎖 · 淨額合併零雙邊重複扣費
-          </span>
-        }
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.06]">
-          <p className="text-xs text-muted-foreground max-w-2xl">
-            預設同時驅動三幣現貨＋永續收租（BTC / DOGE / LINK）與方向三核（BTC TSMOM、九幣 Donchian、十幣 14D 七相位跨截面）。所有請求強制限定 OKX 模擬盤。
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
+      <Panel title="四大策略組合 · OKX 模擬盤">
+        <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <StepCard
+            n={1}
+            title="檢查帳戶"
+            done={Boolean(pf?.ready_to_trade)}
+            hint={
+              !status
+                ? "先按這裡，確認 OKX 模擬盤連得上、帳戶設定正確。只讀取，不會下單。"
+                : !status.connected || !pf
+                  ? "連不上，原因在下方。"
+                  : pf.ready_to_trade
+                    ? `可以交易 · 權益 ${formatDecimal(pf.equity_usdt, { digits: 2, prefix: "$" })}`
+                    : `有 ${pf.blockers.length} 個問題要先處理，原因在下方。`
+            }
+          >
             <button
               type="button"
               disabled={busy}
@@ -1024,61 +1095,78 @@ export function CorePortfolioDemoPanel() {
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
-              <span>連線預檢 OKX Demo</span>
+              <span>{status ? "重新檢查" : "檢查帳戶"}</span>
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleDryRun()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-xs font-medium text-foreground hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer"
-            >
-              <span>預覽今日調倉單（Dry-Run）</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setExecConfirm("");
-                setExecModalOpen(true);
-              }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-primary/50 bg-primary/14 px-3 text-xs font-semibold text-primary hover:bg-primary/25 disabled:opacity-40 cursor-pointer"
-            >
-              <Play className="size-3.5" />
-              <span>本人確認執行調倉</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setRoundtripConfirm("");
-                setRoundtripModalOpen(true);
-              }}
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.03] px-2.5 text-t2 text-muted-foreground hover:text-foreground disabled:opacity-40 cursor-pointer"
-            >
-              <span>最小單連通測試</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setFlattenConfirm("");
-                setFlattenModalOpen(true);
-              }}
-              className="inline-flex h-9 items-center gap-1 rounded-xl border border-down/40 bg-down/10 px-3 text-xs font-medium text-down hover:bg-down/20 disabled:opacity-40 cursor-pointer"
-            >
-              <OctagonX className="size-3.5" />
-              <span>全平模擬盤</span>
-            </button>
-          </div>
-        </div>
+          </StepCard>
 
-        {!status ? (
-          <div className="py-4 text-xs text-muted-foreground">
-            點擊右上「連線預檢 OKX Demo」即時核對專用子帳戶（~/.catos/okx-demo-portfolio.json）權益、持倉與 1Dutc 訊號新鮮度（與主線單幣 Bot 完全隔離，未點擊前絕不自動發送私人請求）。
-          </div>
-        ) : !status.connected || !pf ? (
+          <StepCard
+            n={2}
+            title="選倍率"
+            done={presetId === "demo_first_1x"}
+            hint={`目前 ${presetMult ? `${Number(presetMult).toFixed(1)}x` : "讀取中"}。首輪 48 小時用 1.0x，沒問題再往上調。`}
+          >
+            <div className="flex flex-wrap gap-1.5">
+              {DEMO_PRESET_STEPS.map(([pid, label]) => (
+                <button
+                  key={pid}
+                  type="button"
+                  disabled={busy || presetId === pid}
+                  onClick={() => void handlePickPreset(pid)}
+                  className={cn(
+                    "h-9 rounded-xl border px-3 text-xs font-medium cursor-pointer disabled:cursor-default",
+                    presetId === pid
+                      ? "border-primary/60 bg-primary/15 text-primary"
+                      : "border-white/[0.12] bg-white/[0.04] text-foreground hover:bg-white/[0.08] disabled:opacity-40",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </StepCard>
+
+          <StepCard
+            n={3}
+            title="預覽後送單"
+            done={Boolean(dryPlan && !dryPlan.dry_run)}
+            hint={
+              !pf?.ready_to_trade
+                ? "第 1 步通過後才能送單。"
+                : !dryPlan
+                  ? "先按預覽，看會下哪些單；預覽不會下單。"
+                  : dryPlan.dry_run
+                    ? `預覽 ${dryPlan.planned_orders?.length ?? 0} 筆，確認沒問題再送出。`
+                    : "已送出，回執在下方。"
+            }
+          >
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDryRun()}
+                className="h-9 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-xs font-medium text-foreground hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer"
+              >
+                預覽
+              </button>
+              <button
+                type="button"
+                disabled={busy || !pf?.ready_to_trade || !dryPlan}
+                onClick={() => {
+                  setExecConfirm("");
+                  setExecModalOpen(true);
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <Play className="size-3.5" />
+                <span>確認送單</span>
+              </button>
+            </div>
+          </StepCard>
+        </ol>
+
+        {!status ? null : !status.connected || !pf ? (
           <div className="mt-3 rounded-xl border border-down/40 bg-down/10 px-3.5 py-2.5 text-xs text-down">
-            尚未連通：{safeText(status.detail, "請設定全倉組合專用模擬盤金鑰 ~/.catos/okx-demo-portfolio.json")}
+            連不上：{safeText(status.detail, "找不到 OKX 模擬盤金鑰")}
           </div>
         ) : (
           <div className="mt-3 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1213,6 +1301,32 @@ export function CorePortfolioDemoPanel() {
             )}
           </div>
         )}
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-white/[0.06] pt-3">
+          <span className="mr-auto text-t2 text-muted-foreground">其他操作（平常用不到）</span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setRoundtripConfirm("");
+              setRoundtripModalOpen(true);
+            }}
+            className="h-8 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 text-t2 text-muted-foreground hover:text-foreground disabled:opacity-40 cursor-pointer"
+          >
+            最小單連通測試
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setFlattenConfirm("");
+              setFlattenModalOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-down/40 bg-down/10 px-2.5 text-t2 font-medium text-down hover:bg-down/20 disabled:opacity-40 cursor-pointer"
+          >
+            <OctagonX className="size-3.5" />
+            <span>全部平倉</span>
+          </button>
+        </div>
       </Panel>
 
       {/* 確認執行模擬盤調倉彈窗 */}

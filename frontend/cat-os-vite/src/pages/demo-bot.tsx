@@ -91,6 +91,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
 
 function DemoBotPage() {
   const { enabled: showcaseEnabled } = useShowcaseMode();
+  const [tab, setTab] = useState<"portfolio" | "single">("portfolio");
   const [overview, setOverview] = useState<DemoBotOverviewDTO | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -133,6 +134,13 @@ function DemoBotPage() {
   }, [showcaseEnabled, loadOverview]);
 
   const currentId = overview?.current?.run_id ?? null;
+  const singleActive = overview?.current?.state === "running" || overview?.current?.state === "starting";
+  const [tabTouched, setTabTouched] = useState(false);
+
+  // 單幣 Bot 還在跑（含無回應）時預設切到它，不讓警示藏在第二個分頁
+  useEffect(() => {
+    if (!tabTouched && singleActive) setTab("single");
+  }, [singleActive, tabTouched]);
   const viewing = selected ?? currentId;
 
   useEffect(() => {
@@ -170,8 +178,9 @@ function DemoBotPage() {
   return (
     <AppShell>
       <div className="mx-auto w-full max-w-[1640px]">
-      <PageHead code="OKX DEMO" title="OKX 模擬盤 Bot" desc="模擬盤策略核准啟停、即時運行觀測、保底停損價位梯與成交活動"
-                right={
+      <PageHead code="OKX DEMO" title={tab === "portfolio" ? "OKX 模擬盤 · 四大策略組合" : "OKX 模擬盤 · 單幣 BTC Bot"}
+                desc={tab === "portfolio" ? "照 1 → 2 → 3 的順序按：檢查帳戶、選倍率、預覽後送單" : "舊的單幣 Bot：核准啟停、運行觀測、保底停損與成交"}
+                right={tab === "single" ? (
                   <div className="flex flex-wrap items-center gap-2">
                     {h && (
                       <span className={cn(
@@ -206,9 +215,43 @@ function DemoBotPage() {
                       </button>
                     )}
                   </div>
-                } />
+                ) : undefined} />
 
-      {!showcaseEnabled && <CorePortfolioDemoPanel />}
+      <div role="tablist" className="mb-3 inline-flex rounded-xl border border-white/[0.08] bg-white/[0.03] p-1">
+        {([
+          ["portfolio", "四大策略組合"],
+          ["single", "單幣 BTC Bot（舊）"],
+        ] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => {
+              setTabTouched(true);
+              setTab(id);
+            }}
+            className={cn(
+              "min-h-[36px] rounded-lg px-3.5 text-xs font-medium transition-colors cursor-pointer",
+              tab === id ? "bg-white/[0.1] text-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {label}
+            {id === "single" && singleActive && <span className="ml-1.5 inline-block size-1.5 rounded-full bg-up align-middle" />}
+          </button>
+        ))}
+      </div>
+
+      {tab === "portfolio" &&
+        (showcaseEnabled ? (
+          <div className="rounded-2xl border border-white/[0.08] bg-surface px-6 py-10 text-center text-xs text-muted-foreground">
+            展示模式不連 OKX 模擬盤。
+          </div>
+        ) : (
+          <CorePortfolioDemoPanel />
+        ))}
+
+      {tab === "single" && (<>
 
       {error && <div className="mb-3 rounded-2xl border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
       {overview && guardianSilent(overview.runs, overview.watch) && (
@@ -372,6 +415,7 @@ function DemoBotPage() {
           </div>
         </>
       )}
+      </>)}
       </div>
 
       <DemoDeployDrawer
