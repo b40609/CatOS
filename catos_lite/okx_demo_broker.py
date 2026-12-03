@@ -322,12 +322,9 @@ def _parse_text_credentials(text: str, path: Path) -> list[DemoCredentials]:
         val = m.group(2).strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
-        if key == "api_key":
+        # Any field order (OKX's newer export lists passphrase, apikey, secretkey); a repeated field starts the next set.
+        if not sets or key in sets[-1]:
             sets.append({})
-        elif not sets:
-            raise DemoBrokerError(f"金鑰檔格式錯誤：{key} 出現在 apikey 之前（{path.name}）")
-        if key in sets[-1]:
-            raise DemoBrokerError(f"金鑰檔同一組出現重複欄位 {key}（{path.name}）")
         sets[-1][key] = val
     if not sets:
         raise DemoBrokerError(f"金鑰檔內找不到 apikey 欄位（{path.name}）")

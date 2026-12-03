@@ -288,8 +288,16 @@ class CredentialFileTests(unittest.TestCase):
         with self.assertRaises(DemoError):
             okx_demo.load_credentials(self.write(self.TEXT))
 
+    def test_labelled_text_any_field_order(self):
+        """OKX 2026-12 新版匯出：每組 passphrase、apikey、secretkey，標題與備註夾在中間。"""
+        text = ('OKX模擬倉\n\nCatOS_Test\npassphrase = "p-one"\napikey = "k-one"\nsecretkey = "s-one"\nIP = ""\n'
+                '\nCatOS_01\npassphrase = "p-two"\napikey = "k-two"\nsecretkey = "s-two"\nIP = ""\n')
+        sets = okx_demo.load_credential_sets(self.write(text))
+        self.assertEqual([(c.api_key, c.secret, c.passphrase) for c in sets],
+                         [("k-one", "s-one", "p-one"), ("k-two", "s-two", "p-two")])
+
     def test_labelled_text_rejects_incomplete_or_duplicate(self):
-        for text in ("apikey = SECRETA\npassphrase = p\n", "secretkey = SECRETA\napikey = k\npassphrase = p\n",
+        for text in ("apikey = SECRETA\npassphrase = p\n", "secretkey = SECRETA\npassphrase = p\n",
                      "apikey = k\nsecretkey = SECRETA\nsecretkey = SECRETB\npassphrase = p\n"):
             with self.assertRaises(DemoError) as ctx:
                 okx_demo.load_credential_sets(self.write(text))

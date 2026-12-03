@@ -104,7 +104,7 @@ _LINE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
 def _parse_text(text: str, path: Path) -> list[Credentials]:
-    """有標籤的文字檔：每組以 apikey 開頭，接 secretkey、passphrase；其他行（標題、ip、備註）略過。"""
+    """有標籤的文字檔：每組 apikey、secretkey、passphrase 各一行、順序不限；其他行（標題、ip、備註）略過。"""
     sets: list[dict] = []
     for line in text.splitlines():
         matched = _LINE.match(line)
@@ -116,12 +116,9 @@ def _parse_text(text: str, path: Path) -> list[Credentials]:
         value = matched.group(2).strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
-        if field == "api_key":
+        # 欄位順序不限（OKX 新版匯出是 passphrase、apikey、secretkey）；同一欄位再出現就是下一組。
+        if not sets or field in sets[-1]:
             sets.append({})
-        elif not sets:
-            raise DemoError(f"金鑰檔裡 {field} 出現在 apikey 之前：{path}")
-        if field in sets[-1]:
-            raise DemoError(f"金鑰檔裡同一組有重複的 {field}：{path}")
         sets[-1][field] = value
     if not sets:
         raise DemoError(f"金鑰檔裡找不到 apikey：{path}")
