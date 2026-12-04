@@ -1476,6 +1476,9 @@ class DemoExecutionStore:
             return {
                 "taipei_day": today_tp,
                 "day_baseline_equity": baseline,
+                # False when today's baseline was never persisted: the value above is then just the
+                # current equity, so callers must not present it as a real day baseline.
+                "baseline_known": saved_day == today_tp and baseline_raw is not None,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched or (dd_pct >= disaster_daily_loss_pct),
             }
@@ -1688,6 +1691,9 @@ class DemoExecutionStore:
             all_pnls = conn.execute("SELECT pnl FROM demo_funding_bills").fetchall()
             total_funding = sum((D(r["pnl"]) for r in all_pnls), ZERO)
             total_bills_count = len(all_pnls)
+            # Exact full-table fee sum over every recorded order (display only, not a risk input).
+            all_fees = conn.execute("SELECT fee_usdt FROM demo_orders").fetchall()
+            total_fees = sum((D(r["fee_usdt"]) for r in all_fees if r["fee_usdt"] not in (None, "")), ZERO)
             events = [
                 {
                     "id": r["id"],
@@ -1703,6 +1709,8 @@ class DemoExecutionStore:
                 "funding_bills": bills,
                 "total_funding_bills_count": total_bills_count,
                 "total_funding_reconciled_usdt": str(round(total_funding, 6)),
+                "total_fees_usdt": str(round(total_fees, 6)),
+                "total_orders_count": len(all_fees),
                 "events": events,
             }
 

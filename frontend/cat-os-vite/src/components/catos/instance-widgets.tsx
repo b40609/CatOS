@@ -22,6 +22,8 @@ import {
   type StrategyInstance,
 } from "@/adapters/strategy-instances-adapter";
 import { fetchDemoBotOverview } from "@/adapters/demo-bot-api-adapter";
+import { useShowcaseMode } from "@/adapters/showcase-mode";
+import { buildShowcaseInstances } from "@/adapters/showcase-instances";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -29,10 +31,18 @@ import { cn } from "@/lib/utils";
 // ------------------------------------------------------------------ data hooks
 
 export function useInstances(pollMs = 15000) {
+  const { enabled: showcase } = useShowcaseMode();
   const [data, setData] = useState<InstancesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const reload = useCallback(async () => {
+    // 預覽資料模式只回假資料，不讀真帳本；寫入另由 showcase-write-guard 擋下
+    if (showcase) {
+      setData(buildShowcaseInstances());
+      setError(null);
+      setLoading(false);
+      return;
+    }
     try {
       const res = await instancesApi.list();
       setData(res);
@@ -42,13 +52,13 @@ export function useInstances(pollMs = 15000) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showcase]);
   useEffect(() => {
     void reload();
     const t = window.setInterval(() => void reload(), pollMs);
     return () => window.clearInterval(t);
   }, [reload, pollMs]);
-  return { data, error, loading, reload };
+  return { data, error, loading, reload, showcase };
 }
 
 export function useSingleBot(pollMs = 30000) {
@@ -763,16 +773,17 @@ export function InstanceActions({
       onChanged();
     }
   };
+  // touch-hit：觸控裝置上把點擊熱區撐到 44×44，外觀不變（omnikit-mobile-web 觸控目標）
   const btn = iconOnly
     ? size === "md"
-      ? "size-8 justify-center"
-      : "size-7 justify-center"
+      ? "touch-hit size-8 justify-center"
+      : "touch-hit size-7 justify-center"
     : size === "md"
-      ? "h-8 px-3 text-t3"
-      : "h-7 px-2.5 text-t2";
+      ? "touch-hit h-8 px-3 text-t3"
+      : "touch-hit h-7 px-2.5 text-t2";
   const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep" && Object.keys(instance.last_qty ?? {}).length > 0;
   return (
-    <div className="flex shrink-0 flex-nowrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+    <div className="flex shrink-0 flex-nowrap items-center gap-1.5 [@media(pointer:coarse)]:gap-4" onClick={(e) => e.stopPropagation()}>
       {instance.state === "stopped" && (
         <button
           type="button"
@@ -916,8 +927,9 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const reqId = useRef(0);
+  const { enabled: showcase } = useShowcaseMode();
   useEffect(() => {
-    if (!open) return;
+    if (!open || showcase) return;
     const id = ++reqId.current;
     const t = window.setTimeout(async () => {
       try {
@@ -929,7 +941,7 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
       }
     }, 200);
     return () => window.clearTimeout(t);
-  }, [open, alloc, mult, instance.strategy_id, isCarry]);
+  }, [open, alloc, mult, instance.strategy_id, isCarry, showcase]);
   useEffect(() => {
     if (!open) setConfirming(false);
   }, [open]);
@@ -960,7 +972,7 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
           <div className="space-y-4 px-5 py-4">
             <Step n={1} title="帳戶">
               <div className="flex flex-wrap gap-2">
-                <Choice active>OKX 模擬盤 · {preview ? `權益 ${fmtUsd(toPlotNumber(preview.equity_usdt))} U` : "讀取中"}</Choice>
+                <Choice active>OKX 模擬盤 · {preview ? `權益 ${fmtUsd(toPlotNumber(preview.equity_usdt))} U` : showcase ? "預覽資料，不會送出操作" : "讀取中"}</Choice>
                 <Choice disabled>OKX 實盤（鎖住）</Choice>
               </div>
               {preview?.equity_source === "config_total_capital" && <div className="mt-1.5 text-t2 text-warn">還沒有帳戶快照，先用設定本金估算。</div>}

@@ -6,6 +6,8 @@ import type { EventDTO } from '@/contracts';
 import { useOverviewSignals } from '@/lib/overview-signals';
 import { buildDemoBotActionItems } from '@/lib/status-truth';
 import { useRouter } from '@/lib/router';
+import { usePortfolioDashboard } from '@/state/dashboardData';
+import { portfolioActionItems, portfolioEvents } from '@/lib/portfolio-dashboard';
 import { CardHeaderTitle } from './card-header-title';
 import { CardHeaderTabs } from './card-header-tabs';
 import { ArrowRight, Check, ChevronDown, Copy, Inbox } from 'lucide-react';
@@ -163,6 +165,8 @@ export function eventTitle(ev: EventDTO, instLabel: string): string {
       const request = asRecord(p.request);
       const fill = asRecord(p.fill);
       const verb = asString(request?.side) === 'sell' ? '賣出' : '買入';
+      // 組合帳本的委託自帶標題（含數量與非成交狀態）
+      if (p.portfolio_order === true) return asString(p.title) ?? `${instLabel} ${verb}`;
       return `${instLabel} ${verb} @ ${money(fill?.price)}`;
     }
     case 'final_account': {
@@ -172,6 +176,8 @@ export function eventTitle(ev: EventDTO, instLabel: string): string {
     case 'stop':
     case 'anomaly':
       return `${ev.kind} · ${asString(p.error) ?? NA}`;
+    case 'portfolio_event':
+      return asString(p.title) ?? '組合事件';
     default:
       return ev.kind;
   }
@@ -183,6 +189,18 @@ function buildDetailFields(ev: EventDTO): DetailField[] | null {
     case 'fill': {
       const request = asRecord(p.request);
       const fill = asRecord(p.fill);
+      if (p.portfolio_order === true) {
+        return [
+          { label: '委託數量', value: asText(request?.qty) },
+          { label: '成交數量', value: asText(fill?.quantity) },
+          { label: '成交均價', value: money(fill?.price) },
+          { label: '手續費', value: money(fill?.fee) },
+          { label: '委託類型', value: asText(request?.order_type) },
+          { label: '狀態', value: asText(p.state) },
+          { label: '原因', value: asText(p.reason) },
+          { label: '委託 tag', value: asText(request?.tag) },
+        ];
+      }
       return [
         { label: '成交合約數量', value: qty(fill?.quantity) },
         { label: '成交價', value: money(fill?.price) },
@@ -208,6 +226,14 @@ function buildDetailFields(ev: EventDTO): DetailField[] | null {
         { label: '風控 health', value: asText(risk?.health) },
       ];
     }
+    case 'portfolio_event': {
+      const detail = asRecord(p.detail);
+      if (!detail) return null;
+      return Object.entries(detail)
+        .filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+        .slice(0, 8)
+        .map(([k, v]) => ({ label: k, value: asText(v) }));
+    }
     case 'final_account': {
       const account = asRecord(p.account);
       const risk = asRecord(p.risk_state);
@@ -229,7 +255,7 @@ function toRow(ev: EventDTO, instLabel: string): EventRow {
   const isAlert = ev.level === 'WARN' || ev.level === 'ERROR';
   const account = asRecord(ev.payload.account);
   const equity =
-    ev.kind === 'fill'
+    ev.kind === 'fill' && asString(ev.payload.equity) !== null
       ? money(ev.payload.equity)
       : ev.kind === 'signal' && asString(account?.equity)
       ? money(account?.equity)
@@ -439,8 +465,14 @@ interface UnifiedIncidentActivityCardProps {
  * - 「全部／異常／成交／風控」分頁沿用同一種列，點選展開欄位明細
  */
 export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivityCardProps) {
-  const events = useCatStore((s) => s.events);
-  const eventsOmitted = useCatStore((s) => s.eventsOmitted);
+  // 總覽：讀四大策略帳本的委託與事件；其他地方沿用 local-sim catStore
+  const pf = usePortfolioDashboard();
+  const pfData = pf?.data ?? null;
+  const storeEvents = useCatStore((s) => s.events);
+  const pfEvents = useMemo(() => (pfData ? portfolioEvents(pfData) : []), [pfData]);
+  const events = pf ? pfEvents : storeEvents;
+  const storeEventsOmitted = useCatStore((s) => s.eventsOmitted);
+  const eventsOmitted = pf ? 0 : storeEventsOmitted;
   const bots = useCatStore((s) => s.bots);
   const risk = useCatStore((s) => s.risk);
   const killSwitch = useCatStore((s) => s.killSwitch);
@@ -484,7 +516,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   const rows = useMemo<EventRow[]>(() => {
     return [...events]
       .sort((a, b) => b.seq - a.seq)
-      .map((ev) => toRow(ev, instById.get(ev.bot_id) ?? '合約'));
+      .map((ev) => toRow(ev, asString(ev.payload.inst_id) ?? instById.get(ev.bot_id) ?? '合約'));
   }, [events, instById]);
 
   const recentHighlights = useMemo<EventRow[]>(() => {
@@ -493,6 +525,25 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   }, [rows]);
 
   const actionItems = useMemo<ActionQueueItem[]>(() => {
+    if (pf) {
+      if (!pfData) return [];
+      return portfolioActionItems(pfData).map((a) => ({
+        id: a.id,
+        sev: a.sev,
+        code: a.code,
+        tone: a.tone,
+        alert: a.alert,
+        time: clockFromIso(a.timeIso),
+        tag: a.tag,
+        title: a.title,
+        symbol: a.symbol,
+        brief: a.brief,
+        hero: a.hero,
+        fact: a.fact,
+        metrics: a.metrics,
+        primaryAction: a.route ? { label: a.routeLabel ?? '前往', route: a.route, tone: a.sev === 'p0' ? 'danger' : 'primary' } : undefined,
+      }));
+    }
     if (signals.previewPick) return PREVIEW_ACTIONS;
 
     const list: ActionQueueItem[] = [];
@@ -641,7 +692,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
     }
 
     return list.sort((a, b) => SEV_ORDER[a.sev] - SEV_ORDER[b.sev]);
-  }, [signals, killSwitch, risk, rows, strategies]);
+  }, [pf, pfData, signals, killSwitch, risk, rows, strategies]);
 
   useEffect(() => {
     if (userPickedTabRef.current) return;

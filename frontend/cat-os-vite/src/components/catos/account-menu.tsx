@@ -36,7 +36,7 @@ const SLOT_ZH: Record<string, string> = {
 };
 
 const menuRowCls =
-  "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-t3 font-medium text-foreground/90 transition-colors hover:bg-white/[0.06] focus:bg-white/[0.08] focus:text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground cursor-pointer";
+  "flex h-10 items-center gap-2.5 rounded-xl px-2.5 text-t3 font-medium text-foreground/90 transition-colors hover:bg-white/[0.06] focus:bg-white/[0.08] focus:text-foreground [&_svg]:size-4 [&_svg]:text-muted-foreground cursor-pointer";
 
 /**
  * 頂列最右側帳號入口與分層彈出選單（1:1 對標 Sentrix 右上漸層圓球頭像與 320px 帳號面板）
@@ -80,10 +80,10 @@ export function AccountMenu() {
   const activeSurface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.oled;
 
   const dotClass = engineOnline
-    ? "bg-ok"
+    ? "bg-emerald-400"
     : connection.status === "loading" || connection.status === "idle"
     ? "bg-zinc-500"
-    : "bg-bad";
+    : "bg-rose-400";
 
   return (
     <>
@@ -91,13 +91,13 @@ export function AccountMenu() {
         <DropdownMenuTrigger
           aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
           title={`${effectiveName} · ${traderBadge}`}
-          className="group relative grid size-8 shrink-0 place-items-center rounded-md outline-none select-none cursor-pointer focus-visible:ring-1 focus-visible:ring-primary/70"
+          className="group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
         >
           <CatAvatar
             avatarId={avatarId}
             customUrl={customAvatarUrl}
-            size="sm"
-            className="transition-colors duration-150 group-hover:ring-primary/60"
+            size="md"
+            className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
           />
         </DropdownMenuTrigger>
 
@@ -105,7 +105,7 @@ export function AccountMenu() {
           side="bottom"
           align="end"
           sideOffset={10}
-          className="w-[320px] rounded-md border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
+          className="w-[320px] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
         >
           {/* 1. 頂部身分列 */}
           <div className="flex items-center gap-3 px-1 pb-3">

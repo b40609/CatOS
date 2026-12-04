@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { toast } from "sonner";
 import { ShieldCheck, Database, Terminal, Server, RefreshCw, Palette } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { SystemSubNav } from "@/components/catos/section-subnav";
@@ -36,12 +37,14 @@ function SettingsPage() {
   const [checking, setChecking] = useState(false);
   const [online, setOnline] = useState(false);
 
-  const checkBackend = async () => {
+  // notify：使用者按「檢測」時用 toast 回報結果；進頁面的自動檢測不跳通知
+  const checkBackend = async (notify = false) => {
     setChecking(true);
     try {
       const ver = await researchApi.getVersion();
       setResearchVer(ver);
       setOnline(true);
+      if (notify) toast.success("8770 連線正常");
       try {
         const wsRes = await fetch("/api/workspace/version");
         if (wsRes.ok) {
@@ -54,6 +57,7 @@ function SettingsPage() {
         setWorkspaceVer(null);
       }
     } catch {
+      if (notify) toast.error("連不到 8770 後端");
       setOnline(false);
       setResearchVer(null);
       setWorkspaceVer(null);
@@ -79,7 +83,7 @@ function SettingsPage() {
               variant="outline"
               size="sm"
               disabled={checking}
-              onClick={checkBackend}
+              onClick={() => checkBackend(true)}
               className="h-6 text-t2 font-mono border-border bg-surface hover:bg-surface-raised"
             >
               <RefreshCw className={checking ? "size-3 mr-1 animate-spin" : "size-3 mr-1"} /> 檢測 8770 連線

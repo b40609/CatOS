@@ -329,7 +329,7 @@ test('an explicit local showcase cannot submit commands or populate another acco
   const { adapter, fetch } = make([]);
   try {
     await adapter.init();
-    assert.deepEqual(store.getState().bots.map(bot => bot.bot_id).sort(), ['don4h', 'rsi', 'tsmom']);
+    assert.deepEqual(store.getState().bots.map(bot => bot.bot_id).sort(), ['carry_3_spot_swap', 'core_tsmom_1d', 'donchian_ens_9', 'xsmom_14d_stagger7']);
     await assert.rejects(adapter.startBot('sim-control-sma'), /showcase_read_only/);
     await adapter.setMode('live');
     assert.equal(store.getState().bots.length, 0);

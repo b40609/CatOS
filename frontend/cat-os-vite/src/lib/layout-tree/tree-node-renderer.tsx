@@ -213,8 +213,8 @@ function LeafCardPane({
       className={cn(
         "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none",
         seamStyle === "seamless" && "rounded-none border-0 shadow-none",
-        seamStyle === "compact" && "rounded-2xl border border-white/[0.07]",
-        seamStyle === "floating" && "rounded-2xl border border-white/[0.08]",
+        seamStyle === "compact" && "rounded-[6px] border border-white/[0.07]",
+        seamStyle === "floating" && "rounded-[6px] border border-white/[0.08]",
         !isResizing && "transition-all duration-200",
         isResizing && "pointer-events-none select-none",
         isDraggingThis && "opacity-35 border-2 border-dashed border-primary/70 ring-1 ring-primary/30"
@@ -234,3 +234,4 @@ function LeafCardPane({
     </div>
   );
 }
+

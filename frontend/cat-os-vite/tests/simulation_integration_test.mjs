@@ -149,10 +149,13 @@ try {
   await check('dashboard DOM shows the real run and no NaN / mock values', async () => {
     const { text, shot } = await page('/', 'dashboard');
     for (const bad of FORBIDDEN) assert.ok(!text.includes(bad), `dashboard contains "${bad}"`);
-    // 2026-12-03 redesign: the overview shows the OKX Demo strategies and account, not local-sim
+    // the overview shows the OKX Demo portfolio, not local-sim
     // (local-sim lives on /bots, checked below). The isolated root has no Demo account snapshot.
-    assert.ok(text.includes('我的策略'), 'dashboard strategy table missing');
-    assert.ok(text.includes('BTC 日線動能') || text.includes('BTC 日線'), 'dashboard strategy rows missing');
+    // 2026-12-04: 8888 cards read the four-strategy portfolio ledger and label the environment;
+    // without an account snapshot the money figures must say 未取得, never a fake value.
+    assert.ok(text.includes('策略實例與持倉'), 'dashboard strategy card missing');
+    assert.ok(text.includes('OKX 模擬盤 · 四大策略'), 'dashboard environment label missing');
+    assert.ok(text.includes('未取得'), 'missing account figures must read 未取得');
     console.log(`screenshot ${shot}`);
   });
   await check('bots page DOM shows the real run and no NaN / mock values', async () => {

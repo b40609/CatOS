@@ -6,6 +6,19 @@ import { cn } from "@/lib/utils";
 import { useCatStore } from "@/state/catStore";
 import type { BotControlState, DecimalString, PositionDTO, RiskStatus } from "@/contracts";
 import { formatDecimal, formatRatioPct, signOf, toPlotNumber } from "@/lib/format";
+import { usePortfolioDashboard } from "@/state/dashboardData";
+import type { InstancesResponse } from "@/adapters/strategy-instances-adapter";
+import {
+  INSTANCE_STATE_LABEL,
+  STRATEGY_SHORT_NAME,
+  TEXT_NOT_FETCHED,
+  coinOf,
+  fmtPct,
+  fmtUsdt,
+  heldRows,
+  portfolioFigures,
+  strategyNotional,
+} from "@/lib/portfolio-dashboard";
 
 const COLORS = {
   position: "#e8b45e",
@@ -152,6 +165,243 @@ function nextHudUnit(unit: HudUnit): HudUnit {
   return unit === "pct" ? "leverage" : unit === "leverage" ? "money" : "pct";
 }
 
+interface PortfolioDonutView {
+  items: DonutItem[];
+  hudValue: string;
+  hudSub: string;
+  hudColor: string;
+  hudUnavailable: boolean;
+  topRight: string;
+  foot: string;
+  chip: { label: string; className: string };
+  chipTooltip: string;
+  kpi: {
+    left: { label: string; meta: string; value: string; sub: string; valueTone: string };
+    right: { label: string; meta: string; value: string; sub: string; valueTone: string };
+  };
+}
+
+const NA_ITEM = (label: string, sub: string): DonutItem => ({
+  key: "na",
+  shortLabel: label,
+  compactLabel: label,
+  sub,
+  amount: null,
+  amountStr: TEXT_NOT_FETCHED,
+  pct_share: 0,
+  color: COLORS.neutral,
+  badgeStr: TEXT_NOT_FETCHED,
+  isMuted: true,
+  hidePct: true,
+});
+
+/** 四大策略組合（OKX 模擬盤）的五個分頁；只用帳本與帳戶快照，拿不到就顯示「未取得」 */
+function buildPortfolioDonut(data: InstancesResponse | null, viewMode: DonutViewMode, hudUnit: HudUnit, loadError: string | null): PortfolioDonutView {
+  const fig = data ? portfolioFigures(data) : null;
+  const acc = data?.account ?? null;
+  const equity = fig?.equity ?? null;
+  const gross = fig?.grossNotional ?? null;
+  const lev = fig?.effectiveLeverage ?? null;
+  const levText = lev !== null ? `${lev.toFixed(2)}x` : TEXT_NOT_FETCHED;
+  const capPct = fig?.singleCoinCapPct ?? null;
+  const coinCap = equity !== null && capPct !== null ? (equity * capPct) / 100 : null;
+
+  const chip = !data
+    ? { label: loadError ? "讀取失敗" : "讀取中", className: "bg-zinc-500/15 border-zinc-500/35 text-zinc-400" }
+    : data.kill_switch_engaged
+    ? { label: "總開關鎖住", className: "bg-rose-500/15 border-rose-500/35 text-rose-400" }
+    : data.disaster_latched
+    ? { label: "災難日損鎖住", className: "bg-rose-500/15 border-rose-500/35 text-rose-400" }
+    : !acc
+    ? { label: "無帳戶快照", className: "bg-zinc-500/15 border-zinc-500/35 text-zinc-400" }
+    : { label: "正常", className: "bg-emerald-500/15 border-emerald-500/35 text-emerald-400" };
+  const chipTooltip = data
+    ? [
+        data.kill_switch_engaged ? "共用 Kill-Switch 已觸發" : "Kill-Switch 未觸發",
+        data.disaster_latched ? "災難日損已鎖存" : `災難日損門檻 -${fig?.disasterPct ?? "?"}%`,
+        `單幣方向上限 ${capPct ?? "?"}% 權益`,
+      ].join(" · ")
+    : loadError ?? "讀取四大策略帳本中";
+
+  let items: DonutItem[] = [];
+  let hudValue = TEXT_NOT_FETCHED;
+  let hudSub = "";
+  let hudColor = "#f8fafc";
+  let topRight = "";
+  let foot = "";
+
+  if (viewMode === "bots") {
+    const rows: DonutItem[] = (data?.instances ?? []).map((inst, idx) => {
+      const n = strategyNotional(inst, acc?.marks);
+      const isZero = n === 0;
+      return {
+        key: `pf:${inst.strategy_id}`,
+        shortLabel: inst.meta?.name ?? inst.label,
+        compactLabel: STRATEGY_SHORT_NAME[inst.strategy_id] ?? inst.strategy_id,
+        sub: inst.strategy_id,
+        amount: null,
+        amountStr: n === null ? TEXT_NOT_FETCHED : fmtUsdt(n) ?? TEXT_NOT_FETCHED,
+        pct_share: n !== null && gross ? sharePlot(n, gross) : 0,
+        color: isZero ? COLORS.rem : BOT_PALETTE[idx % BOT_PALETTE.length],
+        badgeStr: `${INSTANCE_STATE_LABEL[inst.state] ?? inst.state} · ${inst.alloc_pct}% · ${inst.multiplier}x`,
+        compactBadge: INSTANCE_STATE_LABEL[inst.state] ?? inst.state,
+        isMuted: isZero || inst.state === "stopped",
+      };
+    });
+    items = rows.length ? rows : [NA_ITEM("尚無策略", "實例")];
+    topRight = `資金已分配 ${fig?.allocUsedPct ?? "?"}%`;
+    foot = `有效槓桿 ${levText} · 合約槓桿 ${fig?.contractLeverage ?? "?"}x`;
+    if (hudUnit === "pct") {
+      hudValue = fig?.allocUsedPct !== null && fig?.allocUsedPct !== undefined ? `${Math.round(fig.allocUsedPct)}%` : TEXT_NOT_FETCHED;
+      hudSub = "資金已分配給策略";
+    } else if (hudUnit === "leverage") {
+      hudValue = levText;
+      hudSub = "有效槓桿（持倉價值／權益）";
+    } else {
+      hudValue = fmtUsdt(gross, { digits: 0 }) ?? TEXT_NOT_FETCHED;
+      hudSub = "帳戶持倉總值";
+    }
+  } else if (viewMode === "allocation") {
+    const held = data ? heldRows(data) : [];
+    const spotCcy = new Set((acc?.spot ?? []).map((a) => `${a.ccy}-USDT`));
+    items = held.map((r, idx) => {
+      const isSpot = spotCcy.has(r.inst_id);
+      const spot = isSpot ? acc?.spot.find((a) => `${a.ccy}-USDT` === r.inst_id) : undefined;
+      const value = isSpot ? toPlotNumber(spot?.eq_usd ?? null) : Math.abs(toPlotNumber(r.position?.notional_usdt ?? null));
+      const share = coinCap ? sharePlot(value, coinCap) : 0;
+      const side = isSpot ? "Spot" : toPlotNumber(r.qty) > 0 ? "Long" : "Short";
+      return {
+        key: `pfc:${r.inst_id}`,
+        shortLabel: r.inst_id,
+        compactLabel: coinOf(r.inst_id),
+        sub: `${r.shares.length} 策略`,
+        amount: null,
+        amountStr: Number.isFinite(value) ? `${fmtUsdt(value)}${isSpot ? " USD" : ""}` : TEXT_NOT_FETCHED,
+        pct_share: share,
+        color: BOT_PALETTE[idx % BOT_PALETTE.length],
+        badgeStr: `${side} · ${r.shares.length > 1 ? `${r.shares.length} 策略疊加` : STRATEGY_SHORT_NAME[r.shares[0]?.strategy_id ?? ""] ?? "帳戶"}`,
+        compactBadge: side,
+        nearLimit: share >= 80,
+      };
+    });
+    if (!items.length) items = [NA_ITEM(acc ? "目前沒有持倉" : "尚無帳戶快照", "合約")];
+    const maxShare = items.reduce((m, i) => Math.max(m, i.pct_share), 0);
+    topRight = `單幣上限 ${capPct ?? "?"}% 權益`;
+    foot = coinCap !== null ? `單幣上限 ${fmtUsdt(coinCap, { digits: 0 })} · 帳戶持倉 ${held.length} 筆` : "單幣上限未取得";
+    hudValue = coinCap !== null && items[0]?.key !== "na" ? `${Math.round(maxShare)}%` : TEXT_NOT_FETCHED;
+    hudSub = "最集中幣種占單幣上限";
+  } else if (viewMode === "delta") {
+    const pos = acc?.positions ?? [];
+    let longV = 0;
+    let shortV = 0;
+    const deltaValue = new Map<string, number>();
+    items = pos
+      .filter((p) => toPlotNumber(p.qty) !== 0)
+      .map((p) => {
+        const v = Math.abs(toPlotNumber(p.notional_usdt));
+        const isLong = toPlotNumber(p.qty) > 0;
+        if (isLong) longV += v; else shortV += v;
+        deltaValue.set(`pfd:${p.inst_id}`, v);
+        return {
+          key: `pfd:${p.inst_id}`,
+          shortLabel: `${coinOf(p.inst_id)} ${isLong ? "Long" : "Short"}`,
+          compactLabel: `${coinOf(p.inst_id)} ${isLong ? "多" : "空"}`,
+          sub: isLong ? "LONG" : "SHORT",
+          amount: null,
+          amountStr: fmtUsdt(v) ?? TEXT_NOT_FETCHED,
+          pct_share: 0,
+          color: isLong ? COLORS.budget : COLORS.short,
+          badgeStr: isLong ? "Long" : "Short",
+          compactBadge: isLong ? "LONG" : "SHORT",
+          isLoss: !isLong,
+        };
+      });
+    const tot = longV + shortV;
+    items = items.map((i) => ({ ...i, pct_share: tot ? sharePlot(deltaValue.get(i.key) ?? 0, tot) : 0 }));
+    if (!items.length) items = [NA_ITEM(acc ? "Flat · 無永續部位" : "尚無帳戶快照", "FLAT")];
+    const longDom = longV >= shortV;
+    topRight = tot ? `多 ${fmtUsdt(longV, { digits: 0 })} · 空 ${fmtUsdt(shortV, { digits: 0 })}` : "無永續部位";
+    foot = `淨部位 ${fmtUsdt(longV - shortV, { sign: true, digits: 0 }) ?? TEXT_NOT_FETCHED}（不含現貨）`;
+    if (tot) {
+      hudColor = longDom ? "#10b981" : "#f43f5e";
+      if (hudUnit === "money") {
+        hudValue = fmtUsdt(longV - shortV, { sign: true, digits: 0 }) ?? TEXT_NOT_FETCHED;
+        hudSub = "淨多空價值";
+      } else if (hudUnit === "leverage") {
+        hudValue = levText;
+        hudSub = "有效槓桿";
+      } else {
+        hudValue = `${Math.round((Math.max(longV, shortV) / tot) * 100)}% ${longDom ? "多" : "空"}`;
+        hudSub = "多空方向佔比";
+      }
+    } else {
+      hudValue = acc ? "空倉" : TEXT_NOT_FETCHED;
+      hudSub = "無永續部位";
+      hudColor = "#a1a1aa";
+    }
+  } else if (viewMode === "pnl") {
+    const upl = fig?.upl ?? null;
+    const fees = fig?.fees ?? null;
+    const funding = fig?.funding ?? null;
+    const parts = [upl, funding, fees].map((v) => (v === null ? 0 : Math.abs(v)));
+    const total = parts[0] + parts[1] + parts[2];
+    items = [
+      { key: "upl", shortLabel: "未實現 PnL", compactLabel: "未實現", sub: "UNREALIZED", amount: null, amountStr: fmtUsdt(upl, { sign: true }) ?? TEXT_NOT_FETCHED, pct_share: sharePlot(parts[0], total), color: upl !== null && upl < 0 ? COLORS.short : COLORS.position, badgeStr: "持倉浮動", compactBadge: "浮動", isLoss: (upl ?? 0) < 0 },
+      { key: "funding", shortLabel: "資金費累計", compactLabel: "資金費", sub: "FUNDING", amount: null, amountStr: fmtUsdt(funding, { sign: true }) ?? TEXT_NOT_FETCHED, pct_share: sharePlot(parts[1], total), color: funding !== null && funding < 0 ? COLORS.short : COLORS.budget, badgeStr: "已對帳帳單", compactBadge: "資金費", isLoss: (funding ?? 0) < 0 },
+      { key: "fees", shortLabel: "手續費累計", compactLabel: "手續費", sub: "FEE", amount: null, amountStr: fees !== null ? `-${fmtUsdt(fees)}` : TEXT_NOT_FETCHED, pct_share: sharePlot(parts[2], total), color: COLORS.fee, badgeStr: `${fig?.ordersCount ?? "?"} 筆委託`, compactBadge: "成本", isLoss: (fees ?? 0) > 0, isMuted: true },
+    ];
+    const dayPnl = fig?.dayPnl ?? null;
+    hudValue = fmtUsdt(dayPnl, { sign: true }) ?? TEXT_NOT_FETCHED;
+    hudColor = dayPnl === null ? "#71717a" : dayPnl > 0 ? "#10b981" : dayPnl < 0 ? "#f43f5e" : "#f8fafc";
+    hudSub = dayPnl === null ? "今日基準未建立" : `今日 ${fmtPct(fig?.dayPct ?? null, { sign: true })}`;
+    topRight = dayPnl === null ? "今日基準未建立" : `今日 ${fmtUsdt(dayPnl, { sign: true })}`;
+    foot = fig?.baseline !== null && fig?.baseline !== undefined ? `今日基準 ${fmtUsdt(fig.baseline)}` : "今日基準未建立";
+  } else {
+    const usage = fig?.marginUsagePct ?? null;
+    const imr = fig?.imr ?? null;
+    items = acc
+      ? [
+          { key: "imr", shortLabel: "已用保證金", compactLabel: "已用", sub: "IMR", amount: null, amountStr: fmtUsdt(imr) ?? TEXT_NOT_FETCHED, pct_share: usage ?? 0, color: COLORS.position, badgeStr: fmtPct(usage) ?? TEXT_NOT_FETCHED, compactBadge: "已用" },
+          { key: "free", shortLabel: "可用餘額", compactLabel: "可用", sub: "AVAIL", amount: null, amountStr: fmtUsdt(fig?.availUsdt ?? null) ?? TEXT_NOT_FETCHED, pct_share: usage !== null ? Math.max(0, 100 - usage) : 0, color: COLORS.rem, badgeStr: "USDT", compactBadge: "可用", isMuted: true },
+        ]
+      : [NA_ITEM("尚無帳戶快照", "保證金")];
+    hudValue = usage !== null ? `${usage.toFixed(1)}%` : TEXT_NOT_FETCHED;
+    hudSub = "保證金使用率";
+    hudColor = usage !== null && usage >= 50 ? "#f59e0b" : "#f8fafc";
+    topRight = fig?.mgnRatio !== null && fig?.mgnRatio !== undefined ? `維持保證金率 ${fig.mgnRatio.toFixed(1)}x` : TEXT_NOT_FETCHED;
+    foot = `cross 全倉 · 合約槓桿 ${fig?.contractLeverage ?? "?"}x`;
+  }
+
+  const kpi =
+    viewMode === "pnl"
+      ? {
+          left: { label: "今日損益", meta: fmtPct(fig?.dayPct ?? null, { sign: true }) ?? TEXT_NOT_FETCHED, value: fmtUsdt(fig?.dayPnl ?? null, { sign: true }) ?? TEXT_NOT_FETCHED, sub: fig?.taipeiDay ? `台北日 ${fig.taipeiDay}` : "基準未建立", valueTone: (fig?.dayPnl ?? 0) > 0 ? "text-emerald-400" : (fig?.dayPnl ?? 0) < 0 ? "text-rose-400" : "text-foreground" },
+          right: { label: "未實現 / 資金費", meta: "帳戶合計", value: fmtUsdt(fig?.upl ?? null, { sign: true }) ?? TEXT_NOT_FETCHED, sub: `資金費 ${fmtUsdt(fig?.funding ?? null, { sign: true }) ?? TEXT_NOT_FETCHED}`, valueTone: "text-foreground" },
+        }
+      : viewMode === "margin"
+      ? {
+          left: { label: "保證金使用率", meta: "OKX 帳戶", value: fmtPct(fig?.marginUsagePct ?? null) ?? TEXT_NOT_FETCHED, sub: `已用 ${fmtUsdt(fig?.imr ?? null) ?? TEXT_NOT_FETCHED}`, valueTone: "text-foreground" },
+          right: { label: "維持保證金", meta: "MMR", value: fmtUsdt(fig?.mmr ?? null) ?? TEXT_NOT_FETCHED, sub: `保證金率 ${fig?.mgnRatio !== null && fig?.mgnRatio !== undefined ? `${fig.mgnRatio.toFixed(1)}x` : TEXT_NOT_FETCHED}`, valueTone: "text-foreground" },
+        }
+      : {
+          left: { label: "帳戶持倉總值", meta: `有效槓桿 ${levText}`, value: fmtUsdt(gross) ?? TEXT_NOT_FETCHED, sub: equity !== null ? `權益 ${fmtUsdt(equity, { digits: 0 })}` : TEXT_NOT_FETCHED, valueTone: "text-foreground" },
+          right: { label: "可分配資金", meta: `已分配 ${fig?.allocUsedPct ?? "?"}%`, value: fig?.allocUsedPct !== null && fig?.allocUsedPct !== undefined ? `${Math.max(0, 100 - fig.allocUsedPct)}%` : TEXT_NOT_FETCHED, sub: `單幣上限 ${capPct ?? "?"}% 權益`, valueTone: "text-foreground" },
+        };
+
+  return {
+    items,
+    hudValue,
+    hudSub,
+    hudColor,
+    hudUnavailable: !data || (!acc && viewMode !== "bots"),
+    topRight,
+    foot,
+    chip,
+    chipTooltip,
+    kpi,
+  };
+}
+
 /**
  * 曝險額度卡片 (1A 定案 · 比例驅動全形態自適應)
  * - 直式/窄高比例：自動切換為 Y 版經典上下排佈（上居中大圓環、下滿寬明細列）
@@ -201,6 +451,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     return Math.round(Math.max(120, Math.min(248, availH, availW)));
   }, [isVertical, isFlat, cardW, cardH]);
 
+  const pf = usePortfolioDashboard();
   const risk = useCatStore((s) => s.risk);
   const summary = useCatStore((s) => s.summary);
   const killSwitch = useCatStore((s) => s.killSwitch);
@@ -532,7 +783,12 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     }];
   }, [risk, unavailableItems]);
 
-  const currentItems = viewMode === "bots"
+  const pfView = useMemo(
+    () => (pf ? buildPortfolioDonut(pf.data, viewMode, hudUnit, pf.error) : null),
+    [pf, viewMode, hudUnit]
+  );
+
+  const currentItems = pfView ? pfView.items : viewMode === "bots"
     ? botItems
     : viewMode === "allocation"
     ? allocationItems
@@ -544,14 +800,17 @@ export function AllocationDonutCard({ className }: { className?: string }) {
 
   const activeHoverItem = hoveredIndex !== null ? currentItems[hoveredIndex] ?? null : null;
 
-  const statusChip = risk ? RISK_STATUS_CHIP[risk.derived.status] ?? NO_OBSERVATION_CHIP : NO_OBSERVATION_CHIP;
-  const statusTooltip = risk
+  const statusChip = pfView ? pfView.chip : risk ? RISK_STATUS_CHIP[risk.derived.status] ?? NO_OBSERVATION_CHIP : NO_OBSERVATION_CHIP;
+  const statusTooltip = pfView
+    ? pfView.chipTooltip
+    : risk
     ? [risk.derived.can_increase ? "可增倉" : "禁增倉", risk.reasons.join(",")].filter(Boolean).join(" · ")
     : unavailableSub;
 
   const canToggleUnit = viewMode === "bots" || viewMode === "allocation" || viewMode === "delta";
 
   const topRightSummary = useMemo(() => {
+    if (pfView) return pfView.topRight;
     if (viewMode === "pnl") {
       if (!summary) return "尚未啟動";
       return `風控期間 ${formatDecimal(summary.period_pnl, { sign: true, prefix: "$" })}`;
@@ -567,7 +826,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       ? `${(toPlotNumber(limits.leverage) * toPlotNumber(limits.symbol_share)).toFixed(2)}x`
       : leverageLimitText;
     return `${leverageText(effectiveLeverage)} / ${singleCap}`;
-  }, [viewMode, summary, risk, effectiveLeverage, limits, leverageLimitText, symbolShareText]);
+  }, [pfView, viewMode, summary, risk, effectiveLeverage, limits, leverageLimitText, symbolShareText]);
 
   const renderDonut = () => {
     let accumulatedArc = 0;
@@ -576,8 +835,12 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     let hudSub = "";
     let hudValueColor = "#f8fafc";
 
-    const hudUnavailable = viewMode === "pnl" ? summary === null : risk === null;
-    if (hudUnavailable) {
+    const hudUnavailable = pfView ? pfView.hudUnavailable : viewMode === "pnl" ? summary === null : risk === null;
+    if (pfView) {
+      hudValue = pfView.hudValue;
+      hudSub = pfView.hudSub;
+      hudValueColor = pfView.hudUnavailable ? "#71717a" : pfView.hudColor;
+    } else if (hudUnavailable) {
       hudValue = modeNotOpen ? "未開放" : "0%";
       hudSub = modeNotOpen ? "v1 僅 local-sim" : "尚無風控觀測";
       hudValueColor = "#71717a";
@@ -780,6 +1043,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
   const riskEquity = risk?.snapshot?.risk_equity ?? risk?.snapshot?.equity ?? summary?.equity ?? null;
 
   const donutFootCaption = useMemo(() => {
+    if (pfView) return pfView.foot;
     if (!risk && viewMode !== "pnl") return `上限 ${leverageLimitText} · 單幣 ${symbolShareText}`;
     if (viewMode === "pnl") {
       return summary?.basis_equity
@@ -788,9 +1052,10 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     }
     if (viewMode === "margin") return "local-sim 無保證金模型";
     return `上限 ${formatDecimal(capBudget, { prefix: "$" })} · ${topRightSummary}`;
-  }, [risk, viewMode, leverageLimitText, symbolShareText, summary, capBudget, topRightSummary]);
+  }, [pfView, risk, viewMode, leverageLimitText, symbolShareText, summary, capBudget, topRightSummary]);
 
   const kpiPair = useMemo(() => {
+    if (pfView) return pfView.kpi;
     if (viewMode === "pnl") {
       const periodPnl = summary?.period_pnl ?? null;
       const periodTone =
@@ -854,6 +1119,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       },
     };
   }, [
+    pfView,
     viewMode,
     summary,
     risk,
@@ -885,7 +1151,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
             !isSuperNarrow ? (
               <span
                 className={cn(
-                  "px-2 py-0.5 rounded-full text-t1 font-medium leading-none shrink-0 whitespace-nowrap border-0",
+                  "px-2 py-0.5 rounded-[4px] text-t1 font-medium leading-none shrink-0 whitespace-nowrap border-0",
                   statusChip.className
                 )}
                 title={statusTooltip}

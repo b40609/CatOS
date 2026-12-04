@@ -113,15 +113,19 @@ export function Link({
     isActive ? activeProps?.className : inactiveProps?.className,
   ].filter(Boolean).join(' ');
 
+  const { onClick: userOnClick, ...rest } = props;
   return (
     <a
       href={`#${to}`}
+      {...rest}
       onClick={(e) => {
+        // 呼叫端的 onClick（例如 stopPropagation）先跑，再導覽；不能讓它整個蓋掉導覽
+        if (typeof userOnClick === 'function') userOnClick(e);
+        if (e.defaultPrevented) return;
         e.preventDefault();
         navigate(to);
       }}
       className={combinedClass}
-      {...props}
     >
       {children}
     </a>

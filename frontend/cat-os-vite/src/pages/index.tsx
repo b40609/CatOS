@@ -1,176 +1,253 @@
-import { useState } from "react";
+import { useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { AlertTriangle, ArrowRight, Plus } from "lucide-react";
+import { ArrowUpRight, CandlestickChart, Radio, ShieldAlert, ShieldCheck } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
-import { LayoutModeToolbar } from "@/components/catos/layout-mode-toolbar";
-import { WorkspaceGrid } from "@/components/catos/workspace-grid";
+import { AccountEquityBand } from "@/components/catos/account-equity-band";
+import { BotsPositionsCard } from "@/components/catos/bots-positions-card";
 import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card";
-import { PortfolioEquityBand } from "@/components/catos/portfolio-equity-band";
-import {
-  ActivityCard,
-  Card,
-  EmptyHint,
-  ExposureCard,
-  PositionsCard,
-  heldPositions,
-  SegTabs,
-  StrategyTable,
-  useInstances,
-  useSingleBot,
-} from "@/components/catos/instance-widgets";
-import { usePersonalOs } from "@/state/personalOsStore";
+import { AllocationDonutCard } from "@/components/catos/allocation-donut-card";
+import { LayoutModeToolbar } from "@/components/catos/layout-mode-toolbar";
+import { UnifiedIncidentActivityCard } from "@/components/catos/unified-incident-activity-card";
+import { WorkspaceGrid } from "@/components/catos/workspace-grid";
 import type { CardId } from "@/state/layoutStore";
+import { useCatStore } from "@/state/catStore";
+import { ACTIVE_STATES } from "@/contracts";
+import { formatDecimal, signOf } from "@/lib/format";
+import { usePersonalOs } from "@/state/personalOsStore";
+import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { PortfolioDashboardProvider, usePortfolioDashboard } from "@/state/dashboardData";
+import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "系統總覽 · catOS Quant OS" },
-      { name: "description", content: "catOS 量化作業系統總覽：雙欄髮絲帳本、獨立策略啟停、曝險歸屬與本機帳本事件審計。" },
+      { title: "Dashboard · catOS Quant Terminal" },
+      { name: "description", content: "catOS 系統總覽：帳戶權益、多視角曝險額度、策略實例與持倉、策略管線與待處理事件審計。" },
+      { property: "og:title", content: "Dashboard · catOS Quant Terminal" },
+      { property: "og:description", content: "Crypto portfolio equity, multi-view exposure, bots & positions, strategy pipeline and action audit log in catOS." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   component: Dashboard,
 });
 
-function FocusOverview() {
-  const { data, error, reload } = useInstances(15000);
-  const singleBot = useSingleBot();
-  const [deckTab, setDeckTab] = useState<"strategies" | "positions">("strategies");
+/**
+ * 3 秒決策摘要條（僅在「精簡聚焦」檢視顯示）
+ * 把底層風控、槓桿、帶倉與模擬盤狀態翻譯為一句白話判讀，讓交易員進站 3 秒內確認全局安全。
+ */
+function DecisionSummaryStrip() {
+  const pf = usePortfolioDashboard();
+  const pfData = pf?.data ?? null;
+  const summary = useCatStore((s) => s.summary);
+  const risk = useCatStore((s) => s.risk);
+  const killSwitch = useCatStore((s) => s.killSwitch);
+  const bots = useCatStore((s) => s.bots);
+  const positions = useCatStore((s) => s.positions);
+  const connection = useCatStore((s) => s.connection);
 
-  if (!data) {
-    return (
-      <div className="rounded-md border border-border bg-surface">
-        <EmptyHint text={error ? `讀不到本機帳本狀態：${error}` : "讀取本機帳本中…"} />
-      </div>
-    );
-  }
+  const runningCount = useMemo(
+    () => bots.filter((b) => ACTIVE_STATES.has(b.state)).length,
+    [bots]
+  );
 
-  const singleBotRunning = singleBot.run?.state === "running";
-  const posCount = heldPositions(data).length;
+  const openCount = useMemo(() => {
+    const byBot = new Map(positions.map((p) => [p.bot_id, p]));
+    return bots.filter((b) => {
+      const s = signOf(byBot.get(b.bot_id)?.position ?? b.position);
+      return s === "positive" || s === "negative";
+    }).length;
+  }, [bots, positions]);
+
+  const verdict = useMemo(() => {
+    if (pf) {
+      if (pf.error && !pfData) {
+        return { tone: "warn" as const, badge: "帳本讀取失敗", sentence: `讀不到 OKX 模擬盤帳本：${pf.error}` };
+      }
+      if (!pfData) return { tone: "muted" as const, badge: "讀取中", sentence: "正在讀取四大策略帳本…" };
+      const fig = portfolioFigures(pfData);
+      const prefix = pf.showcase ? "預覽資料：" : "";
+      if (pfData.kill_switch_engaged) {
+        return { tone: "down" as const, badge: "Kill-Switch 已觸發", sentence: `${prefix}共用總開關鎖住，四大策略不會再調倉；到風控頁確認原因後解除` };
+      }
+      if (pfData.disaster_latched) {
+        return { tone: "down" as const, badge: "災難日損鎖住", sentence: `${prefix}當日虧損達 ${fmtPct(fig.disasterPct, { digits: 0 }) ?? "門檻"}，已禁止新開倉，只允許減倉` };
+      }
+      if (!pfData.account) {
+        return { tone: "warn" as const, badge: "尚無帳戶快照", sentence: `${prefix}${fig.runningCount} 個策略運行中，但還沒讀到 OKX 模擬盤帳戶，權益與持倉顯示「未取得」` };
+      }
+      const lev = fig.effectiveLeverage !== null ? `${fig.effectiveLeverage.toFixed(2)}x` : "未取得";
+      const day = fig.dayPct !== null ? `今日 ${fmtPct(fig.dayPct, { sign: true })}` : "今日基準未建立";
+      return {
+        tone: pf.showcase ? ("muted" as const) : ("up" as const),
+        badge: pf.showcase ? "預覽資料" : "OKX 模擬盤 · 正常",
+        sentence: `${prefix}${fig.runningCount} 個策略運行、${fig.pausedCount} 個暫停、${fig.stoppedCount} 個停止 · 帳戶持倉 ${fig.openPositionCount} 筆 · 有效槓桿 ${lev} · ${day}`,
+      };
+    }
+    if (killSwitch?.engaged) {
+      return {
+        tone: "down" as const,
+        badge: "Kill-Switch 已觸發",
+        sentence: killSwitch.engaged_record?.reason
+          ? `總開關鎖定中（${killSwitch.engaged_record.reason}），所有新開倉已禁止`
+          : "總開關鎖定中，僅允許人工檢查與減倉",
+      };
+    }
+    if (risk?.derived.status === "hard_latch") {
+      return {
+        tone: "down" as const,
+        badge: "Hard 日損鎖住",
+        sentence: "觸及日內硬停損門檻，已鎖定加倉並待人工檢核",
+      };
+    }
+    if (risk?.derived.status === "soft_latch" || risk?.mode === "NO_INCREASE") {
+      return {
+        tone: "warn" as const,
+        badge: "Soft 鎖住 · 禁增倉",
+        sentence: "觸及日損警戒線，僅允許減倉與平倉保護",
+      };
+    }
+    if (connection.status !== "ok" && connection.status !== "loading") {
+      return {
+        tone: "warn" as const,
+        badge: "後端連線異常",
+        sentence: `目前狀態 ${connection.detail ?? connection.status}，待服務恢復`,
+      };
+    }
+    if (!summary) {
+      return {
+        tone: "muted" as const,
+        badge: "待命就緒",
+        sentence: "尚無運行中的本機模擬 run，可由下方策略實例啟動或檢視 OKX 模擬盤",
+      };
+    }
+    const lev = formatDecimal(summary.effective_leverage, { digits: 2 });
+    const lim = formatDecimal(summary.leverage_limit, { digits: 1 });
+    return {
+      tone: "up" as const,
+      badge: "風控正常",
+      sentence:
+        openCount > 0
+          ? `目前 ${runningCount} 策略運行、${openCount} 筆帶倉，有效槓桿 ${lev}x / ${lim}x 上限，整體在安全範圍`
+          : `目前 ${runningCount} 策略待命中、空手無曝險，有效槓桿上限 ${lim}x`,
+    };
+  }, [pf, pfData, killSwitch, risk, connection, summary, runningCount, openCount]);
 
   return (
-    <div className="mx-auto w-full max-w-[1640px] space-y-3">
-      {/* 僅於舊單幣 Bot 真的運行中時提醒，平時不跟現行獨立策略搶版面 */}
-      {singleBotRunning && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn/40 bg-warn/10 px-3.5 py-2 text-t2 text-foreground">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="size-4 shrink-0 text-warn" />
-            <span>
-              舊版單幣 Bot（<strong className="font-mono">{singleBot.run?.strategy_id}</strong>）目前仍在運行中，請確認是否需管理或停止。
-            </span>
-          </div>
-          <Link
-            to="/demo-bot"
-            className="inline-flex items-center gap-1 rounded border border-warn/50 bg-background/70 px-2.5 py-1 font-mono text-t1 font-semibold text-warn hover:bg-warn/15"
-          >
-            前往管理 <ArrowRight className="size-3" />
-          </Link>
-        </div>
-      )}
-
-      {/* 第一層 12 欄黃金分割（7 : 5）：7777 雙欄髮絲帳本權益卡 + 曝險環圈卡 */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        <PortfolioEquityBand data={data} onReload={() => void reload()} className="xl:col-span-7" />
-        <div className="xl:col-span-5">
-          <ExposureCard data={data} />
-        </div>
-      </div>
-
-      {/* 第二層 12 欄黃金分割（7 : 5）：我的策略獨立實例 / 帳戶持倉合一卡 + 事件委託審計卡 */}
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-        <Card
-          className="xl:col-span-7"
-          title="我的策略"
-          meta={
-            <div className="flex items-center gap-2">
-              <SegTabs
-                value={deckTab}
-                onChange={(v) => setDeckTab(v as typeof deckTab)}
-                items={[
-                  { id: "strategies", label: `策略(${data.instances.length})` },
-                  { id: "positions", label: `持倉(${posCount})` },
-                ]}
-              />
-              <Link
-                to="/strategies"
-                title="前往策略中心管理與新增策略"
-                className="inline-flex size-7 items-center justify-center rounded border border-primary/50 bg-primary/15 text-primary hover:bg-primary/25 transition-colors"
-              >
-                <Plus className="size-3.5" />
-              </Link>
-            </div>
-          }
-          bodyClassName="p-0"
-        >
-          {deckTab === "strategies" ? (
-            <StrategyTable data={data} onChanged={() => void reload()} />
-          ) : (
-            <div className="p-0">
-              <PositionsCard data={data} />
-            </div>
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-white/[0.07] bg-surface px-4 py-2.5">
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-t2 font-medium shrink-0",
+            verdict.tone === "up"
+              ? "bg-ok/12 text-ok"
+              : verdict.tone === "down"
+              ? "bg-bad/14 text-bad"
+              : verdict.tone === "warn"
+              ? "bg-warn/14 text-warn"
+              : "bg-white/[0.06] text-muted-foreground"
           )}
-        </Card>
-
-        <div className="min-w-0 xl:col-span-5">
-          <ActivityCard data={data} />
-        </div>
+        >
+          {verdict.tone === "up" ? (
+            <ShieldCheck className="size-3.5 shrink-0" />
+          ) : (
+            <ShieldAlert className="size-3.5 shrink-0" />
+          )}
+          <span>{verdict.badge}</span>
+        </span>
+        <p className="text-t3 text-foreground/85 leading-snug sm:truncate font-sans">
+          {verdict.sentence}
+        </p>
       </div>
 
-      {/* 第三層：全景策略管線（7777 小圓角外殼） */}
-      <section className="min-w-0 overflow-hidden rounded-md border border-border bg-surface min-h-[280px] xl:h-[320px]">
-        <StrategyPipelineCard className="h-full" />
-      </section>
+      <div className="hidden md:flex items-center gap-1.5 shrink-0">
+        <Link
+          to="/demo-bot"
+          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.05] px-3 text-t2 font-medium text-foreground/85 hover:bg-white/[0.1] hover:text-foreground transition-colors"
+        >
+          <Radio className="size-3.5 text-primary" />
+          <span>OKX 模擬盤</span>
+          <ArrowUpRight className="size-3 opacity-70" />
+        </Link>
+        <Link
+          to="/backtest"
+          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-white/[0.05] px-3 text-t2 font-medium text-foreground/85 hover:bg-white/[0.1] hover:text-foreground transition-colors"
+        >
+          <CandlestickChart className="size-3.5 text-primary" />
+          <span>歷史回測</span>
+          <ArrowUpRight className="size-3 opacity-70" />
+        </Link>
+      </div>
     </div>
   );
 }
 
-function MultiPaneOverview() {
-  const { data, error, reload } = useInstances(15000);
-
-  if (!data) {
-    return (
-      <div className="rounded-md border border-border bg-surface">
-        <EmptyHint text={error ? `讀不到本機帳本狀態：${error}` : "讀取本機帳本中…"} />
-      </div>
-    );
-  }
-
+function Dashboard() {
+  const viewMode = usePersonalOs((s) => s.overviewLayout);
+  const isMobile = useIsMobile();
   const renderCard = (cardId: CardId) => {
     switch (cardId) {
       case "equity":
-        return <PortfolioEquityBand data={data} onReload={() => void reload()} className="h-full border-0 rounded-none" />;
+        return <AccountEquityBand className="h-full" />;
+
       case "allocation":
-        return <ExposureCard data={data} />;
-      case "positions":
-        return <PositionsCard data={data} />;
+        return <AllocationDonutCard className="h-full" />;
+
       case "bots":
-        return (
-          <Card title="我的策略" bodyClassName="p-0" className="h-full border-0 rounded-none">
-            <StrategyTable data={data} onChanged={() => void reload()} />
-          </Card>
-        );
+      case "positions":
+        return <BotsPositionsCard className="h-full" />;
+
       case "pipeline":
         return <StrategyPipelineCard className="h-full" />;
+
       case "activity_deck":
       case "incidents":
       case "fills":
-        return <ActivityCard data={data} />;
+        return <UnifiedIncidentActivityCard className="h-full" />;
+
       default:
         return null;
     }
   };
 
-  return <WorkspaceGrid renderCard={renderCard} />;
-}
-
-function Dashboard() {
-  const overviewLayout = usePersonalOs((s) => s.overviewLayout);
-  const isMobile = useIsMobile();
-  const isWorkspace = !isMobile && overviewLayout === "workspace";
-
   return (
-    <AppShell dashboardTools={isWorkspace ? <LayoutModeToolbar /> : undefined}>
-      {isWorkspace ? <MultiPaneOverview /> : <FocusOverview />}
+    <PortfolioDashboardProvider>
+    <AppShell dashboardTools={!isMobile && viewMode === "workspace" ? <LayoutModeToolbar /> : undefined}>
+      {viewMode === "focus" || isMobile ? (
+        <div className="mx-auto w-full max-w-[1640px] space-y-3">
+          {/* 一句話風控與總體判讀條 */}
+          <DecisionSummaryStrip />
+
+          {/* 第一層：12 欄黃金分割 — 大權益曲線 (7) + 曝險圓環 (5) */}
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden h-[492px] sm:h-[364px]">
+              <AccountEquityBand className="h-full" />
+            </section>
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[348px] xl:h-[364px]">
+              <AllocationDonutCard className="h-full" />
+            </section>
+          </div>
+
+          {/* 第二層：12 欄黃金分割 — 策略實例與持倉 (7) + 待處理與事件審計 (5) */}
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:h-[372px]">
+              <BotsPositionsCard className="h-full" />
+            </section>
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:h-[372px]">
+              <UnifiedIncidentActivityCard className="h-full" />
+            </section>
+          </div>
+
+          {/* 第三層：全景策略管線（提案 → 研究 → 待核准 → 模擬盤 → 實盤） */}
+          <section className="min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[300px] xl:h-[340px]">
+            <StrategyPipelineCard className="h-full" />
+          </section>
+        </div>
+      ) : (
+        <WorkspaceGrid renderCard={renderCard} />
+      )}
     </AppShell>
+    </PortfolioDashboardProvider>
   );
 }

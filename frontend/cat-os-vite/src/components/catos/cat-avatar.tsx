@@ -201,7 +201,7 @@ export function CatAvatar({
   return (
     <span
       className={cn(
-        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#0c0d12] ring-1 ring-white/[0.14] shadow-sm select-none",
+        "relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#0c0d12] ring-1 ring-white/[0.12] shadow-sm select-none",
         sizeCls,
         className
       )}

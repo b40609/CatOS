@@ -1,198 +1,145 @@
 import { Link, useRouterState } from "@tanstack/react-router";
+import { AccountMenu } from "@/components/catos/account-menu";
 import {
-  Activity,
-  ArrowLeftRight,
-  BarChart3,
   Bot,
-  Building2,
   CandlestickChart,
   Cat,
+  ChevronDown,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Cpu,
   FlaskConical,
-  Globe,
   LayoutDashboard,
-  LayoutGrid,
-  Lock,
-  Microscope,
   MoreHorizontal,
-  Newspaper,
-  PanelLeftClose,
-  PanelLeftOpen,
   Radar,
-  RefreshCw,
+  Radio,
+  ScrollText,
   Search,
   Settings2,
   ShieldCheck,
-  Sparkles,
-  Users,
-  Wallet,
+  TrendingUp,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
+import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { usePersonalOs } from "@/state/personalOsStore";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
-import { instancesApi } from "@/adapters/strategy-instances-adapter";
-import { CardManagerDropdown } from "@/components/catos/card-manager-dropdown";
 import { ControlCenterPopover } from "@/components/catos/control-center-popover";
+import { BrainCircuit, Microscope, Repeat2, ClipboardList, Layers, Telescope, History, Compass, Wallet } from "lucide-react";
 import { NotificationsPopover } from "@/components/catos/notifications-popover";
-import { AccountMenu } from "@/components/catos/account-menu";
 import { CommandPalette } from "@/components/catos/command-palette";
-import { CatAvatar } from "@/components/catos/cat-avatar";
-import { PersonalOsModal } from "@/components/catos/personal-os-modal";
-import { OsStatusBar } from "@/components/catos/os-status-bar";
+import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
+  useSidebarStore,
+  MIN_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  FOLDED_SIDEBAR_WIDTH,
   COLLAPSE_THRESHOLD,
   EXPAND_THRESHOLD,
-  FOLDED_SIDEBAR_WIDTH,
-  MAX_SIDEBAR_WIDTH,
-  MIN_SIDEBAR_WIDTH,
-  useSidebarStore,
 } from "@/state/sidebarStore";
-import pkg from "../../../package.json";
 
 interface NavigationItem {
   to: string;
   name: string;
   sub: string;
   short: string;
-  icon: LucideIcon;
-  match?: (pathname: string) => boolean;
 }
 
 interface NavigationGroup {
   key: string;
-  titleMono: string;
   titleZh: string;
+  titleEn: string;
+  shortZh: string;
+  shortEn: string;
+  icon: LucideIcon;
   items: NavigationItem[];
 }
 
-/**
- * 2026-12-03 CatOS 7777 雙語精密側欄架構：
- * - 單層直達（Icon ＋ 中文名 ＋ 英文副標），杜絕多層折疊文字海
- * - 每個大領域的子頁面統一收納於該頁頂部的 CatSubTabs 微圓角切換軌
- */
+const HOME_ITEM: NavigationItem = {
+  to: "/",
+  name: "系統總覽",
+  sub: "Overview",
+  short: "總覽",
+};
+
+const ITEM_ICONS: Record<string, LucideIcon> = {
+  "/pro-chart": CandlestickChart, "/radar": Radar, "/bot-studio": Bot, "/ai-lab": BrainCircuit,
+  "/research-lab": Microscope, "/intel-hub": Telescope, "/strategies": Layers, "/backtest": History,
+  "/optimization": Settings2, "/validation": Repeat2, "/review": ClipboardList, "/bots": Cpu,
+  "/demo-bot": Radio, "/live": Wallet, "/risk": ShieldCheck,
+};
+function NavLabel({zh,en}: {zh:string; en:string}) {
+  return <span className="flex min-w-0 flex-col leading-tight"><span className="truncate">{zh}</span><span className="truncate font-mono text-t1 text-muted-foreground">{en}</span></span>;
+}
 const NAV_GROUPS: NavigationGroup[] = [
   {
-    key: "overview",
-    titleMono: "OVERVIEW",
-    titleZh: "總覽",
+    key: "pro",
+    titleZh: "專業看盤",
+    titleEn: "Pro Desk",
+    shortZh: "專業",
+    shortEn: "Pro",
+    icon: Radar,
     items: [
-      {
-        to: "/",
-        name: "系統總覽",
-        sub: "DASHBOARD",
-        short: "總覽",
-        icon: LayoutDashboard,
-        match: (p) => p === "/",
-      },
+      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
+      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
+      { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
+      { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
+      { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
+      { to: "/intel-hub", name: "即時情報與精簡", sub: "Live Intel", short: "情報" },
     ],
   },
   {
-    key: "trading",
-    titleMono: "TRADING",
-    titleZh: "交易與帳戶",
+    key: "strategy",
+    titleZh: "策略研究",
+    titleEn: "Research",
+    shortZh: "研究",
+    shortEn: "Lab",
+    icon: TrendingUp,
     items: [
-      {
-        to: "/strategies",
-        name: "策略中心",
-        sub: "STRATEGIES",
-        short: "策略",
-        icon: Bot,
-        match: (p) => p === "/strategies" || p.startsWith("/strategy/") || p === "/demo-bot" || p === "/bots",
-      },
-      {
-        to: "/account",
-        name: "帳戶與執行",
-        sub: "ACCOUNT",
-        short: "帳戶",
-        icon: Wallet,
-        match: (p) => p === "/account",
-      },
-      {
-        to: "/risk",
-        name: "風控與實盤",
-        sub: "RISK & LIVE",
-        short: "風控",
-        icon: ShieldCheck,
-        match: (p) => p === "/risk" || p === "/live",
-      },
+      { to: "/strategies", name: "策略中心", sub: "Strategy Hub", short: "策略" },
+      { to: "/backtest", name: "歷史回測", sub: "Backtesting", short: "回測" },
+      { to: "/optimization", name: "參數優化", sub: "Optimization", short: "優化" },
+      { to: "/validation", name: "滾動驗證", sub: "Walk-Forward", short: "驗證" },
+      { to: "/review", name: "策略覆盤", sub: "Strategy Review", short: "覆盤" },
     ],
   },
   {
-    key: "market",
-    titleMono: "MARKET & INTEL",
-    titleZh: "市場與情報",
+    key: "execution",
+    titleZh: "交易執行",
+    titleEn: "Execution",
+    shortZh: "執行",
+    shortEn: "Exec",
+    icon: Cpu,
     items: [
-      { to: "/pro-chart", name: "專業圖表", sub: "PRO CHART", short: "圖表", icon: CandlestickChart },
-      { to: "/markets", name: "行情總覽", sub: "MARKETS", short: "行情", icon: BarChart3 },
-      { to: "/radar", name: "異動雷達", sub: "RADAR", short: "雷達", icon: Radar },
-      { to: "/derivatives", name: "衍生品", sub: "DERIVATIVES", short: "衍生", icon: Activity },
-      { to: "/flows", name: "資金流", sub: "CAPITAL FLOW", short: "資金", icon: ArrowLeftRight },
-      { to: "/us-stocks", name: "美股市場", sub: "US EQUITIES", short: "美股", icon: Building2 },
-      { to: "/macro", name: "宏觀總經", sub: "MACRO", short: "宏觀", icon: Globe },
-      { to: "/news", name: "資訊早報", sub: "INTEL FEED", short: "資訊", icon: Newspaper },
-      { to: "/copy", name: "鏈上鏡像", sub: "ON-CHAIN MIRROR", short: "鏡像", icon: Users },
-    ],
-  },
-  {
-    key: "quant",
-    titleMono: "QUANT LAB",
-    titleZh: "量化研發",
-    items: [
-      {
-        to: "/backtest",
-        name: "回測與驗證",
-        sub: "BACKTEST LAB",
-        short: "回測",
-        icon: FlaskConical,
-        match: (p) => p === "/backtest" || p === "/optimization" || p === "/validation" || p === "/review",
-      },
-      {
-        to: "/research-lab",
-        name: "研究與工具",
-        sub: "RESEARCH LAB",
-        short: "研究",
-        icon: Microscope,
-        match: (p) => p === "/research-lab" || p === "/ai-lab" || p === "/bot-studio" || p === "/intel-hub",
-      },
-    ],
-  },
-  {
-    key: "system",
-    titleMono: "SYSTEM",
-    titleZh: "系統",
-    items: [
-      {
-        to: "/settings",
-        name: "系統與日誌",
-        sub: "SETTINGS & LOGS",
-        short: "系統",
-        icon: Settings2,
-        match: (p) => p === "/settings" || p === "/logs",
-      },
+      { to: "/bots", name: "本機模擬實例", sub: "Local Bots", short: "本機" },
+      { to: "/demo-bot", name: "OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
+      { to: "/live", name: "OKX 實盤", sub: "OKX Live", short: "實盤" },
+      { to: "/risk", name: "風控中心", sub: "Risk Control", short: "風控" },
     ],
   },
 ];
 
-const EXTRA_BREADCRUMBS: Record<string, { name: string; sub: string }> = {
-  "/optimization": { name: "參數優化", sub: "OPTIMIZATION" },
-  "/validation": { name: "滾動驗證", sub: "WALK-FORWARD" },
-  "/review": { name: "策略覆盤", sub: "STRATEGY REVIEW" },
-  "/ai-lab": { name: "AI 結構審查", sub: "AI ANALYSIS" },
-  "/bot-studio": { name: "機器人工作室", sub: "BOT STUDIO" },
-  "/intel-hub": { name: "情報中樞", sub: "INTEL HUB" },
-  "/live": { name: "實盤閘門", sub: "LIVE GATE" },
-  "/logs": { name: "系統日誌", sub: "SYSTEM LOGS" },
-  "/demo-bot": { name: "單幣 Bot（進階）", sub: "SINGLE BOT" },
-  "/bots": { name: "本機重播模擬", sub: "LOCAL SIM" },
-};
+const FOOTER_LINKS: {
+  to: string;
+  nameZh: string;
+  nameEn: string;
+  shortZh: string;
+  shortEn: string;
+  icon: LucideIcon;
+}[] = [
+  { to: "/logs", nameZh: "系統日誌", nameEn: "Logs", shortZh: "日誌", shortEn: "Logs", icon: ScrollText },
+  { to: "/settings", nameZh: "系統設定", nameEn: "Settings", shortZh: "設定", shortEn: "Set", icon: Settings2 },
+];
 
-const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+const ALL_ITEMS: NavigationItem[] = [
+  HOME_ITEM,
+  ...NAV_GROUPS.flatMap((g) => g.items),
+  ...FOOTER_LINKS.map((f) => ({ to: f.to, name: f.nameZh, sub: f.nameEn, short: f.shortZh })),
+];
 
 const MOBILE_PRIMARY_TABS: {
   to: string;
@@ -200,70 +147,94 @@ const MOBILE_PRIMARY_TABS: {
   labelEn: string;
   icon: LucideIcon;
 }[] = [
-  { to: "/", labelZh: "總覽", labelEn: "Home", icon: LayoutDashboard },
-  { to: "/strategies", labelZh: "策略", labelEn: "Strategies", icon: Bot },
-  { to: "/account", labelZh: "帳戶", labelEn: "Account", icon: Wallet },
   { to: "/pro-chart", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
+  { to: "/radar", labelZh: "雷達", labelEn: "Radar", icon: Radar },
+  { to: "/", labelZh: "首頁", labelEn: "Home", icon: LayoutDashboard },
+  { to: "/demo-bot", labelZh: "模擬盤", labelEn: "Demo", icon: Radio },
 ];
 
 export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
   const {
     collapsed,
     sidebarWidth,
+    openGroups,
     setCollapsed,
     setSidebarWidth,
     resetSidebarWidth,
     toggleCollapsed,
+    toggleGroup,
+    ensureGroupOpen,
   } = useSidebarStore();
 
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { language } = useI18n();
-  const isZh = language === "zh-TW";
-  const isMobile = useIsMobile();
-
-  const {
-    interfaceMode,
-    overviewLayout,
-    showStatusBar,
-    pinnedTopControls,
-    liteModules,
-    avatarId,
-    customAvatarUrl,
-    displayName,
-    traderBadge,
-    setOverviewLayout,
-  } = usePersonalOs();
-  const { enabled: showcaseEnabled, toggle: toggleShowcase, setEnabled: setShowcaseEnabled } = useShowcaseMode();
-
-  const [isResizing, setIsResizing] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [pinRefreshBusy, setPinRefreshBusy] = useState(false);
-
+  const current = ALL_ITEMS.find((n) => n.to === pathname);
+  const { interfaceMode, liteModules, setInterfaceMode } = usePersonalOs();
   const visibleGroups = useMemo(() => {
     if (interfaceMode === "pro") return NAV_GROUPS;
     return NAV_GROUPS.map((g) => ({
       ...g,
-      items: g.items.filter((it) => {
-        if (g.key === "overview" || g.key === "trading" || g.key === "system") return true;
-        return liteModules[it.to] !== false;
-      }),
+      items: g.items.filter((it) => liteModules[it.to] !== false),
     })).filter((g) => g.items.length > 0);
   }, [interfaceMode, liteModules]);
+  const activeGroup = visibleGroups.find((g) => g.items.some((item) => item.to === pathname));
+  const { language } = useI18n();
+  const isZh = language === "zh-TW";
+  const isMobile = useIsMobile();
+  const { enabled: showcaseEnabled, setEnabled: setShowcaseEnabled } = useShowcaseMode();
 
-  const currentMeta = useMemo(() => {
-    if (pathname.startsWith("/strategy/")) {
-      return { name: "策略詳情", sub: "STRATEGY DETAIL" };
+  // 直接進入某子頁時，自動確保所屬父群組展開（同時保留其他已展開的群組）
+  useEffect(() => {
+    if (activeGroup) {
+      ensureGroupOpen(activeGroup.key);
     }
-    if (EXTRA_BREADCRUMBS[pathname]) {
-      return EXTRA_BREADCRUMBS[pathname];
+  }, [activeGroup, ensureGroupOpen]);
+
+  // 窄欄 Hover/Focus 浮出子選單（對標 Sentrix 72px 窄欄 Flyout，不擠壓主畫面寬度）
+  const [flyout, setFlyout] = useState<{ group: NavigationGroup; top: number } | null>(null);
+  const flyoutCloseTimer = useRef<number | null>(null);
+
+  const cancelFlyoutClose = () => {
+    if (flyoutCloseTimer.current !== null) {
+      window.clearTimeout(flyoutCloseTimer.current);
+      flyoutCloseTimer.current = null;
     }
-    const found = ALL_NAV_ITEMS.find((it) => (it.match ? it.match(pathname) : it.to === pathname));
-    return found ? { name: found.name, sub: found.sub } : { name: "系統總覽", sub: "DASHBOARD" };
+  };
+
+  const openFlyout = (group: NavigationGroup, anchorEl: HTMLElement) => {
+    cancelFlyoutClose();
+    const rect = anchorEl.getBoundingClientRect();
+    const maxTop = Math.max(16, window.innerHeight - (group.items.length * 38 + 64));
+    setFlyout({ group, top: Math.min(rect.top, maxTop) });
+  };
+
+  const scheduleFlyoutClose = () => {
+    cancelFlyoutClose();
+    flyoutCloseTimer.current = window.setTimeout(() => {
+      setFlyout(null);
+    }, 160);
+  };
+
+  // 行動端「更多」完整分類抽屜
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  useEffect(() => {
+    setFlyout(null);
+    setMobileMoreOpen(false);
   }, [pathname]);
 
-  const effectiveCollapsed = collapsed;
-  const effectiveWidth = isMobile ? 0 : effectiveCollapsed ? FOLDED_SIDEBAR_WIDTH : sidebarWidth;
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setFlyout(null);
+        setMobileMoreOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, []);
+
+  const effectiveWidth = isMobile ? 0 : collapsed ? FOLDED_SIDEBAR_WIDTH : sidebarWidth;
+  const [isResizing, setIsResizing] = useState(false);
 
   const collapsedRef = useRef(collapsed);
   collapsedRef.current = collapsed;
@@ -277,7 +248,9 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     const startW = collapsedRef.current ? FOLDED_SIDEBAR_WIDTH : sidebarWidthRef.current;
 
     const onPointerMove = (moveEvent: PointerEvent) => {
-      const rawTarget = startW + (moveEvent.clientX - startX);
+      const deltaX = moveEvent.clientX - startX;
+      const rawTarget = startW + deltaX;
+
       if (collapsedRef.current) {
         if (rawTarget > EXPAND_THRESHOLD) {
           collapsedRef.current = false;
@@ -286,11 +259,13 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         }
         return;
       }
+
       if (rawTarget < COLLAPSE_THRESHOLD) {
         collapsedRef.current = true;
         setCollapsed(true);
         return;
       }
+
       collapsedRef.current = false;
       setCollapsed(false);
       setSidebarWidth(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, rawTarget)));
@@ -306,6 +281,11 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
+  };
+
+  const handleResizerDblClick = () => {
+    collapsedRef.current = false;
+    resetSidebarWidth();
   };
 
   useEffect(() => {
@@ -326,7 +306,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         const target = e.target as HTMLElement | null;
-        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
           return;
         }
         e.preventDefault();
@@ -341,419 +326,596 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     window.dispatchEvent(new CustomEvent("catos-open-command-palette"));
   };
 
-  const isItemActive = (item: NavigationItem) =>
-    item.match ? item.match(pathname) : pathname === item.to;
+  const isMobileMoreActive =
+    !MOBILE_PRIMARY_TABS.some((tab) => tab.to === pathname);
 
   return (
-    <div className="min-h-[100dvh] overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/20 selection:text-primary">
-      {/* 桌機左側 7777 雙語＋Icon 精密側邊欄 */}
+    <div className="min-h-[100dvh] overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
+      {/* ==================== 桌機側邊欄（1:1 對標 Sentrix：品牌+回測圖表 / 獨立捲動分類 / 極簡底部+收合） ==================== */}
       {!isMobile && (
         <aside
           style={{ width: effectiveWidth }}
           className={cn(
-            "fixed inset-y-0 left-0 z-30 flex flex-col border-r border-sidebar-border bg-sidebar select-none",
-            !isResizing && "transition-[width] duration-200",
+            "fixed inset-y-0 left-0 z-30 flex flex-col border-r border-white/[0.07] bg-sidebar select-none",
+            !isResizing && "transition-[width] duration-200 ease-out"
           )}
         >
-          {/* 可拖曳寬度分隔條 */}
+          {/* 寬度拖曳分隔條 */}
           <div
-            className="sidebar-resizer absolute top-0 -right-[5px] bottom-0 z-40 flex w-[10px] cursor-col-resize items-center justify-center touch-none group"
+            className="absolute top-0 -right-[5px] bottom-0 w-[10px] cursor-col-resize z-40 flex items-center justify-center select-none touch-none group"
             onPointerDown={handleResizerPointerDown}
-            onDoubleClick={() => {
-              collapsedRef.current = false;
-              resetSidebarWidth();
-            }}
-            title={effectiveCollapsed ? "雙擊或向右拖移展開側邊欄" : "拖移調整寬度 · 雙擊重設"}
+            onDoubleClick={handleResizerDblClick}
+            title={collapsed ? "向右拖移展開側邊欄" : "拖移調整寬度 · 雙擊重設 (256px)"}
             role="separator"
             aria-orientation="vertical"
           >
             <div
               className={cn(
-                "pointer-events-none absolute inset-y-0 left-[4px] w-[2px] transition-colors",
-                isResizing ? "bg-primary" : "bg-transparent group-hover:bg-primary/60",
+                "absolute inset-y-0 left-[4px] w-[2px] transition-colors pointer-events-none",
+                isResizing ? "bg-primary" : "bg-transparent group-hover:bg-primary/65"
               )}
             />
           </div>
 
-          {/* 頂部 Logo 區 */}
-          <div
-            className={cn(
-              "flex h-12 shrink-0 items-center border-b border-sidebar-border/70",
-              effectiveCollapsed ? "justify-center px-0" : "justify-between px-3",
-            )}
-          >
-            <Link
-              to="/"
-              className={cn("flex items-center min-w-0", effectiveCollapsed ? "justify-center" : "gap-2.5")}
-              title="CatOS Quant OS"
-            >
-              <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground shadow-xs">
-                <Cat className="size-4" strokeWidth={2.1} />
-              </span>
-              {!effectiveCollapsed && (
-                <div className="flex items-baseline gap-1.5 min-w-0">
-                  <span className="text-base font-semibold tracking-tight text-foreground">
-                    catOS<span className="text-primary">.</span>
-                  </span>
-                  <span className="font-mono text-t1 text-muted-foreground/70">v{pkg.version}</span>
-                </div>
-              )}
-            </Link>
-            {!effectiveCollapsed && (
-              <button
-                type="button"
-                onClick={toggleCollapsed}
-                title="收合側邊欄 (Ctrl+B)"
-                aria-label="收合側邊欄"
-                className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground transition-colors cursor-pointer"
-              >
-                <PanelLeftClose className="size-4" />
-              </button>
-            )}
-          </div>
+          {/* 1. 頂部品牌列 + Sentrix 同款暖金漸層「回測圖表 ›」（對標 Sentrix「專業圖表 ›」） */}
+          {!collapsed ? (
+            <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3.5 border-b border-white/[0.06]">
+              <Link to="/" className="flex items-center gap-2 min-w-0 group" title="CatOS">
+                <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary transition-colors group-hover:border-primary/40">
+                  <Cat className="size-4.5" strokeWidth={2} />
+                </span>
+                <span className="text-base font-bold tracking-tight text-foreground truncate">
+                  CatOS
+                </span>
+              </Link>
 
-          {/* 單層直達雙語＋Icon 導覽列 */}
+              <Link
+                to="/pro-chart"
+                className="catos-cta-pill inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-t2 font-semibold transition-all"
+                title={isZh ? "開啟多幣專業圖表工作區" : "Open Pro Chart"}
+              >
+                <CandlestickChart className="size-3.5" strokeWidth={2.2} />
+                <span>{isZh ? "專業圖表" : "Pro Chart"}</span>
+                <ChevronRight className="size-3.5 -mr-0.5" strokeWidth={2.4} />
+              </Link>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 py-3 shrink-0 border-b border-white/[0.06]">
+              <Link
+                to="/"
+                className="grid size-9 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary hover:border-primary/40 transition-colors"
+                title="CatOS 系統總覽"
+              >
+                <Cat className="size-5" strokeWidth={2} />
+              </Link>
+              <Link
+                to="/pro-chart"
+                className="catos-cta-pill grid size-9 place-items-center rounded-full transition-all"
+                title={isZh ? "專業圖表" : "Pro Charts"}
+              >
+                <CandlestickChart className="size-4" strokeWidth={2.2} />
+              </Link>
+            </div>
+          )}
+
+          {/* 2. 中部獨立捲動導覽區 */}
           <nav
-            aria-label="Main navigation"
-            className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-2.5 [overscroll-behavior:contain] [-webkit-overflow-scrolling:touch]"
+            aria-label={isZh ? "主導覽" : "Main navigation"}
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar",
+              collapsed ? "px-1.5 py-2.5 space-y-1.5" : "px-2.5 py-3 space-y-1"
+            )}
           >
-            {visibleGroups.map((group) => (
-              <div key={group.key} className="space-y-0.5">
-                {!effectiveCollapsed && (
-                  <p className="mb-1 px-2.5 pt-1 font-mono text-t1 font-semibold uppercase tracking-wider text-muted-foreground/55 truncate">
-                    {group.titleMono}
-                  </p>
+            {/* 系統總覽直達入口 */}
+            {!collapsed ? (
+              <Link
+                to="/"
+                activeOptions={{ exact: true }}
+                className={cn(
+                  "flex h-10 items-center gap-2.5 rounded-xl border px-3 text-t4 transition-colors",
+                  pathname === "/"
+                    ? "border-primary/75 bg-primary/[0.08] font-semibold text-foreground"
+                    : "border-transparent font-medium text-foreground/80 hover:bg-white/[0.05] hover:text-foreground"
                 )}
-                <div className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = isItemActive(item);
-                    return (
-                      <Link
-                        key={item.to}
-                        to={item.to}
-                        title={`${item.name} · ${item.sub}`}
-                        className={cn(
-                          "group relative transition-colors border",
-                          effectiveCollapsed
-                            ? "mx-auto my-0.5 flex size-10 items-center justify-center rounded-md"
-                            : "flex min-h-[42px] items-center gap-2.5 rounded-md px-2.5 py-1.5",
-                          active
-                            ? "border-primary/45 bg-primary/12 text-foreground shadow-xs"
-                            : "border-transparent text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
-                        )}
-                      >
-                        <span className="relative flex size-5 shrink-0 items-center justify-center">
-                          <Icon
+              >
+                <LayoutDashboard
+                  className={cn("size-[18px] shrink-0", pathname === "/" ? "text-primary" : "text-muted-foreground")}
+                  strokeWidth={1.8}
+                />
+                <NavLabel zh={HOME_ITEM.name} en={HOME_ITEM.sub} />
+              </Link>
+            ) : (
+              <Link
+                to="/"
+                activeOptions={{ exact: true }}
+                onMouseEnter={() => setFlyout(null)}
+                className={cn(
+                  "mx-auto flex h-[50px] w-[58px] flex-col items-center justify-center gap-1 rounded-xl border transition-colors",
+                  pathname === "/"
+                    ? "border-primary/75 bg-primary/[0.10] text-foreground font-semibold"
+                    : "border-transparent text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                )}
+                title={isZh ? HOME_ITEM.name : HOME_ITEM.sub}
+              >
+                <LayoutDashboard
+                  className={cn("size-[18px]", pathname === "/" && "text-primary")}
+                  strokeWidth={1.8}
+                />
+                <span className="text-t1 leading-none">
+                  {isZh ? HOME_ITEM.short : "Home"}
+                </span>
+              </Link>
+            )}
+
+            {/* 可獨立展開／同時多開的分類群組（依專業／簡易模式動態篩選） */}
+            {visibleGroups.map((group) => {
+              const GroupIcon = group.icon;
+              const isGroupActive = group.items.some((item) => item.to === pathname);
+              const isOpen = Boolean(openGroups[group.key]);
+
+              if (collapsed) {
+                return (
+                  <button
+                    key={group.key}
+                    type="button"
+                    aria-expanded={flyout?.group.key === group.key}
+                    aria-current={isGroupActive ? "true" : undefined}
+                    onMouseEnter={(e) => openFlyout(group, e.currentTarget)}
+                    onMouseLeave={scheduleFlyoutClose}
+                    onFocus={(e) => openFlyout(group, e.currentTarget)}
+                    onClick={(e) => {
+                      if (flyout?.group.key === group.key) {
+                        setFlyout(null);
+                      } else {
+                        openFlyout(group, e.currentTarget);
+                      }
+                    }}
+                    className={cn(
+                      "mx-auto flex h-[50px] w-[58px] flex-col items-center justify-center gap-1 rounded-xl border transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+                      isGroupActive || flyout?.group.key === group.key
+                        ? "border-primary/75 bg-primary/[0.10] text-foreground font-semibold"
+                        : "border-transparent text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                    )}
+                    title={isZh ? group.titleZh : group.titleEn}
+                  >
+                    <GroupIcon
+                      className={cn("size-[18px]", (isGroupActive || flyout?.group.key === group.key) && "text-primary")}
+                      strokeWidth={1.8}
+                    />
+                    <span className="text-t1 leading-none">
+                      {isZh ? group.shortZh : group.shortEn}
+                    </span>
+                  </button>
+                );
+              }
+
+              return (
+                <div key={group.key} className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group.key)}
+                    aria-expanded={isOpen}
+                    aria-current={isGroupActive ? "true" : undefined}
+                    className={cn(
+                      "flex h-10 w-full items-center gap-2.5 rounded-xl border px-3 text-left text-t4 transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60",
+                      isGroupActive
+                        ? "border-primary/75 bg-primary/[0.06] font-semibold text-foreground"
+                        : "border-transparent font-medium text-foreground/85 hover:bg-white/[0.05] hover:text-foreground"
+                    )}
+                  >
+                    <GroupIcon
+                      className={cn(
+                        "size-[18px] shrink-0",
+                        isGroupActive ? "text-primary" : "text-muted-foreground"
+                      )}
+                      strokeWidth={1.8}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {isZh ? group.titleZh : group.titleEn}
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown className="size-4 shrink-0 text-muted-foreground/80" />
+                    ) : (
+                      <ChevronRight className="size-4 shrink-0 text-muted-foreground/70" />
+                    )}
+                  </button>
+
+                  {isOpen && (
+                    <div className="mt-1 space-y-0.5">
+                      {group.items.map((item) => {
+                        const isItemActive = pathname === item.to;
+                        const ItemIcon = ITEM_ICONS[item.to] ?? Compass;
+                        return (
+                          <Link
+                            key={item.to}
+                            to={item.to}
+                            aria-current={isItemActive ? "page" : undefined}
                             className={cn(
-                              "size-4 shrink-0 transition-colors",
-                              active ? "text-primary" : "text-muted-foreground group-hover:text-foreground",
+                              "flex h-9 items-center gap-2.5 rounded-lg pl-5 pr-3 text-t4 transition-colors",
+                              isItemActive
+                                ? "bg-white/[0.08] font-semibold text-foreground"
+                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
                             )}
-                            strokeWidth={1.8}
-                          />
-                        </span>
-                        {!effectiveCollapsed && (
-                          <div className="flex min-w-0 flex-1 flex-col leading-tight">
-                            <span
-                              className={cn(
-                                "truncate text-t3 tracking-wide",
-                                active ? "font-semibold text-primary" : "font-medium text-foreground/90",
-                              )}
-                            >
-                              {isZh ? item.name : item.sub}
-                            </span>
-                            <span className="mt-0.5 truncate font-mono text-t1 font-medium uppercase tracking-wider text-muted-foreground/75">
-                              {isZh ? item.sub : item.name}
-                            </span>
-                          </div>
-                        )}
-                      </Link>
-                    );
-                  })}
+                          >
+                            <ItemIcon className="size-4 shrink-0" strokeWidth={1.65}/><NavLabel zh={item.name} en={item.sub} />
+                            {isItemActive && (
+                              <span className="size-1.5 shrink-0 rounded-full bg-primary" />
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </nav>
 
-          {/* 側欄底部個人檔案條 */}
-          <div className="shrink-0 border-t border-sidebar-border/70 p-2">
-            {effectiveCollapsed ? (
-              <button
-                type="button"
-                onClick={toggleCollapsed}
-                title="展開側邊欄 (Ctrl+B)"
-                aria-label="展開側邊欄"
-                className="mx-auto grid size-9 place-items-center rounded-md border border-transparent text-muted-foreground hover:border-border hover:bg-white/[0.05] hover:text-foreground transition-colors cursor-pointer"
-              >
-                <PanelLeftOpen className="size-4" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setProfileModalOpen(true)}
-                className="flex w-full items-center gap-2.5 rounded-md border border-transparent px-2 py-1.5 text-left transition-colors hover:border-border hover:bg-white/[0.04] cursor-pointer"
-              >
-                <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="sm" />
-                <div className="min-w-0 flex-1 leading-tight">
-                  <div className="truncate text-t3 font-semibold text-foreground">{displayName || "CatOS"}</div>
-                  <div className="truncate font-mono text-t1 uppercase tracking-wider text-muted-foreground">
-                    {traderBadge || "QUANT OS"}
-                  </div>
+          {/* 3. 底部固定區（1:1 復刻 Sentrix 側欄底部：系統日誌／系統設定／本機工作站 «） */}
+          <div className="mt-auto shrink-0 border-t border-white/[0.07] px-2.5 py-2 space-y-0.5">
+            {FOOTER_LINKS.map((item) => {
+              const Icon = item.icon;
+              const active = pathname === item.to;
+              if (collapsed) {
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    onMouseEnter={() => setFlyout(null)}
+                    className={cn(
+                      "mx-auto flex h-10 w-[52px] items-center justify-center rounded-xl transition-colors",
+                      active
+                        ? "bg-white/[0.08] text-primary"
+                        : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                    )}
+                    title={isZh ? item.nameZh : item.nameEn}
+                  >
+                    <Icon className="size-[18px]" strokeWidth={1.8} />
+                  </Link>
+                );
+              }
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex h-9 items-center gap-2.5 rounded-xl px-3 text-t4 transition-colors",
+                    active
+                      ? "bg-white/[0.08] font-semibold text-foreground"
+                      : "text-foreground/80 hover:bg-white/[0.05] hover:text-foreground"
+                  )}
+                >
+                  <Icon
+                    className={cn("size-[17px] shrink-0", active ? "text-primary" : "text-muted-foreground")}
+                    strokeWidth={1.8}
+                  />
+                  <NavLabel zh={item.nameZh} en={item.nameEn} />
+                </Link>
+              );
+            })}
+
+            {!collapsed ? (
+              <div className="flex items-center justify-between gap-2 px-2 pt-1.5 text-t2 text-muted-foreground/75">
+                <div
+                  role="radiogroup"
+                  aria-label={isZh ? "專業與簡易模式切換" : "Pro or Lite mode"}
+                  className="inline-flex h-7 items-center rounded-[6px] border border-white/[0.08] bg-white/[0.04] p-0.5"
+                >
+                  {(
+                    [
+                      { id: "lite", labelZh: "簡易", labelEn: "Lite" },
+                      { id: "pro", labelZh: "專業", labelEn: "Pro" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={interfaceMode === m.id}
+                      onClick={() => setInterfaceMode(m.id)}
+                      className={cn(
+                        "h-full rounded-full px-2.5 text-t1 font-medium transition-colors cursor-pointer",
+                        interfaceMode === m.id
+                          ? "bg-white/[0.14] text-foreground font-semibold"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {isZh ? m.labelZh : m.labelEn}
+                    </button>
+                  ))}
                 </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={toggleCollapsed}
+                  title={isZh ? "收合側邊欄 (Ctrl+B)" : "Collapse sidebar (Ctrl+B)"}
+                  aria-label={isZh ? "收合側邊欄" : "Collapse sidebar"}
+                  className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:bg-white/[0.07] hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <ChevronsLeft className="size-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={toggleCollapsed}
+                  title={isZh ? "固定展開側邊欄 (Ctrl+B)" : "Expand sidebar (Ctrl+B)"}
+                  aria-label={isZh ? "展開側邊欄" : "Expand sidebar"}
+                  className="grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-white/[0.07] hover:text-foreground transition-colors cursor-pointer"
+                >
+                  <ChevronsRight className="size-4" />
+                </button>
+              </div>
             )}
           </div>
         </aside>
       )}
 
-      {/* 右側主區 */}
-      <div
-        style={{ paddingLeft: effectiveWidth }}
-        className={cn("min-w-0 flex min-h-[100dvh] flex-col", !isResizing && "transition-[padding-left] duration-200")}
-      >
-        {/* 精簡作業系統頂列（無 ModeSelector、無精簡/多窗藥丸） */}
-        <header className="sticky top-0 z-40 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-3 backdrop-blur lg:px-5">
-          <div className="flex items-center gap-2 min-w-0">
-            {isMobile && (
-              <Link to="/" className="grid size-7 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
-                <Cat className="size-4" strokeWidth={2.1} />
-              </Link>
-            )}
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="hidden sm:inline font-mono text-t1 uppercase tracking-wider text-muted-foreground/60">
-                CATOS /
-              </span>
-              <span className="truncate text-t4 font-semibold text-foreground">{currentMeta.name}</span>
-              <span className="hidden lg:inline font-mono text-t1 uppercase tracking-wider text-muted-foreground/70">
-                {currentMeta.sub}
-              </span>
-            </div>
-          </div>
-
-          {/* 中央快捷搜尋條（7777 微圓角風格） */}
-          <button
-            type="button"
-            onClick={openCommandPalette}
-            className="hidden md:flex h-8 w-56 lg:w-72 items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 text-t2 text-muted-foreground hover:border-primary/45 hover:text-foreground transition-colors cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5 truncate">
-              <Search className="size-3.5 shrink-0" />
-              <span className="truncate">{isZh ? "搜尋模組、策略、幣種…" : "Search modules, strategies..."}</span>
-            </span>
-            <kbd className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-t1 text-muted-foreground">
-              Ctrl K
-            </kbd>
-          </button>
-
-          {/* 右側：唯讀環境遙測 + 使用者自訂釘選 + 多窗工具 + 控制中心/通知/帳號 */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Link
-              to="/account"
-              title="檢視 OKX 模擬盤帳戶與每日排程狀態（實盤維持程式層硬鎖）"
-              className="hidden sm:inline-flex h-8 items-center gap-2 rounded-md border border-border bg-surface px-2.5 font-mono text-t1 text-foreground/90 hover:border-primary/45 transition-colors"
-            >
-              <span className="size-1.5 rounded-xs bg-ok shrink-0" />
-              <span>OKX DEMO</span>
-              <span className="text-border">|</span>
-              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                <Lock className="size-3" />
-                LIVE
-              </span>
-            </Link>
-
-            {/* 使用者在 CatOS 控制中心主動釘選的頂列快捷 */}
-            {pinnedTopControls.length > 0 && (
-              <div className="hidden lg:flex items-center gap-1 border-l border-border/80 pl-1.5">
-                {pinnedTopControls.includes("refresh") && (
-                  <button
-                    type="button"
-                    disabled={pinRefreshBusy}
-                    title="刷新 OKX 模擬盤帳戶快照"
-                    onClick={async () => {
-                      setPinRefreshBusy(true);
-                      try {
-                        await instancesApi.refreshAccount();
-                        toast.success("已更新帳戶快照");
-                      } catch (e) {
-                        toast.error((e as Error).message);
-                      } finally {
-                        setPinRefreshBusy(false);
-                      }
-                    }}
-                    className="grid size-8 place-items-center rounded-md border border-border bg-surface text-muted-foreground hover:border-primary/45 hover:text-foreground cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={cn("size-3.5", pinRefreshBusy && "animate-spin")} />
-                  </button>
-                )}
-                {pinnedTopControls.includes("layout") && (
-                  <button
-                    type="button"
-                    title={overviewLayout === "focus" ? "切換至多窗工作台" : "切換至流式聚焦桌面"}
-                    onClick={() => setOverviewLayout(overviewLayout === "focus" ? "workspace" : "focus")}
-                    className="grid size-8 place-items-center rounded-md border border-border bg-surface text-muted-foreground hover:border-primary/45 hover:text-primary cursor-pointer"
-                  >
-                    {overviewLayout === "focus" ? <LayoutGrid className="size-3.5" /> : <Sparkles className="size-3.5" />}
-                  </button>
-                )}
-                {pinnedTopControls.includes("showcase") && (
-                  <button
-                    type="button"
-                    title="切換介面預覽假資料模式"
-                    onClick={toggleShowcase}
-                    className={cn(
-                      "grid size-8 place-items-center rounded-md border cursor-pointer transition-colors",
-                      showcaseEnabled
-                        ? "border-primary/50 bg-primary/15 text-primary"
-                        : "border-border bg-surface text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <FlaskConical className="size-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            {dashboardTools && (
-              <div className="hidden md:flex items-center gap-1.5 border-l border-border/80 pl-1.5">
-                {dashboardTools}
-              </div>
-            )}
-
-            <div className="flex items-center gap-1 border-l border-border/80 pl-1.5">
-              <ControlCenterPopover />
-              <NotificationsPopover />
-              <AccountMenu />
-            </div>
-          </div>
-        </header>
-
-        {/* 展示預覽模式橫幅（僅使用者手動打開預覽假資料時顯示） */}
-        {showcaseEnabled && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/35 bg-primary/10 px-4 py-1.5 text-t2 text-foreground">
-            <span className="font-mono">
-              介面預覽假資料模式啟用中（不影響本機帳本與 OKX 模擬盤）
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowcaseEnabled(false)}
-              className="rounded border border-primary/50 bg-primary/15 px-2 py-0.5 font-mono text-t1 font-semibold text-primary hover:bg-primary/25 cursor-pointer"
-            >
-              切回本機真實帳本
-            </button>
-          </div>
-        )}
-
-        {/* 頁面主內容 */}
-        <main
-          className={cn(
-            "min-w-0 flex-1 px-3 py-3 lg:px-5 lg:py-4",
-            isMobile ? "pb-20" : showStatusBar && "pb-10",
-          )}
+      {/* 窄欄 Hover/Focus 浮出子選單（Fixed 脫離 overflow 裁切，零推擠主畫面） */}
+      {!isMobile && collapsed && flyout && (
+        <div
+          role="menu"
+          aria-label={isZh ? flyout.group.titleZh : flyout.group.titleEn}
+          onMouseEnter={cancelFlyoutClose}
+          onMouseLeave={scheduleFlyoutClose}
+          style={{ left: FOLDED_SIDEBAR_WIDTH + 6, top: flyout.top }}
+          className="fixed z-50 w-[208px] rounded-2xl border border-white/[0.14] bg-popover/98 p-1.5 shadow-[0_24px_60px_rgba(0,0,0,0.92)] ring-1 ring-white/[0.05] backdrop-blur-2xl animate-in fade-in slide-in-from-left-1 duration-120"
         >
-          {children}
-        </main>
-
-        {/* 桌機底部 26px OS 狀態列 */}
-        {!isMobile && <OsStatusBar leftOffset={effectiveWidth} />}
-      </div>
-
-      {/* 手機端底部 4+1 導覽列 */}
-      {isMobile && (
-        <>
-          <nav
-            aria-label="Mobile navigation"
-            className="fixed inset-x-0 bottom-0 z-40 grid h-14 grid-cols-5 border-t border-border bg-sidebar/98 backdrop-blur"
-          >
-            {MOBILE_PRIMARY_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = pathname === tab.to || (tab.to === "/strategies" && pathname.startsWith("/strategy/"));
+          <div className="px-2.5 py-1.5 text-t2 font-semibold text-muted-foreground">
+            {isZh ? flyout.group.titleZh : flyout.group.titleEn}
+          </div>
+          <div className="space-y-0.5">
+            {flyout.group.items.map((item) => {
+              const isItemActive = pathname === item.to;
               return (
                 <Link
-                  key={tab.to}
-                  to={tab.to}
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setFlyout(null)}
+                  aria-current={isItemActive ? "page" : undefined}
                   className={cn(
-                    "flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-t1 transition-colors",
-                    active ? "text-primary font-semibold" : "text-muted-foreground",
+                    "flex h-9 items-center justify-between rounded-xl px-2.5 text-t3 transition-colors",
+                    isItemActive
+                      ? "bg-primary/[0.12] font-semibold text-foreground"
+                      : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
                   )}
                 >
-                  <Icon className="size-4" />
-                  <span>{isZh ? tab.labelZh : tab.labelEn}</span>
+                  <span className="truncate">{isZh ? item.name : item.sub}</span>
+                  {isItemActive && <span className="size-1.5 rounded-full bg-primary" />}
                 </Link>
               );
             })}
-            <button
-              type="button"
-              onClick={() => setMobileMoreOpen(true)}
-              className={cn(
-                "flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-t1 transition-colors cursor-pointer",
-                mobileMoreOpen ? "text-primary font-semibold" : "text-muted-foreground",
-              )}
-            >
-              <MoreHorizontal className="size-4" />
-              <span>{isZh ? "更多" : "More"}</span>
-            </button>
-          </nav>
+          </div>
+        </div>
+      )}
 
-          {/* 手機端全部模組抽屜 */}
-          {mobileMoreOpen && (
-            <div className="fixed inset-0 z-50 flex flex-col bg-background/98 backdrop-blur">
-              <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
-                <span className="font-mono text-t3 font-semibold uppercase tracking-wider text-foreground">
-                  CATOS · 全部模組
-                </span>
+      {/* ==================== 主工作區容器 ==================== */}
+      <div
+        style={{ paddingLeft: effectiveWidth }}
+        className={cn(
+          "min-w-0",
+          !isResizing && "transition-[padding] duration-200 ease-out"
+        )}
+      >
+        {/* 56px 頂部導覽列（1:1 復刻 Sentrix 頂列：圓角搜尋 + 分段切換 + 36px 純淨圖示群 + 右上光球帳號） */}
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-white/[0.07] bg-background/95 px-3.5 backdrop-blur-xl lg:px-5">
+          {/* 左側：行動端 Logo+搜尋膠囊 / 桌機搜尋膠囊+頁名 */}
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            {isMobile ? (
+              <>
+                <Link to="/" className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary">
+                  <Cat className="size-4.5" strokeWidth={2} />
+                </Link>
                 <button
                   type="button"
-                  onClick={() => setMobileMoreOpen(false)}
-                  aria-label="關閉選單"
-                  className="grid size-9 place-items-center rounded-md border border-border bg-surface text-foreground"
+                  onClick={openCommandPalette}
+                  className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3 text-t3 text-muted-foreground cursor-pointer"
                 >
-                  <X className="size-4" />
+                  <Search className="size-3.5 shrink-0" />
+                  <span className="truncate text-left">
+                    {isZh ? (current?.name ?? "搜尋策略或頁面") : (current?.sub ?? "Search")}
+                  </span>
                 </button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-4 [overscroll-behavior:contain] [-webkit-overflow-scrolling:touch]">
-                {visibleGroups.map((group) => (
-                  <div key={group.key} className="space-y-1.5">
-                    <div className="px-1 font-mono text-t1 font-semibold uppercase tracking-wider text-muted-foreground">
-                      {group.titleMono} · {group.titleZh}
-                    </div>
-                    <div className="grid grid-cols-1 gap-1.5">
-                      {group.items.map((item) => {
-                        const Icon = item.icon;
-                        const active = isItemActive(item);
-                        return (
-                          <Link
-                            key={item.to}
-                            to={item.to}
-                            onClick={() => setMobileMoreOpen(false)}
-                            className={cn(
-                              "flex min-h-[46px] items-center justify-between rounded-md border px-3 py-2 transition-colors",
-                              active
-                                ? "border-primary/50 bg-primary/12 text-primary"
-                                : "border-border/70 bg-surface text-foreground",
-                            )}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <Icon className="size-4 shrink-0" />
-                              <div className="min-w-0 leading-tight">
-                                <div className="truncate text-t3 font-semibold">{item.name}</div>
-                                <div className="truncate font-mono text-t1 text-muted-foreground">{item.sub}</div>
-                              </div>
-                            </div>
-                            <ChevronRight className="size-4 text-muted-foreground shrink-0" />
-                          </Link>
-                        );
-                      })}
-                    </div>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={openCommandPalette}
+                  className="flex h-9 w-56 lg:w-64 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3.5 text-t3 text-muted-foreground transition-colors hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-foreground cursor-pointer"
+                >
+                  <Search className="size-3.5 shrink-0" />
+                  <span className="flex-1 truncate text-left">
+                    {isZh ? "搜尋策略、回測或指令..." : "Search strategies, pages..."}
+                  </span>
+                  <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-t1 text-muted-foreground">
+                    /
+                  </kbd>
+                </button>
+
+                <span className="hidden xl:inline text-t3 font-medium text-muted-foreground truncate">
+                  {isZh ? (current?.name ?? "系統總覽") : (current?.sub ?? "Overview")}
+                </span>
+              </>
+            )}
+
+            {/* 異常警示條（正常時不佔空間，僅有異常或待恢復命令時浮出） */}
+            <div className="hidden lg:flex items-center min-w-0 overflow-hidden">
+              <SimulationStatusStrip />
+            </div>
+          </div>
+
+          {/* 右側控制群（1:1 對標 Sentrix 右上：預覽模式識別 + 唯一分段膠囊 + 36px 純淨圖示群 + 漸層圓球帳號） */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {showcaseEnabled && (
+              <button
+                type="button"
+                onClick={() => setShowcaseEnabled(false)}
+                title={isZh ? "目前為前端預覽假資料模式（非真實帳務），點擊切回即時後端" : "Preview dataset active — click to switch back to live backend"}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/35 bg-primary/[0.12] px-2.5 text-t2 font-medium text-primary transition-colors hover:bg-primary/[0.2] cursor-pointer whitespace-nowrap"
+              >
+                <FlaskConical className="size-3.5 shrink-0" />
+                <span>{isMobile ? (isZh ? "預覽" : "Mock") : isZh ? "預覽假資料" : "Preview Data"}</span>
+                <span className="hidden sm:inline text-primary/70">·</span>
+                <span className="hidden sm:inline text-foreground/90">{isZh ? "切回即時" : "Live"}</span>
+                <X className="size-3 shrink-0 opacity-75" />
+              </button>
+            )}
+            
+            {!isMobile && dashboardTools}
+            <ControlCenterPopover />
+            <NotificationsPopover />
+            <AccountMenu />
+          </div>
+        </header>
+
+        <main className={cn("w-full min-w-0 p-3 lg:p-4", isMobile && "pb-24")}>
+          {children}
+        </main>
+      </div>
+
+      {/* ==================== 行動端底部毛玻璃導覽列（1:1 對標 Sentrix 390px 手機版） ==================== */}
+      {isMobile && (
+        <>
+          <nav
+            aria-label={isZh ? "行動版導覽" : "Mobile navigation"}
+            className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-sidebar/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
+          >
+            <div className="grid h-16 grid-cols-5 items-center px-1">
+              {MOBILE_PRIMARY_TABS.map(({ to, labelZh, labelEn, icon: Icon }) => {
+                const active = pathname === to;
+                return (
+                  <Link
+                    key={to}
+                    to={to}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl transition-colors",
+                      active ? "text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="size-5" strokeWidth={active ? 2.1 : 1.75} />
+                    <span className="text-t1 leading-none">{isZh ? labelZh : labelEn}</span>
+                  </Link>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen((v) => !v)}
+                aria-expanded={mobileMoreOpen}
+                className={cn(
+                  "flex min-h-[44px] flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer",
+                  mobileMoreOpen || isMobileMoreActive
+                    ? "text-primary font-semibold"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <MoreHorizontal className="size-5" strokeWidth={2} />
+                <span className="text-t1 leading-none">{isZh ? "更多" : "More"}</span>
+              </button>
+            </div>
+          </nav>
+
+          {/* 行動端「更多」分類抽屜 */}
+          {mobileMoreOpen && (
+            <div className="fixed inset-0 z-50 flex flex-col justify-end">
+              <div
+                onClick={() => setMobileMoreOpen(false)}
+                className="fixed inset-0 bg-black/65 backdrop-blur-xs"
+              />
+              <div
+                role="dialog"
+                aria-label={isZh ? "全部功能導覽" : "All sections"}
+                className="relative z-10 max-h-[82dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-3 pb-6 shadow-2xl space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Bot className="size-4 text-primary" />
+                    <span className="text-sm font-semibold text-foreground">
+                      {isZh ? "全部功能" : "All Modules"}
+                    </span>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setMobileMoreOpen(false)}
+                    aria-label={isZh ? "關閉選單" : "Close menu"}
+                    className="grid size-9 place-items-center rounded-full bg-white/[0.07] text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    <X className="size-4" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">環境依頁面顯示</span>
+                </div>
+
+                {visibleGroups.map((group) => {
+                  const GroupIcon = group.icon;
+                  return (
+                    <div key={group.key} className="space-y-1.5">
+                      <div className="flex items-center gap-2 px-1 text-t2 font-semibold text-muted-foreground">
+                        <GroupIcon className="size-3.5 text-primary" />
+                        <span>{isZh ? group.titleZh : group.titleEn}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {group.items.map((item) => {
+                          const active = pathname === item.to;
+                          return (
+                            <Link
+                              key={item.to}
+                              to={item.to}
+                              onClick={() => setMobileMoreOpen(false)}
+                              className={cn(
+                                "flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-t3 font-medium transition-colors",
+                                active
+                                  ? "border-primary/70 bg-primary/[0.10] text-foreground font-semibold"
+                                  : "border-white/[0.07] bg-white/[0.03] text-foreground/85 hover:bg-white/[0.07]"
+                              )}
+                            >
+                              <span className="truncate">{isZh ? item.name : item.sub}</span>
+                              <ChevronRight className="size-3.5 text-muted-foreground" />
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 px-1 text-t2 font-semibold text-muted-foreground">
+                    <ShieldCheck className="size-3.5 text-primary" />
+                    <span>{isZh ? "系統管理" : "System"}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {FOOTER_LINKS.map((item) => {
+                      const active = pathname === item.to;
+                      return (
+                        <Link
+                          key={item.to}
+                          to={item.to}
+                          onClick={() => setMobileMoreOpen(false)}
+                          className={cn(
+                            "flex min-h-[44px] items-center justify-between rounded-xl border px-3 text-t3 font-medium transition-colors",
+                            active
+                              ? "border-primary/70 bg-primary/[0.10] text-foreground font-semibold"
+                              : "border-white/[0.07] bg-white/[0.03] text-foreground/85 hover:bg-white/[0.07]"
+                          )}
+                        >
+                          <NavLabel zh={item.nameZh} en={item.nameEn} />
+                          <ChevronRight className="size-3.5 text-muted-foreground" />
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           )}
         </>
       )}
-
-      {/* 個人化作業系統設定彈窗 */}
-      <PersonalOsModal isOpen={profileModalOpen} onClose={() => setProfileModalOpen(false)} />
 
       {/* 全域快捷指令台 (Ctrl + K / /) */}
       <CommandPalette />
@@ -776,41 +938,35 @@ export function PageHead({
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-border bg-surface px-4 py-2.5 text-xs">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
       <div className="flex items-center gap-2.5 min-w-0">
-        <span className="shrink-0 rounded border border-primary/40 bg-primary/12 px-2 py-0.5 font-mono text-t1 font-semibold uppercase tracking-wider text-primary">
+        <span className="font-mono text-t1 font-semibold uppercase tracking-wider text-primary bg-primary/12 rounded-md px-2 py-0.5 shrink-0">
           {code}
         </span>
-        <span className="truncate text-sm font-semibold text-foreground">{title}</span>
-        {desc && <span className="hidden truncate text-t2 text-muted-foreground md:inline">· {desc}</span>}
+        <span className="font-semibold text-foreground text-sm truncate">
+          {title}
+        </span>
+        {desc && (
+          <span className="text-t2 text-muted-foreground hidden md:inline truncate">
+            · {desc}
+          </span>
+        )}
       </div>
       {right && <div className="flex items-center gap-1.5 shrink-0">{right}</div>}
     </div>
   );
 }
 
-export function Panel({
-  title,
-  meta,
-  className,
-  children,
-}: {
-  title: ReactNode;
-  meta?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
+export function Panel({ title, meta, className, children }: { title: ReactNode; meta?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <section className={cn("panel flex min-w-0 flex-col overflow-hidden rounded-md", className)}>
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2.5">
+    <section className={cn("panel flex min-w-0 flex-col overflow-hidden", className)}>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5 shrink-0">
         <div className="flex items-center gap-2">
-          <h2 className="text-t4 font-semibold tracking-tight text-foreground">{title}</h2>
+          <h2 className="text-t4 font-semibold text-foreground tracking-tight">{title}</h2>
         </div>
         {meta}
       </header>
-      <div className="min-w-0 flex-1 flex flex-col overflow-hidden p-3.5">{children}</div>
+      <div className="min-w-0 flex-1 p-3.5 flex flex-col overflow-hidden">{children}</div>
     </section>
   );
 }
-
-export { CardManagerDropdown };

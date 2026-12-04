@@ -929,6 +929,16 @@ def mount_portfolio_routes(
                 "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
                 "disaster_latched": bool(risk.get("disaster_latched")),
                 "day_baseline_usdt": str(risk.get("day_baseline_equity") or ""),
+                "day_baseline_known": bool(account) and bool(risk.get("baseline_known")),
+                "taipei_day": risk.get("taipei_day"),
+                "day_dd_pct": (
+                    str(round(D(str(risk.get("dd_pct") or "0")), 4))
+                    if account and risk.get("baseline_known")
+                    else None
+                ),
+                "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
+                "fees_total_usdt": hist["total_fees_usdt"],
+                "orders_total_count": hist["total_orders_count"],
                 "contract_leverage": str(cfg.contract_leverage),
                 "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
                 "live_locked": True,

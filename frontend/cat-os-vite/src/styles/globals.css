@@ -89,7 +89,7 @@
 }
 
 :root {
-  --radius: 0.375rem;
+  --radius: 0.5rem;
 
   --background: #000000;
   --foreground: #f2f2f2;
@@ -206,7 +206,7 @@
   background-color: var(--surface);
   border: 1px solid var(--border);
   position: relative;
-  border-radius: var(--radius);
+  border-radius: 6px;
   transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
@@ -309,5 +309,21 @@ body, aside, nav, header {
   select,
   textarea {
     font-size: 16px !important;
+  }
+}
+
+/* 觸控裝置：小按鈕的點擊熱區撐到 44×44，外觀不變 */
+@media (pointer: coarse) {
+  .touch-hit {
+    position: relative;
+  }
+  .touch-hit::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
   }
 }

@@ -279,6 +279,28 @@ class InstanceApiTests(unittest.TestCase):
             self.assertEqual(len(done["sessions"]), 1)
             self.assertIsNotNone(client.get("/api/portfolio/instances").json()["account"])
 
+    def test_listing_reports_baseline_and_fee_truth(self):
+        """Overview cards must not show the current equity as a day baseline or invent fees (2026-12-04)."""
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            _app, client = self._app(Path(td), sender)
+            empty = client.get("/api/portfolio/instances").json()
+            self.assertFalse(empty["day_baseline_known"])  # no account snapshot yet
+            self.assertIsNone(empty["day_dd_pct"])
+            self.assertEqual(D(empty["fees_total_usdt"]), D("0"))
+            self.assertEqual(empty["orders_total_count"], 0)
+            self.assertEqual(D(empty["disaster_daily_loss_pct"]), D("20"))
+
+            r = client.post("/api/portfolio/instances/donchian_ens_9/start", json={"alloc_pct": "40", "multiplier": "1"})
+            self.assertTrue(r.json()["ok"], r.text)
+            listing = client.get("/api/portfolio/instances").json()
+            self.assertTrue(listing["day_baseline_known"])
+            self.assertEqual(listing["taipei_day"], odb._taipei_today())
+            self.assertIsNotNone(listing["day_dd_pct"])
+            self.assertEqual(listing["orders_total_count"], len(_posted(sender)))
+            fees = sum(D(o["fee_usdt"]) for o in listing["recent_orders"])
+            self.assertEqual(D(listing["fees_total_usdt"]), fees)
+
     def test_carry_start_blocked_when_spot_permission_missing(self):
         sender = FakeOkxDemoSender(equity_usdt="10000")
         with tempfile.TemporaryDirectory() as td:

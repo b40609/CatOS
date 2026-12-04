@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useEffect } from 'react';
+import { Toaster } from 'sonner';
 import { RouterProvider, useRouter } from '@/lib/router';
 import { stateAdapter } from '@/state/stateAdapter';
 
@@ -92,6 +93,8 @@ export function App() {
   return (
     <RouterProvider>
       <RouterView />
+      {/* 全站操作回饋：所有 toast.success／toast.error 都靠這個容器顯示 */}
+      <Toaster theme="dark" position="bottom-right" richColors closeButton duration={6000} />
     </RouterProvider>
   );
 }

@@ -16,6 +16,8 @@ import { StateAdapter } from "@/state/stateAdapter";
 import { ACTIVE_STATES, type BotViewDTO, type PositionDTO } from "@/contracts";
 import { formatDecimal, formatRatioPct, formatTimeframe, shortId, signOf, toPlotNumber, toneOf } from "@/lib/format";
 import { useRouter } from "@/lib/router";
+import { usePortfolioDashboard } from "@/state/dashboardData";
+import { PortfolioBotsPositionsCard } from "./portfolio-bots-positions";
 
 export type BotsPositionsFilter = "all" | "open" | "orders";
 
@@ -42,7 +44,13 @@ function settlementLabel(settlement: string | undefined): string {
  * - 標準／寬卡：依容器實測寬度階梯解鎖欄位（風控/P6 → 均價/標記 → 微型走勢線）
  * - 扁卡 (< 210px)：自動收緊列高與底欄
  */
-export function BotsPositionsCard({ className, showHeader = true }: BotsPositionsCardProps) {
+export function BotsPositionsCard(props: BotsPositionsCardProps) {
+  // 總覽包了 PortfolioDashboardProvider：讀四大策略帳本；其他地方沿用 local-sim
+  const pf = usePortfolioDashboard();
+  return pf ? <PortfolioBotsPositionsCard pf={pf} {...props} /> : <LocalSimBotsPositionsCard {...props} />;
+}
+
+function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositionsCardProps) {
   const bots = useCatStore((s) => s.bots);
   const positions = useCatStore((s) => s.positions);
   const risk = useCatStore((s) => s.risk);

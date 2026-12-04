@@ -13,6 +13,14 @@ import {
   shortId,
 } from "@/lib/format";
 import { deriveCushionStatus } from "@/lib/status-truth";
+import { usePortfolioDashboard } from "@/state/dashboardData";
+import {
+  TEXT_NOT_FETCHED,
+  fmtPct,
+  fmtUsdt,
+  portfolioEquityCurve,
+  portfolioFigures,
+} from "@/lib/portfolio-dashboard";
 
 interface AccountEquityBandProps {
   className?: string;
@@ -78,9 +86,17 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
   const bandRef = useRef<HTMLDivElement>(null);
   const [bandDimensions, setBandDimensions] = useState({ width: 640, height: 260 });
 
+  // 總覽：四大策略 OKX 模擬盤帳本；其他頁（無 Provider）沿用 local-sim catStore
+  const pf = usePortfolioDashboard();
+  const pfData = pf?.data ?? null;
+  const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
+
   const bot = bots[0] ?? null;
   const runId = bot?.current_run_id ?? null;
-  const curve = useMemo(() => StateAdapter.equityCurve(events, runId), [events, runId]);
+  const curve = useMemo(
+    () => (pf ? (pfData ? portfolioEquityCurve(pfData) : []) : StateAdapter.equityCurve(events, runId)),
+    [pf, pfData, events, runId]
+  );
 
   useEffect(() => {
     const el = bandRef.current;
@@ -234,6 +250,58 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
 
   // 日損風控安全墊：讀真實 summary.period_pnl_ratio 與 risk.limits / killSwitch.default_limits
   const cushion = useMemo(() => {
+    if (pf) {
+      // 組合帳戶只有一道帳戶級門檻：災難日損（觸發後禁止新開倉並告警），沒有 Soft
+      const hardPct = fig?.disasterPct ?? null;
+      const currentPct = fig?.dayPct ?? null;
+      const maxAbs = hardPct ?? 20;
+      const toPos = (v: number) => Math.max(0, Math.min(100, ((v + maxAbs) / (2 * maxAbs)) * 100));
+      const killEngaged = Boolean(pfData?.kill_switch_engaged);
+      const latched = Boolean(pfData?.disaster_latched);
+      let statusText: string;
+      let statusTone = "text-emerald-400";
+      let pinTone = "bg-emerald-400";
+      let fillTone = "bg-emerald-400/35";
+      if (killEngaged) {
+        statusText = "緊急停止交易中";
+        statusTone = "text-rose-400"; pinTone = "bg-rose-400"; fillTone = "bg-rose-500/45";
+      } else if (latched) {
+        statusText = "已達災難門檻，禁止新開倉";
+        statusTone = "text-rose-400"; pinTone = "bg-rose-400"; fillTone = "bg-rose-500/45";
+      } else if (!fig || fig.equity === null) {
+        statusText = TEXT_NOT_FETCHED;
+        statusTone = "text-muted-foreground"; pinTone = "bg-zinc-500"; fillTone = "bg-zinc-500/30";
+      } else if (currentPct === null) {
+        statusText = "今日基準未建立";
+        statusTone = "text-amber-400"; pinTone = "bg-amber-400"; fillTone = "bg-amber-400/35";
+      } else if (hardPct !== null) {
+        const dist = currentPct + hardPct;
+        statusText = `距災難門檻 ${dist.toFixed(2)} 個百分點`;
+        if (currentPct < 0 && dist <= hardPct * 0.5) {
+          statusTone = "text-amber-400"; pinTone = "bg-amber-400"; fillTone = "bg-amber-400/35";
+        }
+      } else {
+        statusText = "門檻未取得";
+        statusTone = "text-muted-foreground";
+      }
+      const hardLabel = hardPct !== null ? formatLimitPctLabel(hardPct) : null;
+      return {
+        currentPct,
+        softTickPos: 25,
+        zeroPos: 50,
+        pinPos: currentPct !== null ? toPos(currentPct) : null,
+        statusText,
+        statusTone,
+        pinTone,
+        fillTone,
+        hardLabel,
+        softLabel: null as string | null,
+        tooltip:
+          currentPct !== null && hardLabel
+            ? `今日 ${fmtPct(currentPct, { sign: true })}（台北日 ${fig?.taipeiDay ?? "?"} 首次觀測起算）· 災難日損門檻 -${hardLabel}：觸發後禁止新開倉並告警，不自動清倉`
+            : "今日基準尚未建立：後端還沒寫入本日首次帳戶觀測",
+      };
+    }
     const limits = risk?.limits ?? killSwitch?.default_limits ?? null;
     const softRaw = toPlotNumber(limits?.soft_loss);
     const hardRaw = toPlotNumber(limits?.hard_loss);
@@ -282,10 +350,17 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
       softLabel,
       tooltip,
     };
-  }, [risk, killSwitch, summary]);
+  }, [pf, pfData, fig, risk, killSwitch, summary]);
 
-  const emptyReason =
-    connection.status === "mode_not_open"
+  const emptyReason = pf
+    ? pf.error
+      ? `讀不到 OKX 模擬盤帳本：${pf.error}`
+      : !pfData
+      ? "讀取四大策略帳本中…"
+      : curve.length === 0
+      ? "尚無帳戶權益紀錄（啟用策略或更新帳戶後開始累積）"
+      : null
+    : connection.status === "mode_not_open"
       ? "此模式未開放（demo/live 不在 v1 範圍）"
       : connection.status === "unavailable"
       ? `模擬服務不可用：${connection.detail ?? "unknown"}`
@@ -300,7 +375,37 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
       : null;
 
   const periodRatioStr = summary?.period_pnl_ratio ?? null;
-  const ledgerRows = [
+  const pfLedgerRows = fig
+    ? [
+        {
+          label: "未實現 PnL",
+          value: fmtUsdt(fig.upl, { sign: true }) ?? TEXT_NOT_FETCHED,
+          tone: fig.upl === null ? "text-muted-foreground" : fig.upl > 0 ? "text-up" : fig.upl < 0 ? "text-down" : "text-foreground",
+          title: "OKX 模擬盤帳戶回報的未實現損益（永續＋現貨）",
+        },
+        {
+          label: "今日基準",
+          value: fmtUsdt(fig.baseline) ?? TEXT_NOT_FETCHED,
+          tone: fig.baseline !== null ? "text-foreground font-semibold" : "text-muted-foreground",
+          title: fig.baselineKnown
+            ? `台北日 ${fig.taipeiDay ?? "?"} 首次帳戶觀測的權益`
+            : "後端還沒寫入今天的基準，不拿目前權益充當基準",
+        },
+        {
+          label: "手續費累計",
+          value: fmtUsdt(fig.fees, { digits: 4 }) ?? TEXT_NOT_FETCHED,
+          tone: fig.fees !== null ? "text-foreground/80 font-medium" : "text-muted-foreground",
+          title: fig.ordersCount !== null ? `帳本全部 ${fig.ordersCount} 筆委託的手續費合計` : "帳本沒有回報手續費合計",
+        },
+        {
+          label: "資金費累計",
+          value: fmtUsdt(fig.funding, { sign: true, digits: 4 }) ?? TEXT_NOT_FETCHED,
+          tone: fig.funding === null ? "text-muted-foreground" : fig.funding > 0 ? "text-up" : fig.funding < 0 ? "text-down" : "text-foreground",
+          title: "已和 OKX 資金費帳單對帳的合計（不分策略）",
+        },
+      ]
+    : null;
+  const ledgerRows = pfLedgerRows ?? [
     {
       label: "已實現 PnL",
       value: formatDecimal(summary?.realized_pnl, { sign: true, prefix: "$" }, "未啟動"),
@@ -362,16 +467,31 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                   <span
                     className={cn(
                       "size-1.5 rounded-full shrink-0",
-                      connection.status === "ok" ? "bg-up" : "bg-warn"
+                      pf ? (pf.error ? "bg-warn" : pf.showcase ? "bg-zinc-500" : "bg-up") : connection.status === "ok" ? "bg-up" : "bg-warn"
                     )}
                   />
-                  <span className="font-mono">
-                    {connection.status === "ok" ? "local-sim" : connection.status}
+                  <span className={pf ? "font-sans" : "font-mono"}>
+                    {pf ? pf.envLabel : connection.status === "ok" ? "local-sim" : connection.status}
                   </span>
                 </span>
               ) : undefined
             }
           />
+          {pf ? (
+            <div className="flex items-center gap-1.5 text-t2 text-muted-foreground shrink-0 whitespace-nowrap">
+              <span className="font-sans font-medium text-foreground/90">
+                {fig ? `${fig.runningCount}/${pfData?.instances.length ?? 0} 運行中` : "讀取中"}
+              </span>
+              {cardW >= 340 && fig?.accountTs && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span className="font-mono" title={`帳戶快照 ${fig.accountTs}`}>
+                    快照 {formatClock(Date.parse(fig.accountTs), false)}
+                  </span>
+                </>
+              )}
+            </div>
+          ) : (
           <div className="flex items-center gap-1.5 text-t2 text-muted-foreground shrink-0">
             <span className="font-mono font-medium text-foreground/90">{bot ? bot.bot_id : "sim"}</span>
             {cardW >= 340 && (
@@ -385,6 +505,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
               </>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -414,7 +535,19 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
           <div className="flex flex-col gap-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <span className="text-t2 text-muted-foreground font-sans">帳戶總權益</span>
-              {periodRatioStr != null && (
+              {pf ? (
+                fig?.dayPct != null && (
+                  <span
+                    className={cn(
+                      "inline-flex items-center rounded-full px-2 py-0.5 font-mono text-t1 font-semibold tabular-nums leading-none",
+                      fig.dayPct > 0 ? "bg-up/12 text-up" : fig.dayPct < 0 ? "bg-down/12 text-down" : "bg-white/[0.06] text-muted-foreground"
+                    )}
+                    title={cushion.tooltip}
+                  >
+                    今日 {fmtPct(fig.dayPct, { sign: true })}
+                  </span>
+                )
+              ) : periodRatioStr != null && (
                 <span
                   className={cn(
                     "inline-flex items-center rounded-full px-2 py-0.5 font-mono text-t1 font-semibold tabular-nums leading-none",
@@ -443,13 +576,28 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                     : "text-2xl"
                 )}
               >
-                {summary ? (
+                {pf ? (
+                  fmtUsdt(fig?.equity ?? null) ?? (
+                    <span className="text-muted-foreground text-base font-medium">{TEXT_NOT_FETCHED}</span>
+                  )
+                ) : summary ? (
                   formatDecimal(summary.equity, { prefix: "$" })
                 ) : (
                   <span className="text-muted-foreground text-base font-medium">未啟動</span>
                 )}
               </div>
-              {summary?.period_pnl != null && (
+              {pf ? (
+                fig?.dayPnl != null && (
+                  <span
+                    className={cn(
+                      "font-mono text-t3 font-semibold tabular-nums shrink-0",
+                      fig.dayPnl > 0 ? "text-up" : fig.dayPnl < 0 ? "text-down" : "text-foreground"
+                    )}
+                  >
+                    {fmtUsdt(fig.dayPnl, { sign: true })}
+                  </span>
+                )
+              ) : summary?.period_pnl != null && (
                 <span
                   className={cn(
                     "font-mono text-t3 font-semibold tabular-nums shrink-0",
@@ -477,10 +625,12 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
             </div>
             <div className="relative h-1.5 rounded-full bg-white/[0.08] overflow-visible">
               {/* Soft 警戒界線（極簡細微標記） */}
-              <span
-                className="absolute -top-0.5 -bottom-0.5 w-px bg-warn/55"
-                style={{ left: `${cushion.softTickPos}%` }}
-              />
+              {cushion.softLabel && (
+                <span
+                  className="absolute -top-0.5 -bottom-0.5 w-px bg-warn/55"
+                  style={{ left: `${cushion.softTickPos}%` }}
+                />
+              )}
               {/* 0% 中線 */}
               <span
                 className="absolute -top-0.5 -bottom-0.5 w-px bg-white/35"
@@ -516,7 +666,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
             </div>
             <div className="flex items-center justify-between font-mono text-t1 leading-none text-muted-foreground/75 tabular-nums">
               <span>
-                {cushion.hardLabel ? `-${cushion.hardLabel}` : "Hard 不適用"}
+                {cushion.hardLabel ? `${pf ? "災難 " : ""}-${cushion.hardLabel}` : pf ? "門檻未取得" : "Hard 不適用"}
               </span>
               {cushion.softLabel && (
                 <span className="text-warn/85">
