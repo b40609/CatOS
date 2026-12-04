@@ -490,7 +490,7 @@ def mount_portfolio_routes(
             if not dry_run:
                 marks = {k: D(v) for k, v in (res.get("mark_prices") or {}).items()}
                 accrue_marks(instances, marks)
-                record_run(instances, res, marks, trigger=trigger)
+                record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
                 save_instances(store, instances)
         if not dry_run:
             try:

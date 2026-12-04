@@ -420,8 +420,31 @@ def record_run(
     *,
     trigger: str,
     now_utc: datetime | None = None,
+    owned_qty: dict[str, Decimal] | None = None,
 ) -> None:
-    """After a real (non-dry) run: store each strategy's new share, and clear finished flatten requests."""
+    """After a real (non-dry) run: store each strategy's new share, and clear finished flatten requests.
+
+    Shares must keep summing to what the engine actually holds (``owned_qty``: net base qty from its
+    own fills). Rule, per instrument (see ``_shares_after_run``):
+
+    - A frozen share (paused, stopped-keep) never moves: its qty and marks stay exactly as they were.
+      Exception: a stress-scaled run (``stress_scaled_factor``) scales every leg, frozen ones included,
+      and really trades them, so in that run a frozen strategy is re-targeted like a running one.
+    - A running strategy takes its new target, plus a slice of the residual
+      ``owned - fixed frozen shares - targets`` (lot rounding, a buffer-skipped trade, a rejected,
+      blocked or partly filled order). The residual is split by how far each target moved from the
+      previous share, i.e. by the change the run tried to make, so a strategy that asked for nothing
+      keeps its share when another one's order is rejected. With no change asked it is split by the
+      size of the targets, then of the previous shares; no share moves by more than the residual.
+    - An order whose final outcome is still open (UNKNOWN, SUBMITTING, LIVE, PARTIAL) leaves that
+      instrument at the targets until the reconciler settles it. Maker-chase rows are folded per
+      client order id first, so a LIVE post-only that was cancelled and chased counts as settled.
+
+    Without ``owned_qty`` only instruments with no fill and no open outcome are re-split, against the
+    running strategies' previous shares. Found 2026-12-04 by the production pause/resume walk: the old
+    rule re-targeted every running share at the new equity although nothing traded, so pausing or
+    resuming one strategy drifted the others away from the OKX position.
+    """
     now = now_utc or _now_utc()
     ts = _iso(now)
     ok = bool(result.get("ok"))
@@ -429,21 +452,26 @@ def record_run(
     planned = result.get("planned_orders") or []
     executed = result.get("executed_orders") or []
     with localcontext(ACCOUNTING_CTX):
+        if ok:
+            new_shares = _shares_after_run(
+                instances, vt, marks, executed, owned_qty, stressed=result.get("stress_scaled_factor") is not None
+            )
         for sid, rec in instances.items():
             touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec)
             if not touched:
                 continue
             if ok:
-                new_qty: dict[str, str] = {}
-                new_marks: dict[str, str] = {}
-                for inst, notional_s in (vt.get(sid) or {}).items():
-                    px = marks.get(inst, ZERO)
-                    if px <= ZERO:
-                        continue
-                    new_qty[inst] = str(round(_d(notional_s) / px, 10))
-                    new_marks[inst] = str(px)
-                rec["last_qty"] = new_qty
-                rec["last_marks"] = new_marks
+                if sid in new_shares:
+                    legs = new_shares[sid]
+                    rec["last_qty"] = {inst: str(q) for inst, q in legs.items()}
+                    old_marks = rec.get("last_marks") or {}
+                    new_marks: dict[str, str] = {}
+                    for inst in legs:
+                        if marks.get(inst, ZERO) > ZERO:
+                            new_marks[inst] = str(marks[inst])
+                        elif old_marks.get(inst):
+                            new_marks[inst] = old_marks[inst]
+                    rec["last_marks"] = new_marks
                 if rec.get("pending_run"):
                     rec["pending_run"] = False
             n_planned = sum(1 for p in planned if p.get("strategy_id") in (sid, "directional_3core"))
@@ -461,6 +489,133 @@ def record_run(
             runs = list(rec.get("runs") or [])
             runs.append(rec["last_run"])
             rec["runs"] = runs[-60:]
+
+
+OPEN_ORDER_STATES = ("UNKNOWN", "SUBMITTING", "LIVE", "PARTIAL", "PARTIALLY_FILLED")
+
+
+def _final_orders(executed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per order: the reconciler appends a maker-chase post-only again after its cancel."""
+    last: dict[Any, dict[str, Any]] = {}
+    for i, o in enumerate(executed):
+        last[o.get("cl_ord_id") or ("#", i)] = o
+    return list(last.values())
+
+
+def _traded_instruments(executed: list[dict[str, Any]]) -> set[str]:
+    """Instruments whose position may have changed in this run (any fill, or an outcome not yet known)."""
+    out: set[str] = set()
+    for o in _final_orders(executed):
+        inst = o.get("inst_id")
+        if not inst:
+            continue
+        if _d(o.get("filled_qty")) != ZERO or o.get("state") in OPEN_ORDER_STATES:
+            out.add(inst)
+    return out
+
+
+def _split_residual(shares: dict[str, Decimal], weights: dict[str, Decimal], residual: Decimal) -> None:
+    """Add ``residual`` to ``shares`` in proportion to ``weights`` (all >= 0, sum > 0); exact sum kept."""
+    total = sum(weights.values(), ZERO)
+    order = sorted(weights)
+    given = ZERO
+    for i, sid in enumerate(order):
+        part = residual - given if i == len(order) - 1 else round(residual * weights[sid] / total, 10)
+        shares[sid] = shares.get(sid, ZERO) + part
+        given += part
+
+
+def _shares_after_run(
+    instances: dict[str, dict[str, Any]],
+    vt: dict[str, dict[str, Any]],
+    marks: dict[str, Decimal],
+    executed: list[dict[str, Any]],
+    owned_qty: dict[str, Decimal] | None = None,
+    *,
+    stressed: bool = False,
+) -> dict[str, dict[str, Decimal]]:
+    """New share (base qty) of every re-targeted or flattening strategy after a successful run.
+
+    Frozen strategies (paused, stopped-keep) are left out, except in a stress-scaled run. See record_run.
+    """
+    movers: list[str] = []  # strategies whose share follows this run's targets
+    stress_frozen: set[str] = set()
+    flattening: list[str] = []
+    fixed: list[str] = []
+    for sid, rec in instances.items():
+        if rec.get("state") == "running":
+            movers.append(sid)
+        elif stressed and is_active(rec):
+            movers.append(sid)
+            stress_frozen.add(sid)
+        elif is_active(rec):
+            fixed.append(sid)
+        elif rec.get("pending_run"):
+            flattening.append(sid)
+    targets: dict[str, dict[str, Decimal]] = {}
+    for sid in movers:
+        legs: dict[str, Decimal] = {}
+        for inst, notional_s in (vt.get(sid) or {}).items():
+            px = marks.get(inst, ZERO)
+            if px <= ZERO:
+                continue
+            legs[inst] = round(_d(notional_s) / px, 10)
+        targets[sid] = legs
+    prev = {sid: {k: _d(v) for k, v in ((instances[sid].get("last_qty") or {}).items())} for sid in movers}
+    fixed_sum: dict[str, Decimal] = {}
+    for sid in fixed:
+        for inst, q in (instances[sid].get("last_qty") or {}).items():
+            fixed_sum[inst] = fixed_sum.get(inst, ZERO) + _d(q)
+
+    final = _final_orders(executed)
+    traded = _traded_instruments(executed)
+    open_insts = {o.get("inst_id") for o in final if o.get("state") in OPEN_ORDER_STATES}
+    insts = {inst for sid in movers for inst in targets[sid]} | {inst for sid in movers for inst in prev[sid]}
+    if owned_qty is not None:
+        insts |= {inst for inst, q in owned_qty.items() if _d(q) != ZERO}
+    for inst in sorted(insts):
+        if marks.get(inst, ZERO) <= ZERO:
+            # no price this run: nothing could be re-targeted, every share stays as it was
+            for sid in movers:
+                if inst in prev[sid]:
+                    targets[sid][inst] = prev[sid][inst]
+            continue
+        if inst in open_insts:
+            continue
+        # a frozen leg is re-targeted by a stress-scaled run only where that run really traded
+        pinned = [sid for sid in stress_frozen if inst not in traded]
+        for sid in pinned:
+            if inst in prev[sid]:
+                targets[sid][inst] = prev[sid][inst]
+            else:
+                targets[sid].pop(inst, None)
+        live = [sid for sid in movers if sid not in pinned]
+        pinned_sum = sum((prev[sid].get(inst, ZERO) for sid in pinned), ZERO)
+        if owned_qty is not None:
+            held = _d(owned_qty.get(inst)) - fixed_sum.get(inst, ZERO) - pinned_sum
+        elif inst in traded:
+            continue
+        else:
+            held = sum((prev[sid].get(inst, ZERO) for sid in live), ZERO)
+        shares = {sid: targets[sid].get(inst, ZERO) for sid in live}
+        residual = held - sum(shares.values(), ZERO)
+        if residual == ZERO:
+            continue
+        weights = {sid: abs(shares[sid] - prev[sid].get(inst, ZERO)) for sid in live}
+        weights = {sid: w for sid, w in weights.items() if w != ZERO}
+        if not weights:
+            weights = {sid: abs(q) for sid, q in shares.items() if q != ZERO}
+        if not weights:
+            weights = {sid: abs(prev[sid][inst]) for sid in live if prev[sid].get(inst, ZERO) != ZERO}
+        if not weights:
+            continue  # nobody re-targeted holds or wants it: left for the stop/flatten path and the operator
+        _split_residual(shares, weights, residual)
+        for sid in live:
+            targets[sid][inst] = shares[sid]
+    out = {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in targets.items()}
+    for sid in flattening:
+        out[sid] = {}
+    return out
 
 
 def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigger: str, now_utc: datetime | None = None) -> None:

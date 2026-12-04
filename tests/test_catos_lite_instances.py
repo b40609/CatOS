@@ -126,6 +126,261 @@ class InstanceTargetTests(unittest.TestCase):
         self.assertEqual(D(inst["core_tsmom_1d"]["pnl_usdt"]), D("50"))
 
 
+class RecordRunShareTests(unittest.TestCase):
+    """Shares keep summing to what the account holds when a run trades nothing (2026-12-04 production walk)."""
+
+    PX = D("100000")
+
+    def _inst(self, **states: dict) -> dict[str, dict]:
+        return _instances(LitePortfolioConfig(carry_spot_pct=ZERO), **states)
+
+    def _vt(self, **legs: dict[str, str]) -> dict:
+        return {sid: {inst: str(D(q) * self.PX) for inst, q in m.items()} for sid, m in legs.items()}
+
+    def test_untraded_instrument_keeps_running_shares_on_equity_drift(self):
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.1618153232"}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.1007069120", "AVAX-USDT-SWAP": "500.9871314546"}},
+        )
+        # equity moved ~0.56%: every running target drifts by the same ratio, nothing trades
+        r = D("0.99443")
+        vt = self._vt(
+            core_tsmom_1d={"BTC-USDT-SWAP": str(D("-0.1618153232") * r)},
+            xsmom_14d_stagger7={"BTC-USDT-SWAP": str(D("-0.1007069120") * r), "AVAX-USDT-SWAP": str(D("500.9871314546") * r)},
+        )
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX, "AVAX-USDT-SWAP": self.PX}, trigger="resume")
+        self.assertLess(abs(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]) - D("-0.1618153232")), D("1e-9"))
+        self.assertLess(abs(D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]) - D("-0.1007069120")), D("1e-9"))
+        self.assertLess(abs(D(inst["xsmom_14d_stagger7"]["last_qty"]["AVAX-USDT-SWAP"]) - D("500.9871314546")), D("1e-8"))
+
+    def test_traded_instrument_takes_the_new_targets(self):
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.16"}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.20"})
+        executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0.04", "state": "FILLED"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="daily")
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.2"))
+
+    def test_unknown_order_counts_as_traded(self):
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.16"}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.20"})
+        executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "UNKNOWN"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="daily")
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.2"))
+
+    def test_frozen_share_never_scaled_and_untraded_new_starter_owns_nothing(self):
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {}},  # just started, owns nothing yet
+            donchian_ens_9={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.10"}},
+        )
+        vt = self._vt(
+            core_tsmom_1d={"BTC-USDT-SWAP": "-0.00002"},  # below one lot: nothing trades
+            donchian_ens_9={"BTC-USDT-SWAP": "0.05"},
+            xsmom_14d_stagger7={"BTC-USDT-SWAP": "-0.10"},
+        )
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="start")
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+        running_sum = D(inst["core_tsmom_1d"]["last_qty"].get("BTC-USDT-SWAP", "0")) + D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"])
+        self.assertLess(abs(running_sum - D("-0.10")), D("1e-9"), "running shares still add up to what they held")
+        # the new starter's sub-lot order never traded, so the residual goes back to it, not to xsmom
+        self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.10"))
+
+    def test_owned_qty_heals_an_earlier_drift(self):
+        # the 12-04 production state: shares had drifted to -0.2610634 while the engine owned -0.2625
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.1609148230"}},
+            donchian_ens_9={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.0100000000"}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.1001465581"}},
+        )
+        vt = self._vt(
+            core_tsmom_1d={"BTC-USDT-SWAP": "-0.1609148230"},
+            donchian_ens_9={"BTC-USDT-SWAP": "0.0100000000"},
+            xsmom_14d_stagger7={"BTC-USDT-SWAP": "-0.1001465581"},
+        )
+        owned = {"BTC-USDT-SWAP": D("-0.2525")}  # -0.2625 running + 0.01 frozen
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="daily", owned_qty=owned)
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("0.01"))
+        total = sum(D(inst[s]["last_qty"]["BTC-USDT-SWAP"]) for s in ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7"))
+        self.assertLess(abs(total - D("-0.2525")), D("1e-9"), "shares add up to what the engine owns again")
+
+    def test_traded_instrument_absorbs_lot_rounding_into_owned_qty(self):
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {"ETH-USDT-SWAP": "0.10"}},
+        )
+        vt = self._vt(core_tsmom_1d={"ETH-USDT-SWAP": "0.1013625"}, xsmom_14d_stagger7={"ETH-USDT-SWAP": "0.10"})
+        executed = [{"inst_id": "ETH-USDT-SWAP", "filled_qty": "0.1", "state": "FILLED"}]  # lot 0.01 rounding
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"ETH-USDT-SWAP": self.PX}, trigger="start", owned_qty={"ETH-USDT-SWAP": D("0.2")})
+        total = D(inst["core_tsmom_1d"]["last_qty"]["ETH-USDT-SWAP"]) + D(inst["xsmom_14d_stagger7"]["last_qty"]["ETH-USDT-SWAP"])
+        self.assertLess(abs(total - D("0.2")), D("1e-9"))
+
+    def test_nothing_owned_means_no_running_share(self):
+        inst = self._inst(donchian_ens_9={"state": "running", "last_qty": {}})
+        vt = self._vt(donchian_ens_9={"TRX-USDT-SWAP": "0.0066668"})  # under one contract: never trades
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"TRX-USDT-SWAP": self.PX}, trigger="start", owned_qty={})
+        self.assertEqual(inst["donchian_ens_9"]["last_qty"], {})
+
+    def test_unknown_order_keeps_targets_even_with_owned_qty(self):
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.16"}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.20"})
+        executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "UNKNOWN"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="daily", owned_qty={"BTC-USDT-SWAP": D("-0.16")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.2"))
+
+    def test_target_to_zero_drops_the_share(self):
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.00004"}})
+        record_run(inst, {"ok": True, "strategy_virtual_targets": {"core_tsmom_1d": {}}, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="daily", owned_qty={})
+        self.assertEqual(inst["core_tsmom_1d"]["last_qty"], {})
+
+    # ---- 2026-12-04 independent acceptance (Gemini Neon) B1-B3
+
+    def _sum(self, inst, key):
+        return sum((D(r["last_qty"].get(key, "0")) for r in inst.values() if r.get("last_qty")), D("0"))
+
+    def test_opposite_sides_netting_to_nothing_keep_both_shares(self):
+        # B1-1: long and short cancel out, nothing traded and nothing owned: both strategies keep their side,
+        # so pausing one later freezes its side instead of trading the other one out
+        inst = self._inst(
+            donchian_ens_9={"state": "running", "last_qty": {}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(donchian_ens_9={"BTC-USDT-SWAP": "0.05"}, xsmom_14d_stagger7={"BTC-USDT-SWAP": "-0.05"})
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="start", owned_qty={})
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+        self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.05"))
+
+    def test_opposite_sides_residual_moves_no_share_by_more_than_the_residual(self):
+        # B1-2: lot floor (+0.1199 vs -0.1000, owned +0.01) and a near-zero net (+0.1005 vs -0.1000, owned +0.01)
+        for long_t, owned in (("0.1199", "0.01"), ("0.1005", "0.01")):
+            inst = self._inst(
+                donchian_ens_9={"state": "running", "last_qty": {}},
+                xsmom_14d_stagger7={"state": "running", "last_qty": {}},
+            )
+            vt = self._vt(donchian_ens_9={"BTC-USDT-SWAP": long_t}, xsmom_14d_stagger7={"BTC-USDT-SWAP": "-0.1000"})
+            executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": owned, "state": "FILLED"}]
+            record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D(owned)})
+            residual = abs(D(owned) - (D(long_t) - D("0.1")))
+            don = D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"])
+            xs = D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"])
+            self.assertEqual(don + xs, D(owned))
+            self.assertLessEqual(abs(don - D(long_t)), residual)
+            self.assertLessEqual(abs(xs - D("-0.1")), residual)
+            self.assertGreater(don, D("0"))
+            self.assertLess(xs, D("0"))
+
+    def test_frozen_share_is_never_rewritten(self):
+        # B2: missing mark, mark round trip, and a stress-scaled target all leave a frozen share untouched
+        cases = [
+            ({"ETH-USDT-SWAP": self.PX}, {"donchian_ens_9": {}}),  # no BTC mark this run
+            ({"BTC-USDT-SWAP": D("61803.39")}, {"donchian_ens_9": {"BTC-USDT-SWAP": str(round(D("0.1618153232") * D("61803.39"), 2))}}),
+            ({"BTC-USDT-SWAP": self.PX}, {"donchian_ens_9": {"BTC-USDT-SWAP": str(D("0.05") * self.PX)}}),  # stress halved
+        ]
+        for marks, vt in cases:
+            inst = self._inst(
+                donchian_ens_9={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.1618153232"}, "last_marks": {"BTC-USDT-SWAP": "60000"}},
+                core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.10"}},
+            )
+            vt = dict(vt, core_tsmom_1d={"BTC-USDT-SWAP": str(D("0.10") * marks.get("BTC-USDT-SWAP", self.PX))})
+            record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, marks, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.2618153232")})
+            self.assertEqual(inst["donchian_ens_9"]["last_qty"], {"BTC-USDT-SWAP": "0.1618153232"})
+            self.assertEqual(inst["donchian_ens_9"]["last_marks"], {"BTC-USDT-SWAP": "60000"})
+            self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), D("0.2618153232"))
+
+    def test_rejected_reversal_keeps_the_side_the_account_holds(self):
+        # B3-1: long +0.05 wants to flip to -0.05, the order is rejected and +0.02 is still owned
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.05"})
+        executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0.03", "state": "FILLED"}, {"inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "REJECTED"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.02")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.02"))
+
+    def test_frozen_larger_than_owned_still_adds_up(self):
+        # B3-2: frozen +0.10, running wants +0.05, engine owns +0.08
+        inst = self._inst(
+            donchian_ens_9={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.10"}},
+            core_tsmom_1d={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(donchian_ens_9={"BTC-USDT-SWAP": "0.10"}, core_tsmom_1d={"BTC-USDT-SWAP": "0.05"})
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.08")})
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("0.10"))
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), D("0.08"))
+
+    def test_rejected_close_keeps_the_running_share(self):
+        # B3-3: a running strategy's target went to zero but the close was rejected: it still owns +0.05
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}})
+        executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "REJECTED"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": {"core_tsmom_1d": {}}, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.05")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+
+    def test_maker_chase_rows_fold_to_their_final_state(self):
+        # round 3 D1: a LIVE post-only cancelled and chased by a filled market order is settled
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.010609"})
+        executed = [
+            {"cl_ord_id": "mkr1", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "LIVE"},
+            {"cl_ord_id": "mkr1", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "CANCELED"},
+            {"cl_ord_id": "chs1", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0.0106", "state": "FILLED"},
+        ]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.0106")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.0106"))
+
+    def test_maker_chase_reversal_close_only_records_flat(self):
+        # round 3 D1-b: soft latch lets the close through and blocks the reversal: the account is flat
+        inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}})
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.05"})
+        executed = [
+            {"cl_ord_id": "mkr2", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "LIVE"},
+            {"cl_ord_id": "mkr2", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "CANCELED"},
+            {"cl_ord_id": "chs2", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0.05", "state": "FILLED"},
+        ]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={})
+        self.assertEqual(inst["core_tsmom_1d"]["last_qty"], {})
+
+    def test_stress_scaled_run_re_targets_frozen_legs_it_traded(self):
+        # round 3 D2: the stress scale really sold 0.36 of a paused-only ETH leg
+        inst = self._inst(
+            donchian_ens_9={"state": "paused", "last_qty": {"ETH-USDT-SWAP": "1.0"}},
+            core_tsmom_1d={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(donchian_ens_9={"ETH-USDT-SWAP": "0.6431"})
+        executed = [{"cl_ord_id": "c1", "inst_id": "ETH-USDT-SWAP", "filled_qty": "0.36", "state": "FILLED"}]
+        result = {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed, "stress_scaled_factor": "0.6431"}
+        record_run(inst, result, {"ETH-USDT-SWAP": self.PX}, trigger="t", owned_qty={"ETH-USDT-SWAP": D("0.64")})
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["ETH-USDT-SWAP"]), D("0.64"))
+
+    def test_stress_scaled_run_keeps_frozen_legs_it_did_not_trade(self):
+        # round 3 D2 (BTC): stress scaled the paused BTC leg on paper, but nothing traded on BTC
+        inst = self._inst(
+            donchian_ens_9={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            core_tsmom_1d={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(donchian_ens_9={"BTC-USDT-SWAP": "0.0321550"}, core_tsmom_1d={"BTC-USDT-SWAP": "0.0192930"})
+        result = {"ok": True, "strategy_virtual_targets": vt, "executed_orders": [], "stress_scaled_factor": "0.6431"}
+        record_run(inst, result, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.05")})
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+        self.assertEqual(inst["core_tsmom_1d"]["last_qty"], {})
+
+    def test_rejected_order_does_not_move_a_strategy_that_asked_for_nothing(self):
+        # round 3 D3: A holds +0.05 and keeps it, B wants -0.05 and the sell is rejected
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}, xsmom_14d_stagger7={"BTC-USDT-SWAP": "-0.05"})
+        executed = [{"cl_ord_id": "r1", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0", "state": "REJECTED"}]
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.05")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+        self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+
+    def test_live_or_partial_order_keeps_targets(self):
+        for state in ("LIVE", "PARTIAL"):
+            inst = self._inst(core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "-0.16"}})
+            vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "-0.20"})
+            executed = [{"inst_id": "BTC-USDT-SWAP", "filled_qty": "0.01", "state": state}]
+            record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("-0.17")})
+            self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.2"))
+
+
 class InstanceDemoFlowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -138,7 +393,7 @@ class InstanceDemoFlowTests(unittest.TestCase):
         res = execute_demo_rebalance(broker, store, config=cfg, market_snap=snap, virtual_targets_builder=builder)
         marks = {k: D(v) for k, v in res["mark_prices"].items()}
         accrue_marks(instances, marks)
-        record_run(instances, res, marks, trigger=trigger)
+        record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
         return res
 
     def test_start_pause_stop_flatten_only_touches_that_strategy(self):
@@ -206,6 +461,29 @@ class InstanceApiTests(unittest.TestCase):
             demo_sender=sender,
         )
         return app, TestClient(app, base_url="http://127.0.0.1:8770")
+
+    def test_pause_resume_one_strategy_leaves_the_others_shares_when_nothing_trades(self):
+        """2026-12-04 production walk: resume re-targeted every running strategy at the new equity."""
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            _app, client = self._app(Path(td), sender)
+            for sid, alloc in (("core_tsmom_1d", "30"), ("xsmom_14d_stagger7", "25")):
+                r = client.post(f"/api/portfolio/instances/{sid}/start", json={"alloc_pct": alloc, "multiplier": "1"})
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertTrue(r.json()["ok"], r.text)
+            before = {i["strategy_id"]: i["last_qty"] for i in client.get("/api/portfolio/instances").json()["instances"]}
+            n_orders = len(_posted(sender))
+            sender.equity_usdt = "10050"  # +0.5%: inside the rebalance buffer, nothing should trade
+            self.assertEqual(client.post("/api/portfolio/instances/core_tsmom_1d/pause").status_code, 200)
+            r = client.post("/api/portfolio/instances/core_tsmom_1d/resume")
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(len(_posted(sender)), n_orders, "resume inside the buffer sends no order")
+            after_listing = client.get("/api/portfolio/instances").json()
+            after = {i["strategy_id"]: i["last_qty"] for i in after_listing["instances"]}
+            for inst, q in before["xsmom_14d_stagger7"].items():
+                self.assertLess(abs(D(after["xsmom_14d_stagger7"][inst]) - D(q)), D("1e-8"), inst)
+            for inst, q in before["core_tsmom_1d"].items():
+                self.assertLess(abs(D(after["core_tsmom_1d"][inst]) - D(q)), D("1e-8"), inst)
 
     def test_auto_scheduler_starts_and_stops_with_app_lifespan(self):
         """Regression: FastAPI 0.141 dropped add_event_handler; 8770 failed to boot (2026-12-03)."""
