@@ -65,8 +65,8 @@ Chromium 1280px 和 WebKit 390px 均開啟 27 條路由，頁面執行錯誤皆�
 |---|---|---|
 | 設定，pages/settings.tsx:74、97、117 | 系統設定與執行約束、個人化與作業系統外觀（OS Personalization）、ONLINE (已連接) | 「設定 → 外觀與顯示」；連線狀態用「已連線 / 未連線」，旁列連到哪個服務。工程約束另放「系統資訊」。|
 | 每頁頂列與共用面板，App.tsx:70；components/catos/activity-panel.tsx:95、strategy-signal-ruler-card.tsx:373 | 載入模組中、名目、距進場／距現價 | 「載入中」「持倉價值」「相較進場價（%）／相較現價（%）」。切帳戶載入時，寫出正在讀取的帳戶。|
-| 新的五頁隔離稿，docs/design/account-workspace-preview.html | 已用曝險、累計報酬、多單、運行中、實盤尚未開放 | 持倉列可作「ETH　Long　2 張」。「累計報酬」若顯示 % 用「累計報酬率」。「已用曝險 18%」的示範資料未定分母，待定義後才採「額度使用率」或「持倉占權益」。Bot 狀態統一「執行中」；「實盤尚未開放」保留。|
+| 新的五頁隔離稿，docs/design/account-workspace-preview.html | 已用曝險、累計報酬、多單、運行中、實盤尚未開放 | 虛擬帳戶的持倉列顯示「ETH　Long　1,843.20 USDT」。報酬百分比寫「累計報酬率」，持倉占比寫「持倉價值占帳戶權益 18%」。Bot 狀態統一「執行中」；「實盤尚未開放」保留。|
 
 ## 建議先看這一組
 
-總覽同一列顯示「BTC-USDT-SWAP　Long　1 張　持倉價值 1,200 USDT」。帳戶卡顯示「今日 PnL　−100 USDT」「今日報酬率　−2.0%」「再跌 3 個百分點進入只減倉」。風控詳情才展開計算基準、Gross exposure、Net exposure 與觸發後的帳戶限制。以上數字是兩組文案示例。
+總覽同一列顯示「BTC-USDT-SWAP　Long　3,120.00 USDT」。帳戶卡顯示「今日 PnL　−100 USDT」「今日報酬率　−2.0%」「再跌 3 個百分點進入只減倉」。風控詳情才展開計算基準、Gross exposure、Net exposure 與觸發後的帳戶限制。持倉與帳戶數字各自為文案示例。
