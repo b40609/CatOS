@@ -307,18 +307,18 @@
       {
         equity: "10,240",
         gain: "+2.40%",
-        position: ["ETH", "Long", "2 張", "1,843.20 USDT", "+24.00 USDT"],
+        position: ["ETH", "Long", "1,843.20 USDT", "+24.00 USDT"],
         order: "ETH · Buy · 限價",
-        fill: "ETH · Buy · 2 張",
+        fill: "ETH · Buy",
         strategy: 1,
         risk: "持倉價值占帳戶權益 18%",
       },
       {
         equity: "5,080",
         gain: "+1.60%",
-        position: ["BTC", "Long", "1 張", "609.60 USDT", "+8.00 USDT"],
+        position: ["BTC", "Long", "609.60 USDT", "+8.00 USDT"],
         order: "BTC · Sell · 限價",
-        fill: "BTC · Buy · 1 張",
+        fill: "BTC · Buy",
         strategy: 0,
         risk: "持倉價值占帳戶權益 12%",
       },
@@ -425,8 +425,8 @@
     }
     function positionRows(values, detail = false) {
       const labels = detail
-        ? ["合約", "Side", "Size", "Position value", "Unrealized PnL"]
-        : ["合約", "方向", "數量", "持倉價值", "未實現 PnL"];
+        ? ["合約", "Side", "持倉價值", "Unrealized PnL"]
+        : ["合約", "方向", "持倉價值", "未實現 PnL"];
       return labels.map((label, i) => row(label, values[i])).join("");
     }
     function row(a, b) {
