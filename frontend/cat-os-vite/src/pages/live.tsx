@@ -33,12 +33,12 @@ interface GateCheckItem {
 const LIVE_GATE_CHECKS: GateCheckItem[] = [
   {
     id: "invariant-tag",
-    titleZh: "OKX 專用子帳戶與委託標記不變量",
+    titleZh: "OKX 專用子帳戶與委託標記",
     titleEn: "Dedicated OKX Sub-Account & Order Tag Invariant",
     descZh: "僅限 USDT-M SWAP（cross + net_mode），所有委託強制注入 tag 41cb53c54d6dABDE，禁止與手動交易混用。",
     descEn: "USDT-M SWAP (cross + net_mode) only; forced tag 41cb53c54d6dABDE on every order; zero manual mixing.",
     status: "ready",
-    tagZh: "核心已鎖死",
+    tagZh: "實盤已鎖定",
     tagEn: "Enforced",
   },
   {
@@ -110,7 +110,7 @@ function LiveGatePage() {
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-semibold text-foreground">
-                  {isZh ? "OKX 實盤交易模式（安全門鎖保護）" : "OKX Live Mode (Safety Gate Locked)"}
+                  {isZh ? "OKX 實盤尚未開放" : "OKX Live Mode (Safety Gate Locked)"}
                 </h1>
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/12 px-2.5 py-0.5 text-t1 font-semibold text-rose-400">
                   <Lock className="size-3" />

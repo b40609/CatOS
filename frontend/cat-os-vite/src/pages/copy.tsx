@@ -152,7 +152,7 @@ function CopyMirrorPage() {
                       onChange={setDirection}
                       items={[
                         { id: "follow", label: "正向跟單" },
-                        { id: "inverse", label: "反向鏡像" },
+                        { id: "inverse", label: "反向跟單" },
                       ]}
                       className="w-full"
                     />
@@ -171,7 +171,7 @@ function CopyMirrorPage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-muted-foreground">單筆名目上限（USDT）</label>
+                    <label className="text-muted-foreground">每筆委託金額上限（USDT）</label>
                     <input
                       type="number"
                       min={10}
@@ -236,7 +236,7 @@ function CopyMirrorPage() {
                                   : "border-warn/35 bg-warn/10 text-warn",
                               )}
                             >
-                              {d.direction === "follow" ? "正向鏡像" : "反向鏡像"}
+                              {d.direction === "follow" ? "正向鏡像" : "反向跟單"}
                             </span>
                           </div>
                           <div className="truncate font-mono text-t1 text-muted-foreground">{d.address}</div>

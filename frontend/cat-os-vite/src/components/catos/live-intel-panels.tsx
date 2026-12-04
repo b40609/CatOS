@@ -686,7 +686,7 @@ export function OptionsGexPanel({
                     <th className="px-3.5 py-2 font-medium text-right">PCR</th>
                     <th className="px-3.5 py-2 font-medium text-right">名義 OI</th>
                     <th className="px-3.5 py-2 font-medium text-right">Max Pain</th>
-                    <th className="px-3.5 py-2 font-medium text-right">距現價</th>
+                    <th className="px-3.5 py-2 font-medium text-right">相較現價</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06] num">
@@ -867,7 +867,7 @@ export function HyperliquidArbPanel({
           {/* Hyperliquid Top 20 OI 永續市場 */}
           <section className="panel overflow-hidden">
             <div className="border-b border-white/[0.07] px-4 py-2.5 text-t4 font-semibold text-foreground">
-              Hyperliquid 鏈上未平倉 OI 前 20 大永續合約
+              Hyperliquid 鏈上OI 前 20 大永續合約
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-t2">
@@ -876,9 +876,9 @@ export function HyperliquidArbPanel({
                     <th className="px-3.5 py-2 font-medium">#</th>
                     <th className="px-3.5 py-2 font-medium">合約</th>
                     <th className="px-3.5 py-2 font-medium text-right">標記價</th>
-                    <th className="px-3.5 py-2 font-medium text-right">24H 漲跌</th>
+                    <th className="px-3.5 py-2 font-medium text-right">24h 漲跌幅</th>
                     <th className="px-3.5 py-2 font-medium text-right">單邊 OI</th>
-                    <th className="px-3.5 py-2 font-medium text-right">24H 成交額</th>
+                    <th className="px-3.5 py-2 font-medium text-right">24h 成交額</th>
                     <th className="px-3.5 py-2 font-medium text-right">1H 費率 / 年化</th>
                     <th className="px-3.5 py-2 font-medium text-right">溢價</th>
                     <th className="px-3.5 py-2 font-medium text-right">最大槓桿</th>
@@ -1021,7 +1021,7 @@ export function UsStocksRotationPanel({
                   <div className="mt-1 flex flex-wrap gap-2 text-t1 num text-muted-foreground">
                     <span>5D {fmtSigned(idx.change_5d_pct, 1, "%")}</span>
                     <span>20D {fmtSigned(idx.change_20d_pct, 1, "%")}</span>
-                    <span>距52W高 {fmtSigned(idx.from_52w_high_pct, 1, "%")}</span>
+                    <span>相較 52 週高點 {fmtSigned(idx.from_52w_high_pct, 1, "%")}</span>
                   </div>
                 </div>
               ))}
@@ -1191,7 +1191,7 @@ export function UsStocksRotationPanel({
                     <th className="px-3.5 py-2 font-medium text-right">1D 漲跌</th>
                     <th className="px-3.5 py-2 font-medium text-right">5D 漲跌</th>
                     <th className="px-3.5 py-2 font-medium text-right">20D 漲跌</th>
-                    <th className="px-3.5 py-2 font-medium text-right">距 52 週高點</th>
+                    <th className="px-3.5 py-2 font-medium text-right">相較 52 週高點</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.06] num">

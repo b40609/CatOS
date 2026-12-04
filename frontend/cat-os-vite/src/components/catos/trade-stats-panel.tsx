@@ -35,10 +35,10 @@ export function TradeStatsPanel({ stats }: { stats: TradeStats }) {
             : `${formatDecimal(stats.average_hold_hours, { digits: 1 })} 小時`} />
           <Cell label="最大單筆賺／賠" value={`${formatDecimal(stats.largest_win, USDT)} ／ ${formatDecimal(stats.largest_loss, USDT)}`} />
         </div>
-        <p className="font-mono text-t2 text-muted-foreground">{side("多單", stats.long)} ｜ {side("空單", stats.short)}</p>
+        <p className="font-mono text-t2 text-muted-foreground">{side("Long", stats.long)} ｜ {side("Short", stats.short)}</p>
         {stats.open_trip && (
           <p className="text-t2 text-amber-400/90">
-            期末還有一筆未平倉的{stats.open_trip.side > 0 ? "多單" : "空單"}，含未實現損益 {formatDecimal(stats.open_trip.net_pnl_with_unrealized, USDT)}，不計入勝負。
+            期末還有一筆未平倉的{stats.open_trip.side > 0 ? "多單" : "空單"}，含未實現 PnL {formatDecimal(stats.open_trip.net_pnl_with_unrealized, USDT)}，不計入勝負。
           </p>
         )}
         <p className="text-t2 text-muted-foreground">{stats.notice}</p>

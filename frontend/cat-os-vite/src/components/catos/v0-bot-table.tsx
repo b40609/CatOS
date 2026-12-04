@@ -175,7 +175,7 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
                       <span className="text-t3 font-semibold text-foreground leading-tight">{bot.strategy_name}</span>
                       <span className="text-t1 font-mono text-muted-foreground leading-tight">
                         {botRisk
-                          ? `名目 ${formatDecimal(botRisk.derived.notional, { prefix: "$" })} · 單幣上限 ${formatDecimal(botRisk.derived.symbol_budget, { prefix: "$" })}`
+                          ? `含掛單最大部位價值 ${formatDecimal(botRisk.derived.notional, { prefix: "$" })} · 單幣上限 ${formatDecimal(botRisk.derived.symbol_budget, { prefix: "$" })}`
                           : "尚無風控觀測"}
                       </span>
                     </div>

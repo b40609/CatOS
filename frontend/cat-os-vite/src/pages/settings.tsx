@@ -71,7 +71,7 @@ function SettingsPage() {
       <SystemSubNav active="settings" />
       <PageHead
         code="SYSTEM // SETTINGS"
-        title="系統設定與執行約束"
+        title="設定"
         desc="OKX 專用子帳戶合約安全 · 本機 Localhost 執行邊界 · 介面偏好"
         right={
           <div className="flex items-center gap-2">
@@ -89,12 +89,12 @@ function SettingsPage() {
       />
 
       <div className="space-y-4">
-        {/* ==================== 0. 個人化與作業系統外觀（OS Personalization） ==================== */}
+        {/* ==================== 0. 外觀與顯示 ==================== */}
         <Panel
           title={
             <div className="flex items-center gap-2">
               <Palette className="size-3.5 text-primary" />
-              <span>個人化與作業系統外觀（OS Personalization）</span>
+              <span>外觀與顯示</span>
             </div>
           }
           meta={<span className="text-t1 font-mono text-muted-foreground">深色黑灰白基底 · 自選輔色</span>}
@@ -107,19 +107,19 @@ function SettingsPage() {
           title={
             <div className="flex items-center gap-2">
               <Server className="size-3.5 text-primary" />
-              <span>本機後端服務與契約連線狀態 (FastAPI 127.0.0.1:8770)</span>
+              <span>本機服務</span>
             </div>
           }
           meta={
             online ? (
               <span className="flex items-center gap-1.5 text-t2 font-mono text-up bg-up/10 border border-up/25 px-2 py-0.5 rounded">
                 <span className="size-2 rounded-full bg-up" />
-                <span>ONLINE (已連接)</span>
+                <span>已連線</span>
               </span>
             ) : (
               <span className="flex items-center gap-1.5 text-t2 font-mono text-down bg-down/10 border border-down/25 px-2 py-0.5 rounded">
                 <span className="size-2 rounded-full bg-down" />
-                <span>OFFLINE (未連接)</span>
+                <span>未連線</span>
               </span>
             )
           }
@@ -155,7 +155,7 @@ function SettingsPage() {
 
         {/* ==================== 1. OKX KOL 交易員專用約束 ==================== */}
         <Panel
-          title="OKX 交易所與專用子帳戶約束 (Broker Invariants)"
+          title="OKX 帳戶規則"
           meta={<span className="rounded bg-primary/10 border border-primary/20 px-2 py-0.5 text-t2 font-mono text-primary">STRICT INVARIANTS</span>}
         >
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -188,7 +188,7 @@ function SettingsPage() {
 
         {/* ==================== 2. 本機底座架構約束 ==================== */}
         <Panel
-          title="本機專用執行底座架構 (Localhost Invariants)"
+          title="系統資訊"
           meta={<span className="text-t2 font-mono text-muted-foreground">Localhost Only</span>}
         >
           <div className="space-y-3 text-xs">

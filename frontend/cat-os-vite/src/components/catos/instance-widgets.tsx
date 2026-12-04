@@ -1,3 +1,4 @@
+import { positionValueUsdt } from "@/lib/format";
 /**
  * Strategy-instance widgets for 總覽 / 策略 / 帳戶 (2026-12-03 IA redesign).
  * Data: /api/portfolio/instances (local ledger + cached OKX Demo account view, no OKX call per page load).
@@ -450,7 +451,7 @@ export function ExposureCard({ data }: { data: InstancesResponse }) {
         <Donut
           slices={slices}
           center={view === "margin" ? `${formatDecimal(account.margin_usage_pct, { digits: 1 })}%` : fmtUsd(gross)}
-          centerSub={view === "margin" ? "保證金使用率" : "名目 USDT"}
+          centerSub={view === "margin" ? "保證金使用率" : "持倉價值 USDT"}
         />
       )}
     </Card>
@@ -504,10 +505,14 @@ export function reasonZh(reason: string | undefined): string {
   return reason.length > 36 ? `${reason.slice(0, 36)}…` : reason;
 }
 
+export function heldPositions(data: InstancesResponse) {
+  return data.attribution.filter((row) => row.position && toPlotNumber(row.qty) !== 0);
+}
+
 export function PositionsCard({ data, filter }: { data: InstancesResponse; filter?: string }) {
   const [tab, setTab] = useState<"pos" | "orders" | "algos">("pos");
   const account = data.account;
-  const rows = data.attribution.filter((a) => !filter || a.shares.some((s) => s.strategy_id === filter));
+  const rows = heldPositions(data).filter((a) => !filter || a.shares.some((s) => s.strategy_id === filter));
   return (
     <Card
       title="持倉與委託"
@@ -516,7 +521,7 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
           value={tab}
           onChange={(v) => setTab(v as typeof tab)}
           items={[
-            { id: "pos", label: `持倉 ${rows.filter((r) => toPlotNumber(r.qty) !== 0).length}` },
+            { id: "pos", label: `持倉 ${rows.length}` },
             { id: "orders", label: `掛單 ${account?.pending_orders.length ?? 0}` },
             { id: "algos", label: `保底停損 ${account?.algo_orders.length ?? 0}` },
           ]}
@@ -530,18 +535,17 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
             <thead className="text-t1 text-muted-foreground">
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">方向</th>
-                <th className="px-2 py-2 text-right font-medium">數量</th>
+                <th className="px-2 py-2 font-medium">Side</th>
                 <th className="px-2 py-2 text-right font-medium">均價</th>
-                <th className="px-2 py-2 text-right font-medium">名目</th>
-                <th className="px-2 py-2 text-right font-medium">未實現</th>
+                <th className="px-2 py-2 text-right font-medium">持倉價值</th>
+                <th className="px-2 py-2 text-right font-medium">Unrealized PnL</th>
                 <th className="px-4 py-2 font-medium">屬於哪個策略</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04]">
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={7}>
+                  <td colSpan={6}>
                     <EmptyHint text={account ? "目前沒有部位" : "還沒有帳戶快照"} />
                   </td>
                 </tr>
@@ -549,13 +553,13 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
               {rows.map((r) => {
                 const q = toPlotNumber(r.qty);
                 const p = r.position;
+                const spot = account?.spot.find((asset) => `${asset.ccy}-USDT` === r.inst_id);
                 return (
                   <tr key={r.inst_id} className="hover:bg-white/[0.02]">
                     <td className="px-4 py-2 font-medium text-foreground">{r.inst_id}</td>
-                    <td className={cn("px-2 py-2", q > 0 ? "text-up" : q < 0 ? "text-down" : "text-muted-foreground")}>{q > 0 ? "多" : q < 0 ? "空" : "平"}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{formatDecimal(r.qty, { digits: 4 }, "—")}</td>
+                    <td className={cn("px-2 py-2", q > 0 ? "text-up" : q < 0 ? "text-down" : "text-muted-foreground")}>{spot ? "Spot" : q > 0 ? "Long" : "Short"}</td>
                     <td className="px-2 py-2 text-right font-mono tabular-nums">{p ? formatDecimal(p.avg_px, { digits: 4 }, "—") : "—"}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{p ? fmtUsd(toPlotNumber(p.notional_usdt)) : "—"}</td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums">{spot ? `${formatDecimal(spot.eq_usd, { digits: 2 }, "—")} USD` : positionValueUsdt(p?.notional_usdt)}</td>
                     <td className="px-2 py-2 text-right">{p ? <Money value={p.upl_usdt} sign /> : "—"}</td>
                     <td className="px-4 py-2">
                       <div className="flex flex-wrap gap-1">
@@ -584,7 +588,7 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
             <thead className="text-t1 text-muted-foreground">
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">方向</th>
+                <th className="px-2 py-2 font-medium">Side</th>
                 <th className="px-2 py-2 font-medium">類型</th>
                 <th className="px-2 py-2 text-right font-medium">價格</th>
                 <th className="px-2 py-2 text-right font-medium">數量 / 已成交</th>
@@ -602,7 +606,7 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
               {(account?.pending_orders ?? []).map((o) => (
                 <tr key={o.cl_ord_id || `${o.inst_id}-${o.c_time}`}>
                   <td className="px-4 py-2 text-foreground">{o.inst_id}</td>
-                  <td className={cn("px-2 py-2", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "買" : "賣"}</td>
+                  <td className={cn("px-2 py-2", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "Buy" : "Sell"}</td>
                   <td className="px-2 py-2 text-muted-foreground">{o.ord_type}</td>
                   <td className="px-2 py-2 text-right font-mono">{o.px || "市價"}</td>
                   <td className="px-2 py-2 text-right font-mono">
@@ -620,9 +624,9 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
                 <th className="px-2 py-2 font-medium">類型</th>
-                <th className="px-2 py-2 font-medium">方向</th>
+                <th className="px-2 py-2 font-medium">Side</th>
                 <th className="px-2 py-2 text-right font-medium">觸發價</th>
-                <th className="px-4 py-2 text-right font-medium">數量</th>
+                <th className="px-4 py-2 text-right font-medium">Size</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04]">
@@ -637,7 +641,7 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
                 <tr key={a.algo_cl_ord_id || `${a.inst_id}-${a.trigger_px}`}>
                   <td className="px-4 py-2 text-foreground">{a.inst_id}</td>
                   <td className="px-2 py-2 text-muted-foreground">{a.ord_type}</td>
-                  <td className={cn("px-2 py-2", a.side === "buy" ? "text-up" : "text-down")}>{a.side === "buy" ? "買" : "賣"}</td>
+                  <td className={cn("px-2 py-2", a.side === "buy" ? "text-up" : "text-down")}>{a.side === "buy" ? "Buy" : "Sell"}</td>
                   <td className="px-2 py-2 text-right font-mono">{a.trigger_px || "—"}</td>
                   <td className="px-4 py-2 text-right font-mono">{a.sz || (a.close_fraction ? `整倉 ${a.close_fraction}` : "—")}</td>
                 </tr>
@@ -674,7 +678,7 @@ export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; li
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">時間</th>
                 <th className="px-2 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">方向</th>
+                <th className="px-2 py-2 font-medium">Side</th>
                 <th className="px-2 py-2 text-right font-medium">成交 / 要求</th>
                 <th className="px-2 py-2 text-right font-medium">均價</th>
                 <th className="px-4 py-2 font-medium">結果</th>
@@ -692,7 +696,7 @@ export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; li
                 <tr key={o.cl_ord_id}>
                   <td className="px-4 py-2 text-muted-foreground">{formatDateTime(isoMs(o.ts_utc))}</td>
                   <td className="px-2 py-2 text-foreground">{o.inst_id}</td>
-                  <td className={cn("px-2 py-2", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "買" : "賣"}</td>
+                  <td className={cn("px-2 py-2", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "Buy" : "Sell"}</td>
                   <td className="px-2 py-2 text-right font-mono tabular-nums">
                     {formatDecimal(o.filled_qty, { digits: 4 }, "0")} / {formatDecimal(o.requested_qty, { digits: 4 }, "0")}
                   </td>
@@ -990,7 +994,7 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
           <aside className="space-y-3 border-t border-white/[0.07] bg-white/[0.015] px-5 py-4 md:border-l md:border-t-0">
             <div className="text-t3 font-semibold text-foreground">預覽</div>
             <Row label="投入" value={preview ? `${fmtUsd(toPlotNumber(preview.capital_usdt))} U` : "—"} />
-            <Row label="部位名目" value={preview ? `${fmtUsd(toPlotNumber(preview.gross_usdt))} U` : "—"} />
+            <Row label="估算持倉價值（USDT）" value={preview ? `${fmtUsd(toPlotNumber(preview.gross_usdt))} U` : "—"} />
             <Row label="所需保證金" value={preview ? `${fmtUsd(toPlotNumber(preview.est_margin_usdt))} U` : "—"} />
             <Row label="自動調倉" value={instance.meta?.schedule ?? "每天 08:05"} />
             {card && <Row label="歷史回測" value={`${card.return_4y ?? "—"} · 回撤 ${card.mdd ?? "—"}`} />}
@@ -1110,8 +1114,8 @@ export function StrategyTable({ data, onChanged, singleBot: _singleBot }: { data
             <th className="px-3.5 py-2 font-medium">策略</th>
             <th className="px-2 py-2 font-medium whitespace-nowrap">狀態</th>
             <th className="px-2 py-2 text-right font-medium whitespace-nowrap">配置</th>
-            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">名目</th>
-            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">估算損益</th>
+            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">估算持倉價值</th>
+            <th className="px-2 py-2 text-right font-medium whitespace-nowrap">估算 PnL</th>
             <th className="hidden px-2 py-2 font-medium xl:table-cell whitespace-nowrap">走勢</th>
             <th className="px-3.5 py-2 text-right font-medium whitespace-nowrap">操作</th>
           </tr>

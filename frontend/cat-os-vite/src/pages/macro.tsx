@@ -6,7 +6,7 @@ import { MacroLiquidityPanel } from "@/components/catos/live-intel-panels";
 import { fetchLiveMacro, type LiveMacroResponse } from "@/adapters/pro-analytics-adapter";
 
 export const Route = createFileRoute("/macro")({
-  head: () => ({ meta: [{ title: "宏觀總經 · catOS" }] }),
+  head: () => ({ meta: [{ title: "總經 · catOS" }] }),
   component: MacroPage,
 });
 
@@ -36,7 +36,7 @@ function MacroPage() {
       <div className="mx-auto w-full max-w-[1640px] space-y-3">
         <CatModuleHeader
           eyebrow="MACRO"
-          title="宏觀總經"
+          title="總經"
           desc="聯準會淨流動性（WALCL − TGA − RRP）、SOFR/IORB 短端利差、10Y/30Y 美債殖利率與 CFTC CME 比特幣期貨持倉報告。"
           tabs={
             <CatSubTabs

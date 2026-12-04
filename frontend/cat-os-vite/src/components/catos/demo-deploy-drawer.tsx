@@ -60,7 +60,7 @@ export interface DemoDeployDrawerProps {
 function positionLabel(value: string | null | undefined): string {
   if (value === null || value === undefined) return "不適用";
   if (/^-?0+(\.0*)?$/.test(value)) return "空倉";
-  return `${value.startsWith("-") ? "空" : "多"} ${formatDecimal(value.replace(/^-/, ""), { digits: 0 })} 張`;
+  return value.startsWith("-") ? "Short" : "Long";
 }
 
 export function DemoDeployDrawer({
@@ -563,7 +563,7 @@ export function DemoDeployDrawer({
                         >
                           <div className="font-medium text-foreground">{preset.label}</div>
                           <div className="mt-0.5 font-mono text-t1 text-muted-foreground">
-                            {preset.profile.quantity} 張 · {formatTimeframeZh(preset.profile.timeframe_ms)}
+                            {preset.profile.quantity} 份合約 · {formatTimeframeZh(preset.profile.timeframe_ms)}
                           </div>
                         </button>
                       );
@@ -588,7 +588,7 @@ export function DemoDeployDrawer({
                   </label>
 
                   <label className="space-y-1 text-xs">
-                    <span className="block text-muted-foreground">最大合約張數（BTC-USDT-SWAP）</span>
+                    <span className="block text-muted-foreground">最大合約數量（BTC-USDT-SWAP）</span>
                     <input
                       type="number"
                       min={1}
@@ -605,7 +605,7 @@ export function DemoDeployDrawer({
                 {preflight?.account.connected && preflight.account.estimated_max_notional_usdt && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.015] px-3.5 py-2.5 text-xs">
                     <span className="text-muted-foreground">
-                      依目前標記價 ${formatDecimal(preflight.account.mark_price, { digits: 1 })} 估算，{profile.quantity} 張名目倉位上限
+                      依目前標記價 ${formatDecimal(preflight.account.mark_price, { digits: 1 })} 估算，{profile.quantity} 份合約的持倉價值上限
                     </span>
                     <span className="font-mono font-semibold text-foreground tabular-nums">
                       ≈ ${formatDecimal(preflight.account.estimated_max_notional_usdt, { digits: 0 })} USDT

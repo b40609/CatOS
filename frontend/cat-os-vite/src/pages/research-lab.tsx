@@ -166,7 +166,7 @@ function ResearchLabPage() {
         <section className="panel p-4">
           <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
             <Activity className="size-4.5 text-primary" />
-            <span>量化研究實驗室與 5 合 1 交易計算機</span>
+            <span>量化研究實驗室與 交易計算器</span>
           </h1>
           <p className="mt-0.5 text-t2 text-muted-foreground">
             完整對標 Sentrix 研究模組：以本機 5 年真實 OKX 歷史資料實算肥尾槓桿強平存活率、歷年月報熱力矩陣、多幣相關係數與極端壓力事件。
@@ -241,7 +241,7 @@ function ResearchLabPage() {
                     <div className="text-t1 text-muted-foreground">{levData.interval} · {levData.bars} 根</div>
                   </div>
                   <div>
-                    <div className="text-t1 text-muted-foreground">Student-t 肥尾 ν</div>
+                    <div className="text-t1 text-muted-foreground">Student-t 自由度 ν</div>
                     <div className="mt-0.5 text-base font-bold text-primary">{levData.distribution.student_t_df}</div>
                     <div className="text-t1 text-muted-foreground">越低尾端越肥</div>
                   </div>

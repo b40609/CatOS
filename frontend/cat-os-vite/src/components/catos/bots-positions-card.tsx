@@ -1,3 +1,4 @@
+import { positionValueUsdt } from "@/lib/format";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -23,9 +24,6 @@ interface BotsPositionsCardProps {
   showHeader?: boolean;
 }
 
-function magnitude(value: string): string {
-  return value.trim().replace(/^[+-]/, "");
-}
 
 function shortTimeframe(ms: number | null | undefined): string {
   if (ms === 86_400_000) return "1D";
@@ -150,7 +148,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
         </span>
       </div>
       <div>
-        <span className="text-muted-foreground block font-sans">已實現損益</span>
+        <span className="text-muted-foreground block font-sans">已實現 PnL</span>
         <span className={cn("font-semibold tabular-nums", toneOf(bot.realized_pnl))}>
           {formatDecimal(bot.realized_pnl, { sign: true, prefix: "$" })}
         </span>
@@ -234,7 +232,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                   const avgPx = pos?.average_entry ?? bot.average_entry;
                   const markPx = pos?.mark ?? bot.mark;
                   const unrealized = pos?.unrealized_pnl ?? bot.unrealized_pnl;
-                  const notional = pos?.notional ?? (botRisk ? botRisk.derived.notional : null);
+                  const notional = pos?.notional ?? null;
                   const shortInst = (bot.inst_id ?? "不適用").replace("-USDT-SWAP", "");
                   const busyKey = controls.busy;
 
@@ -268,14 +266,15 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                   "px-2 py-0.5 rounded-full font-mono font-semibold leading-none whitespace-nowrap",
                                   isShort ? "bg-down/14 text-down" : "bg-up/14 text-up"
                                 )}>
-                                  {isShort ? "空" : "多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
+                                  {isShort ? "Short" : "Long"}
                                 </span>
                                 <span className="font-mono text-muted-foreground truncate tabular-nums">
-                                  {formatDecimal(notional, { prefix: "$" })}
+                                  {positionValueUsdt(notional)}
                                 </span>
+                                <span className="text-muted-foreground whitespace-nowrap">{pos?.verified ? "已對帳" : "未對帳"}</span>
                               </>
                             ) : (
-                              <span className="text-muted-foreground truncate font-sans">空手 · {bot.strategy_name}</span>
+                              <span className="text-muted-foreground truncate font-sans">{posSign === "zero" ? "空手" : "尚無持倉資料"} · {bot.strategy_name}</span>
                             )}
                           </div>
 
@@ -326,9 +325,9 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
               <thead className="border-b border-white/[0.06] bg-surface/95 text-t1 font-sans text-muted-foreground/85 sticky top-0 z-10 backdrop-blur-sm">
                 <tr>
                   <th className="py-2 pl-4 pr-2 font-medium whitespace-nowrap">實例 / 標的</th>
-                  <th className="px-2 font-medium whitespace-nowrap">部位 / 名目</th>
+                  <th className="px-2 font-medium whitespace-nowrap">持倉 / 價值</th>
                   {showPriceCol && <th className="px-2 text-right font-medium whitespace-nowrap">均價 / 標記</th>}
-                  <th className="px-2 text-right font-medium whitespace-nowrap">未實現 / 權益</th>
+                  <th className="px-2 text-right font-medium whitespace-nowrap">未實現 PnL / 權益</th>
                   {showRiskCol && <th className="px-2 text-right font-medium whitespace-nowrap">風控 / 保底</th>}
                   <th className="py-2 pr-4 pl-2 text-right font-medium whitespace-nowrap">操作</th>
                 </tr>
@@ -356,7 +355,7 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                     const avgPx = pos?.average_entry ?? bot.average_entry;
                     const markPx = pos?.mark ?? bot.mark;
                     const unrealized = pos?.unrealized_pnl ?? bot.unrealized_pnl;
-                    const notional = pos?.notional ?? (botRisk ? botRisk.derived.notional : null);
+                    const notional = pos?.notional ?? null;
                     const busyKey = controls.busy;
                     const shortInst = (bot.inst_id ?? "不適用").replace("-USDT-SWAP", "");
                     const rowPy = isFlat ? "py-2" : "py-3";
@@ -420,20 +419,20 @@ export function BotsPositionsCard({ className, showHeader = true }: BotsPosition
                                         : "bg-up/14 text-up"
                                     )}
                                   >
-                                    {isShort ? "空" : "多"} {formatDecimal(magnitude(posVal), { digits: 0 })} 張
+                                    {isShort ? "Short" : "Long"}
                                   </span>
                                   <span className={cn("text-t1 font-sans whitespace-nowrap", pos?.verified ? "text-muted-foreground" : "text-warn")}>
                                     {pos?.verified ? "已對帳" : "未對帳"}
                                   </span>
                                 </div>
                                 <span className="text-t1 font-mono text-muted-foreground leading-tight mt-1 whitespace-nowrap tabular-nums">
-                                  名目 {formatDecimal(notional, { prefix: "$" })}
+                                  持倉價值 {positionValueUsdt(notional)}
                                 </span>
                               </div>
                             ) : (
                               <div className="flex flex-col">
                                 <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-t1 font-sans text-muted-foreground leading-none w-fit">
-                                  空手
+                                  {posSign === "zero" ? "空手" : "尚無持倉資料"}
                                 </span>
                                 <span className="text-t1 text-muted-foreground/75 mt-1 truncate max-w-[170px] font-sans" title={bot.last_reason ?? undefined}>
                                   {bot.last_reason ?? "等待訊號"}

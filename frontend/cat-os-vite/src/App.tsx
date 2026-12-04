@@ -66,7 +66,7 @@ function RouteFallback() {
     <div className="min-h-[100dvh] w-full bg-background text-muted-foreground flex items-center justify-center">
       <div className="flex items-center gap-2.5 rounded-md border border-border bg-surface px-4 py-2 text-xs font-mono">
         <span className="size-2 rounded-xs bg-primary" />
-        <span>載入模組中…</span>
+        <span>載入中…</span>
       </div>
     </div>
   );

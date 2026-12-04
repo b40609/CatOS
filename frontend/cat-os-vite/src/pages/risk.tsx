@@ -1,3 +1,4 @@
+import { positionSide } from "@/lib/format";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
@@ -278,7 +279,7 @@ function RiskManagement() {
       {/* 曝險、槓桿與期間虧損 */}
       <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Gauge
-          label="名目曝險 / 總曝險預算"
+          label="含掛單最大部位價值 / 總額度"
           fill={fillPct(derived?.notional, derived?.exposure_budget)}
           valueText={formatDecimal(derived?.notional, { prefix: "$" })}
           limitText={formatDecimal(derived?.exposure_budget, { prefix: "$", digits: 0 })}
@@ -292,7 +293,7 @@ function RiskManagement() {
           hot={compareDecimal(derived?.effective_leverage, limits?.leverage) === 1}
         />
         <Gauge
-          label="單幣曝險 / 單幣預算"
+          label="含掛單最大部位價值 / 單幣額度"
           fill={fillPct(derived?.notional, derived?.symbol_budget)}
           valueText={formatDecimal(derived?.notional, { prefix: "$" })}
           limitText={formatDecimal(derived?.symbol_budget, { prefix: "$", digits: 0 })}
@@ -325,14 +326,14 @@ function RiskManagement() {
                   label="Soft / Hard 日損"
                   value={`${formatRatioPct(limits.soft_loss, { sign: false })} / ${formatRatioPct(limits.hard_loss, { sign: false })}`}
                 />
-                <Row label="總曝險預算" value={formatDecimal(derived.exposure_budget, { prefix: "$" })} />
+                <Row label="總額度上限" value={formatDecimal(derived.exposure_budget, { prefix: "$" })} />
                 <Row label="單幣預算上限" value={formatDecimal(derived.symbol_budget, { prefix: "$" })} />
                 <Row label="風控 epoch" value={String(risk.epoch)} />
               </div>
               <div>
                 <Row label="風控權益 E_risk" value={formatDecimal(obs?.risk_equity, { prefix: "$" })} />
                 <Row label="帳戶權益" value={formatDecimal(obs?.equity, { prefix: "$" })} />
-                <Row label="部位 / mark" value={`${qty(obs?.position)} 張 / ${formatDecimal(obs?.mark, { prefix: "$" })}`} />
+                <Row label="方向 / 標記價" value={`${positionSide(obs?.position)} / ${formatDecimal(obs?.mark, { prefix: "$" })}`} />
                 <Row label="在途 買 / 賣" value={`${qty(obs?.pending_buy)} / ${qty(obs?.pending_sell)}`} />
                 <Row
                   label="外部淨資金流"

@@ -1,3 +1,4 @@
+import { positionSide } from "@/lib/format";
 import { useState, useMemo, useRef, useEffect } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useCatStore } from '@/state/catStore';
@@ -153,20 +154,20 @@ export function eventTitle(ev: EventDTO, instLabel: string): string {
       if (reason === 'bar_closed') {
         const shortInst = instLabel.replace('-USDT-SWAP', '');
         return hasPos
-          ? `#${asText(p.seq)} ${shortInst} 收盤續抱 · 目標 ${qty(target)} 張`
+          ? `#${asText(p.seq)} ${shortInst} 收盤續抱 · 目標 ${positionSide(target)}`
           : `#${asText(p.seq)} ${shortInst} 收盤觀望 · 空手`;
       }
-      return `#${asText(p.seq)} ${disp || '訊號'}${reason ? ' · ' + reason : ''}${target !== null ? ' · 目標 ' + qty(target) : ''}`;
+      return `#${asText(p.seq)} ${disp || '訊號'}${reason ? ' · ' + reason : ''}${target !== null ? ' · 目標 ' + positionSide(target) : ''}`;
     }
     case 'fill': {
       const request = asRecord(p.request);
       const fill = asRecord(p.fill);
       const verb = asString(request?.side) === 'sell' ? '賣出' : '買入';
-      return `${instLabel} ${verb} ${qty(fill?.quantity)} 張 @ ${money(fill?.price)}`;
+      return `${instLabel} ${verb} @ ${money(fill?.price)}`;
     }
     case 'final_account': {
       const account = asRecord(p.account);
-      return `最終帳戶 · 權益 ${money(account?.equity)} · 部位 ${qty(account?.position)}`;
+      return `最終帳戶 · 權益 ${money(account?.equity)} · 部位 ${positionSide(asString(account?.position))}`;
     }
     case 'stop':
     case 'anomaly':
@@ -183,10 +184,10 @@ function buildDetailFields(ev: EventDTO): DetailField[] | null {
       const request = asRecord(p.request);
       const fill = asRecord(p.fill);
       return [
-        { label: '成交數量', value: qty(fill?.quantity) },
+        { label: '成交合約數量', value: qty(fill?.quantity) },
         { label: '成交價', value: money(fill?.price) },
         { label: '手續費', value: money(fill?.fee) },
-        { label: '成交後部位', value: qty(p.position) },
+        { label: '成交後部位', value: positionSide(asString(p.position)) },
         { label: '成交後權益', value: money(p.equity) },
         { label: '累計手續費', value: money(p.fees) },
         { label: '委託 tag', value: asText(request?.tag) },
@@ -199,7 +200,7 @@ function buildDetailFields(ev: EventDTO): DetailField[] | null {
       return [
         { label: '處置', value: asText(p.disposition) },
         { label: '原因', value: asText(p.reason) },
-        { label: '目標部位', value: qty(p.target) },
+        { label: '目標部位', value: positionSide(asString(p.target)) },
         { label: 'mark', value: money(p.mark) },
         { label: '權益', value: money(account?.equity) },
         { label: '未實現', value: money(account?.unrealized_pnl, true) },
@@ -215,7 +216,7 @@ function buildDetailFields(ev: EventDTO): DetailField[] | null {
         { label: '已實現', value: money(account?.realized_pnl, true) },
         { label: '未實現', value: money(account?.unrealized_pnl, true) },
         { label: '手續費', value: money(account?.fees) },
-        { label: '部位', value: qty(account?.position) },
+        { label: '部位', value: positionSide(asString(account?.position)) },
         { label: '風控 reasons', value: joinList(risk?.reasons) },
       ];
     }
@@ -887,11 +888,11 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
             )}
           </div>
 
-          {/* 下半：近期審計與成交流水 */}
+          {/* 下半：近期審計與成交紀錄 */}
           <div className="flex-1 min-h-0 flex flex-col">
             <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.05] shrink-0">
               <span className="text-t1 font-sans text-muted-foreground">
-                近期審計與成交流水 · <span className="font-mono tabular-nums">{events.length}</span> 筆
+                近期審計與成交紀錄 · <span className="font-mono tabular-nums">{events.length}</span> 筆
               </span>
               <button
                 type="button"

@@ -5,7 +5,7 @@ import { createServer } from 'vite';
 
 let server, store, StateAdapter, SimulationApiAdapter, ResearchApiError, initial;
 before(async () => {
-  server = await createServer({ server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true, entries: [] } });
+  server = await createServer({ server: { middlewareMode: true, ws: false }, appType: 'custom', optimizeDeps: { noDiscovery: true, entries: [] } });
   ({ useCatStore: store } = await server.ssrLoadModule('/src/state/catStore.ts'));
   ({ StateAdapter } = await server.ssrLoadModule('/src/state/stateAdapter.ts'));
   ({ SimulationApiAdapter } = await server.ssrLoadModule('/src/adapters/simulation-api-adapter.ts'));
@@ -288,4 +288,55 @@ test('compareDecimal compares Decimal strings exactly, beyond float precision', 
   assert.equal(compareDecimal('9007199254740993', '9007199254740992'), 1);
   assert.equal(compareDecimal(null, '1'), null);
   assert.equal(compareDecimal('abc', '1'), null);
+});
+
+test('position value keeps the quote unit and separates direction from amount', async () => {
+  const { positionSide, positionValueUsdt } = await server.ssrLoadModule('/src/lib/format.ts');
+  assert.equal(positionSide('-0.125'), 'Short');
+  assert.equal(positionValueUsdt('-2623.34'), '2,623.34 USDT');
+  assert.equal(positionValueUsdt('0'), '0.00 USDT');
+  assert.equal(positionValueUsdt(null), '—');
+  assert.equal(positionSide(undefined), '—');
+});
+
+test('showcase data requires an explicit opt-in and switching it off persists', async () => {
+  const { isShowcaseMode, setShowcaseMode } = await server.ssrLoadModule('/src/adapters/showcase-mode.ts');
+  const storage = new Map();
+  const previous = globalThis.window;
+  globalThis.window = {
+    location: new URL('http://localhost/'),
+    localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
+    history: { replaceState: (_,__,url) => { globalThis.window.location = new URL(url); } },
+  };
+  try {
+    assert.equal(isShowcaseMode(), false);
+    setShowcaseMode(true);
+    assert.equal(isShowcaseMode(), true);
+    globalThis.window.location.search = '?showcase=1';
+    setShowcaseMode(false);
+    assert.equal(isShowcaseMode(), false);
+    globalThis.window.localStorage.getItem = () => { throw Error('storage unavailable'); };
+    assert.equal(isShowcaseMode(), false);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test('an explicit local showcase cannot submit commands or populate another account', async () => {
+  const previous = globalThis.window;
+  globalThis.window = { location: new URL('http://localhost/?showcase=1'), localStorage: memoryStorage() };
+  const { adapter, fetch } = make([]);
+  try {
+    await adapter.init();
+    assert.deepEqual(store.getState().bots.map(bot => bot.bot_id).sort(), ['don4h', 'rsi', 'tsmom']);
+    await assert.rejects(adapter.startBot('sim-control-sma'), /showcase_read_only/);
+    await adapter.setMode('live');
+    assert.equal(store.getState().bots.length, 0);
+    assert.equal(store.getState().connection.status, 'mode_not_open');
+    assert.equal(fetch.calls.length, 0);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
 });

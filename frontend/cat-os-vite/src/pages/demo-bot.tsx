@@ -35,7 +35,7 @@ function health(run: DemoBotRunSummaryDTO): Health {
 function position(value: string | null | undefined): string {
   if (value === null || value === undefined) return "不適用";
   if (/^-?0+(\.0*)?$/.test(value)) return "空倉";
-  return `${value.startsWith("-") ? "空" : "多"} ${formatDecimal(value.replace(/^-/, ""), { digits: 0 })} 張`;
+  return value.startsWith("-") ? "Short" : "Long";
 }
 
 const EVENT_LABEL: Record<string, string> = {
@@ -243,7 +243,7 @@ function DemoBotPage() {
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-primary px-5 text-sm font-semibold text-black transition-opacity hover:opacity-90 cursor-pointer"
                   >
                     <Play className="size-4" />
-                    <span>選擇策略並啟用模擬盤</span>
+                    <span>選擇策略</span>
                   </button>
                 </div>
               )}
@@ -300,11 +300,11 @@ function DemoBotPage() {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
             <div className="lg:col-span-8 space-y-3 min-w-0">
-              <Panel title="成交流水" meta={<span className="text-t1 font-mono text-muted-foreground">{run.fill_rows.length} 筆</span>}>
+              <Panel title="成交紀錄" meta={<span className="text-t1 font-mono text-muted-foreground">{run.fill_rows.length} 筆</span>}>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead><tr className="border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85">
-                      {["時間", "腿", "方向", "張數", "價格", "手續費", "狀態"].map((c) => <th key={c} className="px-2.5 py-2 font-medium whitespace-nowrap">{c}</th>)}
+                      {["時間", "腿", "方向", "合約數量", "價格", "手續費", "狀態"].map((c) => <th key={c} className="px-2.5 py-2 font-medium whitespace-nowrap">{c}</th>)}
                     </tr></thead>
                     <tbody className="divide-y divide-white/[0.05] font-mono tabular-nums">
                       {run.fill_rows.length === 0 && <tr><td colSpan={7} className="px-2.5 py-5 text-center font-sans text-muted-foreground">尚無成交紀錄</td></tr>}
@@ -328,7 +328,7 @@ function DemoBotPage() {
                 </div>
               </Panel>
 
-              <Panel title="事件軌跡" meta={<span className="text-t1 font-mono text-muted-foreground">最近 {run.events.length} 筆</span>}>
+              <Panel title="事件紀錄" meta={<span className="text-t1 font-mono text-muted-foreground">最近 {run.events.length} 筆</span>}>
                 <div className="max-h-80 overflow-y-auto divide-y divide-white/[0.05] text-xs custom-scrollbar">
                   {run.events.length === 0 && <div className="py-4 text-center font-sans text-muted-foreground">尚無事件</div>}
                   {run.events.map((e, i) => (
@@ -349,7 +349,7 @@ function DemoBotPage() {
                   <Row label="run" value={shortId(run.run_id)} />
                   <Row label="策略" value={`${run.strategy_id ?? ""} ${run.version ?? ""}`} />
                   <Row label="參數" value={run.parameters ? Object.values(run.parameters).join(" / ") : "不適用"} />
-                  <Row label="週期 · 張數" value={`${formatTimeframe(run.timeframe_ms)} · ${run.quantity ?? ""}`} />
+                  <Row label="週期 · 合約數量" value={`${formatTimeframe(run.timeframe_ms)} · ${run.quantity ?? ""}`} />
                   <Row label="核准" value={shortId(run.approval_id)} />
                   <Row label="開始" value={formatDateTime(run.created_at_ms)} />
                   <Row label="接續" value={`${run.resumes} 次`} />

@@ -63,7 +63,7 @@ export interface CatState {
   /** Apply an update only when `version` is not older than the domain's current version. */
   applyAuthoritativeUpdate: (domain: string, version: number, updateFn: (state: CatState) => Partial<CatState>) => boolean;
   /** A new backend instance invalidates every version; projections are rebuilt from its first state. */
-  resetInstance: (instanceId: string) => void;
+  resetInstance: (instanceId: string, sourceChanged?: boolean) => void;
   /** Merge an events page (dedup by seq, ascending, capped). */
   mergeEvents: (items: EventDTO[], omitted?: number) => void;
   setConnection: (patch: Partial<ConnectionState>) => void;
@@ -129,9 +129,10 @@ export const useCatStore = create<CatState>((set, get) => ({
     return true;
   },
 
-  resetInstance: (instanceId) => set((state) => ({
+  resetInstance: (instanceId, sourceChanged = false) => set((state) => ({
     ...cleared(),
     instanceId,
+    modeGeneration: state.modeGeneration + Number(sourceChanged),
     connection: state.connection,
   })),
 

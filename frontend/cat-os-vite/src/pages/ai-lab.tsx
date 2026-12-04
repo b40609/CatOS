@@ -200,7 +200,7 @@ function AiLabPage() {
             <div>
               <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
                 <Sparkles className="size-4.5 text-primary" />
-                <span>AI 結構分析與 8 維交易計畫審查工作台</span>
+                <span>AI 結構分析與交易計畫檢查</span>
               </h1>
               <p className="mt-0.5 text-t2 text-muted-foreground">
                 完整移植 Sentrix AI 分析引擎：6 匯流 8 指標 SMC 結構判讀、8 維加權計畫評分（含強平與扣費 R:R）及研究早報對帳日誌——100% 本機零點數消耗實算。
@@ -713,7 +713,7 @@ function AiLabPage() {
                       <div>
                         <div className="text-t1 text-muted-foreground">估強平價</div>
                         <div className="font-semibold text-amber-300">{planRes.metrics.liq_price}</div>
-                        <div className="text-t1 text-muted-foreground">距止損 {planRes.metrics.liq_to_sl_ratio}×</div>
+                        <div className="text-t1 text-muted-foreground">強平距離是停損距離的 {planRes.metrics.liq_to_sl_ratio} 倍</div>
                       </div>
                       <div>
                         <div className="text-t1 text-muted-foreground">止盈 / 止損淨額</div>

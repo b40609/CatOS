@@ -1,3 +1,4 @@
+import { positionSide } from "@/lib/format";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronLeft, Save } from "lucide-react";
 import { toast } from "sonner";
@@ -119,15 +120,15 @@ function StrategyDetailPage() {
         </section>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <KpiTile label="估算損益（本次運行）" value={<Money value={inst.pnl_usdt} sign />} sub={curveVals.length > 1 ? <>最大回落 <span className="font-mono">{dd.toFixed(2)}</span></> : undefined} />
+          <KpiTile label="估算 PnL（本次運行）" value={<Money value={inst.pnl_usdt} sign />} sub={curveVals.length > 1 ? <>最大回撤 <span className="font-mono">{dd.toFixed(2)}</span></> : undefined} />
           <KpiTile label="已運行" value={<span className="font-mono text-lg">{inst.state === "stopped" ? "—" : since(inst.started_at, now)}</span>} sub={inst.started_at ? `從 ${formatDateTime(isoMs(inst.started_at))}` : undefined} />
           <KpiTile
             label="下次自動調倉"
             value={<span className="text-lg">{inst.state === "running" ? untilText(data.scheduler.next_run_at, now) : inst.state === "paused" ? "暫停中" : "—"}</span>}
             sub={inst.meta?.schedule}
           />
-          <KpiTile label="資金 · 倍率" value={<span className="font-mono text-lg">{`${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`}</span>} />
-          <KpiTile label="部位名目" value={<span className="font-mono text-lg">{notional > 0 ? notional.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}</span>} sub={`${Object.keys(inst.last_qty ?? {}).length} 個商品`} />
+          <KpiTile label="資金占比 / 策略倍率" value={<span className="font-mono text-lg">{`${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`}</span>} />
+          <KpiTile label="估算持倉價值（USDT）" value={<span className="font-mono text-lg">{notional > 0 ? notional.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}</span>} sub={`${Object.keys(inst.last_qty ?? {}).length} 個商品`} />
         </div>
 
         <div className="flex items-center justify-between">
@@ -145,8 +146,8 @@ function StrategyDetailPage() {
 
         {tab === "overview" && (
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-            <Card className="xl:col-span-8" title="估算損益走勢" meta={<span className="text-t1 text-muted-foreground">用目標部位按市價估算，不含手續費與資金費</span>}>
-              <EquityAreaChart points={inst.pnl_curve ?? []} height={260} color={color} valueLabel="估算損益" />
+            <Card className="xl:col-span-8" title="估算 PnL走勢" meta={<span className="text-t1 text-muted-foreground">用目標部位按市價估算，不含手續費與資金費</span>}>
+              <EquityAreaChart points={inst.pnl_curve ?? []} height={260} color={color} valueLabel="估算 PnL" />
             </Card>
             <Card className="xl:col-span-4" title="健康度">
               <ul className="space-y-2 text-t3">
@@ -195,9 +196,9 @@ function StrategyDetailPage() {
                       <div key={k} className="flex items-center justify-between rounded-md border border-border/70 bg-background/50 px-3 py-2">
                         <div>
                           <div className="text-t3 font-medium text-foreground">{k}</div>
-                          <div className={cn("text-t2", qty > 0 ? "text-up" : "text-down")}>{qty > 0 ? "多" : "空"} {formatDecimal(q, { digits: 4 })}</div>
+                          <div className={cn("text-t2", qty > 0 ? "text-up" : "text-down")}>{positionSide(q)}</div>
                         </div>
-                        <div className="text-right font-mono text-t3 text-foreground/85">{Number.isFinite(px) ? Math.abs(qty * px).toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"} U</div>
+                        <div className="text-right font-mono text-t3 text-foreground/85">{Number.isFinite(px) ? Math.abs(qty * px).toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"} USDT</div>
                       </div>
                     );
                   })}

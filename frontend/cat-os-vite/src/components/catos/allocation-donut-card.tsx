@@ -1,3 +1,4 @@
+import { positionValueUsdt } from "@/lib/format";
 import { useState, useMemo, useRef, useEffect } from "react";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
@@ -60,7 +61,7 @@ const TABS: { id: DonutViewMode; label: string; shortLabel: string }[] = [
 const VIEW_CAPTION: Record<DonutViewMode, string> = {
   bots: "依策略拆解單幣額度",
   allocation: "跨策略單幣集中度檢查",
-  delta: "全帳戶多空方向淨曝險",
+  delta: "全帳戶淨部位價值",
   pnl: "已實現與持倉浮盈結構",
   margin: "帳戶保證金模型狀態",
 };
@@ -68,7 +69,7 @@ const VIEW_CAPTION: Record<DonutViewMode, string> = {
 const SHARE_CAPTION: Record<DonutViewMode, string> = {
   bots: "佔額度",
   allocation: "佔單幣上限",
-  delta: "佔總曝險",
+  delta: "占持倉總值",
   pnl: "佔損益規模",
   margin: "",
 };
@@ -139,9 +140,6 @@ function leverageText(value: DecimalString | null | undefined): string {
   return text === TEXT_UNAVAILABLE ? text : `${text}x`;
 }
 
-function magnitude(value: string): string {
-  return value.trim().replace(/^[+-]/, "");
-}
 
 function hudFontSize(text: string, max: number): number {
   let units = 0;
@@ -304,21 +302,21 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       const posSign = signOf(pos?.position ?? bot.position);
       const hasPos = posSign === "positive" || posSign === "negative";
       const isShort = posSign === "negative";
-      const botNotional = pos?.notional ?? (bot.bot_id === risk.bot_id ? notional : null);
+      const botNotional = pos?.notional ?? null;
       const share = shareOf(botNotional, capBudget);
       const sym = (pos?.inst_id ?? bot.inst_id ?? "").replace("-USDT-SWAP", "");
       const posBadge = hasPos && (pos?.position ?? bot.position)
-        ? `${sym ? `${sym} ` : ""}${isShort ? "空" : "多"} ${formatDecimal(magnitude((pos?.position ?? bot.position) as string), { digits: 0 })} 張`
+        ? `${sym ? `${sym} ` : ""}${isShort ? "Short" : "Long"}`
         : BOT_STATE_LABEL[bot.state] ?? bot.state;
 
-      const isZero = !hasPos && (botNotional === null || signOf(botNotional) === "zero");
+      const isZero = posSign === "zero";
       rows.push({
         key: `bot:${bot.bot_id}`,
         shortLabel: bot.strategy_name || bot.bot_id,
         compactLabel: bot.bot_id,
         sub: bot.bot_id,
         amount: botNotional,
-        amountStr: isZero ? "$0.00" : formatDecimal(botNotional, { prefix: "$" }),
+        amountStr: positionValueUsdt(isZero ? "0" : botNotional),
         pct_share: isZero ? 0 : share,
         color: isZero ? COLORS.rem : BOT_PALETTE[idx % BOT_PALETTE.length],
         badgeStr: isZero ? `${sym ? `${sym} ` : ""}空手` : posBadge,
@@ -365,7 +363,6 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       byInst.set(inst, entry);
     }
 
-    const activeInsts = [...byInst.entries()].filter(([, info]) => info.openPositions.length > 0);
     const rows: DonutItem[] = [];
     let colorIdx = 0;
 
@@ -376,9 +373,6 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       if (openCount === 0) {
         instNotional = null;
         pct = 0;
-      } else if (activeInsts.length === 1) {
-        instNotional = notional;
-        pct = capShare;
       } else if (openCount === 1) {
         instNotional = info.openPositions[0].notional;
         pct = shareOf(instNotional, capBudget);
@@ -398,7 +392,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
         compactLabel: inst.replace("-USDT-SWAP", ""),
         sub: `${info.botCount} 策略`,
         amount: instNotional,
-        amountStr: isZero ? "$0.00" : instNotional ? formatDecimal(instNotional, { prefix: "$" }) : `${openCount} 筆持倉`,
+        amountStr: isZero ? "0.00 USDT" : instNotional ? positionValueUsdt(instNotional) : `${openCount} 筆持倉`,
         pct_share: pct,
         color,
         badgeStr: isZero ? `空手 (${info.botCount} 策略)` : openCount > 1 ? `${openCount} 策略疊加` : leverageText(effectiveLeverage),
@@ -421,7 +415,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     if (open.length === 0) {
       return [{
         key: "flat",
-        shortLabel: "空倉（無方向曝險）",
+        shortLabel: "Flat",
         compactLabel: "空倉",
         sub: "FLAT",
         amount: null,
@@ -442,14 +436,14 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       const name = p.inst_id ? p.inst_id.replace("-USDT-SWAP", "") : p.bot_id;
       return {
         key: `pos:${p.bot_id}:${p.inst_id ?? ""}`,
-        shortLabel: `${p.bot_id} · ${name} ${isLong ? "多頭" : "空頭"}`,
+        shortLabel: `${p.bot_id} · ${name} ${isLong ? "Long" : "Short"}`,
         compactLabel: `${p.bot_id} ${isLong ? "多" : "空"}`,
         sub: isLong ? "LONG" : "SHORT",
         amount: p.notional,
-        amountStr: `${isLong ? "+" : "-"}${formatDecimal(p.notional, { prefix: "$" })}`,
+        amountStr: positionValueUsdt(p.notional),
         pct_share: sharePlot(toPlotNumber(p.notional), gross),
         color: isLong ? COLORS.budget : COLORS.short,
-        badgeStr: `${isLong ? "多" : "空"} ${formatDecimal(magnitude(p.position), { digits: 0 })} 張`,
+        badgeStr: isLong ? "Long" : "Short",
         compactBadge: isLong ? "LONG" : "SHORT",
         isLoss: !isLong,
       };
@@ -489,7 +483,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       },
       {
         key: "realized",
-        shortLabel: "已實現損益",
+        shortLabel: "已實現 PnL",
         compactLabel: "已實現",
         sub: "REALIZED",
         amount: realized,
@@ -596,7 +590,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
         hudSub = `有效槓桿 · 上限 ${leverageLimitText}`;
       } else {
         hudValue = formatDecimal(notional, { prefix: "$" });
-        hudSub = "名目總曝險";
+        hudSub = "含掛單最大部位價值";
       }
     } else if (viewMode === "delta") {
       const open = positions.filter((p) => {
@@ -605,7 +599,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       });
       if (open.length === 0) {
         hudValue = "空倉";
-        hudSub = "無方向曝險";
+        hudSub = "無淨部位";
         hudValueColor = "#a1a1aa";
       } else {
         let longPlot = 0;
@@ -628,7 +622,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
           hudSub = isLongDom ? "偏多有效槓桿" : "偏空有效槓桿";
         } else {
           hudValue = formatDecimal(notional, { prefix: "$" });
-          hudSub = "名目總曝險";
+          hudSub = "含掛單最大部位價值";
         }
       }
     } else if (viewMode === "pnl") {
@@ -845,7 +839,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
     const remPct = Math.max(0, Math.round(100 - capShare));
     return {
       left: {
-        label: viewMode === "delta" ? "淨方向曝險" : "已用曝險",
+        label: "含掛單最大部位價值",
         meta: topRightSummary,
         value: risk ? formatDecimal(notional, { prefix: "$" }) : TEXT_UNAVAILABLE,
         sub: riskEquity ? `權益 ${formatDecimal(riskEquity, { prefix: "$", digits: 0 })}` : unavailableSub,
@@ -886,7 +880,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="allocation"
-          title="曝險額度"
+          title="持倉與額度"
           subtext={
             !isSuperNarrow ? (
               <span

@@ -582,7 +582,7 @@ function BacktestPage() {
         >
           <div className="flex items-center gap-4 flex-wrap">
             <div className="flex flex-col">
-              <span className="text-t1 font-sans text-muted-foreground">總回報</span>
+              <span className="text-t1 font-sans text-muted-foreground">累計報酬率</span>
               <strong className={cn("font-mono font-semibold text-base tabular-nums leading-tight mt-0.5", perf && signOf(perf.return_pct) === "negative" ? "text-down" : "text-up")}>
                 {perf ? formatDecimal(perf.return_pct, { digits: 2, sign: true, suffix: "%" }) : "--"}
               </strong>
@@ -646,7 +646,7 @@ function BacktestPage() {
               {liquidation ? (
                 <>
                   {formatDateTimeWithYear(liquidation.time_ms)}（台北）被強平：以{" "}
-                  {formatDecimal(liquidation.fill_price, { digits: 1 })} 平掉 {formatDecimal(liquidation.position, { digits: 2 })} 張
+                  {formatDecimal(liquidation.fill_price, { digits: 1 })} 平倉
                   {liquidation.gapped ? "（跳空越過強平價，以開盤價成交）" : ""}，之後停止交易。
                 </>
               ) : (
@@ -766,7 +766,7 @@ function BacktestPage() {
                 </div>
                 <div className="flex items-center justify-between border-b border-border/50 pb-2">
                   <span className="text-muted-foreground">下單數量 (quantity)</span>
-                  <span className="font-mono text-foreground font-medium">{activeRequest?.parameters?.quantity ?? "--"} 張</span>
+                  <span className="font-mono text-foreground font-medium">{activeRequest?.parameters?.quantity ?? "--"} 份合約</span>
                 </div>
                 <div className="flex items-center justify-between border-b border-border/50 pb-2">
                   <span className="text-muted-foreground">預熱根數 (warmup_bars)</span>
@@ -829,7 +829,7 @@ function BacktestPage() {
                       <th className="py-2 px-3 text-right font-normal">成交價</th>
                       <th className="py-2 px-3 text-right font-normal">數量</th>
                       <th className="py-2 px-3 text-right font-normal">手續費</th>
-                      <th className="py-2 px-3 text-right font-normal">已實現損益</th>
+                      <th className="py-2 px-3 text-right font-normal">已實現 PnL</th>
                       <th className="py-2 px-3 text-right font-normal">持倉後</th>
                     </tr>
                   </thead>
@@ -838,7 +838,7 @@ function BacktestPage() {
                       <tr>
                         <td colSpan={7} className="py-8 text-center text-muted-foreground">
                           <Loader2 className="size-4 animate-spin inline mr-1 text-primary" />
-                          載入成交流水中...
+                          載入成交紀錄中...
                         </td>
                       </tr>
                     ) : isRunning ? (
@@ -960,7 +960,7 @@ function BacktestPage() {
 
               <div className="space-y-1">
                 <Label className="text-t3 font-mono text-muted-foreground">
-                    {strategy?.sizing === "vol_target" ? "張數上限 (quantity: 1~1000，張數依權益與波動計算)" : "下單張數 (quantity: 1~1000)"}
+                    {strategy?.sizing === "vol_target" ? "合約數量上限 (quantity: 1~1000，合約數量依權益與波動計算)" : "下單合約數量 (quantity: 1~1000)"}
                   </Label>
                 <Input
                   type="text"

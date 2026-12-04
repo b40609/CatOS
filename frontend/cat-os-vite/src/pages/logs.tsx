@@ -16,7 +16,7 @@ export const Route = createFileRoute("/logs")({
       { title: "系統日誌 — catOS" },
       {
         name: "description",
-        content: "catOS 系統日誌：本機模擬控制面事件流（run 狀態、訊號、成交、風控），可依等級篩選與關鍵字搜尋。",
+        content: "catOS 系統日誌：本機模擬事件流（run 狀態、訊號、成交、風控），可依等級篩選與關鍵字搜尋。",
       },
       { property: "og:title", content: "系統日誌 — catOS" },
       {
@@ -64,7 +64,7 @@ function LogsPage() {
     return map;
   }, [bots]);
 
-  // store 已依 seq 遞增排序；舊在上、新在下
+  // store 已依事件順序排序；舊在上、新在下
   const lines = useMemo(
     () => events.map((ev) => ({ ev, title: eventTitle(ev, instById.get(ev.bot_id) ?? "合約") })),
     [events, instById],
@@ -101,8 +101,8 @@ function LogsPage() {
       <SystemSubNav active="logs" />
       <PageHead
         code="syslog // stream"
-        title="系統日誌"
-        desc="本機模擬控制面事件：run 狀態、訊號、成交與風控，依 seq 遞增"
+        title="執行紀錄"
+        desc="本機模擬事件：run 狀態、訊號、成交與風控，依事件順序"
         right={
           <button
             type="button"
@@ -121,7 +121,7 @@ function LogsPage() {
       />
 
       <Panel
-        title="event stream"
+        title="事件紀錄"
         meta={
           <div className="flex items-center gap-2">
             <PulseBeacon size={5} variant={connection.status === "ok" ? "up" : "warn"} />

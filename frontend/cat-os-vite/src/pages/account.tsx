@@ -99,15 +99,15 @@ function AccountPage() {
         </div>
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-          <KpiTile label="權益（USDT）" value={<Money value={acc?.equity_usdt} />} spark={spark} />
-          <KpiTile label="今日損益" value={dayPnl === null ? "—" : <Money value={dayPnl.toFixed(2)} sign />} sub={base > 0 ? `基準 ${formatDecimal(data.day_baseline_usdt, { digits: 0 })}` : undefined} />
+          <KpiTile label="帳戶權益（USDT）" value={<Money value={acc?.equity_usdt} />} spark={spark} />
+          <KpiTile label="今日 PnL" value={dayPnl === null ? "—" : <Money value={dayPnl.toFixed(2)} sign />} sub={base > 0 ? `期初權益 ${formatDecimal(data.day_baseline_usdt, { digits: 0 })} USDT` : undefined} />
           <KpiTile label="可用" value={<Money value={acc?.avail_usdt} />} />
           <KpiTile
             label="保證金使用率"
             value={<span className={cn(usage >= 50 ? "text-bad" : usage >= 30 ? "text-warn" : "")}>{Number.isFinite(usage) ? `${usage.toFixed(1)}%` : "—"}</span>}
             sub={acc ? <>占用 <span className="font-mono">{formatDecimal(acc.imr_usdt, { digits: 0 })}</span></> : undefined}
           />
-          <KpiTile label="未實現損益" value={<Money value={acc?.upl_usdt} sign />} />
+          <KpiTile label="未實現 PnL" value={<Money value={acc?.upl_usdt} sign />} />
           <KpiTile label="累計資金費" value={<Money value={data.funding_total_usdt} sign />} sub={`槓桿上限 ${data.contract_leverage}x`} />
         </div>
 

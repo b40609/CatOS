@@ -12,7 +12,7 @@ let server;
 before(async () => {
   server = await createServer({
     root: frontend,
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, ws: false },
     appType: 'custom',
     optimizeDeps: { noDiscovery: true, entries: [] },
   });
@@ -49,7 +49,7 @@ test('CAT-BX-10 / G-15: settings page does not claim synced or active injection 
 
 test('CAT-B-06: cushion status honors authoritative soft_latch / hard_latch even after PnL rebounds', async () => {
   const truth = await server.ssrLoadModule('/src/lib/status-truth.ts');
-  // Rebounded to -1.5% (above -5% Soft), but backend is still soft_latch -> must say Soft 鎖住, never 距 Soft 3.50%
+  // Rebounded to -1.5% (above -5% Soft), but backend is still soft_latch -> must say 僅可減倉, never 與只減倉門檻相差 3.50 個百分點
   const latched = truth.deriveCushionStatus({
     currentPct: -1.5,
     softPct: 5,
@@ -58,7 +58,7 @@ test('CAT-B-06: cushion status honors authoritative soft_latch / hard_latch even
     riskMode: 'NO_INCREASE',
     killEngaged: false,
   });
-  assert.equal(latched.statusText, 'Soft 鎖住');
+  assert.equal(latched.statusText, '僅可減倉');
 
   const hard = truth.deriveCushionStatus({
     currentPct: -2.0,
@@ -68,7 +68,7 @@ test('CAT-B-06: cushion status honors authoritative soft_latch / hard_latch even
     riskMode: 'FLAT',
     killEngaged: true,
   });
-  assert.equal(hard.statusText, 'Hard 鎖住');
+  assert.equal(hard.statusText, '已觸發強制停機');
 
   const normal = truth.deriveCushionStatus({
     currentPct: -1.5,
@@ -78,7 +78,7 @@ test('CAT-B-06: cushion status honors authoritative soft_latch / hard_latch even
     riskMode: 'RUN',
     killEngaged: false,
   });
-  assert.equal(normal.statusText, '距 Soft 3.50%');
+  assert.equal(normal.statusText, '與只減倉門檻相差 3.50 個百分點');
 });
 
 test('CAT-BX-04: abnormal stopped runs, read failures, and stale runs with positions are surfaced accurately', async () => {

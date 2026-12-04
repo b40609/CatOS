@@ -36,7 +36,7 @@ function StrategyReviewPage() {
         }
       />
 
-      <Panel title="v1 沒有可覆盤的成交歷史">
+      <Panel title="成交覆盤尚未開放">
         <p className="text-xs leading-relaxed text-muted-foreground">
           覆盤需要 Demo 或實盤的成交與權益歷史。v1 只提供本機合成模擬（FakeExchange），沒有可覆盤的資料，所以本頁不顯示任何數字。
         </p>

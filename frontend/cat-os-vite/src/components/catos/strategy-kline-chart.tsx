@@ -277,7 +277,7 @@ export function StrategyKlineChart({
         chart.createOverlay({
           name: "simpleAnnotation",
           lock: true,
-          extendData: `${isBuy ? "買" : "賣"} ${tr.price}`,
+          extendData: `${isBuy ? "Buy" : "Sell"} ${tr.price}`,
           points: [{ timestamp: closest.timestamp, value: closest.close }],
           styles: {
             line: { color: tagColor, size: 1 },

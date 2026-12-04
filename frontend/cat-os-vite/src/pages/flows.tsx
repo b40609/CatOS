@@ -92,7 +92,7 @@ function FlowsPage() {
         {tab === "stablecoins" && (
           <PlannedModulePanel
             code="FLOWS / STABLECOINS & CHAINS"
-            title="穩定幣市值擴張與公鏈資金遷徙"
+            title="穩定幣市值與各鏈餘額變化"
             summary="追蹤 USDT、USDC、USDe 等穩定幣總市值增發速度，以及 Ethereum、Solana、Arbitrum、Base、Hyperliquid 等公鏈淨流入與 TVL。"
             capabilities={[
               "穩定幣 7D / 30D 淨增發曲線（場外增量資金核心領先指標）",

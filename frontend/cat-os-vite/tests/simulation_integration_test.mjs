@@ -19,7 +19,7 @@ import { createServer, loadConfigFromFile } from 'vite';
 import ts from 'typescript';
 
 const frontend = fileURLToPath(new URL('..', import.meta.url));
-const repo = path.resolve(frontend, '../..');
+const repo = path.resolve(process.env.CATOS_TEST_REPO_ROOT ?? path.join(frontend, '../..'));
 const python = process.argv[2] ?? path.join(repo, '.venv', 'Scripts', 'python.exe');
 // Newer desktop Chrome can print an empty --dump-dom, so prefer Playwright's chrome-headless-shell.
 function headlessShell() {
@@ -321,7 +321,7 @@ try {
 
     const settingsPage = await page('/settings', 'settings');
     for (const bad of [...FORBIDDEN, '靜默注入啟用中']) assert.ok(!settingsPage.text.includes(bad), `settings page contains "${bad}"`);
-    assert.ok(settingsPage.text.includes('ONLINE (已連接)'), 'settings page did not show ONLINE');
+    assert.ok(settingsPage.text.includes('已連線'), 'settings page did not show ONLINE');
     assert.ok(settingsPage.text.includes('與磁碟源碼一致'), 'settings page did not show real sync state');
 
     const locksAfter = existsSync(homeLocksDir) ? readdirSync(homeLocksDir) : [];

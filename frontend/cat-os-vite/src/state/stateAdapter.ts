@@ -29,7 +29,7 @@ const MAX_BACKFILL_PAGES = 2;
 export class StateAdapter {
   private static instance: StateAdapter;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private inflight: Promise<void> | null = null;
+  private inflight: { generation: number; promise: Promise<void> } | null = null;
   private visibilityBound = false;
   private showcaseBound = false;
 
@@ -46,12 +46,12 @@ export class StateAdapter {
       this.showcaseBound = true;
       subscribeShowcaseMode((enabled) => {
         // 切換展示預覽 / 真實後端時立即重置實例版本並重新載入
-        useCatStore.getState().resetInstance(enabled ? '__switch_showcase__' : '__switch_live__');
+        useCatStore.getState().resetInstance(enabled ? '__switch_showcase__' : '__switch_live__', true);
         void this.init();
       });
     }
     const store = useCatStore.getState();
-    if (isPreviewPickMode()) {
+    if (store.mode === 'local' && isPreviewPickMode()) {
       this.stopPolling();
       this.applyState(buildPreviewPickState());
       useCatStore.getState().setConnection({ status: 'ok', detail: null, http_status: 200, last_ok_ms: Date.now(), polling: false });
@@ -96,9 +96,13 @@ export class StateAdapter {
   }
 
   private async refresh(generation: number, options: { full?: boolean; backfill?: boolean } = {}): Promise<void> {
-    if (this.inflight) return this.inflight;
-    this.inflight = this.refreshNow(generation, options).finally(() => { this.inflight = null; });
-    return this.inflight;
+    if (useCatStore.getState().mode === 'local' && isPreviewPickMode()) return;
+    if (this.inflight?.generation === generation) return this.inflight.promise;
+    const promise = this.refreshNow(generation, options).finally(() => {
+      if (this.inflight?.promise === promise) this.inflight = null;
+    });
+    this.inflight = { generation, promise };
+    return promise;
   }
 
   private async refreshNow(generation: number, options: { full?: boolean; backfill?: boolean }): Promise<void> {
@@ -120,6 +124,7 @@ export class StateAdapter {
         // The aggregate carries only the newest 40 events; fill any gap since our cursor.
         if (options.backfill || (before > 0 && oldest !== null && oldest > before + 1)) {
           await this.backfillEvents(generation, options.backfill ? 0 : before);
+          if (useCatStore.getState().modeGeneration !== generation) return;
         }
         if (after.pendingCommand === null) {
           const pending = this.adapter.getPendingCommand();
@@ -214,6 +219,12 @@ export class StateAdapter {
 
   // ---- commands ----------------------------------------------------------
 
+  private requireWritableSource(): void {
+    if (useCatStore.getState().mode === 'local' && isPreviewPickMode()) {
+      throw new ResearchApiError(403, 'showcase_read_only');
+    }
+  }
+
   private record(type: CommandType, requestId: string | null, body: Record<string, string>,
                  status: 'success' | 'failed' | 'uncertain', extra: { http_status?: number; error_code?: string; run_id?: string }) {
     if (!requestId) return;
@@ -224,6 +235,7 @@ export class StateAdapter {
 
   public async startBot(botId: string, requestId?: string): Promise<void> {
     const generation = useCatStore.getState().modeGeneration;
+    this.requireWritableSource();
     const id = requestId ?? newRequestId();
     try {
       const result = await this.adapter.startBot(botId, id);
@@ -244,6 +256,7 @@ export class StateAdapter {
 
   public async stopBot(runId: string, requestId?: string): Promise<void> {
     const generation = useCatStore.getState().modeGeneration;
+    this.requireWritableSource();
     const id = requestId ?? newRequestId();
     try {
       await this.adapter.stopBot(runId, id);
@@ -277,6 +290,7 @@ export class StateAdapter {
   private async killCommand(type: 'kill_engage' | 'kill_clear', body: Record<string, string>,
                             requestId: string | undefined, send: (id: string) => Promise<unknown>): Promise<void> {
     const generation = useCatStore.getState().modeGeneration;
+    this.requireWritableSource();
     const id = requestId ?? newRequestId();
     try {
       await send(id);

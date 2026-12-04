@@ -207,9 +207,9 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
               <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
                 <tr>
                   <th className="py-1.5 px-2 font-normal">參數</th>
-                  <th className="py-1.5 px-2 text-right font-normal">訓練評分</th>
-                  <th className="py-1.5 px-2 text-right font-normal">鄰域最差</th>
-                  <th className="py-1.5 px-2 text-right font-normal">鄰域平均</th>
+                  <th className="py-1.5 px-2 text-right font-normal">訓練分數</th>
+                  <th className="py-1.5 px-2 text-right font-normal">鄰近參數最低分</th>
+                  <th className="py-1.5 px-2 text-right font-normal">鄰近參數平均分</th>
                   <th className="py-1.5 px-2 text-right font-normal">成交</th>
                 </tr>
               </thead>
@@ -554,11 +554,11 @@ function ValidationPage() {
                           <th className="py-2 px-2 font-normal">狀態</th>
                           <th className="py-2 px-2 font-normal">樣本外區間 (UTC)</th>
                           <th className="py-2 px-2 text-right font-normal">選定參數</th>
-                          <th className="py-2 px-2 text-right font-normal">訓練評分</th>
+                          <th className="py-2 px-2 text-right font-normal">訓練分數</th>
                           <th className="py-2 px-2 text-right font-normal">OOS 報酬</th>
                           <th className="py-2 px-2 text-right font-normal" title="成本前，以成交 K 線開盤價計">價格損益</th>
                           <th className="py-2 px-2 text-right font-normal">淨損益 (USDT)</th>
-                          <th className="py-2 px-2 text-right font-normal" title="同期間、同張數做多不動；成本前">買進持有</th>
+                          <th className="py-2 px-2 text-right font-normal" title="同期間、同合約數量做多不動；成本前">買進持有</th>
                           <th className="py-2 px-2 text-right font-normal">最大回撤</th>
                           <th className="py-2 px-2 text-right font-normal">手續費</th>
                           <th className="py-2 px-2 text-right font-normal">資金費</th>
@@ -652,7 +652,7 @@ function ValidationPage() {
                 <Label className="text-t2 text-muted-foreground">策略</Label>
                 <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy.id} onChange={changeStrategy} />
                 <p className="text-muted-foreground text-t2">
-                  固定帳戶：{VALIDATION_BACKTEST.quantity} 張 · 本金 {VALIDATION_BACKTEST.initial_balance} USDT · 手續費率 {VALIDATION_BACKTEST.fee_rate} · 滑價 {VALIDATION_BACKTEST.slippage_bps} bps
+                  固定帳戶：{VALIDATION_BACKTEST.quantity} 份合約 · 本金 {VALIDATION_BACKTEST.initial_balance} USDT · 手續費率 {VALIDATION_BACKTEST.fee_rate} · 滑價 {VALIDATION_BACKTEST.slippage_bps} bps
                 </p>
               </div>
 

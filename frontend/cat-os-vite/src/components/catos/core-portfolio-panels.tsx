@@ -294,7 +294,7 @@ export function CorePortfolioOverviewBand() {
                     <span className="font-medium text-foreground truncate">{st.label}</span>
                   </div>
                   <div className="mt-0.5 pl-3.5 text-t1 text-muted-foreground font-mono truncate">
-                    {st.pool} · 持倉 {st.open_legs} 腿 · 名目{" "}
+                    {st.pool} · 持倉 {st.open_legs} 腿 · 持倉價值{" "}
                     {formatDecimal(st.gross_notional_usdt, { digits: 2, prefix: "$" })}
                   </div>
                 </div>
@@ -1126,7 +1126,7 @@ export function CorePortfolioDemoPanel() {
       await corePortfolioApi.demoTestRoundtrip("DOGE-USDT-SWAP", roundtripConfirm);
       setRoundtripModalOpen(false);
       setRoundtripConfirm("");
-      toast.success("已完成 DOGE-USDT-SWAP 最小 1 張開平歸零連通驗證");
+      toast.success("已完成 DOGE-USDT-SWAP 最小交易單位開平歸零連通驗證");
       await handlePreflight();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "最小單連通測試失敗");
@@ -1321,16 +1321,16 @@ export function CorePortfolioDemoPanel() {
 
             <div className="lg:col-span-7 border-t lg:border-t-0 lg:border-l border-white/[0.06] pt-3 lg:pt-0 lg:pl-4">
               <div className="text-xs font-medium text-foreground mb-1.5">
-                三幣現貨＋永續套利最小張數可行性試算
+                三幣現貨＋永續套利最小合約數量可行性試算
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-white/[0.06] text-t1 text-muted-foreground font-mono">
                       <th className="py-1.5 pr-3">配對</th>
-                      <th className="py-1.5 pr-3">目標名目</th>
+                      <th className="py-1.5 pr-3">目標持倉價值</th>
                       <th className="py-1.5 pr-3">現貨數量</th>
-                      <th className="py-1.5 pr-3">永續張數</th>
+                      <th className="py-1.5 pr-3">永續合約數量</th>
                       <th className="py-1.5">狀態</th>
                     </tr>
                   </thead>
@@ -1373,8 +1373,8 @@ export function CorePortfolioDemoPanel() {
                       <th className="py-1.5 pr-3">商品</th>
                       <th className="py-1.5 pr-3">方向</th>
                       <th className="py-1.5 pr-3">執行方式</th>
-                      <th className="py-1.5 pr-3">量化張數 / 數量</th>
-                      <th className="py-1.5">調整名目 USDT</th>
+                      <th className="py-1.5 pr-3">下單數量</th>
+                      <th className="py-1.5">調整金額（USDT）</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/[0.05]">
@@ -1469,7 +1469,7 @@ export function CorePortfolioDemoPanel() {
           <DialogHeader>
             <DialogTitle>確認執行 OKX 模擬盤最小單開平測試</DialogTitle>
             <DialogDescription>
-              將在 OKX Demo 送出 DOGE-USDT-SWAP 最小 1 張開倉並立即平倉歸零（若帳戶內存在外部陌生倉位或掛單將自動阻斷）。請由你本人輸入「測試最小開平」五字確認。
+              將在 OKX Demo 送出 DOGE-USDT-SWAP 最小交易單位開倉並立即平倉歸零（若帳戶內存在外部陌生倉位或掛單將自動阻斷）。請由你本人輸入「測試最小開平」五字確認。
             </DialogDescription>
           </DialogHeader>
           <input
@@ -1840,8 +1840,8 @@ export function CorePortfolioRiskActionsPanel() {
               <thead>
                 <tr className="border-b border-border/50 text-t1 text-muted-foreground">
                   <th className="py-1.5 pr-3">套利幣種</th>
-                  <th className="py-1.5 pr-3">現貨名目</th>
-                  <th className="py-1.5 pr-3">永續空單名目</th>
+                  <th className="py-1.5 pr-3">現貨持倉價值</th>
+                  <th className="py-1.5 pr-3">永續 Short 持倉價值</th>
                   <th className="py-1.5 pr-3">雙腿淨失衡</th>
                   <th className="py-1.5 pr-3">空單漲幅 / 縮倉線</th>
                   <th className="py-1.5">近 30 日年化資金費</th>

@@ -147,10 +147,10 @@ function DerivativesPage() {
                 <thead className="border-b border-border/80 text-t1 text-muted-foreground">
                   <tr>
                     <th className="px-4 py-2 font-sans font-medium">合約</th>
-                    <th className="px-3 py-2 text-right font-sans font-medium">標記現價</th>
-                    <th className="px-3 py-2 text-right font-sans font-medium">當期費率</th>
+                    <th className="px-3 py-2 text-right font-sans font-medium">最新價</th>
+                    <th className="px-3 py-2 text-right font-sans font-medium">資金費率</th>
                     <th className="px-3 py-2 text-right font-sans font-medium">年化費率</th>
-                    <th className="px-4 py-2 text-right font-sans font-medium">未平倉 OI (USD)</th>
+                    <th className="px-4 py-2 text-right font-sans font-medium">OI (USD)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/50">
@@ -201,7 +201,7 @@ function DerivativesPage() {
             summary="偵測現貨與永續 ±2% / ±5% 深度內的機構大額委買／委賣牆、撤單假牆與 Taker 主動買賣差（CVD）。"
             capabilities={[
               "跨所聚合 ±1% 與 ±5% 掛單失衡比率",
-              "大額支撐／壓力掛單牆價位清單與距現價 %",
+              "大額支撐／壓力掛單牆價位清單與相較現價 %",
               "累積成交量差（CVD）與價格背離警示",
             ]}
             dataSources={["OKX / Binance 公開 L2 訂單簿深度（待授權）"]}

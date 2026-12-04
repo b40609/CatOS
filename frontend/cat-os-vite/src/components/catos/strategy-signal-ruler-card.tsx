@@ -370,7 +370,7 @@ export function StrategySignalRulerCard({
             <span>價位</span>
             <span className="text-right min-w-[82px]">價格</span>
             <span className="text-right min-w-[68px]">
-              {entryPrice ? "距進場" : "距現價"}
+              {entryPrice ? "相較進場價" : "相較現價"}
             </span>
           </div>
           <div className="divide-y divide-white/[0.04]">

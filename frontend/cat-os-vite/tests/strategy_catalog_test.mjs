@@ -11,7 +11,7 @@ let server;
 before(async () => {
   server = await createServer({
     root: frontend,
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, ws: false },
     appType: 'custom',
     optimizeDeps: { noDiscovery: true, entries: [] },
   });

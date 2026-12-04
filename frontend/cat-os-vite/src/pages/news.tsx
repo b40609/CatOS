@@ -37,7 +37,7 @@ function NewsPage() {
         {tab === "briefs" && (
           <PlannedModulePanel
             code="INTEL / AI BRIEFS"
-            title="每日 AI 市場早報與 24 小時自動對帳"
+            title="AI 市場早報與昨日觀點追蹤"
             summary="每日台北 08:00 產出結構化重點早報（昨日強弱、宏觀流動性變化、費率極值、今日關鍵事件），並對每條方向性觀點執行 24H 事後行情自動對帳，公開真實命中率。"
             capabilities={[
               "結構化早報卡片（強制附資料時間、已查資料來源、缺值誠實標註）",
@@ -78,7 +78,7 @@ function NewsPage() {
         {tab === "wire" && (
           <PlannedModulePanel
             code="INTEL / MARKET WIRE"
-            title="低雜訊即時突發快訊"
+            title="市場快訊"
             summary="過濾重複轉貼與情緒標題，僅保留對流動性、監管、交易所安全與主流標的具實質影響的突發訊息。"
             capabilities={[
               "關鍵字與持倉標的過濾器",

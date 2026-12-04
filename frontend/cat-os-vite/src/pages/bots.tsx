@@ -1,3 +1,4 @@
+import { positionValueUsdt, positionSide } from "@/lib/format";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Pause, Play, Cpu, Layers, ShieldCheck, Clock, Server } from "lucide-react";
@@ -39,11 +40,10 @@ const STATUS_META: Record<StatusKind, { text: string; dot: string }> = {
   error: { text: "text-down", dot: "bg-down" },
 };
 
-function positionText(bot: BotViewDTO) {
+function positionText(bot: BotViewDTO, notional?: string | null) {
   if (bot.position === null) return "無帳戶觀測";
-  if (/^-?0+(\.0*)?$/.test(bot.position)) return "FLAT 0";
-  const side = bot.position.startsWith("-") ? "SHORT" : "LONG";
-  return `${side} ${formatDecimal(bot.position.replace(/^-/, ""), { digits: 0 })} 張`;
+  if (/^-?0+(\.0*)?$/.test(bot.position)) return "Flat · 0.00 USDT";
+  return `${positionSide(bot.position)} · ${positionValueUsdt(notional)}`;
 }
 
 function Row({ label, value, tone }: { label: string; value: string; tone?: string }) {
@@ -56,6 +56,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
 }
 
 function BotManagement() {
+  const positions = useCatStore((s) => s.positions);
   const bots = useCatStore((s) => s.bots);
   const risk = useCatStore((s) => s.risk);
   const killSwitch = useCatStore((s) => s.killSwitch);
@@ -116,9 +117,9 @@ function BotManagement() {
           <div className="flex items-center justify-between border-b border-border/80 px-3.5 py-2.5 bg-secondary/30">
             <div className="flex items-center gap-2">
               <Server className="size-4 text-primary" />
-              <span className="text-xs font-semibold text-foreground">策略實例陣列 (Strategy Bot Fleet)</span>
+              <span className="text-xs font-semibold text-foreground">我的 Bot (Strategy Bot Fleet)</span>
             </div>
-            <span className="text-t2 font-mono text-muted-foreground">點選實例檢視 run 與風控投影</span>
+            <span className="text-t2 font-mono text-muted-foreground">點選實例執行紀錄</span>
           </div>
 
           <div className="overflow-x-auto">
@@ -155,7 +156,7 @@ function BotManagement() {
                         <span className="block text-t1 font-mono leading-tight">{b.strategy_version}</span>
                       </td>
                       <td className="font-mono px-3 py-2.5 text-primary text-t3 font-semibold whitespace-nowrap">{b.inst_id ?? "不適用"} · {formatTimeframe(b.timeframe_ms)}</td>
-                      <td className="font-mono px-3 py-2.5 text-foreground/90 text-t3 font-medium whitespace-nowrap">{positionText(b)}</td>
+                      <td className="font-mono px-3 py-2.5 text-foreground/90 text-t3 font-medium whitespace-nowrap">{positionText(b, positions.find((p) => p.bot_id === b.bot_id)?.notional)}</td>
                       <td className={cn("font-mono px-2 py-2.5 font-bold text-t3 whitespace-nowrap", toneOf(r?.derived.period_pnl))}>
                         {formatDecimal(r?.derived.period_pnl, { sign: true, prefix: "$" })}
                       </td>
@@ -221,7 +222,7 @@ function BotManagement() {
               <div className="flex items-center gap-3 text-t1 text-muted-foreground pt-0.5">
                 <span>bars <strong className="text-foreground">{selectedBot.bars}</strong> / 預熱 <strong className="text-foreground">{selectedBot.warmup_bars}</strong></span>
                 <span>成交 <strong className="text-foreground">{selectedBot.fills}</strong></span>
-                <span>部位 <strong className="text-foreground">{positionText(selectedBot)}</strong></span>
+                <span>部位 <strong className="text-foreground">{positionText(selectedBot, positions.find((p) => p.bot_id === selectedBot.bot_id)?.notional)}</strong></span>
                 <span>mark <strong className="text-foreground">{formatDecimal(selectedBot.mark, { prefix: "$" })}</strong></span>
               </div>
             </div>
@@ -276,7 +277,7 @@ function BotManagement() {
                     </div>
                   </div>
                   <div className="space-y-1 text-t1 text-muted-foreground border-t border-border/40 pt-1.5">
-                    <Row label="名目曝險 / 總預算" value={`${formatDecimal(botRisk.derived.notional, { prefix: "$" })} / ${formatDecimal(botRisk.derived.exposure_budget, { prefix: "$" })}`} />
+                    <Row label="含掛單最大部位價值 / 總額度" value={`${formatDecimal(botRisk.derived.notional, { prefix: "$" })} / ${formatDecimal(botRisk.derived.exposure_budget, { prefix: "$" })}`} />
                     <Row label="單幣預算上限" value={formatDecimal(botRisk.derived.symbol_budget, { prefix: "$" })} />
                     <Row label="mode / health / phase" value={`${botRisk.mode} / ${botRisk.health} / ${botRisk.phase}`} />
                     <Row label="鎖存原因" value={botRisk.reasons.length ? botRisk.reasons.join(", ") : "無"} tone={botRisk.reasons.length ? "text-amber-400" : undefined} />

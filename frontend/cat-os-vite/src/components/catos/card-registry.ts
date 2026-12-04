@@ -33,7 +33,7 @@ export const ALL_CARDS: CardMeta[] = [
     nameZh: "帳戶權益與損益",
     nameEn: "Equity & Verified Drawdown",
     category: "資產風控",
-    desc: "實時淨值資產、台北日切 00:00 風控基準、風控期間損益與權益曲線",
+    desc: "帳戶權益、風控起算基準、本期 PnL 與權益走勢",
     icon: TrendingUp,
     badge: "R1 基準",
     spec: {
@@ -46,7 +46,7 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "allocation",
-    nameZh: "曝險額度",
+    nameZh: "持倉與額度",
     nameEn: "Exposure & Multi-View Donut",
     category: "資產風控",
     desc: "按策略／幣種／多空／損益／保證金 5 視角監控曝險上限，點擊圓環切換 % / x / $",

@@ -490,10 +490,10 @@ export function BacktestUnderwaterChart({
                     <thead className="border-b border-white/[0.06] font-sans text-t1 text-muted-foreground">
                       <tr>
                         <th className="py-1.5 px-2 font-medium">時間</th>
-                        <th className="py-1.5 px-2 font-medium">方向 / 張數</th>
+                        <th className="py-1.5 px-2 font-medium">方向 / 合約數量</th>
                         <th className="py-1.5 px-2 text-right font-medium">成交價</th>
                         <th className="py-1.5 px-2 text-right font-medium">手續費</th>
-                        <th className="py-1.5 px-2 text-right font-medium">已實現損益</th>
+                        <th className="py-1.5 px-2 text-right font-medium">已實現 PnL</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.04] font-mono tabular-nums">

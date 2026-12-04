@@ -1,3 +1,4 @@
+import { positionValueUsdt } from "@/lib/format";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
@@ -51,14 +52,11 @@ function settlementLabel(settlement: string | undefined): string {
   return settlement;
 }
 
-function magnitude(value: string): string {
-  return value.trim().replace(/^[+-]/, "");
-}
 
 function PositionRowView({ p }: { p: PositionDTO }) {
   const sign = signOf(p.position);
   const isShort = sign === "negative";
-  const sideLabel = isShort ? "▼ 空" : "▲ 多";
+  const sideLabel = isShort ? "▼ Short" : "▲ Long";
 
   return (
     <tr className="hover:bg-secondary/30 transition-colors group">
@@ -90,9 +88,7 @@ function PositionRowView({ p }: { p: PositionDTO }) {
             </span>
           </div>
           <span className="text-t2 font-mono text-muted-foreground leading-tight pl-0.5 mt-0.5 whitespace-nowrap">
-            {formatDecimal(magnitude(p.position), { digits: 0 })} 張
-            <span className="mx-1 text-border">·</span>
-            名目 {formatDecimal(p.notional, { prefix: "$" })}
+            持倉價值 {positionValueUsdt(p.notional)}
             <span className="mx-1 text-border">·</span>
             <span
               className={cn(p.verified ? "text-emerald-400/80" : "text-amber-400/80")}
@@ -119,7 +115,7 @@ function PositionRowView({ p }: { p: PositionDTO }) {
         </div>
       </td>
 
-      {/* 3. 未實現損益 (金額；ROE 無保證金模型) */}
+      {/* 3. 未實現 PnL (金額；ROE 無保證金模型) */}
       <td className="px-2 py-2.5 text-right font-mono">
         <div className="flex flex-col items-end">
           <span className={cn("text-t4 font-bold leading-tight", toneOf(p.unrealized_pnl))}>
@@ -242,7 +238,7 @@ export function ActivityPanel({ className, showHeader = true }: ActivityPanelPro
                   <tr>
                     <th className="py-2.5 pl-3 pr-2 font-medium">合約 / 部位</th>
                     <th className="px-2 text-right font-medium">開倉 / 標記價</th>
-                    <th className="px-2 text-right font-medium">未實現損益</th>
+                    <th className="px-2 text-right font-medium">未實現 PnL</th>
                     <th className="px-2 text-right font-medium hidden sm:table-cell">資金費率</th>
                     <th className="px-2 text-right font-medium hidden md:table-cell">強平安全墊</th>
                     <th className="px-2 text-right font-medium">交易所強制停損</th>

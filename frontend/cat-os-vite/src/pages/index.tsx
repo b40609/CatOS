@@ -12,6 +12,7 @@ import {
   EmptyHint,
   ExposureCard,
   PositionsCard,
+  heldPositions,
   SegTabs,
   StrategyTable,
   useInstances,
@@ -45,7 +46,7 @@ function FocusOverview() {
   }
 
   const singleBotRunning = singleBot.run?.state === "running";
-  const posCount = data.account?.positions?.length ?? 0;
+  const posCount = heldPositions(data).length;
 
   return (
     <div className="mx-auto w-full max-w-[1640px] space-y-3">
@@ -140,8 +141,9 @@ function MultiPaneOverview() {
         return <PortfolioEquityBand data={data} onReload={() => void reload()} className="h-full border-0 rounded-none" />;
       case "allocation":
         return <ExposureCard data={data} />;
-      case "bots":
       case "positions":
+        return <PositionsCard data={data} />;
+      case "bots":
         return (
           <Card title="我的策略" bodyClassName="p-0" className="h-full border-0 rounded-none">
             <StrategyTable data={data} onChanged={() => void reload()} />

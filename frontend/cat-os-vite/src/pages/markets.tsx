@@ -95,7 +95,7 @@ function MarketsPage() {
               className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-background/80 px-2.5 font-mono text-t2 text-foreground hover:border-primary/45 hover:text-primary disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-              <span>刷新</span>
+              <span>更新行情</span>
             </button>
           }
           tabs={
@@ -156,10 +156,10 @@ function MarketsPage() {
                   <tr>
                     <th className="px-4 py-2 font-medium">合約</th>
                     <th className="px-3 py-2 text-right font-medium">最新價</th>
-                    <th className="px-3 py-2 text-right font-medium">24H 漲跌</th>
-                    <th className="px-3 py-2 text-right font-medium">24H 成交額</th>
-                    <th className="px-3 py-2 text-right font-medium">未平倉 OI</th>
-                    <th className="px-3 py-2 text-right font-medium">當期費率</th>
+                    <th className="px-3 py-2 text-right font-medium">24h 漲跌幅</th>
+                    <th className="px-3 py-2 text-right font-medium">24h 成交額</th>
+                    <th className="px-3 py-2 text-right font-medium">OI</th>
+                    <th className="px-3 py-2 text-right font-medium">資金費率</th>
                     <th className="px-3 py-2 text-right font-medium">費率年化</th>
                     <th className="px-4 py-2 text-right font-medium">圖表</th>
                   </tr>

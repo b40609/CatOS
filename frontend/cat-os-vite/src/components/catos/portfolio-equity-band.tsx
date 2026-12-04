@@ -101,10 +101,10 @@ export function PortfolioEquityBand({ data, onReload, className }: PortfolioEqui
                   dayPnl === null ? "text-muted-foreground" : dayPnl > 0 ? "text-up" : dayPnl < 0 ? "text-down" : "text-foreground",
                 )}
               >
-                {dayPnl !== null ? `${dayPnl >= 0 ? "+" : "-"}$${Math.abs(dayPnl).toFixed(2)}` : "—"}
+                {dayPnl !== null ? `今日 PnL ${dayPnl >= 0 ? "+" : "-"}$${Math.abs(dayPnl).toFixed(2)}` : "—"}
                 {dayPct !== null && (
                   <span className="ml-1.5 text-t1 font-normal text-muted-foreground">
-                    日切 {dayPct >= 0 ? "+" : ""}{dayPct.toFixed(2)}%
+                    今日報酬率 {dayPct >= 0 ? "+" : ""}{dayPct.toFixed(2)}%
                   </span>
                 )}
               </span>
@@ -117,14 +117,14 @@ export function PortfolioEquityBand({ data, onReload, className }: PortfolioEqui
           {/* 中段：裸尺日損風控安全墊 */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-t1">
-              <span className="text-muted-foreground whitespace-nowrap">日損風控安全墊</span>
+              <span className="text-muted-foreground whitespace-nowrap">只減倉門檻 −5%</span>
               <span
                 className={cn(
                   "font-mono font-semibold tabular-nums whitespace-nowrap",
                   distToSoft === null ? "text-muted-foreground" : distToSoft <= 1 ? "text-bad" : distToSoft <= 2.5 ? "text-warn" : "text-ok",
                 )}
               >
-                {distToSoft !== null ? `距 Soft ${distToSoft.toFixed(2)}%` : "—"}
+                {distToSoft === null ? "—" : distToSoft > 0 ? `相差 ${distToSoft.toFixed(2)} 個百分點` : "已達只減倉門檻"}
               </span>
             </div>
             <div className="relative h-2 w-full overflow-hidden rounded-xs bg-white/[0.06]">
@@ -153,7 +153,7 @@ export function PortfolioEquityBand({ data, onReload, className }: PortfolioEqui
           {/* 底部 4 行純 1px 髮絲線帳本 */}
           <dl className="divide-y divide-border/60 border-t border-border/70 text-t2">
             <div className="flex items-center justify-between gap-2 py-1.5">
-              <dt className="text-muted-foreground whitespace-nowrap">未實現損益</dt>
+              <dt className="text-muted-foreground whitespace-nowrap">未實現 PnL</dt>
               <dd className="whitespace-nowrap"><Money value={acc?.upl_usdt ?? null} sign /></dd>
             </div>
             <div className="flex items-center justify-between gap-2 py-1.5">
@@ -186,7 +186,7 @@ export function PortfolioEquityBand({ data, onReload, className }: PortfolioEqui
               <span>
                 {chartTab === "equity"
                   ? `帳戶權益曲線 · ${stats?.points ?? curve.length} 點`
-                  : "各獨立策略估算損益（按目標部位市價估算）"}
+                  : "各獨立策略估算 PnL（按目標部位市價估算）"}
               </span>
             </div>
             {chartTab === "equity" && stats && (

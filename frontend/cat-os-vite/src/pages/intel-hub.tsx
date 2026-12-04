@@ -283,7 +283,7 @@ function IntelHubPage() {
                   className="inline-flex h-8 items-center gap-1 rounded-full border border-white/[0.10] px-2.5 text-t2 text-muted-foreground hover:text-foreground cursor-pointer"
                 >
                   <RotateCcw className="size-3.5" />
-                  <span>重設預設</span>
+                  <span>還原預設篩選</span>
                 </button>
               </div>
             </div>

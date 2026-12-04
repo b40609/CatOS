@@ -575,7 +575,7 @@ function ProChartPage() {
 
             <div className="flex flex-wrap items-center gap-4 text-t2">
               <div>
-                <div className="text-t1 text-muted-foreground">24H 區間</div>
+                <div className="text-t1 text-muted-foreground">24h 高低價</div>
                 <div className="mt-0.5 flex items-center gap-2 num">
                   <span className="text-muted-foreground">{fmtPrice(summary?.low_24h)}</span>
                   <span className="relative h-1.5 w-16 overflow-hidden rounded-full bg-white/[0.10]">
@@ -604,7 +604,7 @@ function ProChartPage() {
 
               {(summary?.oi_usd || summary?.vol_24h_usd) && (
                 <div>
-                  <div className="text-t1 text-muted-foreground">未平倉 OI · 24H 成交額</div>
+                  <div className="text-t1 text-muted-foreground">OI · 24h 成交額</div>
                   <div className="mt-0.5 font-semibold num text-foreground">
                     {fmtUsdCompact(summary?.oi_usd)} · {fmtUsdCompact(summary?.vol_24h_usd)}
                   </div>

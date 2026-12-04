@@ -54,6 +54,15 @@ export interface DecimalFormatOptions {
   grouping?: boolean;   // thousands separators, default true
 }
 
+export function positionValueUsdt(value: DecimalString | null | undefined): string {
+  return formatDecimal(value?.replace(/^-/, ''), { suffix: ' USDT' }, '—');
+}
+
+export function positionSide(value: DecimalString | null | undefined): string {
+  const sign = signOf(value);
+  return sign === 'negative' ? 'Short' : sign === 'positive' ? 'Long' : sign === 'zero' ? 'Flat' : '—';
+}
+
 /** Format a Decimal string; returns `fallback` when the value is null or malformed. */
 export function formatDecimal(
   value: DecimalString | null | undefined,

@@ -71,7 +71,7 @@ export function buildPreviewPickState(): WorkspaceStateDTO {
         payload: {
           seq: i + 1,
           disposition: 'HOLD',
-          reason: isLast ? 'BTC 1D 90 日動能 +53.8%，續抱 2 張' : 'bar_closed',
+          reason: isLast ? 'BTC 1D 90 日動能 +53.8%，續抱 Long' : 'bar_closed',
           target: '2',
           mark: '91265.8',
           account: { equity: eq, unrealized_pnl: '439.66' },
@@ -482,7 +482,7 @@ export function buildPreviewPickState(): WorkspaceStateDTO {
         funding_paid: '0',
         mark: '3124.80',
         last_disposition: 'NO_INTENT',
-        last_reason: '空手 · RSI < 28 買 3 張（偏差 -0.61%）',
+        last_reason: 'Flat · RSI < 28 時做多（偏差 -0.61%）',
         ownership_retained: false,
         error: null,
       },

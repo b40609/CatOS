@@ -236,7 +236,7 @@ function StrategyCenter() {
       {!showcaseEnabled && <CorePortfolioStrategySection showConfig={false} />}
 
       {!active ? (
-        <Panel title="registered strategies">
+        <Panel title="已登錄策略">
           <p className="py-8 text-center font-mono text-xs text-muted-foreground">{emptyText}</p>
         </Panel>
       ) : (
@@ -256,7 +256,7 @@ function StrategyCenter() {
           <div className="space-y-3">
             {/* 策略四問決策總覽（清楚回答：做什麼、怎麼觸發、誰核准、怎麼防爆） */}
             <Panel
-              title={`策略四問決策總覽 · ${active.name}`}
+              title={`策略摘要 · ${active.name}`}
               meta={<span className="font-mono text-t1 text-primary">{active.strategy_id}@{active.version}</span>}
             >
               <dl className="divide-y divide-border/50 text-xs">
@@ -275,7 +275,7 @@ function StrategyCenter() {
                   </dd>
                 </div>
                 <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
-                  <dt className="font-mono text-t2 text-muted-foreground">3. 核准與製品雜湊</dt>
+                  <dt className="font-mono text-t2 text-muted-foreground">3. 核准與版本指紋</dt>
                   <dd className="font-mono text-foreground">
                     狀態 <span className="text-up font-semibold">{active.approval_state}</span> · artifact{" "}
                     <span className="text-primary">{shortId(active.artifact_hash, 12)}</span> · 載入前 fail-closed 核對 sha256
@@ -340,7 +340,7 @@ function StrategyCenter() {
             </Panel>
 
             <div className="grid gap-3 lg:grid-cols-[1fr_1.4fr_1fr]">
-              <Panel title="parameters · 預設參數" meta={<span className="label-xs">v1 不可修改</span>}>
+              <Panel title="預設參數" meta={<span className="label-xs">v1 不可修改</span>}>
                 <dl className="space-y-px">
                   {Object.entries(active.defaults.parameters).map(([key, value]) => (
                     <Row key={key} label={key} value={String(value)} />
@@ -349,7 +349,7 @@ function StrategyCenter() {
                 </dl>
               </Panel>
 
-              <Panel title="artifact · 製品與驗證">
+              <Panel title="版本驗證">
                 <dl className="space-y-px">
                   <Row label="entry" value={active.entry} />
                   <Row label="kind" value={active.kind} />
@@ -361,7 +361,7 @@ function StrategyCenter() {
                 </p>
               </Panel>
 
-              <Panel title="bound bots · 綁定實例">
+              <Panel title="使用此策略的 Bot">
                 {bound.length === 0 ? (
                   <p className="py-4 text-center font-mono text-xs text-muted-foreground">尚無綁定實例</p>
                 ) : (

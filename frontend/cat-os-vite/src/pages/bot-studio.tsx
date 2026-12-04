@@ -56,9 +56,9 @@ const GRID_PRESETS = [
 ];
 
 const DCA_PRESETS = [
-  { id: "conservative", name: "保守", desc: "5 層安全單 · 首距 2% · 止盈 1.5%", safety: 5, step: 2.0, tp: 1.5, lev: 2 },
-  { id: "balanced", name: "平衡", desc: "6 層安全單 · 首距 1.5% · 止盈 1.2%", safety: 6, step: 1.5, tp: 1.2, lev: 3 },
-  { id: "aggressive", name: "積極", desc: "8 層安全單 · 首距 1% · 止盈 1%", safety: 8, step: 1.0, tp: 1.0, lev: 5 },
+  { id: "conservative", name: "保守", desc: "5 層安全單 · 首次加碼價差 2% · 止盈 1.5%", safety: 5, step: 2.0, tp: 1.5, lev: 2 },
+  { id: "balanced", name: "平衡", desc: "6 層安全單 · 首次加碼價差 1.5% · 止盈 1.2%", safety: 6, step: 1.5, tp: 1.2, lev: 3 },
+  { id: "aggressive", name: "積極", desc: "8 層安全單 · 首次加碼價差 1% · 止盈 1%", safety: 8, step: 1.0, tp: 1.0, lev: 5 },
 ];
 
 function fmtDate(ts: number) {
@@ -185,7 +185,7 @@ function BotStudioPage() {
             <div>
               <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
                 <Bot className="size-4.5 text-primary" />
-                <span>交易機器人工作室（網格 · 定投馬丁 · 市場中性套利）</span>
+                <span>Bot 工作室</span>
               </h1>
               <p className="mt-0.5 text-t2 text-muted-foreground">
                 對標 Sentrix 3 步驟建機與即時回測引擎：以本機授權 OKX 歷史 K 線與真實資金費率逐根撮合回測（純研究模擬，不發送真實委託）。
@@ -347,7 +347,7 @@ function BotStudioPage() {
                     <input type="number" min={1} max={10} value={safetyOrders} onChange={(e) => setSafetyOrders(Number(e.target.value) || 5)} className="w-full rounded-lg border border-white/[0.12] bg-background/70 px-2.5 py-1.5 text-t3 num" />
                   </label>
                   <label className="space-y-1 text-t2">
-                    <span className="text-muted-foreground">首單間距 %</span>
+                    <span className="text-muted-foreground">首次加碼價差（%）</span>
                     <input type="number" min={0.5} max={10} step={0.1} value={stepPct} onChange={(e) => setStepPct(Number(e.target.value) || 1.5)} className="w-full rounded-lg border border-white/[0.12] bg-background/70 px-2.5 py-1.5 text-t3 num" />
                   </label>
                   <label className="space-y-1 text-t2">

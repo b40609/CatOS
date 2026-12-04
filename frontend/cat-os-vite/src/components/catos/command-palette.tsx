@@ -169,7 +169,7 @@ export function CommandPalette() {
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/macro")} className="cursor-pointer">
             <Globe className="mr-2 size-4 text-primary" />
-            <span>宏觀總經（FRED 淨流動性 · CFTC 持倉）</span>
+            <span>總經（FRED 淨流動性 · CFTC 持倉）</span>
           </CommandItem>
           <CommandItem onSelect={() => handleNav("/news")} className="cursor-pointer">
             <Newspaper className="mr-2 size-4 text-primary" />

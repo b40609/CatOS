@@ -95,14 +95,14 @@ export function CostBreakdownPanel({
               <Row label="淨損益" value={formatDecimal(view.net_pnl, USDT)} tone={toneOf(view.net_pnl)} />
             </div>
             <div>
-              <Row label="成交筆數／名目" value={`${view.fill_count} 筆 · ${formatDecimal(view.traded_notional, { digits: 0, suffix: " USDT" })}`} />
-              <Row label="每邊成本" value={formatDecimal(view.cost_bps_per_side, BPS)} hint="（手續費＋滑價）÷ 成交名目" />
+              <Row label="成交筆數／累計成交額" value={`${view.fill_count} 筆 · ${formatDecimal(view.traded_notional, { digits: 0, suffix: " USDT" })}`} />
+              <Row label="每邊成本" value={formatDecimal(view.cost_bps_per_side, BPS)} hint="（手續費＋滑價）÷ 成交額" />
               <Row label="每邊兩平成本" value={formatDecimal(view.break_even_bps_per_side, BPS)}
                 tone={toneOf(view.break_even_bps_per_side)} hint="淨損益為 0 時，每邊最多能承受的手續費＋滑價" />
-              <Row label={equitySized ? "買進持有（期初 1 倍名目、成本前）" : "買進持有（同張數、成本前）"}
+              <Row label={equitySized ? "買進持有（以全部期初本金買入、成本前）" : "買進持有（同合約數量、成本前）"}
                 value={formatDecimal(view.buy_hold_pnl, USDT)} tone={toneOf(view.buy_hold_pnl)}
-                hint={equitySized ? "同一評估期間、以期初本金 1 倍名目做多不動；未計手續費與資金費"
-                  : "同一評估期間、同張數做多不動；未計手續費與資金費"} />
+                hint={equitySized ? "同一評估期間、以全部期初本金買入後持有；未計手續費與資金費"
+                  : "同一評估期間、同合約數量做多不動；未計手續費與資金費"} />
               {view.underlying_return_pct !== null && (
                 <Row label="標的漲跌" value={formatDecimal(view.underlying_return_pct, { digits: 2, sign: true, suffix: "%" })} />
               )}

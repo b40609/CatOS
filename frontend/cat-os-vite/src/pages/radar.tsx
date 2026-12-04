@@ -210,7 +210,7 @@ function RadarPage() {
                 </span>
               </div>
               <p className="mt-1 text-t2 text-muted-foreground">
-                結合 OKX 公開即時報價／未平倉 OI／即時資金費率，與本機授權 10 檔 4H 歷史結構、RSI、ATR 波動分位及 11 套專家選幣條件。
+                結合 OKX 公開即時報價／OI／即時資金費率，與本機授權 10 檔 4H 歷史結構、RSI、ATR 波動分位及 11 套專家選幣條件。
               </p>
             </div>
 
@@ -231,7 +231,7 @@ function RadarPage() {
                   )}
                 >
                   <Radio className="size-3" />
-                  <span>疊加 OKX 即時</span>
+                  <span>含 OKX 即時報價</span>
                 </button>
                 <button
                   type="button"
@@ -243,7 +243,7 @@ function RadarPage() {
                     !useLiveOverlay ? "bg-white/[0.14] text-foreground font-semibold" : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  <span>純本機切面</span>
+                  <span>僅本機資料</span>
                 </button>
               </div>
 
@@ -298,7 +298,7 @@ function RadarPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-3">
               <div className="flex items-center gap-2 text-t4 font-semibold text-foreground">
                 <Radio className="size-4 text-primary" />
-                <span>OKX 全市場 USDT 永續 24H 成交額 Top 20</span>
+                <span>OKX 全市場 USDT 永續 24h 成交額 Top 20</span>
               </div>
               <span className="text-t1 text-muted-foreground num">
                 共掃描 {liveMarket?.total_usdt_swaps ?? 0} 檔合約 · 零金鑰唯讀公開端點
@@ -311,9 +311,9 @@ function RadarPage() {
                     <th className="px-3.5 py-2.5 font-medium">#</th>
                     <th className="px-3.5 py-2.5 font-medium">合約</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">最新價</th>
-                    <th className="px-3.5 py-2.5 font-medium text-right">24H 漲跌</th>
-                    <th className="px-3.5 py-2.5 font-medium text-right">24H 成交額</th>
-                    <th className="px-3.5 py-2.5 font-medium text-right">未平倉 OI</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">24h 漲跌幅</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">24h 成交額</th>
+                    <th className="px-3.5 py-2.5 font-medium text-right">OI</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">即時資金費率 / 年化</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">結算倒數</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">操作</th>

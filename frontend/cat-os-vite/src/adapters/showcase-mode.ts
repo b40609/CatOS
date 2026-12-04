@@ -95,11 +95,11 @@ export function setShowcaseMode(enabled: boolean): void {
       window.localStorage.setItem(SHOWCASE_STORAGE_KEY, '1');
     } else {
       window.localStorage.removeItem(SHOWCASE_STORAGE_KEY);
-      stripShowcaseParamsFromUrl();
     }
   } catch {
     // 忽略私密模式儲存例外
   }
+  stripShowcaseParamsFromUrl();
   const actual = isShowcaseMode();
   for (const fn of listeners) {
     try {
@@ -290,7 +290,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
       mark: '91265.8',
       equity: '10842.60',
       disposition: 'HOLD',
-      reason: '收盤 91,265.8 高於 48 根出場通道 86,666.0，續抱多單 2 張',
+      reason: '收盤 91,265.8 高於 48 根出場通道 86,666.0，續抱 Long',
       target: '2',
       risk_reasons: [],
       time_ms: now - 45_000,

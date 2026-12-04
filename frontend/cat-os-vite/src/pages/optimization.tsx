@@ -245,7 +245,7 @@ function OptimizationPage() {
               </Panel>
 
               {/* 架構與邊界約束 */}
-              <Panel title="P7 核心與後端能力邊界">
+              <Panel title="搜尋規格">
                 <div className="space-y-2 text-xs text-muted-foreground leading-relaxed">
                   <p>
                     <strong className="text-foreground">數值精確度:</strong> 原始帳務、淨損益、費用與報酬率一律強制使用 Decimal 字串儲存；僅交給 Optuna 進行尋優排序之數值轉為 Float，不得回流為帳務依據。

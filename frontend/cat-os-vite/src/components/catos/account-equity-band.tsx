@@ -266,7 +266,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
 
     const tooltip =
       currentPct !== null && softLabel && hardLabel
-        ? `目前日切 ${currentLabel} · Soft -${softLabel} / Hard -${hardLabel}`
+        ? `本期報酬率 ${currentLabel} · Soft -${softLabel} / Hard -${hardLabel}`
         : "尚無日損風控安全墊資料";
 
     return {
@@ -302,13 +302,13 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
   const periodRatioStr = summary?.period_pnl_ratio ?? null;
   const ledgerRows = [
     {
-      label: "已實現損益",
+      label: "已實現 PnL",
       value: formatDecimal(summary?.realized_pnl, { sign: true, prefix: "$" }, "未啟動"),
       tone: summary ? toneOf(summary.realized_pnl) : "text-muted-foreground",
-      title: "OKX 模擬子帳戶已實現損益",
+      title: "OKX 模擬子帳戶已實現 PnL",
     },
     {
-      label: "未實現損益",
+      label: "未實現 PnL",
       value: formatDecimal(summary?.unrealized_pnl, { sign: true, prefix: "$" }, "未啟動"),
       tone: summary ? toneOf(summary.unrealized_pnl) : "text-muted-foreground",
       title: risk?.snapshot ? `標記價 $${formatDecimal(risk.snapshot.mark)}` : "尚無標記價",
@@ -425,7 +425,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                       : "bg-white/[0.06] text-muted-foreground"
                   )}
                 >
-                  日切 {formatRatioPct(periodRatioStr)}
+                  本期報酬率 {formatRatioPct(periodRatioStr)}
                 </span>
               )}
             </div>

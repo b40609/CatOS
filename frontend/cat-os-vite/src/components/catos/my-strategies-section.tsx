@@ -34,12 +34,12 @@ export function InstanceCard({ inst, data, onChanged }: { inst: StrategyInstance
         {inst.state !== "stopped" || notional > 0 ? (
           <>
             <div className="-mx-1">
-              <EquityAreaChart points={inst.pnl_curve ?? []} height={84} color={color} valueLabel="估算損益" />
+              <EquityAreaChart points={inst.pnl_curve ?? []} height={84} color={color} valueLabel="估算 PnL" />
             </div>
             <div className="grid grid-cols-3 gap-2">
-              <Stat label="估算損益" value={<Money value={inst.pnl_usdt} sign />} />
-              <Stat label="部位名目" value={<span className="font-mono">{notional > 0 ? fmt0(notional) : "—"}</span>} />
-              <Stat label="資金 · 倍率" value={<span className="font-mono">{`${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`}</span>} />
+              <Stat label="估算 PnL" value={<Money value={inst.pnl_usdt} sign />} />
+              <Stat label="估算持倉價值（USDT）" value={<span className="font-mono">{notional > 0 ? fmt0(notional) : "—"}</span>} />
+              <Stat label="資金占比 / 策略倍率" value={<span className="font-mono">{`${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`}</span>} />
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-t2 text-muted-foreground">
               {inst.state === "running" && <span className="text-foreground/85">下次調倉 {untilText(data.scheduler.next_run_at, now)}</span>}

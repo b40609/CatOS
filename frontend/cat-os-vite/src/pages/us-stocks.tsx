@@ -60,7 +60,7 @@ function UsStocksPage() {
         {tab === "screener" && (
           <PlannedModulePanel
             code="US / SCREENER & HEATMAP"
-            title="美股個股強弱、熱力圖與條件選股器"
+            title="個股相對強弱、熱力圖與條件選股器"
             summary="提供美股多維條件選股（動能、估值、獲利成長、量價異動）、市值熱力圖與主力資金流向。"
             capabilities={[
               "S&P 500 / Nasdaq 100 市值加權漲跌熱力圖",

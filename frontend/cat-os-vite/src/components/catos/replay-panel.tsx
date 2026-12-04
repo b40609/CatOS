@@ -104,7 +104,7 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                   <div key={a.approval_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
                     <div className="flex items-center justify-between gap-2">
                       <span className="num truncate font-semibold text-foreground" title={a.approval_id}>
-                        {a.strategy_id} · {params(a.parameters)} · {a.quantity} 張
+                        {a.strategy_id} · {params(a.parameters)} · 合約數量 {a.quantity}
                       </span>
                       <div className="flex shrink-0 items-center gap-2">
                         <span

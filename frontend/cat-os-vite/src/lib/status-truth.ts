@@ -1,3 +1,4 @@
+import { positionSide } from "@/lib/format";
 /**
  * Shared authoritative status derivation helpers so UI surfaces never lie about
  * latched risk, abnormal stops, silent read failures, or offline sync (2026-11-27).
@@ -55,7 +56,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
 
   if (riskStatus === 'hard_latch') {
     return {
-      statusText: 'Hard 鎖住',
+      statusText: '已觸發強制停機',
       statusTone: 'text-rose-400',
       pinTone: 'bg-rose-400',
       fillTone: 'bg-rose-500/45',
@@ -63,7 +64,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
   }
   if (killEngaged) {
     return {
-      statusText: 'Kill 鎖住',
+      statusText: '緊急停止交易中',
       statusTone: 'text-rose-400',
       pinTone: 'bg-rose-400',
       fillTone: 'bg-rose-500/45',
@@ -71,7 +72,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
   }
   if (riskStatus === 'soft_latch') {
     return {
-      statusText: 'Soft 鎖住',
+      statusText: '僅可減倉',
       statusTone: 'text-rose-400',
       pinTone: 'bg-rose-400',
       fillTone: 'bg-rose-500/40',
@@ -79,7 +80,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
   }
   if (riskMode === 'FLAT') {
     return {
-      statusText: '清倉鎖住',
+      statusText: '清倉模式',
       statusTone: 'text-rose-400',
       pinTone: 'bg-rose-400',
       fillTone: 'bg-rose-500/45',
@@ -95,7 +96,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
   }
   if (riskMode === 'NO_INCREASE') {
     return {
-      statusText: '禁增倉',
+      statusText: '禁止加倉',
       statusTone: 'text-amber-400',
       pinTone: 'bg-amber-400',
       fillTone: 'bg-amber-400/35',
@@ -106,7 +107,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
     const distToSoft = currentPct + softPct;
     if (hardPct !== null && currentPct <= -hardPct) {
       return {
-        statusText: '已達 Hard',
+        statusText: '已達停機門檻',
         statusTone: 'text-rose-400',
         pinTone: 'bg-rose-400',
         fillTone: 'bg-rose-500/45',
@@ -114,7 +115,7 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
     }
     if (distToSoft <= 0) {
       return {
-        statusText: '已達 Soft',
+        statusText: '已達只減倉門檻',
         statusTone: 'text-rose-400',
         pinTone: 'bg-rose-400',
         fillTone: 'bg-rose-500/40',
@@ -123,14 +124,14 @@ export function deriveCushionStatus(input: CushionStatusInput): CushionStatusRes
     if (currentPct < 0) {
       const warnClose = distToSoft <= softPct * 0.4;
       return {
-        statusText: `距 Soft ${distToSoft.toFixed(2)}%`,
+        statusText: `與只減倉門檻相差 ${distToSoft.toFixed(2)} 個百分點`,
         statusTone: warnClose ? 'text-rose-400' : 'text-amber-400',
         pinTone: warnClose ? 'bg-rose-400' : 'bg-amber-400',
         fillTone: 'bg-amber-400/35',
       };
     }
     return {
-      statusText: `距 Soft ${distToSoft.toFixed(2)}%`,
+      statusText: `與只減倉門檻相差 ${distToSoft.toFixed(2)} 個百分點`,
       statusTone: 'text-emerald-400',
       pinTone: 'bg-emerald-400',
       fillTone: 'bg-emerald-400/35',
@@ -263,12 +264,12 @@ export function buildDemoBotActionItems(params: {
         title: run.strategy_id ?? shortId(run.run_id),
         symbol: 'OKX Demo',
         brief: `run ${shortId(run.run_id)} · ${run.stop_reason ?? '執行錯誤'}`,
-        hero: { value: `${run.position ?? '0'} 張`, tone: 'down' },
-        fact: `run ${shortId(run.run_id)} · ${run.stop_reason ?? '執行錯誤'} · 部位 ${run.position ?? '0'} 張`,
+        hero: { value: `${positionSide(run.position)}`, tone: 'down' },
+        fact: `run ${shortId(run.run_id)} · ${run.stop_reason ?? '執行錯誤'} · 部位 ${positionSide(run.position)}`,
         metrics: [
           { label: 'run', value: shortId(run.run_id) },
           { label: '原因', value: run.stop_reason ?? '執行錯誤', tone: 'down' },
-          { label: '部位', value: `${run.position ?? '0'} 張` },
+          { label: '部位', value: `${positionSide(run.position)}` },
         ],
         primaryAction: { label: '檢視 Bot', route: '/demo-bot', tone: 'danger' },
       });
@@ -285,13 +286,13 @@ export function buildDemoBotActionItems(params: {
         tag: openPos ? '帶倉無回應' : '無回應',
         title: run.strategy_id ?? shortId(run.run_id),
         symbol: 'OKX Demo',
-        brief: `run ${shortId(run.run_id)} 逾時未更新 · 部位 ${run.position ?? '0'} 張`,
+        brief: `run ${shortId(run.run_id)} 逾時未更新 · 部位 ${positionSide(run.position)}`,
         hero: { value: '無回應', tone },
-        fact: `run ${shortId(run.run_id)} 心跳或 K 線逾時未更新 · 當前部位 ${run.position ?? '0'} 張`,
+        fact: `run ${shortId(run.run_id)} 心跳或 K 線逾時未更新 · 當前部位 ${positionSide(run.position)}`,
         metrics: [
           { label: 'run', value: shortId(run.run_id) },
           { label: '狀態', value: '心跳或 K 線逾時未更新', tone },
-          { label: '部位', value: `${run.position ?? '0'} 張`, tone: openPos ? 'down' : undefined },
+          { label: '部位', value: `${positionSide(run.position)}`, tone: openPos ? 'down' : undefined },
         ],
         primaryAction: { label: '檢視 Bot', route: '/demo-bot', tone: openPos ? 'danger' : undefined },
       });
@@ -307,12 +308,12 @@ export function buildDemoBotActionItems(params: {
         tag: '帶倉無停損',
         title: run.strategy_id ?? shortId(run.run_id),
         symbol: 'OKX Demo',
-        brief: `run ${shortId(run.run_id)} · 部位 ${run.position ?? '0'} 張 · ${why}`,
+        brief: `run ${shortId(run.run_id)} · 部位 ${positionSide(run.position)} · ${why}`,
         hero: { value: '無停損', tone: 'down' },
         fact: `run ${shortId(run.run_id)} 有部位，但 OKX 上沒有已確認的保底停損條件單（${why}）`,
         metrics: [
           { label: 'run', value: shortId(run.run_id) },
-          { label: '部位', value: `${run.position ?? '0'} 張`, tone: 'down' },
+          { label: '部位', value: `${positionSide(run.position)}`, tone: 'down' },
           { label: '保底停損', value: why, tone: 'down' },
         ],
         primaryAction: { label: '檢視 Bot', route: '/demo-bot', tone: 'danger' },
@@ -337,12 +338,12 @@ export function buildDemoBotActionItems(params: {
         title: run.strategy_id ?? shortId(run.run_id),
         symbol: 'OKX Demo',
         brief: `run ${shortId(run.run_id)} · ${reason}`,
-        hero: { value: `${run.position ?? '0'} 張`, tone },
-        fact: `run ${shortId(run.run_id)} 非人工停止（${reason}）· 部位 ${run.position ?? '0'} 張`,
+        hero: { value: `${positionSide(run.position)}`, tone },
+        fact: `run ${shortId(run.run_id)} 非人工停止（${reason}）· 部位 ${positionSide(run.position)}`,
         metrics: [
           { label: 'run', value: shortId(run.run_id) },
           { label: '停止原因', value: reason, tone },
-          { label: '部位', value: `${run.position ?? '0'} 張` },
+          { label: '部位', value: `${positionSide(run.position)}` },
         ],
         primaryAction: { label: '檢視 Bot', route: '/demo-bot', tone: critical ? 'danger' : undefined },
       });
