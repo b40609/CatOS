@@ -3,14 +3,14 @@
 更新：2026-12-05。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 **2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 [8888-migration-button-audit.md](design/8888-migration-button-audit.md)。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
-- **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1 修正（分支 `fix/instance-shares` 已修完自測全過，待使用者拍板特批第 6 輪窄範圍跨家獨立驗收或直接合併 `main`）**：
+- **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1／B6-1 修正（分支 `fix/instance-shares` 已修完自測全過，待使用者拍板特批第 7 輪窄範圍跨家獨立驗收或直接合併 `main`）**：
   - 2026-12-05 經使用者放行第 4 輪，完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉免受緩衝帶阻擋、帳本納入停止平倉策略且未清零保留 `pending_run`）、Probe 3／4a／4b／5a 修補。
-  - 第 4 輪跨家獨立驗收（Claude Opus 5.5 xhigh，唯讀 `fs_guard` 0 變動）確認前 3 輪 E1／E2／Probe 3／4a／4b／5a 與 B1～B3／D1～D3 皆已修好（79/79 通過），但抓出 R4-1（非整口份額與取整殘差讓平倉卡住、暫停小倉被 floor 誤平）與 R4-2（`pending_retry` 搶佔每日 08:05 額度）；已於 `50626bee` 補上 `lot_steps` 最大餘數整口化與排程雙計數器分離。
-  - 第 5 輪跨家獨立驗收（Claude Opus 5.5 xhigh，隔離 worktree 審查 `50626bee`）確認 83/83 單元測試與前 4 輪全部攻防腳本通過，僅剩 1 項阻擋缺陷 **R5-1**（多空對沖並存時，淨目標朝 0 截斷產生的不足 1 口正殘差仍由 `_apply_residual` 階段 1 誤分給平倉多單並進位回 1 整口，造成 `pending_run=True` 卡住：新帳本 74/5658、舊帳本 1519/5925）與 2 項排程觀察（**S3** 舊狀態檔升級當天 `pending_retry` 覆寫單一計數器導致 08:05 缺跑；**S2** 08:05 `daily` 與 `pending` 同時到期遇故障相隔 30 秒連打）。
-  - 2026-12-05 續修 R5-1、多平倉策略整口化邊界與 S2／S3（同分支 `fix/instance-shares`）：
-    - `_apply_residual` 新增 `lot_step` 參數，純取整殘差（`0 < |residual| < lot_step`）階段 1 排除 `flattening`；`_quantize_shares_to_lots` 在場上有非平倉策略時，禁止歸零截斷的平倉策略進位回 1 口，且在「單一運行策略＋多個平倉策略」時補上未平完分攤與非平倉承接，避免提早放棄量子化。
-    - `PortfolioScheduler` 於舊狀態檔首次 `tick` 即時遷移 `daily_attempts`／`daily_next_retry_at`（解 S3）；`daily` 與 `pending_run` 同時遇故障同步寫入 `pending_next_retry_at` 退避 15 分鐘（解 S2）。
-    - 自測驗證：`catos_lite` 四組測試 **87/87 OK**（`435.7s`，新增 4 項回歸測試）、`ruff check` 0 錯誤，以及 Opus 第 3～5 輪全套 14 支攻防零回歸腳本全過（`r5_stuck_e2e` 兩組皆清零、`r5_fuzz_cnt` 卡住 74/5658→0/5658 與 1519/5925→0/5925、`r5_sched` S1–S3b 全過、`r3`／`r4` 零回歸）。
+  - 第 4 輪跨家獨立驗收（Claude Opus 5.5 xhigh，唯讀 `fs_guard` 0 變動）抓出 R4-1 與 R4-2，已於 `50626bee` 補上 `lot_steps` 最大餘數整口化與排程雙計數器分離；第 5 輪跨家獨立驗收抓出 R5-1（多空對沖取整殘差卡住平倉策略）與 S2／S3 排程觀察，已於 `e37e2dcd` 修補。
+  - 第 6 輪窄範圍跨家獨立驗收（Claude Opus 5.5 xhigh，隔離 worktree 審查 `e37e2dcd`）確認 R5-1 原案、S2 與 S3 均已修好（58/58 實例測試全過），但抓出 1 項退步 **B6-1**（平倉單遇 `PARTIAL_CANCELED` 少賣 1～2 口且疊加反號取整殘差時，未成交口數被誤當成純取整殘差轉給運行策略，導致平倉提早結束）與觀察 1（舊版小數份額且場上僅平倉策略時，小於 1 口殘差被丟棄）。
+  - 2026-12-05 晚間續修 B6-1 與觀察 1（同分支 `fix/instance-shares`）：
+    - 新增 `_incomplete_instruments(executed, skipped)` 精準區分完整成交（含 Maker-Chase 撤單後市價補單 `FILLED`）與未完／拒單／跳過，並於 `_shares_after_run` 同時比對 `owned_total == expected_total`（整口目標截斷值）得出 `pure_rounding`。
+    - 僅當 `pure_rounding=True` 且場上存在非平倉策略時，`_apply_residual` 與 `_quantize_shares_to_lots` 才將純取整零頭交給非平倉策略；遇部分成交或未達整口目標（`pure_rounding=False`）時，平倉策略優先保留 `[0, prev]` 內的未成交口數並維持 `pending_run=True`；場上僅剩平倉策略時不丟棄殘差（修復觀察 1）。
+    - 自測驗證：`catos_lite` 四組測試 **91/91 OK**（`441.0s`，新增 4 項 B6-1／Maker-Chase／多空重試收斂／觀察 1 回歸測試）、`ruff check` 0 錯誤，Opus 第 6 輪 `r6_partial_dust.py`（P1–P4 全過）、`cmp_sumbad.py`（案例 1022 消除，`sum_bad` 22→21）與第 3～5 輪全套攻防零回歸腳本全過。
   - **2026-12-05 08:05 正式模擬盤預檢異常（已唯讀破案，待使用者確認對帳）**：查核 OKX Demo `/api/v5/trade/fills`、`/api/v5/account/bills`、`/api/v5/account/positions` 與 `outputs/core-portfolio/lite_demo.sqlite3` 確認非誤單或手動平倉，而是 **OKX 模擬盤 ADL 自動減倉（`type=9, subType=127` ADL Buy）**，於台北時間 `2026-12-04 15:55:08`（`ordId=4156337450699862017`）以均價 `50178.84` 強制平空 `26.25 張（0.2625 BTC）`，實現獲利 `+556.34287 USDT`；其餘 4 檔（AVAX／ADA／DOGE／LINK）實倉與歸屬帳完全一致。尚未寫入正式資料庫，待使用者確認是否補記 ADL 成交、清零各策略 BTC 份額並補跑調倉。
 - GET /instances 新增唯讀欄位：當日基準、台北日、當日回撤、日損門檻、手續費合計、委託筆數。
 - 已知未做：7777／8888／9999 舊建置仍轉發 `/api` 到 8770，而且沒有寫入防護（依指示保留）；手機上小於 44px 的既有共用元件沒改。

@@ -515,6 +515,7 @@ def record_run(
                 owned_qty,
                 stressed=result.get("stress_scaled_factor") is not None,
                 lot_steps=eff_lots,
+                skipped=result.get("skipped") or [],
             )
         for sid, rec in instances.items():
             touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec) or is_flattening(rec)
@@ -577,6 +578,50 @@ def _traded_instruments(executed: list[dict[str, Any]]) -> set[str]:
     return out
 
 
+def _incomplete_instruments(executed: list[dict[str, Any]], skipped: list[str] | None = None) -> set[str]:
+    """Instruments whose execution in this run was partial, rejected, canceled (un-chased), open, or skipped.
+
+    ``below_min_trade`` is omitted here because reconciler also emits it when ``diff == 0``;
+    genuine below-min-trade shortfalls are caught by ``owned_total != expected_total``.
+    """
+    out: set[str] = set()
+    by_inst: dict[str, list[dict[str, Any]]] = {}
+    for o in _final_orders(executed):
+        inst = o.get("inst_id")
+        if inst:
+            by_inst.setdefault(inst, []).append(o)
+    for inst, ords in by_inst.items():
+        for i, o in enumerate(ords):
+            st = str(o.get("state") or "")
+            if st == "FILLED":
+                continue
+            # A canceled/rejected/partial post-only leg immediately followed by a same-side FILLED market chase is complete.
+            is_maker = o.get("order_type") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr")
+            nxt = ords[i + 1] if i + 1 < len(ords) else None
+            chased_ok = (
+                is_maker
+                and st in ("CANCELED", "REJECTED", "PARTIAL_CANCELED")
+                and nxt is not None
+                and str(nxt.get("state") or "") == "FILLED"
+                and (nxt.get("order_type") == "market" or str(nxt.get("cl_ord_id") or "").startswith("chs"))
+                and (not o.get("side") or not nxt.get("side") or o.get("side") == nxt.get("side"))
+            )
+            if not chased_ok:
+                out.add(inst)
+                break
+    for entry in skipped or ():
+        head, _, reason = str(entry).partition(":")
+        if not head or reason == "below_min_trade":
+            continue
+        if head.endswith("_carry"):
+            coin = head[: -len("_carry")]
+            out.add(f"{coin}-USDT")
+            out.add(f"{coin}-USDT-SWAP")
+        else:
+            out.add(head)
+    return out
+
+
 def _split_residual(shares: dict[str, Decimal], weights: dict[str, Decimal], residual: Decimal) -> None:
     """Add ``residual`` to ``shares`` in proportion to ``weights`` (all >= 0, sum > 0); exact sum kept."""
     total = sum(weights.values(), ZERO)
@@ -595,26 +640,28 @@ def _apply_residual(
     *,
     flattening: set[str] | frozenset[str] = frozenset(),
     lot_step: Decimal = ZERO,
+    pure_rounding: bool | None = None,
 ) -> None:
     """Distribute ``residual`` across ``shares`` keeping exact sum; never overshoot opposing movers or flip flattening.
 
     First allocate to strategies whose requested move ``delta = target - prev`` opposes the residual
     (i.e. ``delta > 0`` when ``residual < 0`` because buys did not fill; ``delta < 0`` when
     ``residual > 0`` because sells did not fill), capped at each strategy's ``|delta|`` so no strategy
-    overshoots its target or rolls back past its previous share. Pure sub-lot rounding dust
-    (``0 < |residual| < lot_step``) is never routed to ``flattening`` strategies so an opposing
-    book's truncation-toward-zero never traps a completed exit in ``pending_run``. Any remaining
-    residual falls back strictly to non-flattening strategies so a finished stop-flatten never
-    receives reversed dust.
+    overshoots its target or rolls back past its previous share. Pure sub-lot rounding dust (when the
+    instrument actually hit its rounded net target with no partial/rejected/skipped fill) is routed to
+    non-flattening peers when any exist so an opposing book's truncation-toward-zero never traps a
+    completed exit in ``pending_run``. Any remaining residual falls back strictly to non-flattening
+    strategies so a finished stop-flatten never receives reversed dust.
     """
     if residual == ZERO:
         return
-    sub_lot = lot_step > ZERO and abs(residual) < lot_step
+    is_pure = (lot_step > ZERO and abs(residual) < lot_step) if pure_rounding is None else pure_rounding
+    skip_flat = is_pure and any(sid not in flattening for sid in shares)
     deltas = {sid: shares[sid] - prev_inst.get(sid, ZERO) for sid in shares}
     if residual < ZERO:
-        opposing = {sid: d for sid, d in deltas.items() if d > ZERO and not (sub_lot and sid in flattening)}
+        opposing = {sid: d for sid, d in deltas.items() if d > ZERO and not (skip_flat and sid in flattening)}
     else:
-        opposing = {sid: -d for sid, d in deltas.items() if d < ZERO and not (sub_lot and sid in flattening)}
+        opposing = {sid: -d for sid, d in deltas.items() if d < ZERO and not (skip_flat and sid in flattening)}
     if opposing:
         cap = sum(opposing.values(), ZERO)
         if abs(residual) <= cap:
@@ -646,12 +693,15 @@ def _quantize_shares_to_lots(
     held: Decimal,
     *,
     flattening: set[str] | frozenset[str] = frozenset(),
+    pure_rounding: bool = True,
 ) -> None:
     """Snap ``shares`` to exact integer multiples of ``lot_step`` (largest remainder) when ``held`` is whole lots.
 
     Keeps exact sum ``sum(shares) == held`` and never flips or expands a ``flattening`` strategy.
-    When any non-flattening peer is present, ``flattening`` strategies only truncate toward 0 so
-    rounding remainders never round a completed exit back up to 1 lot.
+    When ``pure_rounding`` is True and any non-flattening peer is present, ``flattening`` strategies
+    only truncate toward 0 so rounding remainders never round a completed exit back up to 1 lot.
+    When ``pure_rounding`` is False (an incomplete/partial/skipped exit), ``flattening`` peers keep
+    priority for unfilled lots within ``[0, prev]`` so shortfall is not spilled onto running peers.
     """
     if lot_step <= ZERO or not shares:
         return
@@ -684,18 +734,23 @@ def _quantize_shares_to_lots(
         def _allowed(sid: str) -> bool:
             if sid not in flattening:
                 return True
-            if has_non_flat:
+            if pure_rounding and has_non_flat:
                 return False
             return _flat_within_prev(sid)
 
-        sort_key = (
+        base_sort_key = (
             (lambda sid: (-rem[sid], -abs(units[sid]), sid))
             if diff > 0
             else (lambda sid: (rem[sid], -abs(units[sid]), sid))
         )
+        primary_sort_key = (
+            base_sort_key
+            if pure_rounding
+            else (lambda sid: (0 if sid in flattening else 1, *base_sort_key(sid)))
+        )
         same_rem = (lambda sid: rem[sid] > ZERO) if diff > 0 else (lambda sid: rem[sid] < ZERO)
-        primary = sorted((sid for sid in shares if same_rem(sid) and _allowed(sid)), key=sort_key)
-        fallback = sorted((sid for sid in shares if sid not in primary and sid not in flattening), key=sort_key)
+        primary = sorted((sid for sid in shares if same_rem(sid) and _allowed(sid)), key=primary_sort_key)
+        fallback = sorted((sid for sid in shares if sid not in primary and sid not in flattening), key=base_sort_key)
         need = abs(diff)
         for sid in primary[:need]:
             q[sid] += step
@@ -704,12 +759,12 @@ def _quantize_shares_to_lots(
             for sid in fallback[:need]:
                 q[sid] += step
                 need -= 1
-        if need > 0 and has_non_flat:
+        if need > 0 and pure_rounding and has_non_flat:
             # Prefer genuinely unfinished flattening peers (q != 0) over overloading a single running peer,
             # while never reviving a zero-truncated completed exit back up to 1 lot.
             partial_flat = sorted(
                 (sid for sid in shares if sid in flattening and q[sid] != ZERO and same_rem(sid) and _flat_within_prev(sid)),
-                key=sort_key,
+                key=base_sort_key,
             )
             for sid in partial_flat[:need]:
                 q[sid] += step
@@ -733,6 +788,7 @@ def _shares_after_run(
     *,
     stressed: bool = False,
     lot_steps: dict[str, Decimal] | None = None,
+    skipped: list[str] | None = None,
 ) -> dict[str, dict[str, Decimal]]:
     """New share (base qty) of every re-targeted or flattening strategy after a successful run.
 
@@ -776,6 +832,7 @@ def _shares_after_run(
 
     final = _final_orders(executed)
     traded = _traded_instruments(executed)
+    incomplete = _incomplete_instruments(executed, skipped)
     open_insts = {o.get("inst_id") for o in final if o.get("state") in OPEN_ORDER_STATES}
     insts = {inst for sid in movers for inst in targets[sid]} | {inst for sid in movers for inst in prev[sid]}
     if owned_qty is not None:
@@ -813,10 +870,33 @@ def _shares_after_run(
         residual = held - sum(shares.values(), ZERO)
         prev_inst = {sid: prev[sid].get(inst, ZERO) for sid in live}
         lot_step = (lot_steps or {}).get(inst, ZERO)
+        frozen_total = fixed_sum.get(inst, ZERO) + pinned_sum
+        total_target = frozen_total + sum(shares.values(), ZERO)
+        owned_total = _d(owned_qty.get(inst)) if owned_qty is not None else (frozen_total + held)
+        expected_total = (
+            (total_target / lot_step).to_integral_value(rounding=ROUND_DOWN) * lot_step
+            if lot_step > ZERO
+            else total_target
+        )
+        pure_rounding = lot_step > ZERO and owned_total == expected_total and inst not in incomplete
         if residual != ZERO:
-            _apply_residual(shares, prev_inst, residual, flattening=flattening, lot_step=lot_step)
+            _apply_residual(
+                shares,
+                prev_inst,
+                residual,
+                flattening=flattening,
+                lot_step=lot_step,
+                pure_rounding=pure_rounding,
+            )
         if lot_step > ZERO:
-            _quantize_shares_to_lots(shares, prev_inst, lot_step, held, flattening=flattening)
+            _quantize_shares_to_lots(
+                shares,
+                prev_inst,
+                lot_step,
+                held,
+                flattening=flattening,
+                pure_rounding=pure_rounding,
+            )
         for sid in live:
             targets[sid][inst] = shares[sid]
     return {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in targets.items()}

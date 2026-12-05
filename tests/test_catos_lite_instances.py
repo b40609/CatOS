@@ -898,6 +898,169 @@ class InstanceDemoFlowTests(unittest.TestCase):
         _quantize_shares_to_lots(s2, p2, D("1"), D("12"), flattening={"B1", "B2"})
         self.assertEqual(s2, {"A": D("12"), "B1": D("0"), "B2": D("0")})
 
+    def test_partial_flatten_with_opposite_rounding_dust_keeps_shortfall_on_flattening(self):
+        # B6-1: partial exit (PARTIAL_CANCELED) + opposite rounding dust must keep unsold lots on flattening strategy
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO)
+        sym, px, lot = "BTC-USDT-SWAP", D("60000"), D("0.0001")
+        cases = [
+            # (a_target_lots, filled_lots, ordered_lots, exp_a, exp_b, exp_pending)
+            ("300.4", 199, 200, D("0.0300"), D("0.0001"), True),   # P1: 1-lot shortfall + -0.4 dust (+0.6 residual)
+            ("300.7", 199, 200, D("0.0300"), D("0.0001"), True),   # P1b: 1-lot shortfall + -0.7 dust (+0.3 residual)
+            ("300.4", 198, 200, D("0.0300"), D("0.0002"), True),   # P2: 2-lot shortfall + -0.4 dust (+1.6 residual)
+            ("300", 199, 200, D("0.0300"), D("0.0001"), True),     # P3: 1-lot shortfall, no dust
+            ("300.4", 200, 200, D("0.0300"), None, False),         # P4: full fill -> clean exit
+        ]
+        for a_lots, filled_lots, ordered_lots, exp_a, exp_b, exp_pending in cases:
+            with self.subTest(a_lots=a_lots, filled_lots=filled_lots):
+                inst = _instances(
+                    cfg,
+                    core_tsmom_1d={"state": "running", "last_qty": {sym: "0.0300"}, "last_marks": {sym: str(px)}},
+                    xsmom_14d_stagger7={
+                        "state": "stopped",
+                        "stop_mode": "flatten",
+                        "pending_run": True,
+                        "last_qty": {sym: "0.0200"},
+                        "last_marks": {sym: str(px)},
+                    },
+                )
+                vt = {s: {} for s in inst}
+                vt["core_tsmom_1d"] = {sym: str(D(a_lots) * lot * px)}
+                filled = D(filled_lots) * lot
+                owned = {sym: D("0.0500") - filled}
+                state = "FILLED" if filled_lots == ordered_lots else "PARTIAL_CANCELED"
+                res = {
+                    "ok": True,
+                    "strategy_virtual_targets": vt,
+                    "planned_orders": [],
+                    "executed_orders": [
+                        {"cl_ord_id": "x1", "inst_id": sym, "side": "sell", "filled_qty": str(filled), "state": state}
+                    ],
+                    "skipped": [],
+                    "stress_scaled_factor": None,
+                    "lot_steps": {sym: str(lot)},
+                }
+                record_run(inst, res, {sym: px}, trigger="stop_flatten", owned_qty=owned)
+                self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"][sym]), exp_a)
+                if exp_b is None:
+                    self.assertNotIn(sym, inst["xsmom_14d_stagger7"]["last_qty"])
+                else:
+                    self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"][sym]), exp_b)
+                self.assertEqual(inst["xsmom_14d_stagger7"]["pending_run"], exp_pending)
+
+    def test_maker_chase_completed_flatten_clears_opposing_rounding_dust(self):
+        # Completed maker-chase (post_only CANCELED -> market FILLED) is clean fill; partial chase keeps shortfall
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO)
+        sym, px, lot = "BTC-USDT-SWAP", D("60000"), D("0.0001")
+        inst = _instances(
+            cfg,
+            core_tsmom_1d={"state": "running", "last_qty": {sym: "0.0100"}, "last_marks": {sym: str(px)}},
+            donchian_ens_9={"state": "paused", "last_qty": {sym: "-0.0350"}, "last_marks": {sym: str(px)}},
+            xsmom_14d_stagger7={
+                "state": "stopped",
+                "stop_mode": "flatten",
+                "pending_run": True,
+                "last_qty": {sym: "0.0200"},
+                "last_marks": {sym: str(px)},
+            },
+        )
+        vt = {s: {} for s in inst}
+        vt["core_tsmom_1d"] = {sym: "602.4"}  # 100.4 lots
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "mkr1", "inst_id": sym, "side": "sell", "order_type": "post_only", "filled_qty": "0", "state": "CANCELED"},
+                {"cl_ord_id": "chs1", "inst_id": sym, "side": "sell", "order_type": "market", "filled_qty": "0.0199", "state": "FILLED"},
+            ],
+            "skipped": [],
+            "stress_scaled_factor": None,
+            "lot_steps": {sym: str(lot)},
+        }
+        record_run(inst, res, {sym: px}, trigger="stop_flatten", owned_qty={sym: D("-0.0249")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"][sym]), D("0.0101"))
+        self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+        self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_opposing_book_partial_flatten_converges_on_retry(self):
+        # Opposing book + partial exit (198/199) keeps pending_run=True, then 1-lot retry clears B cleanly
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO)
+        sym, px, lot = "BTC-USDT-SWAP", D("60000"), D("0.0001")
+        inst = _instances(
+            cfg,
+            core_tsmom_1d={"state": "running", "last_qty": {sym: "0.0100"}, "last_marks": {sym: str(px)}},
+            donchian_ens_9={"state": "paused", "last_qty": {sym: "-0.0350"}, "last_marks": {sym: str(px)}},
+            xsmom_14d_stagger7={
+                "state": "stopped",
+                "stop_mode": "flatten",
+                "pending_run": True,
+                "last_qty": {sym: "0.0200"},
+                "last_marks": {sym: str(px)},
+            },
+        )
+        vt = {s: {} for s in inst}
+        vt["core_tsmom_1d"] = {sym: "602.4"}  # 100.4 lots -> net -249.6 -> -249 lots
+        res1 = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "p1", "inst_id": sym, "side": "sell", "order_type": "market", "filled_qty": "0.0198", "state": "PARTIAL_CANCELED"}
+            ],
+            "skipped": [],
+            "stress_scaled_factor": None,
+            "lot_steps": {sym: str(lot)},
+        }
+        record_run(inst, res1, {sym: px}, trigger="stop_flatten", owned_qty={sym: D("-0.0248")})
+        self.assertTrue(inst["xsmom_14d_stagger7"]["pending_run"])
+        self.assertGreater(D(inst["xsmom_14d_stagger7"]["last_qty"][sym]), ZERO)
+
+        res2 = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "p2", "inst_id": sym, "side": "sell", "order_type": "market", "filled_qty": "0.0001", "state": "FILLED"}
+            ],
+            "skipped": [],
+            "stress_scaled_factor": None,
+            "lot_steps": {sym: str(lot)},
+        }
+        record_run(inst, res2, {sym: px}, trigger="pending_retry", owned_qty={sym: D("-0.0249")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"][sym]), D("0.0101"))
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"][sym]), D("-0.0350"))
+        self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+        self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_flattening_only_sublot_residual_preserves_exact_sum(self):
+        # R6 obs 1: legacy fractional share with only a flattening mover must not drop sub-lot residual
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO)
+        sym, px, lot = "ETH-USDT-SWAP", D("3200"), D("0.01")
+        inst = _instances(
+            cfg,
+            xsmom_14d_stagger7={
+                "state": "stopped",
+                "stop_mode": "flatten",
+                "pending_run": True,
+                "last_qty": {sym: "0.0163"},
+                "last_marks": {sym: str(px)},
+            },
+        )
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": {s: {} for s in inst},
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "e1", "inst_id": sym, "side": "sell", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"}
+            ],
+            "skipped": [],
+            "stress_scaled_factor": None,
+            "lot_steps": {sym: str(lot)},
+        }
+        record_run(inst, res, {sym: px}, trigger="stop_flatten", owned_qty={sym: D("0.0063")})
+        self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"][sym]), D("0.0063"))
+        self.assertTrue(inst["xsmom_14d_stagger7"]["pending_run"])
+
 
 class InstanceApiTests(unittest.TestCase):
     def _app(self, root: Path, sender: FakeOkxDemoSender):
