@@ -17,11 +17,13 @@ from catos_lite.api import create_lite_app
 from catos_lite.broker import OrderResult
 from catos_lite.config import LitePortfolioConfig
 from catos_lite.demo_instances import (
+    SCHEDULER_KV,
     PortfolioScheduler,
     _blank_instance,
     accrue_marks,
     build_instance_targets,
     flattening_instruments,
+    frozen_targets,
     load_instances,
     record_run,
     save_instances,
@@ -831,6 +833,71 @@ class InstanceDemoFlowTests(unittest.TestCase):
             r3 = run_once("daily")
             self.assertEqual(r3["executed_orders"], [])
 
+    def test_opposing_paused_short_and_flattening_long_never_traps_rounding_lot(self):
+        # R5-1: A running long (100.4 lots), P paused short (-350 lots), B stop-flatten long (+200 lots)
+        # Net -249.6 truncates toward 0 to -249 -> +0.6 rounding dust must stay with A (101 lots), leaving B flat & pending_run=False.
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO, single_coin_dir_cap_pct=D("50"))
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        sym = "BTC-USDT-SWAP"
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(
+                cfg,
+                core_tsmom_1d={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+                donchian_ens_9={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+                xsmom_14d_stagger7={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+            )
+            tgt = {"core_tsmom_1d": D("600"), "donchian_ens_9": D("-2100"), "xsmom_14d_stagger7": D("1200")}
+
+            def builder(eq, marks):
+                v = {s: {} for s in ("carry_3_spot_swap", "core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7")}
+                for sid in ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7"):
+                    if inst[sid]["state"] == "running":
+                        v[sid] = {sym: tgt[sid]}
+                    elif inst[sid]["state"] == "paused":
+                        v[sid], _ = frozen_targets(inst[sid], marks)
+                return v, {sym: "TAKER"}, []
+
+            def run_once(trigger: str):
+                res = execute_demo_rebalance(
+                    broker, store, config=cfg, market_snap=snap,
+                    virtual_targets_builder=builder, no_buffer_insts=flattening_instruments(inst),
+                )
+                marks = {k: D(v) for k, v in res["mark_prices"].items()}
+                accrue_marks(inst, marks)
+                record_run(inst, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
+                return res
+
+            self.assertTrue(run_once("start")["ok"])
+            inst["donchian_ens_9"]["state"] = "paused"
+            inst["xsmom_14d_stagger7"].update({"state": "stopped", "stop_mode": "flatten", "pending_run": True})
+            tgt["core_tsmom_1d"] = D("602.4")  # 100.4 lots -> 0.6 lot rounding residual
+            r2 = run_once("stop_flatten")
+            self.assertTrue(r2["ok"])
+            owned = store.get_owned_positions_qty()
+            self.assertEqual(owned.get(sym), D("-0.0249"))
+            self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"][sym]), D("0.0101"))
+            self.assertEqual(D(inst["donchian_ens_9"]["last_qty"][sym]), D("-0.0350"))
+            self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+            self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_quantize_shares_handles_multiple_flattening_peers_with_single_running(self):
+        from catos_lite.demo_instances import _quantize_shares_to_lots
+
+        # Partial exits (q != 0) can share remaining lots instead of aborting quantization
+        s1 = {"A": D("10.6"), "B1": D("5.7"), "B2": D("5.7")}
+        p1 = {"A": D("10"), "B1": D("10"), "B2": D("10")}
+        _quantize_shares_to_lots(s1, p1, D("1"), D("22"), flattening={"B1", "B2"})
+        self.assertEqual(s1, {"A": D("11"), "B1": D("6"), "B2": D("5")})
+
+        # Sub-lot completed exits (q == 0) must stay 0 even when |diff| > len(running_peers)
+        s2 = {"A": D("10.4"), "B1": D("0.8"), "B2": D("0.8")}
+        p2 = {"A": D("10"), "B1": D("10"), "B2": D("10")}
+        _quantize_shares_to_lots(s2, p2, D("1"), D("12"), flattening={"B1", "B2"})
+        self.assertEqual(s2, {"A": D("12"), "B1": D("0"), "B2": D("0")})
+
 
 class InstanceApiTests(unittest.TestCase):
     def _app(self, root: Path, sender: FakeOkxDemoSender):
@@ -1120,6 +1187,52 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(calls.count("pending_retry"), 12)  # 4 per Taipei day
             self.assertEqual(s.state().get("last_auto_run_day"), "2026-12-09")
             self.assertEqual(len(alerts), 3)  # once per day when pending hits 4/4
+
+    def test_legacy_scheduler_state_upgrade_does_not_starve_daily_run(self):
+        # R5 obs 1 (S3): legacy single-counter state on upgrade day must keep daily_attempts separate from pending_retry
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            core_tsmom_1d={"state": "running"},
+            xsmom_14d_stagger7={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "0.0001"}},
+        )
+        with tempfile.TemporaryDirectory() as td:
+            s, calls, store = self._sched(Path(td), inst)
+            store.kv_set(
+                SCHEDULER_KV,
+                {"attempts_day": "2026-12-07", "attempts": 1, "next_retry_at": "2026-12-06T21:00:00Z", "last_auto_run_day": "2026-12-06"},
+            )
+            t = datetime(2026, 12, 7, 6, 0, tzinfo=TPE)
+            end = datetime(2026, 12, 7, 9, 30, tzinfo=TPE)
+            while t <= end:
+                s.tick(t.astimezone(UTC))
+                t += timedelta(minutes=5)
+            self.assertEqual(calls.count("daily"), 1)
+            self.assertEqual(calls.count("pending_retry"), 4)
+            self.assertEqual(s.state().get("last_auto_run_day"), "2026-12-07")
+
+    def test_simultaneous_daily_and_pending_failure_does_not_double_fire(self):
+        # R5 obs 2 (S2): when daily + pending are both due at 08:05 and broker fails, pending must also back off 15m
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            core_tsmom_1d={"state": "running"},
+            xsmom_14d_stagger7={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "0.0001"}},
+        )
+        alerts: list[str] = []
+
+        def boom(_t):
+            raise odb.DemoBrokerError("OKX timeout")
+
+        with tempfile.TemporaryDirectory() as td:
+            s, calls, _ = self._sched(Path(td), inst, run=boom, notify=lambda t, b: alerts.append(t))
+            t = datetime(2026, 12, 7, 8, 5, tzinfo=TPE)
+            end = datetime(2026, 12, 7, 9, 0, tzinfo=TPE)  # 08:05, 08:20, 08:35, 08:50 -> 4 daily failures, 0 back-to-back pending calls
+            while t <= end:
+                s.tick(t.astimezone(UTC))
+                t += timedelta(seconds=30)
+            self.assertEqual(calls, ["daily", "daily", "daily", "daily"])
+            self.assertEqual(len(alerts), 4)
 
     def test_first_load_migrates_combined_portfolio_as_running(self):
         cfg = LitePortfolioConfig()

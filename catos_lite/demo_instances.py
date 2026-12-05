@@ -594,22 +594,27 @@ def _apply_residual(
     residual: Decimal,
     *,
     flattening: set[str] | frozenset[str] = frozenset(),
+    lot_step: Decimal = ZERO,
 ) -> None:
     """Distribute ``residual`` across ``shares`` keeping exact sum; never overshoot opposing movers or flip flattening.
 
     First allocate to strategies whose requested move ``delta = target - prev`` opposes the residual
     (i.e. ``delta > 0`` when ``residual < 0`` because buys did not fill; ``delta < 0`` when
     ``residual > 0`` because sells did not fill), capped at each strategy's ``|delta|`` so no strategy
-    overshoots its target or rolls back past its previous share. Any remaining residual falls back
-    strictly to non-flattening strategies so a finished stop-flatten never receives reversed dust.
+    overshoots its target or rolls back past its previous share. Pure sub-lot rounding dust
+    (``0 < |residual| < lot_step``) is never routed to ``flattening`` strategies so an opposing
+    book's truncation-toward-zero never traps a completed exit in ``pending_run``. Any remaining
+    residual falls back strictly to non-flattening strategies so a finished stop-flatten never
+    receives reversed dust.
     """
     if residual == ZERO:
         return
+    sub_lot = lot_step > ZERO and abs(residual) < lot_step
     deltas = {sid: shares[sid] - prev_inst.get(sid, ZERO) for sid in shares}
     if residual < ZERO:
-        opposing = {sid: d for sid, d in deltas.items() if d > ZERO}
+        opposing = {sid: d for sid, d in deltas.items() if d > ZERO and not (sub_lot and sid in flattening)}
     else:
-        opposing = {sid: -d for sid, d in deltas.items() if d < ZERO}
+        opposing = {sid: -d for sid, d in deltas.items() if d < ZERO and not (sub_lot and sid in flattening)}
     if opposing:
         cap = sum(opposing.values(), ZERO)
         if abs(residual) <= cap:
@@ -645,6 +650,8 @@ def _quantize_shares_to_lots(
     """Snap ``shares`` to exact integer multiples of ``lot_step`` (largest remainder) when ``held`` is whole lots.
 
     Keeps exact sum ``sum(shares) == held`` and never flips or expands a ``flattening`` strategy.
+    When any non-flattening peer is present, ``flattening`` strategies only truncate toward 0 so
+    rounding remainders never round a completed exit back up to 1 lot.
     """
     if lot_step <= ZERO or not shares:
         return
@@ -663,10 +670,9 @@ def _quantize_shares_to_lots(
     diff = int(total_lots - sum(q.values(), ZERO))
     if diff != 0:
         step = ONE if diff > 0 else -ONE
+        has_non_flat = any(sid not in flattening for sid in shares)
 
-        def _allowed(sid: str) -> bool:
-            if sid not in flattening:
-                return True
+        def _flat_within_prev(sid: str) -> bool:
             prev_q = prev_inst.get(sid, ZERO)
             if prev_q == ZERO:
                 return False
@@ -675,36 +681,45 @@ def _quantize_shares_to_lots(
                 return ZERO <= cand <= prev_q
             return prev_q <= cand <= ZERO
 
-        if diff > 0:
-            primary = sorted(
-                (sid for sid in shares if rem[sid] > ZERO and _allowed(sid)),
-                key=lambda sid: (-rem[sid], -abs(units[sid]), sid),
-            )
-            fallback = sorted(
-                (sid for sid in shares if sid not in primary and sid not in flattening),
-                key=lambda sid: (-rem[sid], -abs(units[sid]), sid),
-            )
-        else:
-            primary = sorted(
-                (sid for sid in shares if rem[sid] < ZERO and _allowed(sid)),
-                key=lambda sid: (rem[sid], -abs(units[sid]), sid),
-            )
-            fallback = sorted(
-                (sid for sid in shares if sid not in primary and sid not in flattening),
-                key=lambda sid: (rem[sid], -abs(units[sid]), sid),
-            )
+        def _allowed(sid: str) -> bool:
+            if sid not in flattening:
+                return True
+            if has_non_flat:
+                return False
+            return _flat_within_prev(sid)
+
+        sort_key = (
+            (lambda sid: (-rem[sid], -abs(units[sid]), sid))
+            if diff > 0
+            else (lambda sid: (rem[sid], -abs(units[sid]), sid))
+        )
+        same_rem = (lambda sid: rem[sid] > ZERO) if diff > 0 else (lambda sid: rem[sid] < ZERO)
+        primary = sorted((sid for sid in shares if same_rem(sid) and _allowed(sid)), key=sort_key)
+        fallback = sorted((sid for sid in shares if sid not in primary and sid not in flattening), key=sort_key)
         need = abs(diff)
         for sid in primary[:need]:
             q[sid] += step
             need -= 1
         if need > 0:
-            if not fallback:
-                return
             for sid in fallback[:need]:
                 q[sid] += step
                 need -= 1
-            if need > 0:
-                q[fallback[0]] += step * need
+        if need > 0 and has_non_flat:
+            # Prefer genuinely unfinished flattening peers (q != 0) over overloading a single running peer,
+            # while never reviving a zero-truncated completed exit back up to 1 lot.
+            partial_flat = sorted(
+                (sid for sid in shares if sid in flattening and q[sid] != ZERO and same_rem(sid) and _flat_within_prev(sid)),
+                key=sort_key,
+            )
+            for sid in partial_flat[:need]:
+                q[sid] += step
+                need -= 1
+        if need > 0:
+            non_flat_all = [sid for sid in primary if sid not in flattening] + fallback
+            if not non_flat_all:
+                return
+            for i in range(need):
+                q[non_flat_all[i % len(non_flat_all)]] += step
     for sid in shares:
         shares[sid] = q[sid] * lot_step
 
@@ -797,9 +812,9 @@ def _shares_after_run(
         shares = {sid: targets[sid].get(inst, ZERO) for sid in live}
         residual = held - sum(shares.values(), ZERO)
         prev_inst = {sid: prev[sid].get(inst, ZERO) for sid in live}
-        if residual != ZERO:
-            _apply_residual(shares, prev_inst, residual, flattening=flattening)
         lot_step = (lot_steps or {}).get(inst, ZERO)
+        if residual != ZERO:
+            _apply_residual(shares, prev_inst, residual, flattening=flattening, lot_step=lot_step)
         if lot_step > ZERO:
             _quantize_shares_to_lots(shares, prev_inst, lot_step, held, flattening=flattening)
         for sid in live:
@@ -1122,6 +1137,13 @@ class PortfolioScheduler:
             st.pop("next_retry_at", None)
             st.pop("daily_next_retry_at", None)
             st.pop("pending_next_retry_at", None)
+        elif "daily_attempts" not in st:
+            # Migrate legacy single-counter state on upgrade day so pending_retry never overwrites daily_attempts.
+            st["daily_attempts"] = int(st.get("attempts", 0))
+            st.setdefault("pending_attempts", 0)
+            if st.get("next_retry_at") and "daily_next_retry_at" not in st:
+                st["daily_next_retry_at"] = st["next_retry_at"]
+            st.pop("next_retry_at", None)
 
         def _retry_ready(stamp: str | None) -> bool:
             if not stamp:
@@ -1131,9 +1153,9 @@ class PortfolioScheduler:
             except ValueError:
                 return True
 
-        daily_attempts = int(st.get("daily_attempts", st.get("attempts", 0)))
+        daily_attempts = int(st.get("daily_attempts", 0))
         pending_attempts = int(st.get("pending_attempts", 0))
-        daily_retry_ok = _retry_ready(st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None))
+        daily_retry_ok = _retry_ready(st.get("daily_next_retry_at"))
         pending_retry_ok = _retry_ready(st.get("pending_next_retry_at"))
 
         due_daily = (
@@ -1201,6 +1223,9 @@ class PortfolioScheduler:
                     st["error"] = f"調倉中途停下：{res.get('halt_reason') or '未知'}"
                     retry_at = _iso(now + timedelta(minutes=RETRY_MINUTES))
                     st["daily_next_retry_at" if trigger == "daily" else "pending_next_retry_at"] = retry_at
+                    if trigger == "daily" and pending_run:
+                        # Avoid back-to-back retry 30s later when daily and pending were both due on a broken broker.
+                        st["pending_next_retry_at"] = retry_at
                     st["attempts"] = max(int(st.get("daily_attempts", 0)), int(st.get("pending_attempts", 0)))
                     self._notify("CatOS 模擬盤：自動調倉中途停下", st["error"])
                 did = f"rebalance:{trigger}:{'ok' if ok else 'halted'}"
@@ -1212,6 +1237,8 @@ class PortfolioScheduler:
                 st["last_result"] = {"ts": _iso(now), "trigger": trigger, "ok": False, "error": msg[:500]}
                 retry_at = _iso(now + timedelta(minutes=RETRY_MINUTES))
                 st["daily_next_retry_at" if trigger == "daily" else "pending_next_retry_at"] = retry_at
+                if trigger == "daily" and pending_run:
+                    st["pending_next_retry_at"] = retry_at
                 used = int(st.get("daily_attempts" if trigger == "daily" else "pending_attempts", 0))
                 st["attempts"] = max(int(st.get("daily_attempts", 0)), int(st.get("pending_attempts", 0)))
                 left = MAX_DAILY_ATTEMPTS - used
