@@ -1,17 +1,13 @@
 # 下一步
 
-更新：2026-12-05。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-06。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 **2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 [8888-migration-button-audit.md](design/8888-migration-button-audit.md)。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
-- **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1／B6-1 修正（分支 `fix/instance-shares` 已修完自測全過，待使用者拍板特批第 7 輪窄範圍跨家獨立驗收或直接合併 `main`）**：
-  - 2026-12-05 經使用者放行第 4 輪，完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉免受緩衝帶阻擋、帳本納入停止平倉策略且未清零保留 `pending_run`）、Probe 3／4a／4b／5a 修補。
-  - 第 4 輪跨家獨立驗收（Claude Opus 5.5 xhigh，唯讀 `fs_guard` 0 變動）抓出 R4-1 與 R4-2，已於 `50626bee` 補上 `lot_steps` 最大餘數整口化與排程雙計數器分離；第 5 輪跨家獨立驗收抓出 R5-1（多空對沖取整殘差卡住平倉策略）與 S2／S3 排程觀察，已於 `e37e2dcd` 修補。
-  - 第 6 輪窄範圍跨家獨立驗收（Claude Opus 5.5 xhigh，隔離 worktree 審查 `e37e2dcd`）確認 R5-1 原案、S2 與 S3 均已修好（58/58 實例測試全過），但抓出 1 項退步 **B6-1**（平倉單遇 `PARTIAL_CANCELED` 少賣 1～2 口且疊加反號取整殘差時，未成交口數被誤當成純取整殘差轉給運行策略，導致平倉提早結束）與觀察 1（舊版小數份額且場上僅平倉策略時，小於 1 口殘差被丟棄）。
-  - 2026-12-05 晚間續修 B6-1 與觀察 1（同分支 `fix/instance-shares`）：
-    - 新增 `_incomplete_instruments(executed, skipped)` 精準區分完整成交（含 Maker-Chase 撤單後市價補單 `FILLED`）與未完／拒單／跳過，並於 `_shares_after_run` 同時比對 `owned_total == expected_total`（整口目標截斷值）得出 `pure_rounding`。
-    - 僅當 `pure_rounding=True` 且場上存在非平倉策略時，`_apply_residual` 與 `_quantize_shares_to_lots` 才將純取整零頭交給非平倉策略；遇部分成交或未達整口目標（`pure_rounding=False`）時，平倉策略優先保留 `[0, prev]` 內的未成交口數並維持 `pending_run=True`；場上僅剩平倉策略時不丟棄殘差（修復觀察 1）。
-    - 自測驗證：`catos_lite` 四組測試 **91/91 OK**（`441.0s`，新增 4 項 B6-1／Maker-Chase／多空重試收斂／觀察 1 回歸測試）、`ruff check` 0 錯誤，Opus 第 6 輪 `r6_partial_dust.py`（P1–P4 全過）、`cmp_sumbad.py`（案例 1022 消除，`sum_bad` 22→21）與第 3～5 輪全套攻防零回歸腳本全過。
-  - **2026-12-05 08:05 正式模擬盤預檢異常（已唯讀破案，待使用者確認對帳）**：查核 OKX Demo `/api/v5/trade/fills`、`/api/v5/account/bills`、`/api/v5/account/positions` 與 `outputs/core-portfolio/lite_demo.sqlite3` 確認非誤單或手動平倉，而是 **OKX 模擬盤 ADL 自動減倉（`type=9, subType=127` ADL Buy）**，於台北時間 `2026-12-04 15:55:08`（`ordId=4156337450699862017`）以均價 `50178.84` 強制平空 `26.25 張（0.2625 BTC）`，實現獲利 `+556.34287 USDT`；其餘 4 檔（AVAX／ADA／DOGE／LINK）實倉與歸屬帳完全一致。尚未寫入正式資料庫，待使用者確認是否補記 ADL 成交、清零各策略 BTC 份額並補跑調倉。
+- **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1／B6-1 修正（2026-12-06 第 7 輪跨家獨立驗收 PASS，已合併 `main` 並上線 `127.0.0.1:8770`）**：
+  - 完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉豁免緩衝帶、帳本納入停止平倉策略且未清零保留 `pending_run`）、R4-1（`execute_demo_rebalance` 回傳合約最小步長 `lot_steps`，`_shares_after_run` 以最大餘數法將策略份額整口化）、R4-2／S2／S3（`PortfolioScheduler` 分離 `daily_attempts`／`pending_attempts`、升級當天即時遷移舊計數器、同步故障退避 15 分鐘）、R5-1／B6-1（新增 `_incomplete_instruments` 並比對 `owned_total == expected_total` 判定 `pure_rounding`，僅於完整達成整口目標且有非平倉策略時將純取整殘差交給非平倉策略，部分成交／拒單／跳過則由平倉策略優先保留未成交缺口，場上僅剩平倉策略時不丟棄殘差）。
+  - **跨家獨立驗收（Claude Opus 5.5 xhigh，第 7 輪極窄範圍 `27a4efa3` 唯讀 `fs_guard` 0 變動）**：**PASS（0 阻擋缺陷）**，62/62 實例測試、B6-1（P1–P4 與多餘數變體）、Maker-Chase 追價、多平倉策略、內部對沖 vs 真實 `below_min_trade`、真實引擎端到端 `r7_same_dir_e2e.py` 與 `r5_stuck_e2e`／`r5_fuzz_cnt` 全數通過。非阻擋觀察：① 舊版小數份額且全組合無運行策略時，平倉策略保留同號不足 1 口零頭以守住總和不變式（目前正式組合三方向策略均運行中）；② 未來重開收租（`carry_spot_pct > 0`）且與方向策略疊加同一永續時，carry 與方向各自截斷 vs 總和截斷之 1 口差異待驗證。
+  - **交付前全套驗證**：全倉後端 `unittest discover` 1,172 項（1,170 一次過＋高負載下 2 項無關本次改動之子行程 5 秒逾時 `test_demo_bot_ops` 22/22 與 `test_supervisor` 14/14 獨立重跑皆 OK）、前端 `typecheck` 0 錯、`test`＋`check:tokens` 全過、`build` 成功、`simulation_integration_test.mjs` 14/14 PASS。
+  - **2026-12-05 正式模擬盤 OKX ADL 對帳與恢復（已完成）**：唯讀查明 08:05 BTC 實倉歸零係 **OKX 模擬盤 ADL 自動減倉（`type=9, subType=127`，台北 `2026-12-04 15:55:08`，`ordId=4156337450699862017`／`billId=4156337450699862018`，平空 `0.2625 BTC @ 50178.84`，實現獲利 `+556.34287 USDT`）**；經使用者授權後，以 SQLite online backup 備份至 `outputs/core-portfolio/backup-before-adl-reconcile-20261205.sqlite3`、冪等補記 ADL 成交並清零各策略 BTC 份額，完成 `2026-12-05` 補跑調倉與 `dry_run` 預檢補結，現 4 檔持倉（BTC `-0.3059`、BNB `-11.05`、LINK `+513.03`、TRX `+24150`）與歸屬帳逐筆一致、0 未結委託、`next_run_at` 推進至 `2026-12-06 08:05`（台北）。
 - GET /instances 新增唯讀欄位：當日基準、台北日、當日回撤、日損門檻、手續費合計、委託筆數。
 - 已知未做：7777／8888／9999 舊建置仍轉發 `/api` 到 8770，而且沒有寫入防護（依指示保留）；手機上小於 44px 的既有共用元件沒改。
 
