@@ -1,21 +1,18 @@
 # 下一步
 
-更新：2026-12-04。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-05。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 **2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 [8888-migration-button-audit.md](design/8888-migration-button-audit.md)。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
-- **帳本份額漂移（未合併，等使用者決定）**：在正式模擬盤走「暫停 A → 繼續 A → 停止 A（保留部位）→ 再啟用 A」，四步的狀態都正確，也沒有產生新委託。問題出在調倉沒成交時，`record_run` 仍以新權益重算每個運行中策略的份額，使各策略份額加總偏離 OKX 持倉。OKX 持倉本身等於引擎自有成交量，沒有變。
-  - 修正放在分支 `fix/instance-shares`，`main` 與 8770 仍是舊規則。新規則以引擎自有成交量為準：
-    - 凍結份額不動。
-    - 運行中策略的份額 = 新目標，加上依「這輪想做的變動」分攤的殘差。
-    - 追單先依 `cl_ord_id` 合併成最後狀態。
-    - 壓測縮放時，只在有成交的合約上重算凍結份額。
-  - Gemini Neon 三輪獨立驗收：
-    - 前兩輪抓到的 6 項都已修好，有測試，也用驗收者自己的重現腳本確認過。
-    - 第 3 輪（最後一輪）又抓到 2 項，根源在執行層，正式版本來就有，所以 FAIL：
-      - E1：凍結倉位會先換算成取到小數 2 位的名目金額，送單前再換回幣量並向下取整到一口，常常因此少一口而被誤賣，下一輪又買回；套利腿用現貨名目除以永續價格來算，同樣會掉一口（`demo_instances.frozen_targets`、`okx_demo_broker` 套利對齊）。
-      - E2：停止並平倉時，對帳器若因落在 12% 再平衡緩衝帶內或沒有價格而跳過、不送單，帳本仍把該策略清空，`pending_run` 也被清掉（`reconciler`）。
-  - 驗收者的重現腳本留在 Antigravity 的 brain 暫存資料夾（`verify_r3.py`、`verify_final.py`、`verify_repro_clean.py`）。
-  - 正式帳本份額目前仍有漂移；OKX 持倉與引擎自有成交量逐幣一致。
+- **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2 修正（分支 `fix/instance-shares` 已修完自測全過，等使用者特批第 5 輪跨家獨立驗收後合併 `main`）**：
+  - 2026-12-05 經使用者放行第 4 輪，完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉免受緩衝帶阻擋、帳本納入停止平倉策略且未清零保留 `pending_run`）、Probe 3／4a／4b／5a 修補。
+  - 第 4 輪跨家獨立驗收（Claude Opus 5.5 xhigh，唯讀 `fs_guard` 0 變動）確認前 3 輪 E1／E2／Probe 3／4a／4b／5a 與 B1～B3／D1～D3 皆已修好（79/79 通過），但抓出 2 項新阻擋缺陷：
+    - **R4-1**：多策略共享同一合約時，非整口份額（如 0.5 口 DOGE、0.74 口 ETH）與取整殘差會讓平倉策略吃到反向殘渣並永久卡住 `pending_run=True`，且暫停策略不足一口份額會被 `floor` 誤平。
+    - **R4-2**：`pending_retry` 與每日 08:05 調倉共用 `attempts` 額度，跨日後 00:00–00:45 耗盡 4 次額度會餓死 08:05 每日調倉。
+  - 2026-12-05 續修 R4-1 與 R4-2（同分支 `fix/instance-shares`，待第 5 輪獨立驗收）：
+    - `okx_demo_broker.execute_demo_rebalance` 回傳合約最小步長 `lot_steps`（`lot_sz * ct_val` / `lot_sz`）；`_shares_after_run` 以最大餘數法將策略份額精確量子化為整口（消滅半口凍結與取整漂移），`_apply_residual` 嚴格禁止平倉策略承接同號／反向殘差。
+    - `PortfolioScheduler` 將 `daily_attempts` / `daily_next_retry_at` 與 `pending_attempts` / `pending_next_retry_at` 完全分離，確保 `pending_retry` 絕不擋掉每日 08:05 調倉。
+    - 自測驗證：`catos_lite` 四組測試 **83/83 OK**（含 16 項新回歸測試）、Opus 第 4 輪 5 支攻防腳本（`adv_r4_real.py`、`adv_r4_dust.py`、`adv_r4_sched.py`、`adv_r4_lotfuzz.py` 0/4000 卡死、`adv_r4_misc.py` 0 反轉／0 膨脹／0 凍結位移）與第 3 輪重現腳本（`verify_repro_clean.py`、`verify_final.py`）全數過關；前端 `typecheck` 0 錯、單元測試 47/47 OK。
+  - **2026-12-05 08:05 正式模擬盤預檢異常（待使用者確認）**：`127.0.0.1:8770` 唯讀觀測到 OKX Demo 帳戶內 `BTC-USDT-SWAP` 實倉為 `0`，但組合歸屬帳為 `-0.2625`（其餘 4 檔 LINK／AVAX／DOGE／ADA 實倉與歸屬帳一致），導致今日 08:05 調倉遭預檢攔截。未對正式帳戶執行任何寫入。
 - GET /instances 新增唯讀欄位：當日基準、台北日、當日回撤、日損門檻、手續費合計、委託筆數。
 - 已知未做：7777／8888／9999 舊建置仍轉發 `/api` 到 8770，而且沒有寫入防護（依指示保留）；手機上小於 44px 的既有共用元件沒改。
 

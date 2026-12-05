@@ -28,7 +28,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import Decimal, localcontext
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -207,6 +207,44 @@ def is_active(rec: dict[str, Any]) -> bool:
     return rec.get("state") == "stopped" and rec.get("stop_mode") == "keep" and bool(rec.get("last_qty"))
 
 
+def is_flattening(rec: dict[str, Any]) -> bool:
+    """Stopped with mode='flatten' while still needing a run or still holding a leftover share."""
+    return rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten" and (
+        bool(rec.get("pending_run")) or bool(rec.get("last_qty"))
+    )
+
+
+def flattening_instruments(instances: dict[str, dict[str, Any]]) -> frozenset[str]:
+    """Instruments currently held by any stopped-flatten strategy (bypass rebalance buffer so exits trade)."""
+    out: set[str] = set()
+    for rec in instances.values():
+        if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten":
+            for inst, q in (rec.get("last_qty") or {}).items():
+                if _d(q) != ZERO:
+                    out.add(inst)
+    return frozenset(out)
+
+
+def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal]) -> bool:
+    """Remove per-strategy shares for instruments that are now flat in the engine ledger (e.g. after /demo/flatten)."""
+    changed = False
+    for rec in instances.values():
+        last_qty = dict(rec.get("last_qty") or {})
+        last_marks = dict(rec.get("last_marks") or {})
+        removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= D("1e-12")]
+        if removed:
+            for inst in removed:
+                last_qty.pop(inst, None)
+                last_marks.pop(inst, None)
+            rec["last_qty"] = last_qty
+            rec["last_marks"] = last_marks
+            changed = True
+        if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten" and not last_qty and rec.get("pending_run"):
+            rec["pending_run"] = False
+            changed = True
+    return changed
+
+
 def committed_alloc_pct(instances: dict[str, dict[str, Any]], *, exclude: str | None = None) -> Decimal:
     total = ZERO
     for sid, rec in instances.items():
@@ -306,7 +344,8 @@ def frozen_targets(rec: dict[str, Any], marks: dict[str, Decimal]) -> tuple[dict
             if px <= ZERO:
                 missing.append(inst)
                 continue
-            out[inst] = round(qty * px, 2)
+            # Keep full Decimal precision so round-tripping notional/px -> floor_to_step never drops a frozen lot.
+            out[inst] = qty * px
     return out, missing
 
 
@@ -421,6 +460,7 @@ def record_run(
     trigger: str,
     now_utc: datetime | None = None,
     owned_qty: dict[str, Decimal] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
 ) -> None:
     """After a real (non-dry) run: store each strategy's new share, and clear finished flatten requests.
 
@@ -429,16 +469,26 @@ def record_run(
 
     - A frozen share (paused, stopped-keep) never moves: its qty and marks stay exactly as they were.
       Exception: a stress-scaled run (``stress_scaled_factor``) scales every leg, frozen ones included,
-      and really trades them, so in that run a frozen strategy is re-targeted like a running one.
-    - A running strategy takes its new target, plus a slice of the residual
-      ``owned - fixed frozen shares - targets`` (lot rounding, a buffer-skipped trade, a rejected,
-      blocked or partly filled order). The residual is split by how far each target moved from the
-      previous share, i.e. by the change the run tried to make, so a strategy that asked for nothing
-      keeps its share when another one's order is rejected. With no change asked it is split by the
-      size of the targets, then of the previous shares; no share moves by more than the residual.
+      and really trades them, so in that run a frozen strategy is re-targeted only where that run
+      really traded.
+    - A running or flattening (stopped-flatten) strategy takes its new target (0 for flattening),
+      plus a slice of the residual ``owned - fixed frozen shares - targets`` (lot rounding, a
+      buffer-skipped trade, a rejected, blocked or partly filled order). The residual is allocated
+      first to strategies whose requested move ``delta = target - prev`` opposes the residual (capped
+      at ``|delta|`` so no strategy overshoots its target or rolls back past ``prev``), and any
+      leftover falls back to non-flattening strategies so a finished exit never receives reversed dust.
+    - When instrument ``lot_steps`` (``lot_sz * ct_val`` for SWAP, ``lot_sz`` for SPOT) are known
+      (populated by ``execute_demo_rebalance``) and ``held`` is an integer multiple of ``lot_step``,
+      shares are quantized to exact integer lots via largest-remainder rounding so paused strategies
+      never carry un-tradeable fractional lots that would be floored away on a peer's exit.
+    - A stopped-flatten strategy clears ``pending_run`` only when its ``last_qty`` is empty and none
+      of its previously held instruments have an open order; otherwise it keeps its leftover share
+      and ``pending_run = True`` so the scheduler retries (with 15m backoff, max 4/day, independent
+      of the daily 08:05 rebalance budget).
     - An order whose final outcome is still open (UNKNOWN, SUBMITTING, LIVE, PARTIAL) leaves that
-      instrument at the targets until the reconciler settles it. Maker-chase rows are folded per
-      client order id first, so a LIVE post-only that was cancelled and chased counts as settled.
+      instrument at the targets for running strategies and at ``prev`` for flattening strategies
+      until the reconciler settles it. Maker-chase rows are folded per client order id first, so a
+      LIVE post-only that was cancelled and chased counts as settled.
 
     Without ``owned_qty`` only instruments with no fill and no open outcome are re-split, against the
     running strategies' previous shares. Found 2026-12-04 by the production pause/resume walk: the old
@@ -451,16 +501,27 @@ def record_run(
     vt = result.get("strategy_virtual_targets") or {}
     planned = result.get("planned_orders") or []
     executed = result.get("executed_orders") or []
+    eff_lots: dict[str, Decimal] | None = lot_steps
+    if eff_lots is None and isinstance(result.get("lot_steps"), dict):
+        eff_lots = {k: _d(v) for k, v in result["lot_steps"].items() if _d(v) > ZERO}
     with localcontext(ACCOUNTING_CTX):
+        open_insts = {o.get("inst_id") for o in _final_orders(executed) if o.get("state") in OPEN_ORDER_STATES}
         if ok:
             new_shares = _shares_after_run(
-                instances, vt, marks, executed, owned_qty, stressed=result.get("stress_scaled_factor") is not None
+                instances,
+                vt,
+                marks,
+                executed,
+                owned_qty,
+                stressed=result.get("stress_scaled_factor") is not None,
+                lot_steps=eff_lots,
             )
         for sid, rec in instances.items():
-            touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec)
+            touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec) or is_flattening(rec)
             if not touched:
                 continue
             if ok:
+                prev_insts = {k for k, v in (rec.get("last_qty") or {}).items() if _d(v) != ZERO}
                 if sid in new_shares:
                     legs = new_shares[sid]
                     rec["last_qty"] = {inst: str(q) for inst, q in legs.items()}
@@ -472,7 +533,9 @@ def record_run(
                         elif old_marks.get(inst):
                             new_marks[inst] = old_marks[inst]
                     rec["last_marks"] = new_marks
-                if rec.get("pending_run"):
+                if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten":
+                    rec["pending_run"] = bool(rec.get("last_qty")) or bool(prev_insts & open_insts)
+                elif rec.get("pending_run"):
                     rec["pending_run"] = False
             n_planned = sum(1 for p in planned if p.get("strategy_id") in (sid, "directional_3core"))
             rec["last_run"] = {
@@ -525,6 +588,127 @@ def _split_residual(shares: dict[str, Decimal], weights: dict[str, Decimal], res
         given += part
 
 
+def _apply_residual(
+    shares: dict[str, Decimal],
+    prev_inst: dict[str, Decimal],
+    residual: Decimal,
+    *,
+    flattening: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Distribute ``residual`` across ``shares`` keeping exact sum; never overshoot opposing movers or flip flattening.
+
+    First allocate to strategies whose requested move ``delta = target - prev`` opposes the residual
+    (i.e. ``delta > 0`` when ``residual < 0`` because buys did not fill; ``delta < 0`` when
+    ``residual > 0`` because sells did not fill), capped at each strategy's ``|delta|`` so no strategy
+    overshoots its target or rolls back past its previous share. Any remaining residual falls back
+    strictly to non-flattening strategies so a finished stop-flatten never receives reversed dust.
+    """
+    if residual == ZERO:
+        return
+    deltas = {sid: shares[sid] - prev_inst.get(sid, ZERO) for sid in shares}
+    if residual < ZERO:
+        opposing = {sid: d for sid, d in deltas.items() if d > ZERO}
+    else:
+        opposing = {sid: -d for sid, d in deltas.items() if d < ZERO}
+    if opposing:
+        cap = sum(opposing.values(), ZERO)
+        if abs(residual) <= cap:
+            _split_residual(shares, opposing, residual)
+            return
+        for sid in opposing:
+            shares[sid] = prev_inst.get(sid, ZERO)
+        residual = residual + cap if residual < ZERO else residual - cap
+        if residual == ZERO:
+            return
+
+    non_flat = [sid for sid in shares if sid not in flattening]
+    weights = {sid: abs(d) for sid, d in deltas.items() if d != ZERO and sid in non_flat}
+    if not weights:
+        weights = {sid: abs(shares[sid]) for sid in non_flat if shares[sid] != ZERO}
+    if not weights:
+        weights = {sid: abs(prev_inst.get(sid, ZERO)) for sid in non_flat if prev_inst.get(sid, ZERO) != ZERO}
+    if not weights and non_flat:
+        weights = {sid: ONE for sid in non_flat}
+    if not weights:
+        return
+    _split_residual(shares, weights, residual)
+
+
+def _quantize_shares_to_lots(
+    shares: dict[str, Decimal],
+    prev_inst: dict[str, Decimal],
+    lot_step: Decimal,
+    held: Decimal,
+    *,
+    flattening: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Snap ``shares`` to exact integer multiples of ``lot_step`` (largest remainder) when ``held`` is whole lots.
+
+    Keeps exact sum ``sum(shares) == held`` and never flips or expands a ``flattening`` strategy.
+    """
+    if lot_step <= ZERO or not shares:
+        return
+    if sum(shares.values(), ZERO) != held:
+        return
+    total_lots = (held / lot_step).to_integral_value(rounding=ROUND_HALF_EVEN)
+    if total_lots * lot_step != held:
+        return
+    units = {sid: shares[sid] / lot_step for sid in shares}
+    if all(u == u.to_integral_value(rounding=ROUND_DOWN) for u in units.values()):
+        for sid, u in units.items():
+            shares[sid] = u * lot_step
+        return
+    q = {sid: u.to_integral_value(rounding=ROUND_DOWN) for sid, u in units.items()}
+    rem = {sid: units[sid] - q[sid] for sid in shares}
+    diff = int(total_lots - sum(q.values(), ZERO))
+    if diff != 0:
+        step = ONE if diff > 0 else -ONE
+
+        def _allowed(sid: str) -> bool:
+            if sid not in flattening:
+                return True
+            prev_q = prev_inst.get(sid, ZERO)
+            if prev_q == ZERO:
+                return False
+            cand = (q[sid] + step) * lot_step
+            if prev_q > ZERO:
+                return ZERO <= cand <= prev_q
+            return prev_q <= cand <= ZERO
+
+        if diff > 0:
+            primary = sorted(
+                (sid for sid in shares if rem[sid] > ZERO and _allowed(sid)),
+                key=lambda sid: (-rem[sid], -abs(units[sid]), sid),
+            )
+            fallback = sorted(
+                (sid for sid in shares if sid not in primary and sid not in flattening),
+                key=lambda sid: (-rem[sid], -abs(units[sid]), sid),
+            )
+        else:
+            primary = sorted(
+                (sid for sid in shares if rem[sid] < ZERO and _allowed(sid)),
+                key=lambda sid: (rem[sid], -abs(units[sid]), sid),
+            )
+            fallback = sorted(
+                (sid for sid in shares if sid not in primary and sid not in flattening),
+                key=lambda sid: (rem[sid], -abs(units[sid]), sid),
+            )
+        need = abs(diff)
+        for sid in primary[:need]:
+            q[sid] += step
+            need -= 1
+        if need > 0:
+            if not fallback:
+                return
+            for sid in fallback[:need]:
+                q[sid] += step
+                need -= 1
+            if need > 0:
+                q[fallback[0]] += step * need
+    for sid in shares:
+        shares[sid] = q[sid] * lot_step
+
+
 def _shares_after_run(
     instances: dict[str, dict[str, Any]],
     vt: dict[str, dict[str, Any]],
@@ -533,14 +717,18 @@ def _shares_after_run(
     owned_qty: dict[str, Decimal] | None = None,
     *,
     stressed: bool = False,
+    lot_steps: dict[str, Decimal] | None = None,
 ) -> dict[str, dict[str, Decimal]]:
     """New share (base qty) of every re-targeted or flattening strategy after a successful run.
 
-    Frozen strategies (paused, stopped-keep) are left out, except in a stress-scaled run. See record_run.
+    Frozen strategies (paused, stopped-keep) are left out, except in a stress-scaled run.
+    Flattening strategies (stopped-flatten with pending_run or leftover share) participate as movers
+    targeting 0 so skipped/blocked/missing-price exits keep their remaining share instead of
+    orphaning positions or spilling them into peers. See record_run.
     """
-    movers: list[str] = []  # strategies whose share follows this run's targets
+    movers: list[str] = []  # strategies whose share follows this run's targets (including flattening -> 0)
     stress_frozen: set[str] = set()
-    flattening: list[str] = []
+    flattening: set[str] = set()
     fixed: list[str] = []
     for sid, rec in instances.items():
         if rec.get("state") == "running":
@@ -550,10 +738,14 @@ def _shares_after_run(
             stress_frozen.add(sid)
         elif is_active(rec):
             fixed.append(sid)
-        elif rec.get("pending_run"):
-            flattening.append(sid)
+        elif is_flattening(rec):
+            movers.append(sid)
+            flattening.add(sid)
     targets: dict[str, dict[str, Decimal]] = {}
     for sid in movers:
+        if sid in flattening:
+            targets[sid] = {}
+            continue
         legs: dict[str, Decimal] = {}
         for inst, notional_s in (vt.get(sid) or {}).items():
             px = marks.get(inst, ZERO)
@@ -581,6 +773,11 @@ def _shares_after_run(
                     targets[sid][inst] = prev[sid][inst]
             continue
         if inst in open_insts:
+            # While an exit order is still open/partial, keep a flattening strategy's previous share
+            # instead of prematurely clearing it to zero before settlement is confirmed.
+            for sid in flattening:
+                if inst in prev[sid]:
+                    targets[sid][inst] = prev[sid][inst]
             continue
         # a frozen leg is re-targeted by a stress-scaled run only where that run really traded
         pinned = [sid for sid in stress_frozen if inst not in traded]
@@ -599,23 +796,15 @@ def _shares_after_run(
             held = sum((prev[sid].get(inst, ZERO) for sid in live), ZERO)
         shares = {sid: targets[sid].get(inst, ZERO) for sid in live}
         residual = held - sum(shares.values(), ZERO)
-        if residual == ZERO:
-            continue
-        weights = {sid: abs(shares[sid] - prev[sid].get(inst, ZERO)) for sid in live}
-        weights = {sid: w for sid, w in weights.items() if w != ZERO}
-        if not weights:
-            weights = {sid: abs(q) for sid, q in shares.items() if q != ZERO}
-        if not weights:
-            weights = {sid: abs(prev[sid][inst]) for sid in live if prev[sid].get(inst, ZERO) != ZERO}
-        if not weights:
-            continue  # nobody re-targeted holds or wants it: left for the stop/flatten path and the operator
-        _split_residual(shares, weights, residual)
+        prev_inst = {sid: prev[sid].get(inst, ZERO) for sid in live}
+        if residual != ZERO:
+            _apply_residual(shares, prev_inst, residual, flattening=flattening)
+        lot_step = (lot_steps or {}).get(inst, ZERO)
+        if lot_step > ZERO:
+            _quantize_shares_to_lots(shares, prev_inst, lot_step, held, flattening=flattening)
         for sid in live:
             targets[sid][inst] = shares[sid]
-    out = {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in targets.items()}
-    for sid in flattening:
-        out[sid] = {}
-    return out
+    return {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in targets.items()}
 
 
 def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigger: str, now_utc: datetime | None = None) -> None:
@@ -928,20 +1117,42 @@ class PortfolioScheduler:
         if st.get("attempts_day") != today:
             st["attempts_day"] = today
             st["attempts"] = 0
+            st["daily_attempts"] = 0
+            st["pending_attempts"] = 0
             st.pop("next_retry_at", None)
+            st.pop("daily_next_retry_at", None)
+            st.pop("pending_next_retry_at", None)
 
-        retry_ok = True
-        if st.get("next_retry_at"):
+        def _retry_ready(stamp: str | None) -> bool:
+            if not stamp:
+                return True
             try:
-                retry_ok = now >= datetime.strptime(st["next_retry_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+                return now >= datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
             except ValueError:
-                retry_ok = True
+                return True
 
-        due_daily = any_running and st.get("last_auto_run_day") != today and now >= daily_run_at(today)
-        due = (due_daily or pending_run) and retry_ok and int(st.get("attempts", 0)) < MAX_DAILY_ATTEMPTS
-        if due:
+        daily_attempts = int(st.get("daily_attempts", st.get("attempts", 0)))
+        pending_attempts = int(st.get("pending_attempts", 0))
+        daily_retry_ok = _retry_ready(st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None))
+        pending_retry_ok = _retry_ready(st.get("pending_next_retry_at"))
+
+        due_daily = (
+            any_running
+            and st.get("last_auto_run_day") != today
+            and now >= daily_run_at(today)
+            and daily_retry_ok
+            and daily_attempts < MAX_DAILY_ATTEMPTS
+        )
+        due_pending = pending_run and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
+        if due_daily or due_pending:
             trigger = "daily" if due_daily else "pending_retry"
-            st["attempts"] = int(st.get("attempts", 0)) + 1
+            if trigger == "daily":
+                daily_attempts += 1
+                st["daily_attempts"] = daily_attempts
+            else:
+                pending_attempts += 1
+                st["pending_attempts"] = pending_attempts
+            st["attempts"] = max(daily_attempts, pending_attempts)
             st["last_attempt_at"] = _iso(now)
             self._save(st)
             try:
@@ -957,11 +1168,29 @@ class PortfolioScheduler:
                     "halt_reason": res.get("halt_reason"),
                 }
                 if ok:
-                    if due_daily:
+                    if trigger == "daily":
                         st["last_auto_run_day"] = today
-                    st["attempts"] = 0
-                    st.pop("next_retry_at", None)
-                    st.pop("error", None)
+                        st["daily_attempts"] = 0
+                        st.pop("daily_next_retry_at", None)
+                        st.pop("error", None)
+                    post_instances = self.get_instances()
+                    still_pending = any(r.get("pending_run") for r in post_instances.values())
+                    if still_pending:
+                        # A stop-flatten or pending action still has unsettled shares: back off its own
+                        # retry timer without consuming the daily 08:05 rebalance budget.
+                        st["pending_next_retry_at"] = _iso(now + timedelta(minutes=RETRY_MINUTES))
+                        if trigger == "pending_retry":
+                            st.pop("error", None)
+                            if int(st.get("pending_attempts", 0)) >= MAX_DAILY_ATTEMPTS:
+                                self._notify(
+                                    "CatOS 模擬盤：尚有待完成平倉",
+                                    "已達今日重試上限，仍有策略部位未完全平掉（可能因缺價、風控鎖定或拒單），請打開 CatOS 檢查。",
+                                )
+                    else:
+                        st["pending_attempts"] = 0
+                        st.pop("pending_next_retry_at", None)
+                        st.pop("error", None)
+                    st["attempts"] = max(int(st.get("daily_attempts", 0)), int(st.get("pending_attempts", 0)))
                     rejected = [o for o in (res.get("executed_orders") or []) if o.get("state") in ("REJECTED", "UNKNOWN")]
                     if rejected:
                         self._notify(
@@ -970,7 +1199,9 @@ class PortfolioScheduler:
                         )
                 else:
                     st["error"] = f"調倉中途停下：{res.get('halt_reason') or '未知'}"
-                    st["next_retry_at"] = _iso(now + timedelta(minutes=RETRY_MINUTES))
+                    retry_at = _iso(now + timedelta(minutes=RETRY_MINUTES))
+                    st["daily_next_retry_at" if trigger == "daily" else "pending_next_retry_at"] = retry_at
+                    st["attempts"] = max(int(st.get("daily_attempts", 0)), int(st.get("pending_attempts", 0)))
                     self._notify("CatOS 模擬盤：自動調倉中途停下", st["error"])
                 did = f"rebalance:{trigger}:{'ok' if ok else 'halted'}"
             except Exception as exc:
@@ -979,8 +1210,11 @@ class PortfolioScheduler:
                 msg = str(exc) or type(exc).__name__
                 st["error"] = msg[:500]
                 st["last_result"] = {"ts": _iso(now), "trigger": trigger, "ok": False, "error": msg[:500]}
-                st["next_retry_at"] = _iso(now + timedelta(minutes=RETRY_MINUTES))
-                left = MAX_DAILY_ATTEMPTS - int(st.get("attempts", 0))
+                retry_at = _iso(now + timedelta(minutes=RETRY_MINUTES))
+                st["daily_next_retry_at" if trigger == "daily" else "pending_next_retry_at"] = retry_at
+                used = int(st.get("daily_attempts" if trigger == "daily" else "pending_attempts", 0))
+                st["attempts"] = max(int(st.get("daily_attempts", 0)), int(st.get("pending_attempts", 0)))
+                left = MAX_DAILY_ATTEMPTS - used
                 self._notify(
                     "CatOS 模擬盤：自動調倉失敗",
                     f"{msg[:300]}（今天還會再試 {max(0, left)} 次）" if left > 0 else f"{msg[:300]}（今天不再重試，等你處理）",
@@ -1015,12 +1249,20 @@ class PortfolioScheduler:
     def public_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:
         now = now_utc or _now_utc()
         st = self.state()
+        today = taipei_day(now)
+        same_day = st.get("attempts_day") == today
         any_running = any(r.get("state") == "running" for r in instances.values())
-        nxt = next_daily_run(now, last_run_day=st.get("last_auto_run_day")) if any_running else None
-        if st.get("next_retry_at") and any_running and st.get("last_auto_run_day") != taipei_day(now):
-            nxt_s = st["next_retry_at"]
-        else:
-            nxt_s = _iso(nxt) if nxt else None
+        any_pending = any(r.get("pending_run") for r in instances.values())
+        candidates: list[str] = []
+        if any_running:
+            daily_retry = st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None)
+            if same_day and daily_retry and st.get("last_auto_run_day") != today and int(st.get("daily_attempts", st.get("attempts", 0))) < MAX_DAILY_ATTEMPTS:
+                candidates.append(daily_retry)
+            else:
+                candidates.append(_iso(next_daily_run(now, last_run_day=st.get("last_auto_run_day"))))
+        if any_pending and same_day and st.get("pending_next_retry_at") and int(st.get("pending_attempts", 0)) < MAX_DAILY_ATTEMPTS:
+            candidates.append(st["pending_next_retry_at"])
+        nxt_s = min(candidates) if candidates else None
         return {
             "enabled": self.owner,
             "thread_alive": bool(self._thread and self._thread.is_alive()),
@@ -1029,7 +1271,7 @@ class PortfolioScheduler:
             "last_auto_run_day": st.get("last_auto_run_day"),
             "last_result": st.get("last_result"),
             "error": st.get("error"),
-            "attempts_today": st.get("attempts", 0) if st.get("attempts_day") == taipei_day(now) else 0,
+            "attempts_today": st.get("attempts", 0) if same_day else 0,
             "max_attempts": MAX_DAILY_ATTEMPTS,
             "last_monitor_at": st.get("last_monitor_at"),
             "monitor_error": st.get("monitor_error"),

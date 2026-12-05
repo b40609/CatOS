@@ -21,6 +21,7 @@ from catos_lite.demo_instances import (
     _blank_instance,
     accrue_marks,
     build_instance_targets,
+    flattening_instruments,
     load_instances,
     record_run,
     save_instances,
@@ -380,6 +381,165 @@ class RecordRunShareTests(unittest.TestCase):
             record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("-0.17")})
             self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.2"))
 
+    def test_stop_flatten_missing_price_keeps_share_and_pending_run(self):
+        # E2 (2C): missing mark price during stop-flatten must keep leftover share & pending_run for retry
+        inst = self._inst(
+            donchian_ens_9={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"ETH-USDT-SWAP": "1.0"}, "last_marks": {"ETH-USDT-SWAP": "3200"}},
+        )
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": {}, "executed_orders": [], "skipped": ["ETH-USDT-SWAP:no_price"]},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="stop_flatten",
+            owned_qty={"ETH-USDT-SWAP": D("1.0")},
+        )
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["ETH-USDT-SWAP"]), D("1.0"))
+        self.assertTrue(inst["donchian_ens_9"]["pending_run"])
+
+    def test_stop_flatten_partial_order_keeps_share_and_pending_run(self):
+        # E2: an open/partial exit order must not prematurely clear a flattening strategy's share or pending_run
+        inst = self._inst(
+            donchian_ens_9={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"ETH-USDT-SWAP": "1.0"}},
+        )
+        executed = [{"cl_ord_id": "m1", "inst_id": "ETH-USDT-SWAP", "filled_qty": "0.4", "state": "PARTIAL"}]
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": {}, "executed_orders": executed},
+            {"ETH-USDT-SWAP": D("3200")},
+            trigger="stop_flatten",
+            owned_qty={"ETH-USDT-SWAP": D("0.6")},
+        )
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["ETH-USDT-SWAP"]), D("1.0"))
+        self.assertTrue(inst["donchian_ens_9"]["pending_run"])
+
+    def test_stop_flatten_skipped_by_buffer_keeps_share_and_never_pollutes_peers(self):
+        # E2 (2A & 2B): even if an exit is skipped with 0 fills, the stopped strategy keeps its share & pending_run
+        # Case 2A: paused peer + skipped stop-flatten -> later opposite-side starter does not get reversed sign
+        inst = self._inst(
+            core_tsmom_1d={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            xsmom_14d_stagger7={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "0.005"}},
+        )
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}), "executed_orders": []},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="stop_flatten",
+            owned_qty={"BTC-USDT-SWAP": D("0.055")},
+        )
+        self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]), D("0.005"))
+        self.assertTrue(inst["xsmom_14d_stagger7"]["pending_run"])
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), D("0.055"))
+
+        # Next run: donchian wants SHORT -0.001 (0 fills) -> must stay flat, not absorb +0.005 as LONG
+        inst["donchian_ens_9"].update({"state": "running"})
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}, donchian_ens_9={"BTC-USDT-SWAP": "-0.001"}), "executed_orders": []},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="start",
+            owned_qty={"BTC-USDT-SWAP": D("0.055")},
+        )
+        self.assertEqual(inst["donchian_ens_9"]["last_qty"], {})
+        self.assertEqual(D(inst["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]), D("0.005"))
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), D("0.055"))
+
+        # Case 2B: running peer keeping its target must not silently absorb the unflattened share
+        inst2 = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            xsmom_14d_stagger7={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "0.005"}},
+        )
+        record_run(
+            inst2,
+            {"ok": True, "strategy_virtual_targets": self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}), "executed_orders": []},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="stop_flatten",
+            owned_qty={"BTC-USDT-SWAP": D("0.055")},
+        )
+        self.assertEqual(D(inst2["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+        self.assertEqual(D(inst2["xsmom_14d_stagger7"]["last_qty"]["BTC-USDT-SWAP"]), D("0.005"))
+        self.assertTrue(inst2["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_opposing_stop_flatten_under_soft_latch_keeps_share_and_blocks_sign_flip(self):
+        # Probe 3: paused +0.05 and flattening -0.05 (owned=0) blocked by soft_latch -> keep -0.05 & pending_run
+        inst = self._inst(
+            core_tsmom_1d={"state": "paused", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            donchian_ens_9={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "-0.05"}},
+        )
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}), "executed_orders": []},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="stop_flatten",
+            owned_qty={},
+        )
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.05"))
+        self.assertTrue(inst["donchian_ens_9"]["pending_run"])
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), ZERO)
+
+        inst["xsmom_14d_stagger7"].update({"state": "running"})
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.05"}, xsmom_14d_stagger7={"BTC-USDT-SWAP": "0.02"}), "executed_orders": []},
+            {"BTC-USDT-SWAP": self.PX},
+            trigger="start",
+            owned_qty={},
+        )
+        self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.05"))
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), ZERO)
+
+    def test_opposite_delta_residual_does_not_overshoot_counter_strategy(self):
+        # Probe 5a: A wants +0.04 (0.05->0.09), B wants -0.01 (0->-0.01), blocked 0 fills (owned=0.05)
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.05"}},
+            donchian_ens_9={"state": "running", "last_qty": {}},
+        )
+        vt = self._vt(core_tsmom_1d={"BTC-USDT-SWAP": "0.09"}, donchian_ens_9={"BTC-USDT-SWAP": "-0.01"})
+        record_run(inst, {"ok": True, "strategy_virtual_targets": vt, "executed_orders": []}, {"BTC-USDT-SWAP": self.PX}, trigger="t", owned_qty={"BTC-USDT-SWAP": D("0.05")})
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.06"))
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"]["BTC-USDT-SWAP"]), D("-0.01"))
+        self.assertEqual(self._sum(inst, "BTC-USDT-SWAP"), D("0.05"))
+
+    def test_flattening_strategy_never_receives_reversed_rounding_dust(self):
+        # R4-1: lot rounding leaves owned slightly below running peer's target -> dust goes to running peer, never flips flattening
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {"BTC-USDT-SWAP": "0.0251"}},
+            xsmom_14d_stagger7={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"BTC-USDT-SWAP": "0.0200"}},
+        )
+        vt = {"core_tsmom_1d": {"BTC-USDT-SWAP": str(D("1499.99"))}}  # 0.0249998333 @ 60000 -> floored to 0.0249
+        executed = [{"cl_ord_id": "x1", "inst_id": "BTC-USDT-SWAP", "filled_qty": "0.0202", "state": "FILLED"}]
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed, "lot_steps": {"BTC-USDT-SWAP": "0.0001"}},
+            {"BTC-USDT-SWAP": D("60000")},
+            trigger="stop_flatten",
+            owned_qty={"BTC-USDT-SWAP": D("0.0249")},
+        )
+        self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.0249"))
+        self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+        self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_lot_quantization_assigns_whole_lots_for_shared_contract(self):
+        # R4-1: 1-contract DOGE (1000 DOGE) requested 50/50 by two strategies snaps to whole lots (1000 / 0)
+        inst = self._inst(
+            core_tsmom_1d={"state": "running", "last_qty": {}},
+            xsmom_14d_stagger7={"state": "running", "last_qty": {}},
+        )
+        px = D("0.2001")
+        vt = {"core_tsmom_1d": {"DOGE-USDT-SWAP": "150"}, "xsmom_14d_stagger7": {"DOGE-USDT-SWAP": "150"}}
+        executed = [{"cl_ord_id": "d1", "inst_id": "DOGE-USDT-SWAP", "filled_qty": "1000", "state": "FILLED"}]
+        record_run(
+            inst,
+            {"ok": True, "strategy_virtual_targets": vt, "executed_orders": executed, "lot_steps": {"DOGE-USDT-SWAP": "1000"}},
+            {"DOGE-USDT-SWAP": px},
+            trigger="start",
+            owned_qty={"DOGE-USDT-SWAP": D("1000")},
+        )
+        a = D(inst["core_tsmom_1d"]["last_qty"].get("DOGE-USDT-SWAP", "0"))
+        b = D(inst["xsmom_14d_stagger7"]["last_qty"].get("DOGE-USDT-SWAP", "0"))
+        self.assertEqual(a + b, D("1000"))
+        self.assertEqual({a, b}, {D("1000"), ZERO})
+
 
 class InstanceDemoFlowTests(unittest.TestCase):
     @classmethod
@@ -445,6 +605,231 @@ class InstanceDemoFlowTests(unittest.TestCase):
             self.assertEqual(len(_posted(sender)), n, msg=res["planned_orders"])
             self.assertEqual(sender.positions_contracts, held)
             self.assertTrue(inst["donchian_ens_9"]["last_qty"])
+
+    def _ticker_sender(self, price_overrides: dict[str, str]):
+        class _PriceSender(FakeOkxDemoSender):
+            def __init__(self, overrides: dict[str, str]):
+                super().__init__(equity_usdt="10000")
+                self.overrides = dict(overrides)
+
+            def send(self, method: str, target: str, headers: dict[str, str], body: bytes):
+                status, raw = super().send(method, target, headers, body)
+                path = target.split("?", 1)[0]
+                if path in ("/api/v5/market/tickers", "/api/v5/market/ticker", "/api/v5/account/positions"):
+                    obj = json.loads(raw.decode("utf-8"))
+                    for row in obj.get("data") or []:
+                        iid = row.get("instId")
+                        if iid in self.overrides:
+                            px = self.overrides[iid]
+                            if path == "/api/v5/account/positions":
+                                row["markPx"] = px
+                            else:
+                                row["last"] = px
+                                if "bidPx" in row:
+                                    row["bidPx"] = px
+                                if "askPx" in row:
+                                    row["askPx"] = px
+                    return status, json.dumps(obj).encode("utf-8")
+                return status, raw
+
+        return _PriceSender(price_overrides)
+
+    def test_frozen_swap_keeps_full_precision_and_never_drops_lot_on_tick(self):
+        # E1-A: valid OKX ticks whose qty*px rounds down at 2dp must not liquidate or cut paused SWAP lots
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO, single_coin_dir_cap_pct=D("50"))
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = self._ticker_sender({"ETH-USDT-SWAP": "3200.00", "SOL-USDT-SWAP": "200.00", "LINK-USDT-SWAP": "18.000"})
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(cfg, donchian_ens_9={"state": "running", "alloc_pct": "20", "multiplier": "1"})
+
+            def b_seed(eq, marks):
+                return (
+                    {"carry_3_spot_swap": {}, "core_tsmom_1d": {}, "donchian_ens_9": {"ETH-USDT-SWAP": D("32"), "SOL-USDT-SWAP": D("20"), "LINK-USDT-SWAP": D("36")}, "xsmom_14d_stagger7": {}},
+                    {"ETH-USDT-SWAP": "TAKER", "SOL-USDT-SWAP": "TAKER", "LINK-USDT-SWAP": "TAKER"},
+                    [],
+                )
+
+            r1 = execute_demo_rebalance(broker, store, config=cfg, market_snap=snap, virtual_targets_builder=b_seed)
+            record_run(inst, r1, {k: D(v) for k, v in r1["mark_prices"].items()}, trigger="start", owned_qty=store.get_owned_positions_qty())
+            inst["donchian_ens_9"]["state"] = "paused"
+            inst["core_tsmom_1d"].update({"state": "running", "alloc_pct": "30", "multiplier": "1"})
+
+            for tick in (
+                {"ETH-USDT-SWAP": "3200.40", "SOL-USDT-SWAP": "200.04", "LINK-USDT-SWAP": "18.002"},
+                {"ETH-USDT-SWAP": "3200.60", "SOL-USDT-SWAP": "200.06", "LINK-USDT-SWAP": "18.003"},
+            ):
+                sender.overrides.update(tick)
+                r = self._run(broker, store, cfg, snap, inst)
+                self.assertTrue(r["ok"])
+                paused_exec = [o for o in r["executed_orders"] if o["inst_id"] != "BTC-USDT-SWAP"]
+                self.assertEqual(paused_exec, [], msg=f"paused legs must never trade on tick {tick}: {paused_exec}")
+                owned = store.get_owned_positions_qty()
+                for sym, expect in (("ETH-USDT-SWAP", D("0.01")), ("SOL-USDT-SWAP", D("0.1")), ("LINK-USDT-SWAP", D("2"))):
+                    self.assertEqual(owned.get(sym), expect)
+                    self.assertEqual(D(inst["donchian_ens_9"]["last_qty"][sym]), expect)
+
+    def test_frozen_sub_min_trade_position_not_wiped_when_peer_exits(self):
+        # E1-A variant: a frozen 1-lot position worth < min_trade_usdt (8 U) survives when a running peer exits
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO, single_coin_dir_cap_pct=D("50"))
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = self._ticker_sender({"ETH-USDT-SWAP": "800.00"})
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(
+                cfg,
+                core_tsmom_1d={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+                xsmom_14d_stagger7={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+            )
+
+            def b_seed(eq, marks):
+                return (
+                    {"carry_3_spot_swap": {}, "core_tsmom_1d": {"ETH-USDT-SWAP": D("8")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {"ETH-USDT-SWAP": D("16")}},
+                    {"ETH-USDT-SWAP": "TAKER"},
+                    [],
+                )
+
+            r1 = execute_demo_rebalance(broker, store, config=cfg, market_snap=snap, virtual_targets_builder=b_seed)
+            record_run(inst, r1, {k: D(v) for k, v in r1["mark_prices"].items()}, trigger="start", owned_qty=store.get_owned_positions_qty())
+            self.assertEqual(store.get_owned_positions_qty()["ETH-USDT-SWAP"], D("0.03"))
+
+            inst["core_tsmom_1d"]["state"] = "paused"
+            inst["xsmom_14d_stagger7"].update({"state": "stopped", "stop_mode": "flatten", "pending_run": True})
+            r2 = execute_demo_rebalance(
+                broker, store, config=cfg, market_snap=snap,
+                virtual_targets_builder=lambda eq, marks: build_instance_targets(cfg, snap, equity_usdt=eq, marks=marks, instances=inst),
+                no_buffer_insts=flattening_instruments(inst),
+            )
+            owned2 = store.get_owned_positions_qty()
+            record_run(inst, r2, {k: D(v) for k, v in r2["mark_prices"].items()}, trigger="stop_flatten", owned_qty=owned2)
+            self.assertEqual(owned2.get("ETH-USDT-SWAP"), D("0.01"))
+            self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["ETH-USDT-SWAP"]), D("0.01"))
+            self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+            self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_frozen_carry_survives_positive_basis_without_liquidation(self):
+        # E1-B: positive carry basis (DOGE spot=0.20, swap=0.2001) must not floor a paused carry leg down by 1 contract
+        cfg = LitePortfolioConfig(carry_spot_pct=D("10"), single_coin_dir_cap_pct=D("50"))
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = FakeOkxDemoSender(equity_usdt="10000")  # default DOGE-USDT=0.20, DOGE-USDT-SWAP=0.2001
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(cfg, carry_3_spot_swap={"state": "running", "alloc_pct": "10", "multiplier": "1"})
+
+            def b_seed(eq, marks):
+                return (
+                    {"carry_3_spot_swap": {"DOGE-USDT": D("250"), "DOGE-USDT-SWAP": D("-250")}, "core_tsmom_1d": {}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {}},
+                    {"DOGE-USDT": "MAKER_CHASE", "DOGE-USDT-SWAP": "MAKER_CHASE"},
+                    [],
+                )
+
+            r1 = execute_demo_rebalance(broker, store, config=cfg, market_snap=snap, virtual_targets_builder=b_seed)
+            record_run(inst, r1, {k: D(v) for k, v in r1["mark_prices"].items()}, trigger="start", owned_qty=store.get_owned_positions_qty())
+            self.assertEqual(store.get_owned_positions_qty().get("DOGE-USDT"), D("1000"))
+            self.assertEqual(store.get_owned_positions_qty().get("DOGE-USDT-SWAP"), D("-1000"))
+
+            inst["carry_3_spot_swap"]["state"] = "paused"
+            inst["core_tsmom_1d"].update({"state": "running", "alloc_pct": "30", "multiplier": "1"})
+            r2 = self._run(broker, store, cfg, snap, inst)
+            self.assertTrue(r2["ok"])
+            self.assertEqual([o for o in r2["executed_orders"] if "DOGE" in o["inst_id"]], [])
+            self.assertEqual([n for n in r2["quant_notes"] if "DOGE" in n], [])
+            owned2 = store.get_owned_positions_qty()
+            self.assertEqual(owned2.get("DOGE-USDT"), D("1000"))
+            self.assertEqual(owned2.get("DOGE-USDT-SWAP"), D("-1000"))
+            self.assertEqual(D(inst["carry_3_spot_swap"]["last_qty"]["DOGE-USDT"]), D("1000"))
+            self.assertEqual(D(inst["carry_3_spot_swap"]["last_qty"]["DOGE-USDT-SWAP"]), D("-1000"))
+
+    def test_stop_flatten_bypasses_rebalance_buffer_and_clears_share(self):
+        # E2 execution layer: stop(flatten) of a small peer (< 12% of total inst notional) must still trade & clear
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO, single_coin_dir_cap_pct=D("50"))
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(
+                cfg,
+                core_tsmom_1d={"state": "running", "alloc_pct": "30", "multiplier": "1"},
+                xsmom_14d_stagger7={"state": "running", "alloc_pct": "25", "multiplier": "1"},
+            )
+
+            def b_seed(eq, marks):
+                return (
+                    {"carry_3_spot_swap": {}, "core_tsmom_1d": {"BTC-USDT-SWAP": D("3000")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {"BTC-USDT-SWAP": D("300")}},
+                    {"BTC-USDT-SWAP": "TAKER"},
+                    [],
+                )
+
+            r1 = execute_demo_rebalance(broker, store, config=cfg, market_snap=snap, virtual_targets_builder=b_seed)
+            record_run(inst, r1, {k: D(v) for k, v in r1["mark_prices"].items()}, trigger="start", owned_qty=store.get_owned_positions_qty())
+            self.assertEqual(store.get_owned_positions_qty()["BTC-USDT-SWAP"], D("0.055"))
+
+            inst["core_tsmom_1d"]["state"] = "paused"
+            inst["xsmom_14d_stagger7"].update({"state": "stopped", "stop_mode": "flatten", "pending_run": True})
+            r2 = execute_demo_rebalance(
+                broker,
+                store,
+                config=cfg,
+                market_snap=snap,
+                virtual_targets_builder=lambda eq, marks: build_instance_targets(cfg, snap, equity_usdt=eq, marks=marks, instances=inst),
+                no_buffer_insts=flattening_instruments(inst),
+            )
+            owned2 = store.get_owned_positions_qty()
+            record_run(inst, r2, {k: D(v) for k, v in r2["mark_prices"].items()}, trigger="stop_flatten", owned_qty=owned2)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["skipped"], [])
+            self.assertEqual(owned2["BTC-USDT-SWAP"], D("0.05"))
+            self.assertEqual(D(inst["core_tsmom_1d"]["last_qty"]["BTC-USDT-SWAP"]), D("0.05"))
+            self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+            self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+
+    def test_small_account_shared_stop_flatten_preserves_paused_and_clears_stopped(self):
+        # R4-1 E2E: 1,000 U account, 3 directional running -> pause donchian -> stop-flatten xsmom cleanly clears xsmom & keeps donchian
+        cfg = LitePortfolioConfig(carry_spot_pct=ZERO)
+        snap = _fresh_real_snapshot(self.mstore)
+        sender = FakeOkxDemoSender(equity_usdt="1000")
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), td_mode="cross", contract_leverage=D("3"), sender=sender, post_only_wait_s=0.0)
+        with tempfile.TemporaryDirectory() as td:
+            store = DemoExecutionStore(Path(td))
+            inst = _instances(
+                cfg,
+                core_tsmom_1d={"state": "running", "alloc_pct": "30", "multiplier": "1.5"},
+                donchian_ens_9={"state": "running", "alloc_pct": "30", "multiplier": "1.5"},
+                xsmom_14d_stagger7={"state": "running", "alloc_pct": "30", "multiplier": "1.5"},
+            )
+
+            def run_once(trigger: str):
+                res = execute_demo_rebalance(
+                    broker, store, config=cfg, market_snap=snap,
+                    virtual_targets_builder=lambda eq, marks: build_instance_targets(cfg, snap, equity_usdt=eq, marks=marks, instances=inst),
+                    no_buffer_insts=flattening_instruments(inst),
+                )
+                marks = {k: D(v) for k, v in res["mark_prices"].items()}
+                accrue_marks(inst, marks)
+                record_run(inst, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
+                return res
+
+            self.assertTrue(run_once("start")["ok"])
+            don_before = dict(inst["donchian_ens_9"]["last_qty"])
+            self.assertTrue(don_before)
+            inst["donchian_ens_9"]["state"] = "paused"
+            inst["xsmom_14d_stagger7"].update({"state": "stopped", "stop_mode": "flatten", "pending_run": True})
+            r2 = run_once("stop_flatten")
+            self.assertTrue(r2["ok"])
+            self.assertEqual(inst["donchian_ens_9"]["last_qty"], don_before)
+            self.assertEqual(inst["xsmom_14d_stagger7"]["last_qty"], {})
+            self.assertFalse(inst["xsmom_14d_stagger7"]["pending_run"])
+            owned = store.get_owned_positions_qty()
+            for sym in set(owned) | {k for r in inst.values() for k in r.get("last_qty") or {}}:
+                tot = sum((D(r["last_qty"].get(sym, "0")) for r in inst.values() if r.get("last_qty")), ZERO)
+                self.assertEqual(tot, owned.get(sym, ZERO), sym)
+            # Subsequent run trades nothing
+            r3 = run_once("daily")
+            self.assertEqual(r3["executed_orders"], [])
 
 
 class InstanceApiTests(unittest.TestCase):
@@ -592,6 +977,37 @@ class InstanceApiTests(unittest.TestCase):
             self.assertIn("50124", r.json()["detail"])
             self.assertEqual(len(_posted(sender)), 0)
 
+    def test_listing_account_none_does_not_falsely_latch_disaster(self):
+        # Probe 4a: persisted today baseline with missing account snapshot must not report disaster_latched=True
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        with tempfile.TemporaryDirectory() as td:
+            app, client = self._app(Path(td), sender)
+            store: DemoExecutionStore = app.state.demo_store
+            store.kv_set("taipei_day", odb._taipei_today())
+            store.kv_set("day_baseline_equity", "10000")
+            listing = client.get("/api/portfolio/instances").json()
+            self.assertFalse(listing["day_baseline_known"])
+            self.assertIsNone(listing["day_dd_pct"])
+            self.assertFalse(listing["disaster_latched"])
+            # Real persisted latch still reports True even without cached account snapshot
+            store.kv_set("disaster_latched", True)
+            self.assertTrue(client.get("/api/portfolio/instances").json()["disaster_latched"])
+
+    def test_demo_flatten_clears_flattened_instance_shares(self):
+        # Probe 4b: /demo/flatten must clear flattened instruments from paused/stopped shares so next run never re-buys them
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            app, client = self._app(Path(td), sender)
+            store: DemoExecutionStore = app.state.demo_store
+            self.assertTrue(client.post("/api/portfolio/instances/donchian_ens_9/start", json={"alloc_pct": "40", "multiplier": "1"}).json()["ok"])
+            self.assertEqual(client.post("/api/portfolio/instances/donchian_ens_9/pause").status_code, 200)
+            fl = client.post("/api/portfolio/demo/flatten", json={"confirm_text": "全平模擬盤", "reason": "test"})
+            self.assertEqual(fl.status_code, 200, fl.text)
+            self.assertEqual(store.get_owned_positions_qty(), {})
+            listing = client.get("/api/portfolio/instances").json()
+            don = next(i for i in listing["instances"] if i["strategy_id"] == "donchian_ens_9")
+            self.assertEqual(don["last_qty"], {})
+
 
 class SchedulerTests(unittest.TestCase):
     def _sched(self, td: Path, instances: dict, run=None, notify=None):
@@ -667,6 +1083,43 @@ class SchedulerTests(unittest.TestCase):
             s, calls, _ = self._sched(Path(td), inst)
             s.tick(datetime(2026, 12, 4, 3, 0, tzinfo=TPE).astimezone(UTC))
             self.assertEqual(calls, ["pending_retry"])
+
+    def test_pending_run_backs_off_when_still_pending_after_ok_run(self):
+        # Regression: an ok run that leaves pending_run=True (e.g. missing price / soft_latched) must back off 15m, max 4/day
+        cfg = LitePortfolioConfig()
+        inst = _instances(cfg, donchian_ens_9={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"ETH-USDT-SWAP": "1"}})
+        alerts: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            s, calls, _ = self._sched(Path(td), inst, notify=lambda t, b: alerts.append(t))
+            t0 = datetime(2026, 12, 4, 3, 0, tzinfo=TPE).astimezone(UTC)
+            s.tick(t0)
+            self.assertEqual(s.public_status(inst, t0 + timedelta(minutes=1))["next_run_at"], "2026-12-03T19:15:00Z")
+            for i in range(1, 25):  # every 5 minutes for 2 hours
+                s.tick(t0 + timedelta(minutes=5 * i))
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(len(alerts), 1)
+            self.assertIsNone(s.public_status(inst, t0 + timedelta(hours=2))["next_run_at"])
+
+    def test_pending_retry_budget_never_starves_daily_0805_rebalance(self):
+        # R4-2: even when a legitimate pending_run exhausts 4 retries at 00:00-00:45, 08:05 daily rebalance still runs every day
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            core_tsmom_1d={"state": "running"},
+            donchian_ens_9={"state": "stopped", "stop_mode": "flatten", "pending_run": True, "last_qty": {"ETH-USDT-SWAP": "1"}},
+        )
+        alerts: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            s, calls, _ = self._sched(Path(td), inst, notify=lambda t, b: alerts.append(t))
+            t = datetime(2026, 12, 7, 0, 0, tzinfo=TPE)
+            end = datetime(2026, 12, 9, 12, 0, tzinfo=TPE)
+            while t <= end:
+                s.tick(t.astimezone(UTC))
+                t += timedelta(minutes=5)
+            self.assertEqual(calls.count("daily"), 3)
+            self.assertEqual(calls.count("pending_retry"), 12)  # 4 per Taipei day
+            self.assertEqual(s.state().get("last_auto_run_day"), "2026-12-09")
+            self.assertEqual(len(alerts), 3)  # once per day when pending hits 4/4
 
     def test_first_load_migrates_combined_portfolio_as_running(self):
         cfg = LitePortfolioConfig()

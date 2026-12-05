@@ -29,6 +29,7 @@ class ReconcileConfig:
     hard_daily_loss_pct: Decimal = D("10.0")
     kill_switch_path: Path | None = None
     dry_run: bool = False
+    no_buffer_insts: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -255,9 +256,9 @@ def reconcile_targets(
                 outcome.skipped.append(f"{sym}:below_min_trade")
                 continue
 
-            # Buffer zone check (skip small drift when staying same direction and non-zero)
+            # Buffer zone check (skip small drift when staying same direction and non-zero, unless flattening)
             same_dir = (cur_notional > ZERO and tgt_notional > ZERO) or (cur_notional < ZERO and tgt_notional < ZERO)
-            if same_dir and abs(diff_notional) < abs(cur_notional) * config.buffer_pct:
+            if sym not in config.no_buffer_insts and same_dir and abs(diff_notional) < abs(cur_notional) * config.buffer_pct:
                 outcome.skipped.append(f"{sym}:within_buffer")
                 continue
 
@@ -331,7 +332,12 @@ def reconcile_targets(
                 outcome.skipped.append(f"{coin}_carry:below_min_trade")
                 continue
 
-            if cur_sp > ZERO and tgt_sp_notional > ZERO:
+            if (
+                spot_sym not in config.no_buffer_insts
+                and swap_sym not in config.no_buffer_insts
+                and cur_sp > ZERO
+                and tgt_sp_notional > ZERO
+            ):
                 if (
                     abs(diff_sp) < abs(cur_sp * sp_px) * config.carry_buffer_pct
                     and abs(diff_sw) < abs(cur_sw * sw_px) * config.carry_buffer_pct

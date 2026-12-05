@@ -40,8 +40,10 @@ from .demo_instances import (
     append_equity_point,
     attribute_positions,
     build_instance_targets,
+    clear_flattened_shares,
     committed_alloc_pct,
     fetch_account_view,
+    flattening_instruments,
     load_instances,
     record_failure,
     record_run,
@@ -481,6 +483,7 @@ def mount_portfolio_routes(
                     main_bot_accounts_dir=main_bot_accounts_dir,
                     dry_run=dry_run,
                     virtual_targets_builder=_builder,
+                    no_buffer_insts=flattening_instruments(instances),
                 )
             except DemoBrokerError as exc:
                 if not dry_run:
@@ -859,12 +862,21 @@ def mount_portfolio_routes(
         with lock:
             c = _ctx()
             demo_store = c["demo_store"]
+            cfg = c["engine"].get_config()
             try:
                 broker, _ = _connect_demo_from_config()
                 res = flatten_demo_account(broker, demo_store, reason=req.reason)
-                return {"flatten": res, "history": demo_store.get_history(limit=25)}
+                instances = load_instances(demo_store, cfg)
+                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty()):
+                    save_instances(demo_store, instances)
+                hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            _refresh_account()
+        except (DemoBrokerError, OSError):
+            pass
+        return {"flatten": res, "history": hist}
 
     @router.post("/demo/rearm")
     def portfolio_demo_rearm(req: DemoRearmRequest) -> dict[str, Any]:
@@ -912,7 +924,7 @@ def mount_portfolio_routes(
             account = store.kv_get(ACCOUNT_KV)
             hist = store.get_history(limit=40)
             risk = store.peek_risk_state(
-                ZERO if not account else D(str(account.get("equity_usdt") or "0")),
+                None if not account else D(str(account.get("equity_usdt") or "0")),
                 disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
             )
             return {

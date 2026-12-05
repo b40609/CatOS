@@ -457,16 +457,30 @@ def align_carry_pair_orders(
     target_notional_usdt: Decimal,
     spot_px: Decimal,
     swap_px: Decimal,
+    target_swap_notional_usdt: Decimal | None = None,
     max_imbalance_pct: Decimal = D("5.0"),
 ) -> tuple[QuantizedOrder, QuantizedOrder, bool, str]:
-    """Quantize paired Spot + Swap carry legs DOWN together with exact precision."""
+    """Quantize paired Spot + Swap carry legs DOWN together with exact precision.
+
+    When ``target_swap_notional_usdt`` is supplied (e.g. a frozen carry share whose spot and swap
+    notionals are each valued at their own mark price), base qty is bounded by
+    ``min(spot_notional / spot_px, swap_notional / swap_px)`` so positive carry basis
+    (``swap_px > spot_px``) never floors a frozen contract down by 1 lot.
+    """
     with localcontext(ACCOUNTING_CTX):
         if target_notional_usdt <= ZERO or spot_px <= ZERO or swap_px <= ZERO:
             empty_sp = QuantizedOrder(spot_spec.inst_id, "SPOT", ZERO, ZERO, ZERO, ZERO, False, "zero_target")
             empty_sw = QuantizedOrder(swap_spec.inst_id, "SWAP", ZERO, ZERO, ZERO, ZERO, False, "zero_target")
             return empty_sp, empty_sw, False, "zero_target"
 
-        raw_sw_base = target_notional_usdt / swap_px
+        if target_swap_notional_usdt is not None:
+            if target_swap_notional_usdt <= ZERO:
+                empty_sp = QuantizedOrder(spot_spec.inst_id, "SPOT", ZERO, ZERO, ZERO, ZERO, False, "zero_target")
+                empty_sw = QuantizedOrder(swap_spec.inst_id, "SWAP", ZERO, ZERO, ZERO, ZERO, False, "zero_target")
+                return empty_sp, empty_sw, False, "zero_target"
+            raw_sw_base = min(target_notional_usdt / spot_px, target_swap_notional_usdt / swap_px)
+        else:
+            raw_sw_base = target_notional_usdt / swap_px
         q_sw = quantize_single_order(swap_spec, raw_sw_base, swap_px)
         if not q_sw.feasible:
             empty_sp = QuantizedOrder(spot_spec.inst_id, "SPOT", ZERO, ZERO, ZERO, ZERO, False, q_sw.reason)
@@ -1457,7 +1471,7 @@ class DemoExecutionStore:
 
     def peek_risk_state(
         self,
-        current_equity_usdt: Decimal,
+        current_equity_usdt: Decimal | None,
         *,
         disaster_daily_loss_pct: Decimal,
         now_utc: datetime | None = None,
@@ -1468,7 +1482,16 @@ class DemoExecutionStore:
             saved_day = self.kv_get("taipei_day")
             latched = bool(self.kv_get("disaster_latched", False))
             baseline_raw = self.kv_get("day_baseline_equity")
-            if saved_day != today_tp or baseline_raw is None:
+            has_baseline = saved_day == today_tp and baseline_raw is not None
+            if current_equity_usdt is None:
+                return {
+                    "taipei_day": today_tp,
+                    "day_baseline_equity": D(str(baseline_raw)) if has_baseline else ZERO,
+                    "baseline_known": has_baseline,
+                    "dd_pct": None,
+                    "disaster_latched": latched,
+                }
+            if not has_baseline:
                 baseline = current_equity_usdt
             else:
                 baseline = D(str(baseline_raw))
@@ -1478,7 +1501,7 @@ class DemoExecutionStore:
                 "day_baseline_equity": baseline,
                 # False when today's baseline was never persisted: the value above is then just the
                 # current equity, so callers must not present it as a real day baseline.
-                "baseline_known": saved_day == today_tp and baseline_raw is not None,
+                "baseline_known": has_baseline,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched or (dd_pct >= disaster_daily_loss_pct),
             }
@@ -2158,6 +2181,7 @@ def execute_demo_rebalance(
         [Decimal, dict[str, Decimal]], tuple[dict[str, dict[str, Decimal]], dict[str, str], list[str]]
     ]
     | None = None,
+    no_buffer_insts: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance.
 
@@ -2241,12 +2265,17 @@ def execute_demo_rebalance(
 
     # 1. Carry paired legs quantized together with exact_notional_usdt (P2-1 FIX: zero double-flooring drift!)
     carry_v = ev.virtual_targets.get("carry_3_spot_swap", {})
-    for coin in config.carry_coins:
+    carry_coins = sorted(
+        set(config.carry_coins)
+        | {k[:-5] for k in carry_v if k.endswith("-USDT") and not k.endswith("-USDT-SWAP")}
+    )
+    for coin in carry_coins:
         sp_id = f"{coin}-USDT"
         sw_id = f"{coin}-USDT-SWAP"
         tgt_sp = abs(carry_v.get(sp_id, ZERO))
         if tgt_sp <= ZERO:
             continue
+        tgt_sw = abs(carry_v.get(sw_id, ZERO)) if sw_id in carry_v else None
         sp_px = snap.mark_prices.get(sp_id, ZERO)
         sw_px = snap.mark_prices.get(sw_id, ZERO)
         if sp_id in specs and sw_id in specs and sp_px > ZERO and sw_px > ZERO:
@@ -2256,6 +2285,7 @@ def execute_demo_rebalance(
                 target_notional_usdt=tgt_sp,
                 spot_px=sp_px,
                 swap_px=sw_px,
+                target_swap_notional_usdt=tgt_sw,
             )
             if ok_p:
                 targets.append(
@@ -2273,7 +2303,9 @@ def execute_demo_rebalance(
         for iid, val in ev.virtual_targets.get(sid, {}).items():
             dir_net[iid] = dir_net.get(iid, ZERO) + val
     for iid, net_val in sorted(dir_net.items()):
-        if abs(net_val) < config.min_trade_usdt:
+        if net_val == ZERO:
+            continue
+        if abs(net_val) < config.min_trade_usdt and snap.positions_qty.get(iid, ZERO) == ZERO:
             continue
         px = snap.mark_prices.get(iid, ZERO)
         if iid not in specs or px <= ZERO:
@@ -2297,6 +2329,7 @@ def execute_demo_rebalance(
         hard_daily_loss_pct=D("99.0"),
         kill_switch_path=kill_switch_path,
         dry_run=dry_run,
+        no_buffer_insts=frozenset(no_buffer_insts or ()),
     )
     rstate = RiskState(
         taipei_day=risk_persist["taipei_day"],
@@ -2371,6 +2404,10 @@ def execute_demo_rebalance(
             sid: {inst: str(v) for inst, v in legs.items() if v != ZERO} for sid, legs in ev.virtual_targets.items()
         },
         "mark_prices": {k: str(v) for k, v in snap.mark_prices.items()},
+        "lot_steps": {
+            iid: _fmt_dec(spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz)
+            for iid, spec in specs.items()
+        },
         "alerts": outcome.alerts,
         "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
