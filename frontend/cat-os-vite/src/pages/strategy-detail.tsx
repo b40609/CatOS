@@ -2,6 +2,7 @@ import { positionSide } from "@/lib/format";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronLeft, Save } from "lucide-react";
 import { toast } from "sonner";
+import { StatStrip } from "@/components/catos/stat-strip";
 import { AppShell } from "@/components/catos/shell";
 import { Link, useRouter } from "@/lib/router";
 import {
@@ -10,7 +11,6 @@ import {
   EnvBadge,
   EquityAreaChart,
   InstanceActions,
-  KpiTile,
   Money,
   Pill,
   PositionsCard,
@@ -95,7 +95,7 @@ function StrategyDetailPage() {
 
   return (
     <AppShell>
-      <div className="mx-auto w-full max-w-[1400px] space-y-3">
+      <div className="w-full space-y-3">
         <Back />
         <section className="overflow-hidden rounded-md border border-border bg-surface">
           <div className="h-0.5 w-full" style={{ background: color }} />
@@ -119,17 +119,35 @@ function StrategyDetailPage() {
           )}
         </section>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <KpiTile label="估算 PnL（本次運行）" value={<Money value={inst.pnl_usdt} sign />} sub={curveVals.length > 1 ? <>最大回撤 <span className="font-mono">{dd.toFixed(2)}</span></> : undefined} />
-          <KpiTile label="已運行" value={<span className="font-mono text-lg">{inst.state === "stopped" ? "—" : since(inst.started_at, now)}</span>} sub={inst.started_at ? `從 ${formatDateTime(isoMs(inst.started_at))}` : undefined} />
-          <KpiTile
-            label="下次自動調倉"
-            value={<span className="text-lg">{inst.state === "running" ? untilText(data.scheduler.next_run_at, now) : inst.state === "paused" ? "暫停中" : "—"}</span>}
-            sub={inst.meta?.schedule}
-          />
-          <KpiTile label="資金占比 / 策略倍率" value={<span className="font-mono text-lg">{`${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`}</span>} />
-          <KpiTile label="估算持倉價值（USDT）" value={<span className="font-mono text-lg">{notional > 0 ? notional.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—"}</span>} sub={`${Object.keys(inst.last_qty ?? {}).length} 個商品`} />
-        </div>
+        {/* 5 個關鍵數字收進同一張面板（與帳戶頁、模擬盤頁同一套數據列） */}
+        <StatStrip
+          items={[
+            {
+              label: "估算損益（本次運行）",
+              value: <Money value={inst.pnl_usdt} sign />,
+              sub: curveVals.length > 1 ? `最大回撤 ${dd.toFixed(2)}` : undefined,
+            },
+            {
+              label: "已運行",
+              value: inst.state === "stopped" ? "—" : since(inst.started_at, now),
+              sub: inst.started_at ? `從 ${formatDateTime(isoMs(inst.started_at))}` : inst.state === "stopped" ? "已停止" : undefined,
+            },
+            {
+              label: "下次自動調倉",
+              value: inst.state === "running" ? untilText(data.scheduler.next_run_at, now) : inst.state === "paused" ? "暫停中" : "—",
+              sub: inst.meta?.schedule,
+            },
+            {
+              label: "資金占比 / 策略倍率",
+              value: `${formatDecimal(inst.alloc_pct, { digits: 0 })}% · ${formatDecimal(inst.multiplier, { digits: 1 })}x`,
+            },
+            {
+              label: "估算持倉價值（USDT）",
+              value: notional > 0 ? notional.toLocaleString("en-US", { maximumFractionDigits: 0 }) : "—",
+              sub: `${Object.keys(inst.last_qty ?? {}).length} 個商品`,
+            },
+          ]}
+        />
 
         <div className="flex items-center justify-between">
           <SegTabs

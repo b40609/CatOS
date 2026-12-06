@@ -158,7 +158,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
   const fillRows: DemoBotFillDTO[] = [
     {
       time_ms: now - 5 * HOUR_MS,
-      leg: 'ADD_LONG',
+      leg: '開倉／加倉',
       cl_ord_id: '41cb53c54d6dABDE010',
       state: 'FILLED',
       quantity: '1',
@@ -168,7 +168,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 2 * DAY_MS - 4 * HOUR_MS,
-      leg: 'OPEN_LONG',
+      leg: '開倉／加倉',
       cl_ord_id: '41cb53c54d6dABDE009',
       state: 'FILLED',
       quantity: '1',
@@ -178,7 +178,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 4 * DAY_MS - 8 * HOUR_MS,
-      leg: 'CLOSE_LONG',
+      leg: '平倉',
       cl_ord_id: '41cb53c54d6dABDE008',
       state: 'FILLED',
       quantity: '2',
@@ -188,7 +188,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 6 * DAY_MS - 10 * HOUR_MS,
-      leg: 'OPEN_LONG',
+      leg: '開倉／加倉',
       cl_ord_id: '41cb53c54d6dABDE007',
       state: 'FILLED',
       quantity: '2',
@@ -198,7 +198,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 9 * DAY_MS - 6 * HOUR_MS,
-      leg: 'CLOSE_SHORT',
+      leg: '反手平倉',
       cl_ord_id: '41cb53c54d6dABDE006',
       state: 'FILLED',
       quantity: '1',
@@ -208,7 +208,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 10 * DAY_MS - 2 * HOUR_MS,
-      leg: 'OPEN_SHORT',
+      leg: '開倉／加倉',
       cl_ord_id: '41cb53c54d6dABDE005',
       state: 'FILLED',
       quantity: '1',
@@ -218,7 +218,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 12 * DAY_MS - 12 * HOUR_MS,
-      leg: 'CLOSE_LONG',
+      leg: '平倉',
       cl_ord_id: '41cb53c54d6dABDE004',
       state: 'FILLED',
       quantity: '2',
@@ -228,7 +228,7 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
     },
     {
       time_ms: now - 14 * DAY_MS - 4 * HOUR_MS,
-      leg: 'OPEN_LONG',
+      leg: '開倉／加倉',
       cl_ord_id: '41cb53c54d6dABDE003',
       state: 'FILLED',
       quantity: '2',
@@ -240,22 +240,22 @@ export function buildShowcaseDemoBotOverview(): DemoBotOverviewDTO {
 
   const events: DemoBotEventDTO[] = [
     { time_ms: now - 15 * 60_000, kind: 'protection', side: 'sell', price: '82139.2', algo_id: '2049182736451029' },
-    { time_ms: now - 5 * HOUR_MS, kind: 'fill', leg: 'ADD_LONG +1 BTC @ 89742.0' },
+    { time_ms: now - 5 * HOUR_MS, kind: 'fill', leg: '開倉／加倉', row: { quantity: '1', filled: '1' } },
     { time_ms: now - 1 * DAY_MS - 3 * HOUR_MS, kind: 'day_basis', equity: '10718.40' },
-    { time_ms: now - 2 * DAY_MS - 4 * HOUR_MS, kind: 'fill', leg: 'OPEN_LONG +1 BTC @ 87232.0' },
+    { time_ms: now - 2 * DAY_MS - 4 * HOUR_MS, kind: 'fill', leg: '開倉／加倉', row: { quantity: '1', filled: '1' } },
     { time_ms: now - 2 * DAY_MS - 4 * HOUR_MS + 4000, kind: 'protection', side: 'sell', price: '78508.8' },
     { time_ms: now - 3 * DAY_MS - 7 * HOUR_MS, kind: 'read_retry', code: '50001', attempt: 1 },
-    { time_ms: now - 4 * DAY_MS - 8 * HOUR_MS, kind: 'fill', leg: 'CLOSE_LONG -2 BTC @ 88700.1' },
+    { time_ms: now - 4 * DAY_MS - 8 * HOUR_MS, kind: 'fill', leg: '平倉', row: { quantity: '-2', filled: '-2' } },
     { time_ms: now - 4 * DAY_MS - 8 * HOUR_MS + 3000, kind: 'protection', price: null },
     { time_ms: now - 5 * DAY_MS - 11 * HOUR_MS, kind: 'started', resumed: true, missed: 2 },
     { time_ms: now - 5 * DAY_MS - 11 * HOUR_MS - 2000, kind: 'resume_input', bars: 2 },
-    { time_ms: now - 6 * DAY_MS - 10 * HOUR_MS, kind: 'fill', leg: 'OPEN_LONG +2 BTC @ 79914.0' },
+    { time_ms: now - 6 * DAY_MS - 10 * HOUR_MS, kind: 'fill', leg: '開倉／加倉', row: { quantity: '2', filled: '2' } },
     { time_ms: now - 8 * DAY_MS - 1 * HOUR_MS, kind: 'day_basis', equity: '10412.15' },
-    { time_ms: now - 9 * DAY_MS - 6 * HOUR_MS, kind: 'fill', leg: 'CLOSE_SHORT +1 BTC @ 75856.0' },
-    { time_ms: now - 10 * DAY_MS - 2 * HOUR_MS, kind: 'fill', leg: 'OPEN_SHORT -1 BTC @ 76520.0' },
+    { time_ms: now - 9 * DAY_MS - 6 * HOUR_MS, kind: 'fill', leg: '反手平倉', row: { quantity: '1', filled: '1' } },
+    { time_ms: now - 10 * DAY_MS - 2 * HOUR_MS, kind: 'fill', leg: '開倉／加倉', row: { quantity: '-1', filled: '-1' } },
     { time_ms: now - 11 * DAY_MS - 9 * HOUR_MS, kind: 'protection_wait', reason: 'exchange_ack_pending' },
-    { time_ms: now - 12 * DAY_MS - 12 * HOUR_MS, kind: 'fill', leg: 'CLOSE_LONG -2 BTC @ 74378.0' },
-    { time_ms: now - 14 * DAY_MS - 4 * HOUR_MS, kind: 'fill', leg: 'OPEN_LONG +2 BTC @ 69638.0' },
+    { time_ms: now - 12 * DAY_MS - 12 * HOUR_MS, kind: 'fill', leg: '平倉', row: { quantity: '-2', filled: '-2' } },
+    { time_ms: now - 14 * DAY_MS - 4 * HOUR_MS, kind: 'fill', leg: '開倉／加倉', row: { quantity: '2', filled: '2' } },
     { time_ms: startMs + 60_000, kind: 'protection_config', ratio: '0.10' },
     { time_ms: startMs, kind: 'started', resumed: false, missed: 0 },
   ];

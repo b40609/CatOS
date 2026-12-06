@@ -167,3 +167,12 @@ test('Review F2/F3 (2026-11-27): a position with no stop and a silent Guardian a
   assert.equal(truth.guardianSilent([running], silent), true);
   assert.equal(truth.guardianSilent([running], fresh), false);
 });
+
+test('stop reasons render as plain Chinese; the longer operator_stop_file code is not shadowed by operator_stop', async () => {
+  const truth = await server.ssrLoadModule('/src/lib/status-truth.ts');
+  assert.equal(truth.stopReasonLabel('operator_stop_file'), '手動停止（介面或停止檔）');
+  assert.equal(truth.stopReasonLabel('operator_stop'), '手動停止（終端機）');
+  assert.equal(truth.stopReasonLabel('foreign_position:BTC-USDT-SWAP'), '帳戶有非 Bot 的部位或委託');
+  assert.equal(truth.stopReasonLabel('order_not_settled:LIVE:abc'), '其他原因（見原始代碼）');
+  assert.equal(truth.stopReasonLabel(null), '未記錄原因');
+});

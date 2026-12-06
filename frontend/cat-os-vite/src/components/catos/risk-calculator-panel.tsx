@@ -273,7 +273,7 @@ export function RiskCalculatorPanel() {
                 <tbody className="divide-y divide-border/40">
                   {math.stressTable.map((row) => (
                     <tr key={row.streak}>
-                      <td className="py-1 px-2 text-left text-foreground">{row.streak} 連虧</td>
+                      <td className="py-1 px-2 text-left text-foreground whitespace-nowrap">{row.streak} 連虧</td>
                       <td className="py-1 px-2 num text-muted-foreground">{row.remainingAt1Pct.toFixed(1)}%</td>
                       <td className="py-1 px-2 num text-muted-foreground">{row.remainingAt2Pct.toFixed(1)}%</td>
                       <td className="py-1 px-2 num font-semibold text-foreground">

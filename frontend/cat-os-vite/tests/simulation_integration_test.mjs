@@ -190,7 +190,7 @@ try {
   await check('strategies page DOM shows the registered strategy and no mock values', async () => {
     const { text, shot } = await page('/strategies', 'strategies');
     for (const bad of [...FORBIDDEN, 'catnet', '組合夏普']) assert.ok(!text.includes(bad), `strategies page contains "${bad}"`);
-    assert.ok(text.includes('sma-trend') && text.includes('sma-parameters-v1') && text.includes('approved'), 'registry entry missing');
+    assert.ok(text.includes('sma-trend') && text.includes('sma-parameters-v1') && text.includes('已核准'), 'registry entry missing');
     assert.ok(text.includes('999.91'), 'bound bot equity missing');
     console.log(`screenshot ${shot}`);
   });
@@ -216,7 +216,7 @@ try {
   await check('review page is marked not enabled and shows no demo numbers', async () => {
     const { text, shot } = await page('/review', 'review');
     for (const bad of [...FORBIDDEN, '12,483,920', '34.80', '實盤淨值']) assert.ok(!text.includes(bad), `review page contains "${bad}"`);
-    assert.ok(text.includes('v1 未啟用'), 'review page not marked as not enabled');
+    assert.ok(text.includes('尚未開放'), 'review page not marked as not enabled');
     console.log(`screenshot ${shot}`);
   });
   await check('validation page shows a real walk-forward run submitted through the proxy', async () => {

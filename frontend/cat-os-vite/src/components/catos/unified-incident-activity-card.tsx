@@ -920,7 +920,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                     >
                       <span className="tl-tag">{item.code}</span>
                       <span
-                        className="min-w-0 flex-1 truncate text-t3 font-sans text-foreground/78"
+                        className="min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans text-foreground/78"
                         title={`${item.tag} · ${item.title}${item.symbol ? ' · ' + item.symbol : ''} · ${item.brief}`}
                       >
                         <strong className="font-semibold text-foreground">{item.title}</strong>
@@ -978,7 +978,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       <span className="tl-tag">{tag.code}</span>
                       <span
                         className={cn(
-                          'min-w-0 flex-1 truncate text-t3 font-sans',
+                          'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
                           row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
                         )}
                         title={row.title}
@@ -1051,7 +1051,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       )}
                       <span
                         className={cn(
-                          'min-w-0 flex-1 truncate text-t3 font-sans',
+                          'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
                           row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
                         )}
                         title={row.title}

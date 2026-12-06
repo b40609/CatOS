@@ -220,7 +220,7 @@ export function StrategySignalRulerCard({
             <div className="font-sans text-sm font-semibold text-foreground tracking-tight truncate">
               {symbol}
             </div>
-            <div className="font-sans text-t1 text-muted-foreground truncate">
+            <div className="font-sans text-t1 text-muted-foreground break-words">
               {subtitle}
             </div>
           </div>
@@ -443,9 +443,9 @@ export function StrategySignalRulerCard({
 
       {/* 5. 誠實護欄底欄與安全入口 */}
       <div className="flex items-center justify-between gap-2 pt-0.5 text-t1 text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5 font-sans truncate">
+        <span className="inline-flex min-w-0 items-start gap-1.5 font-sans">
           <ShieldCheck className="size-3.5 text-primary/80 shrink-0" />
-          <span className="truncate">{footnote}</span>
+          <span className="min-w-0 break-words">{footnote}</span>
         </span>
         {actionLabel && onAction && (
           <button

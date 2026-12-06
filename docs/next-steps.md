@@ -1,7 +1,12 @@
 # 下一步
 
-更新：2026-12-06（下午）。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-06（晚間）。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **全站逐頁逐鈕地毯式驗收與高質感排版重整（2026-12-06 晚間，純前端＋測試改動，未觸碰 `catos/`／`catos_lite/` 金流核心，未重啟 `:8770` 即刻生效）**：
+  - 全站 27 條路由（含 `/strategy/:id` 與 `?preview=pick`）於全新隔離資料根＋隔離埠（Fake OKX）與本機唯讀代理（`:18775` GET only，真實 14 天 OKX 模擬盤資料）完成桌機 `1920×1080`／筆電 `1536×730` Chromium 及手機 `402×874`／窄手機 `375×812` WebKit 雙引擎實測與逐張實拍肉眼複驗：112 頁次全站掃描 `0` console/page/HTTP>=400 錯誤、`0` 橫向溢位、`0` 直排折字、`0` 祖先容器裁切、`0` 手機小於 16px 輸入框、`0` 浮層越界；深度互動流程桌機 `33/33`、手機 `33/33`、窄手機 `32/32` 全過。
+  - 核心修復：首頁策略實例展開列實寬收欄與 6/3/2 欄自適應（根治 `carry_3_spot_swap` 第 6 欄裁切直排與底部遮擋）；`/demo-bot`、`/bots`、`/risk`、`/account`、`/strategies`、`/optimization`、`/validation`、`/backtest`、`/bot-studio`、`/strategy/:id` 全面導入統一 `StatStrip` 與單一等高網格欄線（消除卡片炎、欄線錯位與英文裸碼，`stopReasonLabel()` 轉繁中白話）；修正 `ui/dialog.tsx` 單欄 `minmax(0,1fr)`、`max-h-[90dvh]` 與 `DatasetPicker`/`StrategyPicker` 換行（根治三大研究發起彈窗右框溢出與文字截斷）；修正 `DemoDeployDrawer` 展開後端 `1E+1` 為 `10%`；修正手機 `/ai-lab` 對帳日誌按鈕出界、`/derivatives`（Hyperliquid/CME）、`/research-lab`（極端事件）、`/strategies`（重播表）、`/optimization`（試驗矩陣）直排折字與 `/pro-chart` 手機工具列完整收斂；修正 `/live` 與 `/review` 過時文案。
+  - 交付驗證全綠：`typecheck` 0 錯、`npm test`（含 `check:tokens` 與新增 `stopReasonLabel` 回歸測試）48/48、`npm run build` 成功（`dist/assets/index-DYdvbzJA.js` 已生效於 `:8770`）、`simulation_integration_test.mjs` 14/14 PASS、後端 `unittest` 1,192/1,192 OK。
+  - **檢出 2 項非阻擋後端口徑改善（只回報未改後端）**：① `catos/pro_analytics.py:757-762` SMC 計畫價位以 `round(x, 4)` 取整未依合約 `tickSz` 對齊（`/ai-lab` 呈現 `59745.5319–60184.004`）；② `catos/demo_bot_control.py:636-638` 使用 `Decimal.normalize()` 導致 `hard_loss_pct` 序列化為科學記號 `"1E+1"`（前端已先行以純字串展開為 `10%`）。
 - **看門狗 S4U 升級、雙模擬盤 10 步 E2E 與三大方向策略 4 年穩健性大考（2026-12-06，0 改動金流核心與前端；經 Claude Opus 5.5 `xhigh` 兩輪跨家唯讀獨立驗收 `PASS WITH OBSERVATIONS`，0 阻擋缺陷）**：
   - **跨家獨立驗收紀錄（Claude Opus 5.5 `xhigh`，`fs_guard` 唯讀驗證）**：
     - 第 1 輪（`reports/2026-12-06-ab-dual-sim-independent-acceptance.md`，git 忽略）抓出 1 項阻擋缺陷 **B1**（`--verify-chain` 呼叫寬鬆讀檔略過壞 JSON 行導致檔尾截斷／全亂碼回 `ok=True`），並獨立重跑穩健性大考確認非置換欄位 0 差異、100 個報告數字全吻合、0 前視偏差。

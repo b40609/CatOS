@@ -96,9 +96,9 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
   const isFlat = dims.height < 200;
 
   const gridColsClass = isUltraWide
-    ? "grid-cols-[192px_minmax(0,1fr)_172px_14px]"
+    ? "grid-cols-[minmax(200px,1fr)_minmax(0,1.3fr)_minmax(140px,0.9fr)_14px]"
     : isWide
-    ? "grid-cols-[184px_minmax(0,1fr)_14px]"
+    ? "grid-cols-[minmax(184px,1fr)_minmax(0,1.3fr)_14px]"
     : "grid-cols-[156px_minmax(0,1fr)_14px]";
 
   const allRows = useMemo<PipelineRow[]>(() => {
@@ -274,10 +274,10 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
               )}
             >
               <div className="min-w-0">
-                <div className="text-t3 font-medium text-foreground group-hover:text-primary transition-colors truncate leading-tight font-sans">
+                <div className="text-t3 font-medium text-foreground group-hover:text-primary transition-colors break-words leading-tight font-sans">
                   {row.name}
                 </div>
-                <div className="text-t1 font-mono text-muted-foreground/80 truncate mt-0.5">{row.meta}</div>
+                <div className="text-t1 font-mono text-muted-foreground/80 break-all mt-0.5">{row.meta}</div>
               </div>
 
               {isNarrow ? (
@@ -327,7 +327,7 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
                     })}
                   </div>
                   {isUltraWide && (
-                    <span className="text-t2 text-muted-foreground font-sans truncate">
+                    <span className="text-t2 text-muted-foreground font-sans line-clamp-2">
                       {row.detail}
                     </span>
                   )}

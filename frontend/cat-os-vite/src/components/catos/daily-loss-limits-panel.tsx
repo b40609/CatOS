@@ -10,7 +10,7 @@ function pct(value: string | null | undefined) {
 function LimitCell({ name, count }: { name: string; count: DailyLossLimitCount }) {
   const hit = count.days > 0;
   return (
-    <div className="rounded-xl bg-white/[0.03] px-3 py-2"
+    <div className="min-w-0 bg-surface px-3 py-2"
          data-testid={`loss-limit-${name.toLowerCase()}`} data-days={count.days}>
       <span className="block font-sans text-t1 text-muted-foreground">{name} {pct(count.limit_pct)}</span>
       <span className={cn("font-mono text-sm font-semibold tabular-nums", hit ? "text-warn" : "text-foreground")}>
@@ -56,7 +56,7 @@ export function DailyLossLimitsPanel({ value }: { value: DailyLossLimits | undef
         <p className="text-t2 text-muted-foreground">
           最大單日虧損{" "}
           <strong className="font-mono text-foreground">{worst ? `${pct(worst.loss_pct)}（${worst.day}）` : "--"}</strong>
-          {value.first_day && <> · 期間 {value.first_day} 至 {value.last_day}</>}
+          {value.first_day && <> · 期間 <span className="whitespace-nowrap">{value.first_day} 至 {value.last_day}</span></>}
           {value.stopped && (
             <span className="text-rose-400">
               {" "}· {value.stopped.day} {value.stopped.reason === "liquidation" ? "被強平" : "權益跌破 0"}，算觸發，之後不再計數
@@ -66,7 +66,7 @@ export function DailyLossLimitsPanel({ value }: { value: DailyLossLimits | undef
         {value.thresholds.map((item) => (
           <div key={item.key} data-testid={`loss-limits-${item.key}`} className="space-y-1">
             <p className={cn("text-t2", item.applied_to_risk ? "text-foreground" : "text-amber-400/90")}>{item.label}</p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-px overflow-hidden rounded-md border border-white/[0.06] bg-white/[0.06] sm:grid-cols-2">
               <LimitCell name="Soft" count={item.soft} />
               <LimitCell name="Hard" count={item.hard} />
             </div>

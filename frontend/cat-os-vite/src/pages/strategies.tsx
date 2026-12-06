@@ -48,25 +48,19 @@ export const Route = createFileRoute("/strategies")({
 
 const keyOf = (s: RegisteredStrategyDTO) => `${s.strategy_id}@${s.version}`;
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="label-xs">{label}</p>
-      <p className="num mt-0.5 truncate text-sm text-foreground/90">{value}</p>
-    </div>
-  );
-}
+const APPROVAL_LABEL: Record<string, string> = { approved: "已核准", pending: "待核准", revoked: "已撤銷" };
 
 function Row({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-border/60 py-1.5 text-xs last:border-0">
+    <div className="flex items-start justify-between gap-3 border-b border-border/60 py-1.5 text-xs last:border-0">
       <dt className="num shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="num truncate text-primary" title={title}>{value}</dd>
+      <dd className="num min-w-0 break-all text-right text-primary" title={title}>{value}</dd>
     </div>
   );
 }
 
-function StrategyCard({
+/** 主從版面的「主」：一列一個策略（取代每個策略一張大卡），選中列用左側色條標示。 */
+function StrategyListItem({
   s,
   boundCount,
   active,
@@ -78,42 +72,35 @@ function StrategyCard({
   onSelect: () => void;
 }) {
   return (
-    <div
-      role="button"
-      tabIndex={0}
+    <button
+      type="button"
       onClick={onSelect}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
+      aria-pressed={active}
       className={cn(
-        "panel w-full cursor-pointer px-4 py-3.5 text-left transition-colors",
-        active ? "border-primary/70 bg-surface-raised" : "hover:border-primary/40",
+        "relative w-full cursor-pointer px-4 py-3 text-left transition-colors",
+        active ? "bg-white/[0.04]" : "hover:bg-white/[0.025]",
       )}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="label-xs">{s.strategy_id}</p>
-          <h3 className="mt-0.5 text-base text-primary font-semibold">{s.name}</h3>
-          <p className="mt-0.5 text-t3 text-muted-foreground">
-            {s.version} · {s.allowed_modes.join(" / ")}
-          </p>
-        </div>
-        <span className="shrink-0 rounded border border-up/40 px-1.5 py-0.5 font-mono text-t1 font-semibold text-up">
-          {s.approval_state}
+      {active && <span className="absolute inset-y-0 left-0 w-0.5 bg-primary" />}
+      <span className="flex items-start justify-between gap-3">
+        <span className="min-w-0">
+          <span className={cn("block text-t4 font-semibold", active ? "text-primary" : "text-foreground")}>{s.name}</span>
+          <span className="mt-0.5 block break-all font-mono text-t1 text-muted-foreground">{s.version}</span>
         </span>
-      </div>
-      {s.description && <p className="mt-2 line-clamp-2 text-t3 text-muted-foreground">{s.description}</p>}
-
-      <div className="mt-3 grid grid-cols-4 gap-2 border-t border-border pt-3">
-        <Metric label="預熱" value={`${s.defaults.warmup_bars} bars`} />
-        <Metric label="參數" value={`${Object.keys(s.defaults.parameters).length} 個`} />
-        <Metric label="綁定 Bot" value={String(boundCount)} />
-        <Metric label="製品" value={shortId(s.artifact_hash)} />
-      </div>
-    </div>
+        <span
+          className={cn(
+            "shrink-0 rounded border px-1.5 py-0.5 text-t1 font-semibold",
+            s.approval_state === "approved" ? "border-up/40 text-up" : "border-warn/40 text-warn",
+          )}
+        >
+          {APPROVAL_LABEL[s.approval_state] ?? s.approval_state}
+        </span>
+      </span>
+      {s.description && <span className="mt-1.5 block line-clamp-2 text-t2 text-muted-foreground">{s.description}</span>}
+      <span className="mt-1.5 block font-mono text-t1 text-muted-foreground">
+        預熱 {s.defaults.warmup_bars} 根 · 參數 {Object.keys(s.defaults.parameters).length} 個 · 綁定 Bot {boundCount}
+      </span>
+    </button>
   );
 }
 
@@ -253,19 +240,21 @@ function StrategyCenter() {
         </Panel>
       ) : (
         <div className="grid gap-3 xl:grid-cols-[22rem_1fr]">
-          <div className="grid content-start gap-3">
-            {strategies.map((s) => (
-              <StrategyCard
-                key={keyOf(s)}
-                s={s}
-                boundCount={boundOf(s).length}
-                active={keyOf(s) === keyOf(active)}
-                onSelect={() => setActiveKey(keyOf(s))}
-              />
-            ))}
-          </div>
+          <Panel title="已登錄策略" meta={<span className="label-xs">{strategies.length} 個</span>} className="[&>div]:p-0">
+            <div className="divide-y divide-white/[0.05]">
+              {strategies.map((s) => (
+                <StrategyListItem
+                  key={keyOf(s)}
+                  s={s}
+                  boundCount={boundOf(s).length}
+                  active={keyOf(s) === keyOf(active)}
+                  onSelect={() => setActiveKey(keyOf(s))}
+                />
+              ))}
+            </div>
+          </Panel>
 
-          <div className="space-y-3">
+          <div className="flex min-w-0 flex-col gap-3">
             {/* 策略四問決策總覽（清楚回答：做什麼、怎麼觸發、誰核准、怎麼防爆） */}
             <Panel
               title={`策略摘要 · ${active.name}`}
@@ -283,14 +272,14 @@ function StrategyCenter() {
                   <dt className="font-mono text-t2 text-muted-foreground">2. 預設參數與預熱</dt>
                   <dd className="font-mono text-foreground">
                     {Object.entries(active.defaults.parameters).map(([k, v]) => `${k}=${String(v)}`).join(" · ")}
-                    <span className="ml-2 text-muted-foreground">（預熱 {active.defaults.warmup_bars} 根，不計績效）</span>
+                    <span className="ml-2 text-muted-foreground">（預熱 {active.defaults.warmup_bars} 根，不計績效；v1 參數不可修改）</span>
                   </dd>
                 </div>
                 <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
                   <dt className="font-mono text-t2 text-muted-foreground">3. 核准與版本指紋</dt>
                   <dd className="font-mono text-foreground">
-                    狀態 <span className="text-up font-semibold">{active.approval_state}</span> · artifact{" "}
-                    <span className="text-primary">{shortId(active.artifact_hash, 12)}</span> · 載入前 fail-closed 核對 sha256
+                    狀態 <span className="text-up font-semibold">{APPROVAL_LABEL[active.approval_state] ?? active.approval_state}</span> · 製品{" "}
+                    <span className="text-primary">{shortId(active.artifact_hash, 12)}</span> · 載入前核對 sha256，不符即拒絕載入
                   </dd>
                 </div>
                 <div className="grid grid-cols-1 gap-1 py-1.5 sm:grid-cols-[9rem_1fr]">
@@ -302,19 +291,16 @@ function StrategyCenter() {
               </dl>
             </Panel>
 
+            {curve.length > 0 && (
             <Panel
-              title={`run 權益 · ${runBot?.bot_id ?? active.strategy_id}`}
+              title={`模擬 run 權益 · ${runBot?.bot_id ?? active.strategy_id}`}
               meta={
                 <span className="num text-t3 text-muted-foreground">
                   {runId ? `${curve.length} 點 · run ${shortId(runId)}` : "無 run"}
                 </span>
               }
             >
-              {curve.length === 0 ? (
-                <p className="py-10 text-center font-mono text-xs text-muted-foreground">
-                  尚無 run 權益 · 在實例監控頁啟動模擬 run 後顯示
-                </p>
-              ) : (
+              {(
                 <div className="h-[13rem]">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={curve} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
@@ -350,52 +336,43 @@ function StrategyCenter() {
                 </div>
               )}
             </Panel>
+            )}
 
-            <div className="grid gap-3 lg:grid-cols-[1fr_1.4fr_1fr]">
-              <Panel title="預設參數" meta={<span className="label-xs">v1 不可修改</span>}>
-                <dl className="space-y-px">
-                  {Object.entries(active.defaults.parameters).map(([key, value]) => (
-                    <Row key={key} label={key} value={String(value)} />
-                  ))}
-                  <Row label="warmup_bars" value={String(active.defaults.warmup_bars)} />
-                </dl>
-              </Panel>
-
-              <Panel title="版本驗證">
-                <dl className="space-y-px">
-                  <Row label="entry" value={active.entry} />
-                  <Row label="kind" value={active.kind} />
-                  <Row label="artifact_hash" value={shortId(active.artifact_hash, 16)} title={active.artifact_hash} />
-                  <Row label="source_files" value={active.source_files.join(", ")} title={active.source_files.join("\n")} />
-                </dl>
-                <p className="mt-2 text-t2 text-muted-foreground">
-                  載入前核對 source_files 的 sha256，不符即拒絕載入（fail-closed）。
-                </p>
-              </Panel>
-
-              <Panel title="使用此策略的 Bot">
-                {bound.length === 0 ? (
-                  <p className="py-4 text-center font-mono text-xs text-muted-foreground">尚無綁定實例</p>
-                ) : (
+            <Panel title="版本驗證與綁定 Bot" className="flex-1" meta={<span className="label-xs">{curve.length === 0 ? "尚無模擬 run 權益" : `${curve.length} 點權益`}</span>}>
+              <div className="grid gap-x-6 gap-y-4 lg:grid-cols-2 lg:divide-x lg:divide-white/[0.06]">
+                <div className="min-w-0">
                   <dl className="space-y-px">
-                    {bound.map((b) => (
-                      <div key={b.bot_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
-                        <div className="flex items-center justify-between">
-                          <span className="num font-semibold text-foreground">{b.bot_id}</span>
-                          <span className="num text-primary">{BOT_STATE_LABEL[b.state] ?? b.state}</span>
-                        </div>
-                        <div className="num mt-0.5 flex flex-wrap gap-x-3 text-t2 text-muted-foreground">
-                          <span>{b.inst_id ?? "不適用"} · {formatTimeframe(b.timeframe_ms)}</span>
-                          <span>run {b.run_count} 次</span>
-                          <span>成交 {b.fills}</span>
-                          <span>權益 {formatDecimal(b.equity, { prefix: "$" }, "未啟動")}</span>
-                        </div>
-                      </div>
-                    ))}
+                    <Row label="進入點" value={active.entry} />
+                    <Row label="類型" value={active.kind} />
+                    <Row label="製品雜湊" value={shortId(active.artifact_hash, 16)} title={active.artifact_hash} />
+                    <Row label="來源檔案" value={active.source_files.join(", ")} title={active.source_files.join("\n")} />
                   </dl>
-                )}
-              </Panel>
-            </div>
+                  <p className="mt-2 text-t2 text-muted-foreground">載入前核對來源檔案的 sha256，不符即拒絕載入（fail-closed）。</p>
+                </div>
+                <div className="min-w-0 lg:pl-6">
+                  {bound.length === 0 ? (
+                    <p className="py-4 text-center font-mono text-xs text-muted-foreground">尚無綁定實例</p>
+                  ) : (
+                    <dl className="space-y-px">
+                      {bound.map((b) => (
+                        <div key={b.bot_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="num font-semibold text-foreground">{b.bot_id}</span>
+                            <span className="num text-primary">{BOT_STATE_LABEL[b.state] ?? b.state}</span>
+                          </div>
+                          <div className="num mt-0.5 flex flex-wrap gap-x-3 text-t2 text-muted-foreground">
+                            <span>{b.inst_id ?? "不適用"} · {formatTimeframe(b.timeframe_ms)}</span>
+                            <span>run {b.run_count} 次</span>
+                            <span>成交 {b.fills}</span>
+                            <span>權益 {formatDecimal(b.equity, { prefix: "$" }, "未啟動")}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                </div>
+              </div>
+            </Panel>
           </div>
         </div>
       )}
@@ -453,13 +430,13 @@ function StrategyCenter() {
                 return (
                   <article
                     key={`${item.id}@${item.version}`}
-                    className="flex min-w-0 flex-col justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5"
+                    className="flex min-w-0 flex-col justify-between rounded-md border border-white/[0.07] bg-white/[0.02] p-3.5"
                   >
                     <div className="min-w-0">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="label-xs truncate">{item.id}</p>
-                          <h3 className="mt-0.5 truncate text-sm font-semibold text-foreground">{item.name}</h3>
+                          <h3 className="mt-0.5 break-words text-sm font-semibold leading-snug text-foreground">{item.name}</h3>
                         </div>
                         <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-t1 font-medium text-primary">
                           {archetype.label}
@@ -489,7 +466,7 @@ function StrategyCenter() {
 
                     <div className="mt-3 border-t border-white/[0.06] pt-2.5 text-t2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="num truncate text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
+                        <span className="num min-w-0 break-words text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
                           參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
                         </span>
                         <div className="flex shrink-0 items-center gap-2">

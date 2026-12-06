@@ -539,7 +539,7 @@ function BacktestPage() {
               version ? "bg-up/12 text-up" : "bg-down/14 text-down"
             )}>
               <span className={cn("size-1.5 rounded-full", version ? "bg-up" : "bg-down")} />
-              {showcaseEnabled ? "PREVIEW DATASET" : version ? "127.0.0.1:8770 ONLINE" : "OFFLINE / DISCONNECTED"}
+              {showcaseEnabled ? "預覽假資料" : version ? "研究服務在線" : "服務離線"}
             </span>
             <span className="text-muted-foreground font-sans">
               策略 <strong className="text-foreground font-medium ml-1">{activeStrategy?.name || "SMA 趨勢 (Long / Flat)"}</strong>
@@ -551,10 +551,10 @@ function BacktestPage() {
           </div>
 
           <div className="flex items-center gap-2.5 text-t2 font-mono text-muted-foreground">
-            <span>Build <strong className="text-primary">{version?.build_id ? version.build_id.slice(0, 8) : "--"}</strong></span>
+            <span>版本 <strong className="text-primary">{version?.build_id ? version.build_id.slice(0, 8) : "--"}</strong></span>
             {isRestartRequired && (
               <span className="text-warn font-semibold bg-warn/12 px-2 py-0.5 rounded-full text-t1">
-                RESTART REQUIRED
+                需重啟服務
               </span>
             )}
             <span className="opacity-30">·</span>
@@ -693,9 +693,9 @@ function BacktestPage() {
         {/* ==================== 主體分割：左欄回測歷史與約束，右欄模擬成交流 ==================== */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* 左欄：回測任務列表 (5 欄) */}
-          <div className="lg:col-span-5 space-y-4">
+          <div className="lg:col-span-5 flex min-w-0 flex-col gap-4">
             <Panel
-              title="歷史回測清單 (Backtest Runs)"
+              title="歷史回測清單"
               meta={<span className="text-t2 text-muted-foreground font-mono">{backtestRuns.length} 項紀錄</span>}
             >
               <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
@@ -752,7 +752,7 @@ function BacktestPage() {
               </div>
             </Panel>
 
-            <Panel title="本筆任務約束與參數 (Constraints)">
+            <Panel title="本筆任務約束與參數" className="flex-1">
               <div className="space-y-2.5 text-xs">
                 <div className="flex items-center justify-between border-b border-border/50 pb-2">
                   <span className="text-muted-foreground">K 線週期取樣</span>
@@ -811,9 +811,10 @@ function BacktestPage() {
           </div>
 
           {/* 右欄：回測成交明細 (7 欄) */}
-          <div className="lg:col-span-7 space-y-4">
+          <div className="lg:col-span-7 flex min-w-0 flex-col gap-4">
             <Panel
-              title={`模擬逐筆成交流 (${activeRequest?.strategy_id || "sma-trend"})`}
+              className="flex-1"
+              title={`模擬逐筆成交流 · ${activeRequest?.strategy_id || "sma-trend"}`}
               meta={
                 <span className="text-t2 font-mono text-muted-foreground">
                   {result?.result?.trades?.length || 0} 筆成交 · Decimal 精準結算
@@ -822,7 +823,7 @@ function BacktestPage() {
             >
               <div className="overflow-x-auto max-h-[380px]">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30 sticky top-0">
+                  <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30 sticky top-0 whitespace-nowrap">
                     <tr>
                       <th className="py-2 px-3 font-normal">時間 (UTC)</th>
                       <th className="py-2 px-3 font-normal">方向</th>
@@ -904,7 +905,7 @@ function BacktestPage() {
               <div className="rounded-lg border border-border/60 bg-surface/40 p-3 text-t3 text-muted-foreground space-y-1">
                 <div className="flex items-center gap-1.5 font-medium text-foreground text-xs mb-1">
                   <Layers className="size-3.5 text-primary" />
-                  <span>底層架構假設 (P7 Decimal Research Core)</span>
+                  <span>底層架構假設（P7 Decimal 研究核心）</span>
                 </div>
                 <ul className="list-disc list-inside space-y-0.5 font-mono text-t2">
                   {result.result.assumptions.slice(0, 4).map((a, i) => (
@@ -919,7 +920,7 @@ function BacktestPage() {
 
       {/* ==================== 發起新回測 Dialog ==================== */}
       <Dialog open={openSubmitDialog} onOpenChange={setOpenSubmitDialog}>
-        <DialogContent className="border-border bg-surface max-w-md">
+        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle className="font-mono text-primary text-sm flex items-center gap-2">
               <Play className="size-4 text-primary fill-current" />
@@ -930,7 +931,7 @@ function BacktestPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-3 py-1">
+          <div className="min-w-0 space-y-3 py-1">
             <div className="space-y-1">
               <Label className="text-t3 font-mono text-muted-foreground">選擇登錄策略</Label>
               <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy?.id ?? null} onChange={changeStrategy} />

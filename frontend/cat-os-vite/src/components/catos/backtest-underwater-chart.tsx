@@ -134,7 +134,7 @@ export function BacktestUnderwaterChart({
         <div className="flex items-center gap-2">
           <TrendingUp className="size-3.5 text-primary" />
           <span className="text-xs font-semibold text-foreground">
-            回測深度量化分析 (Quant Equity & Underwater)
+            權益與水下回撤
           </span>
           <span className="text-t2 font-mono text-muted-foreground hidden sm:inline">
             · Decimal 核心精確曲線

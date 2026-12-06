@@ -229,19 +229,21 @@ function Dashboard() {
             </section>
           </div>
 
-          {/* 第二層：12 欄黃金分割 — 策略實例與持倉 (7) + 待處理與事件審計 (5) */}
+          {/* 第二層：12 欄黃金分割 — 策略實例與持倉 (7) + 待處理與事件審計 (5)
+              左卡依內容長高（四個策略＋展開列全部看得到，不被固定高度切掉）；
+              右卡用 contain:size 不參與列高計算，只跟著左卡撐滿同列、內部自己捲動，兩卡永遠等高。 */}
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:h-[372px]">
-              <BotsPositionsCard className="h-full" />
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:min-h-[372px] flex flex-col">
+              <BotsPositionsCard className="flex-1" />
             </section>
-            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:h-[372px]">
-              <UnifiedIncidentActivityCard className="h-full" />
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:min-h-[372px] xl:[contain:size] flex flex-col">
+              <UnifiedIncidentActivityCard className="flex-1 min-h-0" />
             </section>
           </div>
 
-          {/* 第三層：全景策略管線（提案 → 研究 → 待核准 → 模擬盤 → 實盤） */}
-          <section className="min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[300px] xl:h-[340px]">
-            <StrategyPipelineCard className="h-full" />
+          {/* 第三層：全景策略管線（提案 → 研究 → 待核准 → 模擬盤 → 實盤），依策略數長高、不切列 */}
+          <section className="min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[300px] flex flex-col">
+            <StrategyPipelineCard className="flex-1" />
           </section>
         </div>
       ) : (

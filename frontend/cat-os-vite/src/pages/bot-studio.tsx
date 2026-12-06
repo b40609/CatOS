@@ -442,10 +442,22 @@ function BotStudioPage() {
           </section>
 
           {/* 右側：真實歷史回測曲線 ＋ 價格梯／加倉預覽／費率排行 */}
-          <section className="space-y-4 xl:col-span-7">
+          <section className="flex min-w-0 flex-col gap-4 xl:col-span-7">
             {error && (
               <div className="panel border-rose-500/35 bg-rose-500/10 p-3 text-t3 text-rose-300">
                 {error}
+              </div>
+            )}
+
+            {/* 還沒跑回測：結果欄用一張空狀態面板撐滿，與左欄等高，不留一片空白 */}
+            {!result && (
+              <div className="panel flex min-h-[16rem] flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+                <div className="text-t4 font-semibold text-foreground">回測結果會顯示在這裡</div>
+                <p className="max-w-md text-t3 text-muted-foreground">
+                  左邊選好幣種、方案與資金後按「立即預覽並回測」，這裡會列出收益、年化、最大回撤，以及
+                  {botType === "GRID" ? "網格價格梯" : botType === "DCA" ? "馬丁加倉表" : "費率排行"}
+                  預覽。全程只用本機 OKX 歷史資料試算，不會送出委託。
+                </p>
               </div>
             )}
 

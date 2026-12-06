@@ -380,35 +380,21 @@ function ValidationPage() {
       />
 
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-surface/90 px-3.5 py-2 text-xs font-mono shadow-xs backdrop-blur-md">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-muted-foreground">
-              選參規則: <strong className="text-primary font-semibold">maximin_axis_neighbors_v1 · 完整格點</strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              目標函式: <strong className="text-foreground">return_pct (Maximize)</strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              上限: <strong className="text-foreground">
-                {limits ? `${limits.max_windows} 窗 · ${limits.max_runs} 次回測 · 計算量 ${limits.max_bar_evaluations.toLocaleString()}` : NA}
-              </strong>
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
+        {/* 狀態列只在有事時出現；選參規則、目標與上限移到「驗證邊界與輸出」面板，不再常駐一條滿版橫條 */}
+        {(version?.restart_required || isBusy) && (
+          <div className="flex flex-wrap items-center gap-2 text-t3">
             {version?.restart_required && (
-              <span className="text-amber-400 font-medium text-t3 bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded">
-                服務源檔案已異動 (restart_required)
+              <span className="text-amber-400 font-medium bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded">
+                服務原始檔已異動，重啟後才會生效
               </span>
             )}
             {isBusy && (
-              <span className="text-primary font-medium text-t3 flex items-center gap-1 bg-primary/10 border border-primary/25 px-2 py-0.5 rounded">
+              <span className="text-primary font-medium flex items-center gap-1 bg-primary/10 border border-primary/25 px-2 py-0.5 rounded">
                 <Loader2 className="size-3 animate-spin" /> 後端忙碌中
               </span>
             )}
           </div>
-        </div>
+        )}
 
         {errorMsg && (
           <div className="flex items-center gap-2 rounded-lg border border-down/40 bg-down/10 px-3.5 py-2 text-xs text-down font-mono">
@@ -417,10 +403,10 @@ function ValidationPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-start">
-          <div className="lg:col-span-4 space-y-3">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-stretch">
+          <div className="lg:col-span-4 flex min-w-0 flex-col gap-3">
             <Panel
-              title="歷史驗證任務 (Validation Runs)"
+              title="歷史驗證任務"
               meta={
                 <Button
                   variant="ghost"
@@ -468,7 +454,23 @@ function ValidationPage() {
               )}
             </Panel>
 
-            <Panel title="驗證邊界與輸出">
+            <Panel title="驗證邊界與輸出" className="flex-1">
+              <dl className="mb-3 space-y-1 border-b border-white/[0.06] pb-2.5 font-mono text-t2">
+                <div className="flex flex-wrap justify-between gap-x-3">
+                  <dt className="text-muted-foreground">選參規則</dt>
+                  <dd className="break-all text-primary">maximin_axis_neighbors_v1 · 完整格點</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-x-3">
+                  <dt className="text-muted-foreground">目標函式</dt>
+                  <dd className="text-foreground">return_pct 最大化</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-x-3">
+                  <dt className="text-muted-foreground">上限</dt>
+                  <dd className="text-foreground">
+                    {limits ? `${limits.max_windows} 窗 · ${limits.max_runs} 次回測 · 計算量 ${limits.max_bar_evaluations.toLocaleString()}` : NA}
+                  </dd>
+                </div>
+              </dl>
               <div className="space-y-2 text-xs text-muted-foreground leading-relaxed">
                 <p>
                   <strong className="text-foreground">獨立視窗:</strong> 每個樣本外視窗都從本金重新起算、空倉開始，不是連續投資組合；不串接權益曲線，也不是部署通過門檻。較早的樣本外資料會進入之後視窗的訓練。
@@ -483,7 +485,7 @@ function ValidationPage() {
             </Panel>
           </div>
 
-          <div className="lg:col-span-8 space-y-3">
+          <div className="lg:col-span-8 flex min-w-0 flex-col gap-3">
             {resultLoading ? (
               <Panel title="驗證結果載入中">
                 <div className="py-16 text-center text-xs text-muted-foreground flex flex-col items-center justify-center gap-2">
@@ -547,7 +549,7 @@ function ValidationPage() {
                   }
                 >
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
+                    <table className="w-full text-left border-collapse text-xs [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                       <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
                         <tr>
                           <th className="py-2 px-2 font-normal">視窗</th>
@@ -625,8 +627,8 @@ function ValidationPage() {
                 <WindowDetail result={realResult} window={activeWindow} />
               </>
             ) : (
-              <Panel title="未選取任務">
-                <p className="text-xs text-muted-foreground py-16 text-center">
+              <Panel title="未選取任務" className="flex-1">
+                <p className="my-auto text-xs text-muted-foreground py-16 text-center">
                   請由左側清單點選一筆驗證任務查看結果，或點選右上角發起新任務。
                 </p>
               </Panel>
@@ -636,7 +638,7 @@ function ValidationPage() {
       </div>
 
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent className="border-border bg-surface max-w-lg">
+        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle className="text-sm font-bold text-foreground flex items-center gap-2">
               <RouteIcon className="size-4 text-primary" /> 發起滾動驗證
@@ -647,7 +649,7 @@ function ValidationPage() {
           </DialogHeader>
 
           {form && strategy && (
-            <div className="space-y-3 py-1 text-xs font-mono max-h-[65vh] overflow-y-auto pr-1">
+            <div className="min-w-0 space-y-3 py-1 text-xs font-mono max-h-[65dvh] overflow-y-auto overscroll-contain pr-1">
               <div className="space-y-1">
                 <Label className="text-t2 text-muted-foreground">策略</Label>
                 <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy.id} onChange={changeStrategy} />

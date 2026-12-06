@@ -10,6 +10,55 @@ import { formatClock, shortId } from '@/lib/format';
 /** Stop reasons initiated intentionally by the user (matches catos.demo_bot_liveness.OPERATOR_STOPS). */
 export const OPERATOR_STOPS = new Set(['operator_stop', 'operator_stop_file', 'interrupted']);
 
+/**
+ * 模擬盤 Bot 停止原因的白話短句（後端 catos/demo_bot.py BotStopped 代碼，前綴比對）。
+ * 原始代碼仍保留給滑鼠提示與除錯，畫面主文字一律用白話。
+ */
+const STOP_REASON_LABELS: [string, string][] = [
+  ['operator_stop_file', '手動停止（介面或停止檔）'],
+  ['operator_stop', '手動停止（終端機）'],
+  ['interrupted', '手動中斷（Ctrl+C）'],
+  ['process_lost', '程序意外結束（重開機或被終止）'],
+  ['disaster_stop_triggered', 'OKX 保底停損已觸發平倉'],
+  ['disaster_stop_incomplete', '保底停損觸發但未平完'],
+  ['disaster_stop_required', '未設定保底停損比例'],
+  ['disaster_stop_out_of_range', '保底停損比例超出範圍'],
+  ['risk_flat', 'Hard 日損或 Kill-Switch 清倉停止'],
+  ['manual_kill', 'Kill-Switch 手動觸發'],
+  ['soft_loss', 'Soft 日損鎖住'],
+  ['flatten_failed', '清倉失敗'],
+  ['flatten_incomplete', '清倉未完成'],
+  ['bar_gap', 'K 線出現缺口'],
+  ['bar_not_published', 'K 線未按時發布'],
+  ['okx_read_failed', '讀取 OKX 失敗'],
+  ['account_busy', '同帳戶已有 Bot 在跑'],
+  ['account_state_missing', '帳戶風控紀錄遺失'],
+  ['account_state_unreadable', '帳戶風控紀錄損壞'],
+  ['account_not_tradeable', '帳戶目前不可交易'],
+  ['account_uid_missing', '讀不到帳戶 UID'],
+  ['contract_not_flat_at_start', '啟動時合約不是空倉'],
+  ['contract_not_live', '合約目前不可交易'],
+  ['foreign_', '帳戶有非 Bot 的部位或委託'],
+  ['resume_', '無法接續上一次 run'],
+  ['position_mismatch', 'OKX 部位與帳本不符'],
+  ['ledger_projection_mismatch', '帳本投影不一致'],
+  ['order_partially_filled', '委託只成交一部分'],
+  ['order_row_missing', '委託紀錄遺失'],
+  ['unresolved_orders_before_reconcile', '對帳前有結果不明的委託'],
+  ['protection_config_failed', '保底停損設定失敗'],
+  ['supervisor_failed', 'Supervisor 執行失敗'],
+  ['approval_or_source_invalid', '核准或策略檔案不符'],
+  ['warmup_', '預熱資料不足'],
+  ['dispatch_returned_nothing', '下單回應為空'],
+  ['previous_run_unreadable', '上一次 run 讀不到'],
+];
+
+export function stopReasonLabel(stopReason: string | null | undefined): string {
+  if (!stopReason) return '未記錄原因';
+  const hit = STOP_REASON_LABELS.find(([prefix]) => stopReason.startsWith(prefix));
+  return hit ? hit[1] : '其他原因（見原始代碼）';
+}
+
 export function isOperatorStop(stopReason: string | null | undefined): boolean {
   return typeof stopReason === 'string' && OPERATOR_STOPS.has(stopReason);
 }

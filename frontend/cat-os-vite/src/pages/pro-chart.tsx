@@ -670,14 +670,14 @@ function ProChartPage() {
           <section className="panel flex flex-col overflow-hidden xl:col-span-9">
             {/* 圖表工具列（手機單行橫滑精簡不疊三層） */}
             <div className="flex flex-col gap-1.5 border-b border-white/[0.07] px-2.5 py-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2 md:px-3">
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0">
+              <div className="flex items-center gap-0.5 overflow-x-auto pb-0.5 md:flex-wrap md:gap-1 md:overflow-visible md:pb-0">
                 {availableIntervals.map((iv) => (
                   <button
                     key={iv}
                     type="button"
                     onClick={() => updateActiveTab({ interval: iv })}
                     className={cn(
-                      "h-7 shrink-0 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer num",
+                      "h-7 shrink-0 rounded-md px-2 text-t2 font-medium transition-colors cursor-pointer num md:px-2.5",
                       activeTab.interval === iv
                         ? "bg-primary/18 text-primary font-semibold"
                         : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
@@ -687,13 +687,13 @@ function ProChartPage() {
                   </button>
                 ))}
 
-                <span className="mx-1 h-4 w-px shrink-0 bg-white/[0.09]" />
+                <span className="mx-0.5 h-4 w-px shrink-0 bg-white/[0.09] md:mx-1" />
 
                 <button
                   type="button"
                   onClick={() => setShowBundleDrawer((v) => !v)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-md border px-2 text-t2 font-medium transition-colors cursor-pointer md:gap-1.5 md:px-2.5",
                     showBundleDrawer
                       ? "border-primary/60 bg-primary/15 text-primary"
                       : "border-white/[0.10] bg-white/[0.03] text-foreground/90 hover:bg-white/[0.07]"
@@ -707,7 +707,7 @@ function ProChartPage() {
                   type="button"
                   onClick={() => setShowKeyLevels((v) => !v)}
                   className={cn(
-                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded-md border px-2 text-t2 font-medium transition-colors cursor-pointer md:gap-1.5 md:px-2.5",
                     showKeyLevels
                       ? "border-primary/50 bg-primary/12 text-primary"
                       : "border-white/[0.10] bg-white/[0.03] text-muted-foreground hover:text-foreground"

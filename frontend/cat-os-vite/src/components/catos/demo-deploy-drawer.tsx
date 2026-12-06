@@ -63,6 +63,27 @@ function positionLabel(value: string | null | undefined): string {
   return value.startsWith("-") ? "Short" : "Long";
 }
 
+/** Expand Python Decimal scientific strings like "1E+1" into plain decimal text without float rounding. */
+function plainDecimalText(value: string | null | undefined): string {
+  if (!value) return "—";
+  const m = /^([+-]?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(value.trim());
+  if (!m) return value;
+  const [, sign, intPart, fracPart = "", expStr] = m;
+  const exp = parseInt(expStr, 10);
+  const digits = intPart + fracPart;
+  const point = intPart.length + exp;
+  let out: string;
+  if (point <= 0) {
+    out = "0." + "0".repeat(-point) + digits;
+  } else if (point >= digits.length) {
+    out = digits + "0".repeat(point - digits.length);
+  } else {
+    out = digits.slice(0, point) + "." + digits.slice(point);
+  }
+  out = out.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+  return `${sign === "-" ? "-" : ""}${out}`;
+}
+
 export function DemoDeployDrawer({
   open,
   initialStrategyId,
@@ -527,9 +548,9 @@ export function DemoDeployDrawer({
                     <dd className="mt-0.5 text-foreground/90">{selectedStrategy.exit_rule}</dd>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] pt-2.5 text-t2 text-muted-foreground">
-                    <span>單幣曝險上限 <strong className="font-mono text-foreground">{catalog.risk_defaults.single_coin_leverage}x</strong></span>
-                    <span>日損 Soft <strong className="font-mono text-foreground">{catalog.risk_defaults.soft_loss_pct}%</strong> 停增倉</span>
-                    <span>Hard <strong className="font-mono text-foreground">{catalog.risk_defaults.hard_loss_pct}%</strong> 清倉並鎖 Kill</span>
+                    <span>單幣曝險上限 <strong className="font-mono text-foreground">{plainDecimalText(catalog.risk_defaults.single_coin_leverage)}x</strong></span>
+                    <span>日損 Soft <strong className="font-mono text-foreground">{plainDecimalText(catalog.risk_defaults.soft_loss_pct)}%</strong> 停增倉</span>
+                    <span>Hard <strong className="font-mono text-foreground">{plainDecimalText(catalog.risk_defaults.hard_loss_pct)}%</strong> 清倉並鎖 Kill</span>
                   </div>
                 </dl>
               </section>

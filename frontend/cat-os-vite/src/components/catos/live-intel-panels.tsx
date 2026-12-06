@@ -308,9 +308,9 @@ export function MacroLiquidityPanel({
                     <path d={nlPath.line} fill="none" stroke="var(--primary)" strokeWidth="2" />
                     <circle cx={nlPath.last.x} cy={nlPath.last.y} r="3.5" fill="var(--primary)" />
                   </svg>
-                  <div className="mt-1 flex items-center justify-between text-t1 num text-muted-foreground">
-                    <span>{nlPath.first.date}（低點 ${nlPath.min.toFixed(0)}B）</span>
-                    <span>高點 ${nlPath.max.toFixed(0)}B · 最新 {nlPath.last.date}</span>
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-t1 num text-muted-foreground">
+                    <span className="whitespace-nowrap">{nlPath.first.date}（低點 ${nlPath.min.toFixed(0)}B）</span>
+                    <span className="whitespace-nowrap">高點 ${nlPath.max.toFixed(0)}B · 最新 {nlPath.last.date}</span>
                   </div>
                 </div>
               ) : (
@@ -676,7 +676,7 @@ export function OptionsGexPanel({
               近期到期日結構與最大痛點 (Max Pain)
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-t2">
+              <table className="w-full text-left text-t2 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                 <thead>
                   <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
                     <th className="px-3.5 py-2 font-medium">到期代碼</th>
@@ -694,7 +694,7 @@ export function OptionsGexPanel({
                     <tr key={ex.expiry} className="hover:bg-white/[0.03]">
                       <td className="px-3.5 py-2">
                         <span className="font-semibold text-foreground">{ex.expiry}</span>
-                        <span className="ml-1.5 text-t1 text-muted-foreground">{ex.expiry_date}</span>
+                        <span className="ml-1.5 text-t1 text-muted-foreground whitespace-nowrap">{ex.expiry_date}</span>
                         {ex.in_gex_window && (
                           <span className="ml-1.5 rounded bg-primary/15 px-1.5 py-0.5 text-t1 text-primary font-sans">
                             GEX
@@ -829,7 +829,7 @@ export function HyperliquidArbPanel({
               <span className="text-t1 text-muted-foreground">僅供研究參考，實務須計入雙邊手續費與滑價</span>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-t2">
+              <table className="w-full text-left text-t2 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                 <thead>
                   <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
                     <th className="px-3.5 py-2 font-medium">幣種</th>
@@ -870,7 +870,7 @@ export function HyperliquidArbPanel({
               Hyperliquid 鏈上OI 前 20 大永續合約
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-t2">
+              <table className="w-full text-left text-t2 [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                 <thead>
                   <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
                     <th className="px-3.5 py-2 font-medium">#</th>
@@ -1125,7 +1125,7 @@ export function UsStocksRotationPanel({
                 11 大板塊相對強弱排序
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-t2">
+                <table className="w-full text-left text-t2 whitespace-nowrap">
                   <thead>
                     <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
                       <th className="px-3 py-2 font-medium">板塊 ETF</th>

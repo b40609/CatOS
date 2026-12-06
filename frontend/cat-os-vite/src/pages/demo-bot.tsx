@@ -2,7 +2,9 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { DemoBotInsights } from "@/components/catos/demo-bot-insights";
+import { DemoBotCalendar, DemoBotLadder } from "@/components/catos/demo-bot-insights";
+import { StatStrip } from "@/components/catos/stat-strip";
+import { CardHeaderTabs } from "@/components/catos/card-header-tabs";
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fetchDemoBotOverview, fetchDemoBotRun, stopDemoBotRun } from "@/adapters/demo-bot-api-adapter";
@@ -10,7 +12,7 @@ import { buildShowcaseDemoBotOverview, getShowcaseDemoBotRun, useShowcaseMode } 
 import type { DemoBotEventDTO, DemoBotOverviewDTO, DemoBotRunDetailDTO, DemoBotRunSummaryDTO } from "@/contracts/demo-bot";
 import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from "@/lib/demo-bot-schedule";
 import { formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId } from "@/lib/format";
-import { guardianSilent, isOperatorStop, unprotectedText } from "@/lib/status-truth";
+import { guardianSilent, isOperatorStop, stopReasonLabel, unprotectedText } from "@/lib/status-truth";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/demo-bot")({
@@ -19,6 +21,8 @@ export const Route = createFileRoute("/demo-bot")({
 });
 
 const POLL_MS = 15_000;
+
+type ActivityTab = "fills" | "events" | "days";
 
 type Health = { label: string; tone: string };
 
@@ -56,8 +60,12 @@ function eventDetail(e: DemoBotEventDTO): string {
       return e.price ? `${e.side === "sell" ? "賣" : "買"} @ ${String(e.price)}` : "撤銷";
     case "protection_config":
       return formatRatioPct(String(e.ratio ?? ""), { sign: false });
-    case "fill":
-      return String(e.leg ?? "");
+    case "fill": {
+      const row = (e.row ?? {}) as { quantity?: unknown; filled?: unknown };
+      const qty = String(row.filled ?? row.quantity ?? "");
+      const side = qty.startsWith("-") ? "賣" : qty ? "買" : "";
+      return [String(e.leg ?? ""), side && `${side} ${qty.replace(/^[-+]/, "")} 張`].filter(Boolean).join(" · ");
+    }
     case "read_retry":
       return `${String(e.code ?? "")} #${String(e.attempt ?? "")}`;
     case "started":
@@ -67,16 +75,6 @@ function eventDetail(e: DemoBotEventDTO): string {
       return rest.map(([, v]) => (Array.isArray(v) ? v.join(",") : String(v))).join(" ");
     }
   }
-}
-
-function Cell({ label, value, tone, sub }: { label: string; value: string; tone?: string; sub?: string }) {
-  return (
-    <div className="rounded-md border border-white/[0.07] bg-surface px-4 py-3 min-w-0">
-      <div className="text-t2 font-sans text-muted-foreground">{label}</div>
-      <div className={cn("mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums truncate", tone ?? "text-foreground")}>{value}</div>
-      {sub && <div className="mt-0.5 text-t1 font-mono text-muted-foreground/80 truncate">{sub}</div>}
-    </div>
-  );
 }
 
 function Row({ label, value, tone }: { label: string; value: string; tone?: string }) {
@@ -90,7 +88,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
 
 function DemoBotPage() {
   const { enabled: showcaseEnabled } = useShowcaseMode();
-  const tab = "single" as "portfolio" | "single";
+  const [activityTabPick, setActivityTab] = useState<ActivityTab | null>(null);
   const [overview, setOverview] = useState<DemoBotOverviewDTO | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -168,22 +166,31 @@ function DemoBotPage() {
     await loadOverview();
   }
 
+  // 沒成交但有事件時，預設先看事件（避免一進頁就是空表）
+  const activityTab: ActivityTab = activityTabPick ?? ((run?.fill_rows.length ?? 0) === 0 && (run?.events.length ?? 0) > 0 ? "events" : "fills");
+  const stopLabel = run?.stop_reason ? stopReasonLabel(run.stop_reason) : null;
+  const abnormalStop = Boolean(run && run.state === "stopped" && run.stop_reason && !isOperatorStop(run.stop_reason));
+  const isFlatPos = !run?.position || /^-?0+(\.0*)?$/.test(run.position);
+
   return (
     <AppShell>
       <div className="mx-auto w-full max-w-[1640px]">
-      <PageHead code="OKX DEMO" title={tab === "portfolio" ? "OKX 模擬盤 · 四大策略組合" : "OKX 模擬盤 · 單幣 BTC Bot"}
-                desc={tab === "portfolio" ? "照 1 → 2 → 3 的順序按：檢查帳戶、選倍率、預覽後送單" : "舊的單幣 Bot：核准啟停、運行觀測、保底停損與成交"}
-                right={tab === "single" ? (
+      <PageHead code="OKX DEMO" title="OKX 模擬盤 · 單幣 BTC Bot"
+                desc="舊版單幣 Bot：核准啟停、運行觀測、保底停損與成交（四大策略改在「策略中心」各自啟停）"
+                right={
                   <div className="flex flex-wrap items-center gap-2">
                     {h && (
                       <span className={cn(
                         "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-t2 font-medium",
-                        h.tone === "text-up" ? "bg-up/12 text-up" : h.tone === "text-down" ? "bg-down/14 text-down" : h.tone === "text-warn" ? "bg-warn/14 text-warn" : "bg-white/[0.06] text-muted-foreground"
+                        h.tone === "text-ok" ? "bg-ok/12 text-ok" : h.tone === "text-bad" ? "bg-bad/14 text-bad" : h.tone === "text-warn" ? "bg-warn/14 text-warn" : "bg-white/[0.06] text-muted-foreground"
                       )}>
-                        <span className={cn("size-1.5 rounded-full", h.tone === "text-up" ? "bg-up" : h.tone === "text-down" ? "bg-down" : h.tone === "text-warn" ? "bg-warn" : "bg-muted-foreground")} />
+                        <span className={cn("size-1.5 rounded-full", h.tone === "text-ok" ? "bg-ok" : h.tone === "text-bad" ? "bg-bad" : h.tone === "text-warn" ? "bg-warn" : "bg-muted-foreground")} />
                         <span>{h.label}</span>
                       </span>
                     )}
+                    <Link to="/strategies" className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl px-3 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors">
+                      四大策略 →
+                    </Link>
                     {canStopCurrent && (
                       <button
                         type="button"
@@ -208,15 +215,9 @@ function DemoBotPage() {
                       </button>
                     )}
                   </div>
-                ) : undefined} />
+                } />
 
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-white/[0.07] bg-surface px-4 py-2.5 text-t3 text-muted-foreground">
-        <span>四大策略已改成各自獨立啟停、每天自動調倉，請到「策略」頁管理。這頁只管單幣 BTC Bot。</span>
-        <Link to="/strategies" className="text-primary hover:underline">前往策略 →</Link>
-      </div>
-
-      {tab === "single" && (<>
-
+      {/* 只有需要處理的狀況才出橫幅；正常停止的原因收進「狀態」格 */}
       {error && <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">讀取失敗：{error}</div>}
       {overview && guardianSilent(overview.runs, overview.watch) && (
         <div className="mb-3 rounded-md border border-warn/35 bg-warn/10 px-4 py-2.5 text-t2 font-sans text-warn">
@@ -225,6 +226,24 @@ function DemoBotPage() {
             : "監看程式在這台電腦沒有跑過"}。Bot 停下或部位沒有停損時不會有人通知你
         </div>
       )}
+      {run?.stale && (
+        <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
+          {formatDateTime(run.updated_at_ms)} 之後沒有更新，程序可能已結束
+        </div>
+      )}
+      {run?.unprotected && (
+        <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
+          有部位，但 OKX 上沒有已確認的保底停損條件單（{unprotectedText(run.unprotected_why)}）；電腦當機或斷線時這個部位沒有停損
+        </div>
+      )}
+      {abnormalStop && run && (
+        <div className="mb-3 rounded-md border border-warn/35 bg-warn/10 px-4 py-2.5 text-t2 font-sans">
+          <span className="font-medium text-warn">異常停止：{stopLabel}</span>
+          <span className="ml-2 font-mono text-t1 text-muted-foreground">{run.stop_reason}</span>
+          {run.stop_hint && <div className="mt-0.5 text-foreground/85">{run.stop_hint}</div>}
+        </div>
+      )}
+
       {!run && !error && (
         <div className="mb-3 rounded-md border border-white/[0.08] bg-surface px-6 py-10 text-center space-y-3">
           <div className="text-base font-semibold text-foreground">
@@ -254,96 +273,114 @@ function DemoBotPage() {
 
       {run && h && (
         <>
-          {run.stale && (
-            <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
-              {formatDateTime(run.updated_at_ms)} 之後沒有更新，程序可能已結束
-            </div>
-          )}
-          {run.unprotected && (
-            <div className="mb-3 rounded-md border border-down/35 bg-down/10 px-4 py-2.5 text-t2 font-sans text-down">
-              有部位，但 OKX 上沒有已確認的保底停損條件單（{unprotectedText(run.unprotected_why)}）；電腦當機或斷線時這個部位沒有停損
-            </div>
-          )}
-          {run.stop_reason && (
-            <div className="mb-3 rounded-md border border-white/[0.08] bg-surface px-4 py-2.5 text-t2 font-sans">
-              <span className="text-muted-foreground">停止原因 </span><span className="font-mono text-foreground">{run.stop_reason}</span>
-              {run.stop_hint && <div className="mt-0.5 text-muted-foreground">{run.stop_hint}</div>}
-            </div>
-          )}
-          {nextDecision && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/25 bg-primary/[0.06] px-4 py-2.5 text-xs">
-              <div className="flex items-center gap-2 text-foreground">
-                <Clock className="size-3.5 shrink-0 text-primary" />
-                <span>
+          <StatStrip
+            className="mb-3"
+            items={[
+              {
+                label: "狀態",
+                value: h.label,
+                tone: h.tone,
+                sub: run.state === "stopped" && stopLabel
+                  ? `${stopLabel} · ${formatDateTime(run.updated_at_ms)}`
+                  : `更新 ${formatDateTime(run.updated_at_ms)}`,
+                title: run.stop_reason ? `停止代碼：${run.stop_reason}` : undefined,
+              },
+              { label: "目前部位", value: position(run.position), sub: run.inst_id ?? undefined },
+              {
+                label: "權益 USDT",
+                value: run.last_bar?.equity ? formatDecimal(run.last_bar.equity, { prefix: "$", digits: 2 }) : run.bars > 0 ? "未回報" : "還沒有 K 線",
+                tone: run.last_bar?.equity ? undefined : "text-muted-foreground",
+                sub: `起始 ${formatDecimal(run.starting_equity, { prefix: "$", digits: 2 })}`,
+              },
+              {
+                label: "OKX 保底停損",
+                value: run.protection ? `${run.protection.side === "sell" ? "賣" : "買"} @ ${formatDecimal(run.protection.price)}` : isFlatPos ? "空倉不需掛" : "未掛",
+                tone: run.protection || isFlatPos ? undefined : "text-warn",
+                sub: `比例 ${formatRatioPct(run.disaster_stop, { sign: false })}`,
+              },
+              {
+                label: "K 線 / 成交",
+                value: `${run.bars} / ${run.fills}`,
+                sub: run.last_bar ? `收 ${formatDecimal(run.last_bar.close)} · ${run.last_bar.disposition ?? ""}` : undefined,
+              },
+            ]}
+            footer={nextDecision ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-foreground">
+                  <Clock className="size-3.5 shrink-0 text-primary" />
                   下一次策略判斷：<strong className="font-semibold text-primary">{nextDecision.label}</strong>
-                  <span className="ml-2 text-muted-foreground">（{nextDecision.countdown}）</span>
+                  <span className="text-muted-foreground">（{nextDecision.countdown}）</span>
                 </span>
+                <span className="font-mono text-t1">{run.strategy_id} · {formatTimeframeZh(run.timeframe_ms)} · 平時空倉等待屬正常狀態</span>
               </div>
-              <span className="font-mono text-t1 text-muted-foreground">
-                {run.strategy_id} · {formatTimeframeZh(run.timeframe_ms)} · 平時空倉等待屬正常狀態
-              </span>
-            </div>
-          )}
+            ) : undefined}
+          />
 
-          <div className="mb-3 grid grid-cols-2 lg:grid-cols-5 gap-3">
-            <Cell label="狀態" value={h.label} tone={h.tone} sub={`更新 ${formatDateTime(run.updated_at_ms)}`} />
-            <Cell label="目前部位" value={position(run.position)} sub={run.inst_id ?? undefined} />
-            <Cell label="權益 USDT" value={formatDecimal(run.last_bar?.equity, { prefix: "$", digits: 2 })}
-                  sub={`起始 ${formatDecimal(run.starting_equity, { prefix: "$", digits: 2 })}`} />
-            <Cell label="OKX 保底停損" value={run.protection ? `${run.protection.side === "sell" ? "賣" : "買"} @ ${formatDecimal(run.protection.price)}` : "未掛"}
-                  sub={`比例 ${formatRatioPct(run.disaster_stop, { sign: false })}`} />
-            <Cell label="K 線 / 成交" value={`${run.bars} / ${run.fills}`}
-                  sub={run.last_bar ? `收 ${formatDecimal(run.last_bar.close)} · ${run.last_bar.disposition ?? ""}` : undefined} />
-          </div>
-
-          <DemoBotInsights run={run} />
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-            <div className="lg:col-span-8 space-y-3 min-w-0">
-              <Panel title="成交紀錄" meta={<span className="text-t1 font-mono text-muted-foreground">{run.fill_rows.length} 筆</span>}>
-                <div className="overflow-x-auto">
+          {/* 主欄 8（價位梯＋運行紀錄）／側欄 4（部署設定＋歷史 run）：整頁同一條欄線，兩欄等高不留黑洞 */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+            <div className="lg:col-span-8 min-w-0 flex flex-col gap-3">
+            <DemoBotLadder run={run} />
+            <section className="panel flex-1 min-w-0 flex flex-col overflow-hidden lg:min-h-[360px]">
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5 shrink-0">
+                <h2 className="text-t4 font-semibold text-foreground tracking-tight">運行紀錄</h2>
+                <CardHeaderTabs<ActivityTab>
+                  items={[
+                    { id: "fills", label: "成交", count: run.fill_rows.length },
+                    { id: "events", label: "事件", count: run.events.length },
+                    { id: "days", label: "每日" },
+                  ]}
+                  value={activityTab}
+                  onChange={setActivityTab}
+                />
+              </header>
+              <div className="flex-1 min-h-0 overflow-auto custom-scrollbar lg:max-h-[640px]">
+                {activityTab === "fills" && (
                   <table className="w-full text-left text-xs">
-                    <thead><tr className="border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85">
-                      {["時間", "腿", "方向", "合約數量", "價格", "手續費", "狀態"].map((c) => <th key={c} className="px-2.5 py-2 font-medium whitespace-nowrap">{c}</th>)}
+                    <thead className="sticky top-0 z-10 bg-surface"><tr className="border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85">
+                      {["時間", "腿", "方向", "合約數量", "價格", "手續費", "狀態"].map((c) => <th key={c} className="px-3 py-2 font-medium whitespace-nowrap">{c}</th>)}
                     </tr></thead>
                     <tbody className="divide-y divide-white/[0.05] font-mono tabular-nums">
-                      {run.fill_rows.length === 0 && <tr><td colSpan={7} className="px-2.5 py-5 text-center font-sans text-muted-foreground">尚無成交紀錄</td></tr>}
+                      {run.fill_rows.length === 0 && <tr><td colSpan={7} className="px-3 py-16 text-center font-sans text-muted-foreground">這次 run 還沒有成交</td></tr>}
                       {run.fill_rows.map((f, i) => (
                         <tr key={`${f.cl_ord_id}-${i}`} className="hover:bg-white/[0.025] transition-colors">
-                          <td className="px-2.5 py-2 whitespace-nowrap text-muted-foreground">{formatDateTime(f.time_ms)}</td>
-                          <td className="px-2.5 py-2 whitespace-nowrap text-foreground/90">{f.leg}</td>
-                          <td className="px-2.5 py-2">
+                          <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">{formatDateTime(f.time_ms)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap text-foreground/90">{f.leg}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
                             <span className={cn("inline-flex rounded-full px-2 py-0.5 text-t1 font-sans font-medium", f.side === "buy" ? "bg-up/14 text-up" : "bg-down/14 text-down")}>
                               {f.side === "buy" ? "買入" : "賣出"}
                             </span>
                           </td>
-                          <td className="px-2.5 py-2">{f.quantity}</td>
-                          <td className="px-2.5 py-2 whitespace-nowrap text-foreground">{f.prices.join(" / ")}</td>
-                          <td className="px-2.5 py-2 whitespace-nowrap text-muted-foreground">{f.fees.map((x) => formatDecimal(x, { digits: 4 })).join(" / ")}</td>
-                          <td className={cn("px-2.5 py-2", f.state === "FILLED" ? "text-muted-foreground" : "text-warn")}>{f.state}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{f.quantity}</td>
+                          <td className="px-3 py-2 whitespace-nowrap text-foreground">{f.prices.join(" / ")}</td>
+                          <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">{f.fees.map((x) => formatDecimal(x, { digits: 4 })).join(" / ")}</td>
+                          <td className={cn("px-3 py-2 whitespace-nowrap font-sans", f.state === "FILLED" ? "text-muted-foreground" : "text-warn")}>{f.state === "FILLED" ? "已成交" : f.state}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
-              </Panel>
-
-              <Panel title="事件紀錄" meta={<span className="text-t1 font-mono text-muted-foreground">最近 {run.events.length} 筆</span>}>
-                <div className="max-h-80 overflow-y-auto divide-y divide-white/[0.05] text-xs custom-scrollbar">
-                  {run.events.length === 0 && <div className="py-4 text-center font-sans text-muted-foreground">尚無事件</div>}
-                  {run.events.map((e, i) => (
-                    <div key={i} className="flex items-center gap-3 py-2 hover:bg-white/[0.02] px-1 rounded-lg transition-colors">
-                      <span className="w-24 shrink-0 font-mono text-t2 text-muted-foreground tabular-nums">{formatDateTime(e.time_ms)}</span>
-                      <span className={cn("w-24 shrink-0 font-sans font-medium", EVENT_ALERT.has(e.kind) ? "text-warn" : "text-foreground")}>
-                        {EVENT_LABEL[e.kind] ?? e.kind}</span>
-                      <span className="truncate font-mono text-t2 text-muted-foreground">{eventDetail(e)}</span>
-                    </div>
-                  ))}
-                </div>
-              </Panel>
+                )}
+                {activityTab === "events" && (
+                  <div className="divide-y divide-white/[0.05] text-xs px-2">
+                    {run.events.length === 0 && <div className="py-16 text-center font-sans text-muted-foreground">這次 run 還沒有事件</div>}
+                    {run.events.map((e, i) => (
+                      <div key={i} className="flex items-center gap-3 py-2 px-1.5 hover:bg-white/[0.02] rounded-md transition-colors">
+                        <span className="w-24 shrink-0 font-mono text-t2 text-muted-foreground tabular-nums">{formatDateTime(e.time_ms)}</span>
+                        <span className={cn("w-24 shrink-0 font-sans font-medium", EVENT_ALERT.has(e.kind) ? "text-warn" : "text-foreground")}>
+                          {EVENT_LABEL[e.kind] ?? e.kind}</span>
+                        <span className="min-w-0 truncate font-mono text-t2 text-muted-foreground" title={eventDetail(e)}>
+                          {e.kind === "stopped" && e.reason ? `${stopReasonLabel(String(e.reason))}（${String(e.reason)}）` : eventDetail(e)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {activityTab === "days" && <DemoBotCalendar run={run} />}
+              </div>
+            </section>
             </div>
 
-            <div className="lg:col-span-4 space-y-3 min-w-0">
+            <div className="lg:col-span-4 min-w-0 flex flex-col gap-3">
+
               <Panel title="部署設定">
                 <div className="text-t2">
                   <Row label="run" value={shortId(run.run_id)} />
@@ -353,23 +390,23 @@ function DemoBotPage() {
                   <Row label="核准" value={shortId(run.approval_id)} />
                   <Row label="開始" value={formatDateTime(run.created_at_ms)} />
                   <Row label="接續" value={`${run.resumes} 次`} />
-                  {run.protection?.algo_id && <Row label="停損 algoId" value={run.protection.algo_id} />}
+                  {run.protection?.algo_id && <Row label="停損條件單" value={run.protection.algo_id} />}
                 </div>
               </Panel>
 
-              <Panel title="歷史 run" meta={<span className="text-t1 font-mono text-muted-foreground">{overview?.runs.length ?? 0}</span>}>
-                <div className="space-y-1 text-xs">
+              <Panel title="歷史 run" meta={<span className="text-t1 font-mono text-muted-foreground">{overview?.runs.length ?? 0}</span>} className="flex-1">
+                <div className="space-y-1 text-xs max-h-[520px] overflow-y-auto custom-scrollbar -mr-1.5 pr-1.5">
                   {(overview?.runs ?? []).map((r) => {
                     const rh = health(r);
                     const active = r.run_id === run.run_id;
                     return (
                       <button key={r.run_id} onClick={() => setSelected(r.run_id === currentId ? null : r.run_id)}
-                              className={cn("w-full flex items-center gap-2 py-2 px-2.5 rounded-xl text-left transition-colors cursor-pointer",
+                              className={cn("w-full flex items-center gap-2 py-2 px-2.5 rounded-md text-left transition-colors cursor-pointer",
                                 active ? "bg-white/[0.08] text-foreground" : "hover:bg-white/[0.04] text-foreground/85")}>
                         <span className="font-mono text-t2 text-muted-foreground w-24 shrink-0 tabular-nums">{formatDateTime(r.created_at_ms)}</span>
                         <span className="font-mono text-t2 w-16 shrink-0">{shortId(r.run_id)}</span>
-                        <span className={cn("font-sans text-t2 font-medium w-14 shrink-0", rh.tone)}>{rh.label}</span>
-                        <span className="font-mono text-t1 text-muted-foreground truncate">{r.fills} 筆 · {formatTimeframe(r.timeframe_ms)}</span>
+                        <span className={cn("font-sans text-t2 font-medium w-16 shrink-0", rh.tone)}>{rh.label}</span>
+                        <span className="ml-auto font-mono text-t1 text-muted-foreground whitespace-nowrap">{r.fills} 筆<span className="hidden sm:inline"> · {formatTimeframe(r.timeframe_ms)}</span></span>
                       </button>
                     );
                   })}
@@ -379,7 +416,6 @@ function DemoBotPage() {
           </div>
         </>
       )}
-      </>)}
       </div>
 
       <DemoDeployDrawer

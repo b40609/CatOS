@@ -807,7 +807,7 @@ function AiLabPage() {
                 </p>
               </div>
               <form onSubmit={addClaim} className="space-y-2.5">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={claimSym}
                     onChange={(e) => setClaimSym(e.target.value)}
@@ -831,11 +831,11 @@ function AiLabPage() {
                     value={claimThesis}
                     onChange={(e) => setClaimThesis(e.target.value)}
                     placeholder="寫下可驗證的方向假設與失效價位…"
-                    className="flex-1 rounded-lg border border-white/[0.12] bg-background/70 px-3 text-t2 text-foreground outline-none focus:border-primary"
+                    className="h-9 min-w-[180px] flex-1 rounded-lg border border-white/[0.12] bg-background/70 px-3 text-t2 text-foreground outline-none focus:border-primary"
                   />
                   <button
                     type="submit"
-                    className="h-9 rounded-lg bg-primary px-3.5 text-t2 font-semibold text-primary-foreground cursor-pointer"
+                    className="h-9 shrink-0 whitespace-nowrap rounded-lg bg-primary px-3.5 text-t2 font-semibold text-primary-foreground cursor-pointer"
                   >
                     記錄
                   </button>

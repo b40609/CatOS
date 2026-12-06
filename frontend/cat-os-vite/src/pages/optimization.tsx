@@ -118,7 +118,7 @@ function OptimizationPage() {
       <PageHead
         code="RESEARCH // OPTIMIZATION"
         title="參數優化中心"
-        desc="Optuna 貝氏最佳化引擎 · 樣本內搜尋 · 嚴格 Decimal 績效核心"
+        desc="Optuna TPE 貝氏最佳化 · 樣本內回測評估 · 目標 return_pct 最大化 · 績效以 Decimal 計算"
         right={
           <div className="flex items-center gap-2">
             {/* 頂部操作按鈕 */}
@@ -140,34 +140,21 @@ function OptimizationPage() {
       <CorePortfolioBacktestLabPanel mode="optimize" />
 
       <div className="space-y-3">
-        {/* ==================== 頂部契約約束橫幅 (Scheme B 滿版純淨視野) ==================== */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/80 bg-surface/90 px-3.5 py-2 text-xs font-mono shadow-xs backdrop-blur-md">
-          <div className="flex items-center gap-3">
-            <span className="text-muted-foreground">
-              引擎核心: <strong className="text-primary font-semibold">Optuna TPE · 樣本內回測評估</strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              演算法: <strong className="text-foreground">Optuna TPE</strong>
-            </span>
-            <span className="text-border">|</span>
-            <span className="text-muted-foreground">
-              目標函式: <strong className="text-foreground">return_pct (Maximize)</strong>
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
+        {/* 狀態列只在有事時出現（服務需重啟、後端忙碌）；引擎與目標函式已寫在頁首說明，不再常駐一條滿版橫條 */}
+        {(version?.restart_required || isBusy) && (
+          <div className="flex flex-wrap items-center gap-2 text-t3">
             {version?.restart_required && (
-              <span className="text-amber-400 font-medium text-t3 bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded">
-                服務源檔案已異動 (restart_required)
+              <span className="text-amber-400 font-medium bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded">
+                服務原始檔已異動，重啟後才會生效
               </span>
             )}
             {isBusy && (
-              <span className="text-primary font-medium text-t3 flex items-center gap-1 bg-primary/10 border border-primary/25 px-2 py-0.5 rounded">
+              <span className="text-primary font-medium flex items-center gap-1 bg-primary/10 border border-primary/25 px-2 py-0.5 rounded">
                 <Loader2 className="size-3 animate-spin" /> 後端忙碌中
               </span>
             )}
           </div>
-        </div>
+        )}
 
         {/* 錯誤提示 */}
         {errorMsg && (
@@ -179,11 +166,11 @@ function OptimizationPage() {
 
         {/* ==================== 視圖 A：真實研究契約 (SMA Optuna) ==================== */}
         <>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-start">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12 items-stretch">
             {/* 左欄：歷史優化任務列表 (4 欄) */}
-            <div className="lg:col-span-4 space-y-3">
+            <div className="lg:col-span-4 flex min-w-0 flex-col gap-3">
               <Panel
-                title="歷史優化任務 (Optimization Runs)"
+                title="歷史優化任務"
                 meta={
                   <Button
                     variant="ghost"
@@ -245,7 +232,7 @@ function OptimizationPage() {
               </Panel>
 
               {/* 架構與邊界約束 */}
-              <Panel title="搜尋規格">
+              <Panel title="搜尋規格" className="flex-1">
                 <div className="space-y-2 text-xs text-muted-foreground leading-relaxed">
                   <p>
                     <strong className="text-foreground">數值精確度:</strong> 原始帳務、淨損益、費用與報酬率一律強制使用 Decimal 字串儲存；僅交給 Optuna 進行尋優排序之數值轉為 Float，不得回流為帳務依據。
@@ -258,7 +245,7 @@ function OptimizationPage() {
             </div>
 
             {/* 右欄：選中任務之 Optuna 試驗結果 (8 欄) */}
-            <div className="lg:col-span-8 space-y-3">
+            <div className="lg:col-span-8 flex min-w-0 flex-col gap-3">
               {resultLoading ? (
                 <Panel title="優化結果載入中">
                   <div className="py-16 text-center text-xs text-muted-foreground flex flex-col items-center justify-center gap-2">
@@ -341,7 +328,7 @@ function OptimizationPage() {
                     }
                   >
                     <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse text-xs">
+                      <table className="w-full text-left border-collapse text-xs [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                         <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
                           <tr>
                             <th className="py-2 px-3 font-normal">Trial #</th>
@@ -405,7 +392,7 @@ function OptimizationPage() {
                     </div>
 
                     {realResult.data_notice && (
-                      <div className="mt-3 pt-2.5 border-t border-border/40 text-t2 font-mono text-muted-foreground flex items-center justify-between">
+                      <div className="mt-3 pt-2.5 border-t border-border/40 text-t2 font-mono text-muted-foreground flex flex-wrap items-center justify-between gap-2">
                         <span>聲明: {realResult.data_notice}</span>
                         <span>成交次數為 simulated fills，非往返交易</span>
                       </div>
@@ -413,8 +400,8 @@ function OptimizationPage() {
                   </Panel>
                 </>
               ) : (
-                <Panel title="未選取任務">
-                  <p className="text-xs text-muted-foreground py-16 text-center">
+                <Panel title="未選取任務" className="flex-1">
+                  <p className="my-auto text-xs text-muted-foreground py-16 text-center">
                     請由左側清單點選一筆優化任務查看結果，或點選右上角發起新任務。
                   </p>
                 </Panel>
@@ -426,7 +413,7 @@ function OptimizationPage() {
 
       {/* ==================== 發起新優化任務彈窗 (符合後端研究契約) ==================== */}
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent className="border-border bg-surface max-w-md">
+        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle className="text-sm font-bold text-foreground flex items-center gap-2">
               <Sparkles className="size-4 text-primary" /> 發起策略參數優化任務
@@ -436,7 +423,7 @@ function OptimizationPage() {
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-3 py-2 text-xs font-mono">
+          <div className="min-w-0 space-y-3 py-2 text-xs font-mono">
             <div className="space-y-1">
               <Label className="text-t2 text-muted-foreground">策略</Label>
               <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy?.id ?? null} onChange={changeStrategy} />

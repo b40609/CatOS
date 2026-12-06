@@ -1143,7 +1143,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
   return (
     <div ref={containerRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
       {/* 1. 標題列：去硬框狀態霧底膠囊 + Sentrix 分段切換 */}
-      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
+      <div className="flex flex-wrap items-center justify-between px-4 min-h-10 py-1.5 border-b border-white/[0.06] shrink-0 gap-x-2 gap-y-1">
         <CardHeaderTitle
           cardId="allocation"
           title="持倉與額度"
@@ -1203,26 +1203,26 @@ export function AllocationDonutCard({ className }: { className?: string }) {
           {/* 右側：極簡無框雙指標頭 ＋ 去框線清透進度清單 */}
           <div
             className={cn(
-              "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden",
+              "@container flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden",
               isVertical ? "w-full gap-2" : isFlat ? "justify-center" : isDenseList ? "gap-2" : "gap-2.5"
             )}
           >
             {showKpiHeader && (
-              <div className="grid grid-cols-2 gap-4 shrink-0 border-b border-white/[0.06] pb-2">
+              <div className="grid grid-cols-1 @[18rem]:grid-cols-2 gap-x-4 gap-y-2 shrink-0 border-b border-white/[0.06] pb-2">
                 {[kpiPair.left, kpiPair.right].map((kpi) => (
                   <div
                     key={kpi.label}
                     className="flex flex-col min-w-0 gap-0.5"
                   >
                     <div className="flex items-center justify-between gap-1 text-t1 text-muted-foreground min-w-0">
-                      <span className="font-sans truncate">{kpi.label}</span>
-                      <span className="font-mono text-primary/90 shrink-0 tabular-nums truncate">{kpi.meta}</span>
+                      <span className="font-sans min-w-0 break-words">{kpi.label}</span>
+                      <span className="font-mono text-primary/90 shrink-0 tabular-nums whitespace-nowrap">{kpi.meta}</span>
                     </div>
-                    <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-1.5 min-w-0">
-                      <span className={cn("font-mono font-semibold tabular-nums leading-tight whitespace-nowrap sm:truncate", compactKpi ? "text-t4" : "text-base", kpi.valueTone)}>
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 min-w-0">
+                      <span className={cn("font-mono font-semibold tabular-nums leading-tight whitespace-nowrap", compactKpi ? "text-t4" : "text-base", kpi.valueTone)}>
                         {kpi.value}
                       </span>
-                      <span className="text-t1 font-mono text-muted-foreground/80 shrink-0 tabular-nums truncate">
+                      <span className="text-t1 font-mono text-muted-foreground/80 tabular-nums break-words">
                         {kpi.sub}
                       </span>
                     </div>
@@ -1270,12 +1270,12 @@ export function AllocationDonutCard({ className }: { className?: string }) {
                       isHovered ? "bg-white/[0.06]" : "hover:bg-white/[0.035]"
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 max-w-full">
                         <span className="size-2 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
                         <span
                           className={cn(
-                            "truncate font-sans leading-tight",
+                            "min-w-0 break-words font-sans leading-tight",
                             isLarge ? "text-t4" : "text-t3",
                             item.isMuted ? "text-muted-foreground" : "text-foreground font-medium"
                           )}
@@ -1294,10 +1294,10 @@ export function AllocationDonutCard({ className }: { className?: string }) {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2.5 shrink-0 font-mono">
+                      <div className="ml-auto flex items-center gap-2.5 shrink-0 font-mono">
                         <span
                           className={cn(
-                            "tabular-nums leading-tight",
+                            "tabular-nums leading-tight whitespace-nowrap",
                             isLarge ? "text-t4" : isFlat ? "text-t2" : "text-t3",
                             item.isLoss ? "text-down font-semibold" : item.isMuted ? "text-muted-foreground/85" : "text-foreground/90 font-medium"
                           )}

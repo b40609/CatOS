@@ -141,6 +141,18 @@ const ALL_ITEMS: NavigationItem[] = [
   ...FOOTER_LINKS.map((f) => ({ to: f.to, name: f.nameZh, sub: f.nameEn, short: f.shortZh })),
 ];
 
+const EXTRA_TITLES: NavigationItem[] = [
+  { to: "/account", name: "OKX 模擬盤帳戶", sub: "Demo Account", short: "帳戶" },
+  { to: "/strategy/", name: "策略中心 · 策略詳情", sub: "Strategy Detail", short: "策略" },
+  { to: "/markets", name: "即時情報 · 行情總覽", sub: "Markets", short: "行情" },
+  { to: "/derivatives", name: "即時情報 · 衍生品中心", sub: "Derivatives", short: "衍生品" },
+  { to: "/flows", name: "即時情報 · 資金流中心", sub: "Flows", short: "資金流" },
+  { to: "/us-stocks", name: "即時情報 · 美股市場", sub: "US Stocks", short: "美股" },
+  { to: "/macro", name: "即時情報 · 總經", sub: "Macro", short: "總經" },
+  { to: "/news", name: "即時情報 · 資訊早報", sub: "News", short: "早報" },
+  { to: "/copy", name: "即時情報 · 鏈上鏡像", sub: "On-chain Copy", short: "鏡像" },
+];
+
 const MOBILE_PRIMARY_TABS: {
   to: string;
   labelZh: string;
@@ -167,7 +179,10 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   } = useSidebarStore();
 
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const current = ALL_ITEMS.find((n) => n.to === pathname);
+  // 不在側欄的頁面（帳戶、策略詳情、情報子頁）也要顯示正確的頂列頁名，不能退回「系統總覽」
+  const current =
+    ALL_ITEMS.find((n) => n.to === pathname) ??
+    EXTRA_TITLES.find((n) => (n.to.endsWith("/") ? pathname.startsWith(n.to) : n.to === pathname));
   const { interfaceMode, liteModules, setInterfaceMode } = usePersonalOs();
   const visibleGroups = useMemo(() => {
     if (interfaceMode === "pro") return NAV_GROUPS;
@@ -935,7 +950,7 @@ export function PageHead({
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-surface px-4 py-2.5 text-xs">
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 panel px-4 py-2.5 text-xs">
       <div className="flex items-center gap-2.5 min-w-0">
         <span className="font-mono text-t1 font-semibold uppercase tracking-wider text-primary bg-primary/12 rounded-md px-2 py-0.5 shrink-0">
           {code}

@@ -389,7 +389,7 @@ export function Donut({ slices, center, centerSub, size = 168 }: { slices: Donut
           <li key={s.key} className="flex items-center justify-between gap-3 text-t3">
             <span className="flex min-w-0 items-center gap-2">
               <span className="size-2.5 shrink-0 rounded-sm" style={{ background: s.color }} />
-              <span className="truncate text-foreground/90">{s.label}</span>
+              <span className="min-w-0 break-words text-foreground/90">{s.label}</span>
             </span>
             <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
               {total > 0 ? `${((Math.max(0, s.value) / total) * 100).toFixed(0)}%` : "—"}
@@ -404,7 +404,7 @@ export function Donut({ slices, center, centerSub, size = 168 }: { slices: Donut
 
 const COIN_PALETTE = ["#e8b45e", "#7faee2", "#8b8df8", "#10b981", "#f59e0b", "#f472b6", "#22d3ee", "#a3e635", "#fb7185", "#c084fc"];
 
-export function ExposureCard({ data }: { data: InstancesResponse }) {
+export function ExposureCard({ data, className }: { data: InstancesResponse; className?: string }) {
   const [view, setView] = useState<"coin" | "strategy" | "margin">("strategy");
   const account = data.account;
   const slices = useMemo<DonutSlice[]>(() => {
@@ -442,6 +442,7 @@ export function ExposureCard({ data }: { data: InstancesResponse }) {
   const gross = slices.reduce((a, s) => a + s.value, 0);
   return (
     <Card
+      className={className}
       title="曝險與保證金"
       meta={
         <SegTabs
@@ -519,12 +520,13 @@ export function heldPositions(data: InstancesResponse) {
   return data.attribution.filter((row) => row.position && toPlotNumber(row.qty) !== 0);
 }
 
-export function PositionsCard({ data, filter }: { data: InstancesResponse; filter?: string }) {
+export function PositionsCard({ data, filter, className }: { data: InstancesResponse; filter?: string; className?: string }) {
   const [tab, setTab] = useState<"pos" | "orders" | "algos">("pos");
   const account = data.account;
   const rows = heldPositions(data).filter((a) => !filter || a.shares.some((s) => s.strategy_id === filter));
   return (
     <Card
+      className={className}
       title="持倉與委託"
       meta={
         <SegTabs
@@ -665,10 +667,10 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
             <thead className="text-t1 text-muted-foreground whitespace-nowrap">
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">Side</th>
+                <th className="px-2 py-2 font-medium">方向</th>
                 <th className="px-2 py-2 text-right font-medium">均價</th>
                 <th className="px-2 py-2 text-right font-medium">持倉價值</th>
-                <th className="px-2 py-2 text-right font-medium">Unrealized PnL</th>
+                <th className="px-2 py-2 text-right font-medium">未實現損益</th>
                 <th className="px-4 py-2 font-medium">屬於哪個策略</th>
               </tr>
             </thead>
@@ -718,7 +720,7 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
             <thead className="text-t1 text-muted-foreground">
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">Side</th>
+                <th className="px-2 py-2 font-medium">方向</th>
                 <th className="px-2 py-2 font-medium">類型</th>
                 <th className="px-2 py-2 text-right font-medium">價格</th>
                 <th className="px-2 py-2 text-right font-medium">數量 / 已成交</th>
@@ -754,9 +756,9 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
                 <th className="px-2 py-2 font-medium">類型</th>
-                <th className="px-2 py-2 font-medium">Side</th>
+                <th className="px-2 py-2 font-medium">方向</th>
                 <th className="px-2 py-2 text-right font-medium">觸發價</th>
-                <th className="px-4 py-2 text-right font-medium">Size</th>
+                <th className="px-4 py-2 text-right font-medium">數量</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.04]">
@@ -784,10 +786,11 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
   );
 }
 
-export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; limit?: number }) {
+export function ActivityCard({ data, limit = 12, className }: { data: InstancesResponse; limit?: number; className?: string }) {
   const [tab, setTab] = useState<"fills" | "events">("fills");
   return (
     <Card
+      className={className}
       title="成交與事件"
       meta={
         <SegTabs
@@ -848,12 +851,12 @@ export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; li
 
           {/* 桌機版完整表格 */}
           <div className="hidden overflow-x-auto md:block">
-            <table className="w-full min-w-[540px] text-left text-t3">
+            <table className="w-full min-w-[460px] text-left text-t3">
               <thead className="text-t1 text-muted-foreground whitespace-nowrap">
                 <tr className="border-b border-white/[0.06]">
                   <th className="px-4 py-2 font-medium">時間</th>
                   <th className="px-2 py-2 font-medium">商品</th>
-                  <th className="px-2 py-2 font-medium">Side</th>
+                  <th className="px-2 py-2 font-medium">方向</th>
                   <th className="px-2 py-2 text-right font-medium">成交 / 要求</th>
                   <th className="px-2 py-2 text-right font-medium">均價</th>
                   <th className="px-4 py-2 font-medium">結果</th>
@@ -1129,7 +1132,7 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
   const card = preview?.history_card ?? instance.history_card;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto rounded-md border-white/[0.1] bg-popover p-0">
+      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto rounded-md border-white/[0.1] bg-popover p-0" onInteractOutside={(e) => e.preventDefault()}>
         <div className="border-b border-white/[0.07] px-5 py-3.5">
           <DialogTitle className="text-base">啟用「{instance.meta?.name ?? instance.label}」</DialogTitle>
           <div className="mt-0.5 text-t3 text-muted-foreground">{instance.meta?.summary}</div>

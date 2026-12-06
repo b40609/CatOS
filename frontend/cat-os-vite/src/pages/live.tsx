@@ -73,12 +73,12 @@ const LIVE_GATE_CHECKS: GateCheckItem[] = [
   },
   {
     id: "strategy-approval",
-    titleZh: "策略 CLI 完整 SHA-256 人工核准",
+    titleZh: "策略完整 SHA-256 人工核准",
     titleEn: "Human CLI SHA-256 Strategy Approval",
-    descZh: "每個實盤部署設定必須由使用者於終端機核對完整 sha256 與重啟一致性後簽署，代理不得代為核准。",
+    descZh: "每個部署設定都要由你本人核對完整 sha256 與重啟一致性後核准（本機介面輸入確認字，或終端機 CLI）。",
     descEn: "Every deployment requires human terminal confirmation of full sha256 & restart parity.",
     status: "pending",
-    tagZh: "需終端簽署",
+    tagZh: "需本人核准",
     tagEn: "CLI Required",
   },
   {
@@ -268,7 +268,7 @@ function LiveGatePage() {
             <Terminal className="mt-0.5 size-4 shrink-0 text-primary" />
             <div>
               {isZh
-                ? "所有金鑰設定、策略核准（catos.cli strategy approve）、解除總開關（kill clear）與解除 Soft 鎖（demo rearm）均嚴格限定於使用者本機終端機執行，網頁介面不提供繞過入口。"
+                ? "金鑰只放在本機檔案，介面不讀取也不顯示；策略核准、解除總開關（kill clear）與解除日損鎖定（demo rearm）都要由你本人操作：在本機介面輸入確認字，或在終端機用 CLI。實盤下單在程式層硬鎖，介面沒有任何入口。"
                 : "API credentials, strategy approvals, kill-switch clearing, and Soft-latch re-arm are strictly terminal-only human operations."}
             </div>
           </div>

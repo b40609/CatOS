@@ -151,7 +151,7 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
       )}
 
       <Dialog open={dialog !== null} onOpenChange={(value) => { if (!value && !busy) setDialog(null); }}>
-        <DialogContent className="max-w-md font-mono">
+        <DialogContent className="max-w-md font-mono" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
             <DialogTitle>{dialog === "engage" ? "觸發 Kill-Switch" : "解除 Kill-Switch"}</DialogTitle>
             <DialogDescription>

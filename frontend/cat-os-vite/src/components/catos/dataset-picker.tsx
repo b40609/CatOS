@@ -36,9 +36,9 @@ export function DatasetPicker({
                   : "border-border bg-background text-muted-foreground hover:bg-secondary/50",
               )}
             >
-              <span className="flex items-center justify-between gap-2">
-                <span className="truncate">{d.name}</span>
-                <span className="shrink-0 text-t2 text-primary">{d.symbol}</span>
+              <span className="flex items-start justify-between gap-2.5">
+                <span className="min-w-0 break-words leading-snug">{d.name}</span>
+                <span className="shrink-0 pt-0.5 text-t2 text-primary">{d.symbol}</span>
               </span>
             </button>
           );

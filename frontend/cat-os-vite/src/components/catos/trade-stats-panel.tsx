@@ -7,7 +7,7 @@ const USDT = { digits: 2, sign: true, suffix: " USDT" } as const;
 
 function Cell({ label, value, tone, hint }: { label: string; value: string; tone?: string; hint?: string }) {
   return (
-    <div className="rounded-xl bg-white/[0.03] px-3 py-2.5" title={hint}>
+    <div className="min-w-0 bg-surface px-3 py-2.5" title={hint}>
       <span className="block font-sans text-t1 text-muted-foreground">{label}</span>
       <span className={cn("mt-0.5 block font-mono text-sm font-semibold tabular-nums text-foreground", tone)}>{value}</span>
     </div>
@@ -22,7 +22,7 @@ export function TradeStatsPanel({ stats }: { stats: TradeStats }) {
   return (
     <Panel title="往返交易統計（扣成本）" meta={<span className="text-t2 font-mono text-muted-foreground">{stats.closed_trips} 筆已平倉</span>}>
       <div data-testid="backtest-trade-stats" data-win-rate={stats.win_rate ?? ""} className="space-y-2 text-xs">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-white/[0.06] bg-white/[0.06] sm:grid-cols-4">
           <Cell label="勝率" value={`${pct(stats.win_rate)}（${stats.wins} 勝 ${stats.losses} 敗）`} />
           <Cell label="平均賺／平均賠" value={`${formatDecimal(stats.average_win, USDT)} ／ ${formatDecimal(stats.average_loss, USDT)}`} />
           <Cell label="賺賠比（平均）" value={formatDecimal(stats.payoff_ratio, { digits: 2 })}

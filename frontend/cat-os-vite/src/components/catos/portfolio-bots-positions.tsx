@@ -4,7 +4,7 @@
  * - 每列是一個獨立策略；操作鈕用 InstanceActions（啟用／暫停／繼續／停止），與策略中心同一套邏輯。
  * - 持倉是策略自己的帳本份額（last_qty × 標記價）；手續費與資金費不分策略，只在權益卡看帳戶合計。
  */
-import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Link } from "@/lib/router";
@@ -71,12 +71,33 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
     return () => ro.disconnect();
   }, []);
 
-  const isCardMode = dims.width < 480;
   const isFlat = dims.height < 210;
-  const showRiskCol = dims.width >= 580;
-  const showPriceCol = dims.width >= 740;
-  const showSpark = dims.width >= 860;
+  // 可選欄位依「實際量到的表格寬度」逐級收起（3 = 走勢線＋資金＋狀態、2 = 資金＋狀態、1 = 狀態、0 = 全收），
+  // 不再用寫死的卡寬門檻：真實資料（運行中、帶倉、下次調倉時間）比空資料寬 100px 以上，寫死門檻會讓「操作」欄被切掉。
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [colLevel, setColLevel] = useState(3);
+  // 全收之後仍放不下（例如卡寬 500–620 又有帶倉資料）就改用卡片清單，不出水平捲軸
+  const [cardFallback, setCardFallback] = useState(false);
+  const widthBucket = Math.round(dims.width / 16);
+  useLayoutEffect(() => {
+    setColLevel(3);
+    setCardFallback(false);
+  }, [widthBucket]);
+  useLayoutEffect(() => {
+    const t = tableRef.current;
+    const host = t?.parentElement;
+    if (!t || !host || cardFallback) return;
+    if (t.scrollWidth <= host.clientWidth + 1) return;
+    if (colLevel > 0) setColLevel((v) => Math.max(0, v - 1));
+    else setCardFallback(true);
+  });
+  const isCardMode = dims.width < 480 || cardFallback;
+  const showRiskCol = colLevel >= 1;
+  const showPriceCol = colLevel >= 2;
+  const showSpark = colLevel >= 3;
   const colSpan = 4 + (showPriceCol ? 1 : 0) + (showRiskCol ? 1 : 0);
+  // 展開列的明細格數依卡寬決定（不是視窗寬度的 lg:），避免窄卡硬排 6 欄把最後一欄擠出卡外
+  const detailCols = dims.width >= 900 ? "grid-cols-6" : dims.width >= 600 ? "grid-cols-3" : "grid-cols-2";
 
   const fig = useMemo(() => (data ? portfolioFigures(data) : null), [data]);
   const marks = data?.account?.marks;
@@ -102,7 +123,7 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
     const run = inst.last_run;
     return (
       <div className="flex flex-col gap-2.5">
-        <div className={cn("grid gap-2 font-mono text-t1", isCardMode ? "grid-cols-2" : "grid-cols-3 lg:grid-cols-6")}>
+        <div className={cn("grid gap-x-4 gap-y-2.5 font-mono text-t1", detailCols)}>
           <div>
             <span className="text-muted-foreground block font-sans">資金設定</span>
             <span className="text-foreground font-semibold tabular-nums">{inst.alloc_pct}% · {inst.multiplier}x</span>
@@ -215,7 +236,7 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
       )}
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto custom-scrollbar">
           {filter === "orders" ? (
             pendingOrders.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center py-6 text-center text-muted-foreground px-4 font-sans">
@@ -277,7 +298,7 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
               </div>
             )
           ) : (
-            <table className="w-full text-left border-collapse">
+            <table ref={tableRef} className="w-full text-left border-collapse">
               <thead className="border-b border-white/[0.06] bg-surface/95 text-t1 font-sans text-muted-foreground/85 sticky top-0 z-10 backdrop-blur-sm">
                 <tr>
                   <th className="py-2 pl-4 pr-2 font-medium whitespace-nowrap">策略 / 標的</th>
@@ -318,10 +339,14 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
                                   <span className="text-t4 font-semibold font-mono text-foreground leading-tight group-hover:text-primary transition-colors whitespace-nowrap">{inst.strategy_id}</span>
                                   <span className="text-t1 font-sans text-muted-foreground whitespace-nowrap">1D · {INSTANCE_STATE_LABEL[inst.state] ?? inst.state}</span>
                                 </div>
-                                <div className="text-t1 text-muted-foreground leading-tight truncate mt-0.5">
-                                  {coins && <span className="text-primary/90 font-mono font-medium">{coins}</span>}
-                                  {coins && <span className="mx-1 opacity-40">·</span>}
+                                <div className="text-t1 text-muted-foreground leading-tight break-words mt-0.5">
                                   <span className="font-sans">{inst.meta?.name ?? inst.label}</span>
+                                  {coins && !(inst.meta?.name ?? inst.label).includes(coins) && (
+                                    <>
+                                      <span className="mx-1 opacity-40">·</span>
+                                      <span className="text-primary/90 font-mono font-medium">{coins}</span>
+                                    </>
+                                  )}
                                 </div>
                               </div>
                             </div>

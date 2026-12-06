@@ -753,7 +753,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
                       {fmtSignedPct(curveStats.totalPct)}
                     </strong>
                   </span>
-                  {chartWidth >= 285 && (
+                  {chartWidth >= 345 && (
                     <span className="font-sans">
                       峰值{" "}
                       <strong className="font-mono font-semibold text-foreground/90">

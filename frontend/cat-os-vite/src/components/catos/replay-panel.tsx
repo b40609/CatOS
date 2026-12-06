@@ -82,7 +82,7 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
 
   return (
     <Panel
-      title="deployment · 研究策略上 Bot（核准與歷史重播）"
+      title="研究策略上 Bot · 核准與歷史重播"
       meta={<span className="label-xs">本機介面或 CLI 核准 · 重播由 CLI 執行</span>}
     >
       {!data ? (
@@ -148,7 +148,7 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
               <p className="text-t2 text-muted-foreground">尚無重播</p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+                <table className="w-full text-xs [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                   <thead>
                     <tr className="label-xs text-left">
                       <th className="py-1 pr-3 font-normal">run</th>

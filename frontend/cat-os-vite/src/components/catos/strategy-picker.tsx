@@ -31,9 +31,9 @@ export function StrategyPicker({
                 : "border-border bg-background text-muted-foreground hover:bg-secondary/50",
             )}
           >
-            <span className="flex items-center justify-between gap-2">
-              <span className="truncate">{s.name}</span>
-              <span className="shrink-0 text-t2 text-primary">{s.id}</span>
+            <span className="flex items-start justify-between gap-2.5">
+              <span className="min-w-0 break-words leading-snug">{s.name}</span>
+              <span className="shrink-0 pt-0.5 text-t2 text-primary">{s.id}</span>
             </span>
           </button>
         );

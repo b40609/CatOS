@@ -274,7 +274,7 @@ function ResearchLabPage() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-t2 num">
                       <thead>
-                        <tr className="border-b border-white/[0.08] text-t1 text-muted-foreground">
+                        <tr className="border-b border-white/[0.08] text-t1 text-muted-foreground whitespace-nowrap">
                           <th className="py-2 px-2">槓桿</th>
                           <th className="py-2 px-2 text-right">強平距離</th>
                           <th className="py-2 px-2">做多 7 天存活率</th>
@@ -560,7 +560,7 @@ function ResearchLabPage() {
               </p>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-t2 num">
+              <table className="w-full text-left text-t2 num [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
                 <thead>
                   <tr className="border-b border-white/[0.08] text-t1 text-muted-foreground">
                     <th className="py-2 px-2.5">日期 (UTC)</th>
