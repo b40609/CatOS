@@ -196,6 +196,19 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 | `CatOS-DemoBot-Guardian-5m` | 每 5 分鐘執行 `tools/demo_bot_guardian.py`，只讀 run 資料夾，不連 OKX、不啟動也不停止 Bot。回報：寫 running 但超過兩根 K 線沒更新或心跳停了；不是你要它停的停止；有部位但 OKX 上沒有已確認的保底停損超過 3 分鐘；你要它停但部位還留著（提醒一次）；自動接續的排程超過 15 分鐘沒跑 |
 | `CatOS-DemoBot-Autostart-5m` | 每 5 分鐘執行 `tools/demo_bot_autostart.py`（閘門），只讀 run 資料夾與 Kill-Switch 紀錄。程序不見（重開機、當機）、啟動沒跑起來、或因讀不到 OKX／K 線沒到而停下 → 啟動下面那個排程。風控停機（`risk_flat`、`manual_kill`、清倉失敗）、其他任何停止原因、程式錯誤、Kill-Switch 觸發或讀不到、上一次不是正式設定、24 小時超過 3 次 → 不重開，只告警。你要它停的、還活著的 → 不動。也監看 Guardian 有沒有在跑 |
 | `CatOS-DemoBot-Run` | 沒有觸發器，由閘門（或你手動 `schtasks /Run /TN CatOS-DemoBot-Run`）啟動。再判一次，然後執行 `demo bot --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json --disaster-stop 10%`（設定檔與 10% 寫死在工具裡），輸出逐行寫進 `outputs/demo-bot-guardian/bot-output.log` |
+| `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘以 `pythonw.exe` 執行 `tools/portfolio_soak_guard.py --once`，只讀檢查 `127.0.0.1:8770` 四大策略組合模擬盤的 6 項硬不變式（含三方對帳 0 差、手續費 bps 與成交時間窗監測）、寫入雜湊鏈日結憑證 `outputs/core-portfolio/soak_attestations.jsonl`，在 `:8770` 異常中斷且埠未遭不明進程占用時自動拉起（24h 上限 3 次、冷卻 10 分鐘），並在連穩達標時推播通知由使用者拍板升級倍率（不自動升倍率） |
+
+- **組合模擬盤看門狗常用指令**：
+  - 開發或重啟 `:8770` 前先上維護暫停鎖（避免與看門狗撞埠），重啟完成後解除：
+    ```bash
+    .venv/Scripts/python.exe -B tools/portfolio_soak_guard.py --dev-pause 20
+    .venv/Scripts/python.exe -B tools/portfolio_soak_guard.py --dev-resume
+    ```
+  - 校驗日結憑證雜湊鏈完整性：`tools/portfolio_soak_guard.py --verify-chain`
+  - 註冊或升級排程（一般權限 `interactive`，或於系統管理員 PowerShell 升級免登入 `s4u`）：`tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u`
+- **隔離端對端驗收與離線穩健性大考**（零干擾 `:8770`、零改金流核心）：
+  - 8 步隔離端對端全鏈路驗收（研究→回測→優化→啟用→硬殺冷重啟接續→對帳 0 差→告警）：`.venv/Scripts/python.exe -B tools/catos_e2e_accept.py`（加 `--notify-live` 實發一則測試告警）
+  - 三大方向策略離線穩健性大考（MCPT 1,000 次置換、DSR、4H/1D 延遲執行壓測、Donchian 2D 參數高原與 CSCV PBO）：`.venv/Scripts/python.exe -B tools/strategy_robustness_audit.py --perms 1000 --seed 42`
 
 - 告警先跳這台電腦的 Windows 通知；`~/.catos/owner-alert.json` 存在時再經 OmniKeep 發到手機（Telegram／Web Push／LINE，看你在 OmniKeep 設了哪些）。內容是 `{"omnikeep_root": "<OmniKeep 資料夾>", "python": "<OmniKeep 用的 python.exe>"}`。CatOS 用那個 Python 在子行程呼叫 OmniKeep 的 `app.owner_alert.send`，只取回各管道送達幾則，不讀 OmniKeep 的設定或金鑰。OmniKeep 不在、失敗或沒有任何管道送達：記下原因，本機通知照發，之後每 5 分鐘補送（約一小時後改等 6 小時重發）。同一個問題 6 小時重發一次，解除時手機收到一則「狀況解除」。
 - 紀錄在 `outputs/demo-bot-guardian/`：`last_check.json`、`alerts.jsonl`（Guardian）、`autostart_check.json`、`autostart.jsonl`（閘門與每次啟動）、`errors.log`（兩支工具自己出錯；出錯也會告警）。模擬盤頁在監看超過 15 分鐘沒跑、或帶倉無停損時會標出來。

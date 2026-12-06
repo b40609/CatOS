@@ -12,6 +12,8 @@ Usage:
     .venv/Scripts/pythonw.exe tools/portfolio_soak_guard.py [--once] [--no-autostart] [--no-notify]
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-pause 20
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-resume
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --verify-chain
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u
 
 Exit code:
     0  healthy (or maintenance paused / within normal retry window)
@@ -22,6 +24,7 @@ Exit code:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import socket
@@ -65,13 +68,16 @@ MONITOR_MAX_AGE_S = 900      # 15 minutes
 MAX_AUTOSTARTS_24H = 3
 AUTOSTART_COOLDOWN_S = 600   # 10 minutes
 MAX_AVG_FEE_BPS = D("15")    # OKX LV1 taker is 5 bps; > 15 bps flags fee/currency anomaly
+NEAR_FILL_WINDOW_MINUTES = 15.0
 DEV_PAUSE_DEFAULT_EXPIRE_H = 4
+TASK_NAME = "CatOS-Portfolio-SoakGuard-10m"
 DIRECTIONAL_IDS = ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7")
 
 ALERT_TITLE = "CatOS 模擬盤守護：需要你看一下"
 SELF_TITLE = "CatOS 模擬盤守護程式發生錯誤"
 PROMO_TITLE = "CatOS 模擬盤達標通知"
 RECOVER_TITLE = "CatOS 8770 服務已自動拉起"
+_DETACHED_PROCS: list[subprocess.Popen[Any]] = []
 
 
 def _d(val: Any, default: Decimal = ZERO) -> Decimal:
@@ -266,7 +272,14 @@ def _tcp_port_open(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
-def _autostart_server(repo: Path, state_dir: Path, base_url: str) -> dict[str, Any]:
+def _autostart_server(
+    repo: Path,
+    state_dir: Path,
+    base_url: str,
+    *,
+    launch_cmd: list[str] | None = None,
+    wait_timeout_s: float = 20.0,
+) -> dict[str, Any]:
     """Start CatOS workspace_api cleanly in the background (never kills any unknown port owner)."""
     parsed = urlparse(base_url)
     host = parsed.hostname or "127.0.0.1"
@@ -276,30 +289,132 @@ def _autostart_server(repo: Path, state_dir: Path, base_url: str) -> dict[str, A
 
     pythonw = repo / ".venv" / "Scripts" / "pythonw.exe"
     exe = pythonw if pythonw.is_file() else Path(sys.executable)
+    cmd = list(launch_cmd) if launch_cmd is not None else [str(exe), "-B", "-m", "catos.workspace_api"]
     state_dir.mkdir(parents=True, exist_ok=True)
     log_path = state_dir / "server-autostart.log"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     with log_path.open("a", encoding="utf-8") as logf:
-        logf.write(f"\n[{datetime.now(UTC).isoformat()}] autostarting catos.workspace_api via {exe}\n")
+        logf.write(f"\n[{datetime.now(UTC).isoformat()}] autostarting via {' '.join(cmd)}\n")
         proc = subprocess.Popen(
-            [str(exe), "-B", "-m", "catos.workspace_api"],
+            cmd,
             cwd=str(repo),
             stdout=logf,
             stderr=logf,
             creationflags=flags,
             close_fds=True,
         )
-    deadline = time.monotonic() + 20.0
+    _DETACHED_PROCS[:] = [p for p in _DETACHED_PROCS if p.poll() is None]
+    _DETACHED_PROCS.append(proc)
+    deadline = time.monotonic() + max(1.0, float(wait_timeout_s))
     last_err = ""
     while time.monotonic() < deadline:
         try:
             ver = _http_get_json(f"{base_url}/api/workspace/version", timeout=2.0)
             if ver.get("contract") == "catos.workspace.v1":
-                return {"ok": True, "pid": proc.pid, "version": ver}
+                return {"ok": True, "pid": proc.pid, "exe": cmd[0], "version": ver}
         except (urllib.error.URLError, OSError, ValueError) as exc:
             last_err = f"{type(exc).__name__}: {exc}"
         time.sleep(0.5)
     return {"ok": False, "reason": "autostart_health_timeout", "pid": proc.pid, "last_error": last_err}
+
+
+def build_task_install_command(
+    *,
+    repo: Path = REPO,
+    task_name: str = TASK_NAME,
+    logon_type: str = "interactive",
+    interval_minutes: int = 10,
+) -> str:
+    """Build a single-line PowerShell command to install/update the Windows Scheduled Task."""
+    if logon_type not in ("interactive", "s4u"):
+        raise ValueError(f"unsupported logon_type: {logon_type}")
+    mins = max(1, min(60, int(interval_minutes)))
+    repo_str = str(Path(repo).resolve()).replace("'", "''")
+    pyw = str(Path(repo).resolve() / ".venv" / "Scripts" / "pythonw.exe").replace("'", "''")
+    tn = task_name.replace("'", "''")
+    action = (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
+        f"-Argument '-B tools\\portfolio_soak_guard.py --once' -WorkingDirectory '{repo_str}'; "
+    )
+    if logon_type == "s4u":
+        triggers = (
+            "$t1 = New-ScheduledTaskTrigger -AtStartup; "
+            "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
+            f"-RepetitionInterval (New-TimeSpan -Minutes {mins}) -RepetitionDuration (New-TimeSpan -Days 3650); "
+            "$triggers = @($t1, $t2); "
+            "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest; "
+        )
+    else:
+        triggers = (
+            "$t1 = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
+            "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
+            f"-RepetitionInterval (New-TimeSpan -Minutes {mins}) -RepetitionDuration (New-TimeSpan -Days 3650); "
+            "$triggers = @($t1, $t2); "
+            "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; "
+        )
+    settings = (
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+        "-StartWhenAvailable -MultipleInstances IgnoreNew; "
+        f"Register-ScheduledTask -TaskName '{tn}' -Action $a -Trigger $triggers -Principal $p -Settings $s -Force | Out-Null; "
+        f"$info = Get-ScheduledTask -TaskName '{tn}'; "
+        "Write-Output ($info.TaskName + '|' + $info.Principal.LogonType + '|' + $info.State)"
+    )
+    return action + triggers + settings
+
+
+def install_scheduled_task(
+    *,
+    repo: Path = REPO,
+    task_name: str = TASK_NAME,
+    logon_type: str = "interactive",
+    interval_minutes: int = 10,
+) -> dict[str, Any]:
+    """Register or update the Windows Scheduled Task; returns an admin upgrade command if S4U lacks privileges."""
+    ps_cmd = build_task_install_command(
+        repo=repo,
+        task_name=task_name,
+        logon_type=logon_type,
+        interval_minutes=interval_minutes,
+    )
+    s4u_cmd = build_task_install_command(
+        repo=repo,
+        task_name=task_name,
+        logon_type="s4u",
+        interval_minutes=interval_minutes,
+    )
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    expected_logon = "S4U" if logon_type == "s4u" else "Interactive"
+    verified = proc.returncode == 0 and stdout.startswith(f"{task_name}|{expected_logon}|")
+    if verified:
+        return {
+            "ok": True,
+            "task_name": task_name,
+            "logon_type": logon_type,
+            "interval_minutes": max(1, min(60, int(interval_minutes))),
+            "stdout": stdout,
+            "admin_s4u_upgrade_command": None if logon_type == "s4u" else s4u_cmd,
+        }
+    combined_err = (stderr or stdout or f"unexpected_output:{stdout}").strip()
+    return {
+        "ok": False,
+        "task_name": task_name,
+        "logon_type": logon_type,
+        "reason": "admin_required_for_s4u" if logon_type == "s4u" else "register_scheduled_task_failed",
+        "stderr": combined_err[:600],
+        "admin_s4u_upgrade_command": s4u_cmd,
+    }
 
 
 def compute_implementation_shortfall(
@@ -307,8 +422,10 @@ def compute_implementation_shortfall(
     marks: dict[str, Any],
     *,
     today_taipei: str,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
-    """Compute daily execution cost & drift metrics (fees bps, mark gap bps, maker-chase ratio)."""
+    """Compute daily execution cost & drift metrics (fees bps, chase ratio, near-fill mark gap & slippage)."""
+    ref_now = now_utc or datetime.now(UTC)
     day_orders: list[dict[str, Any]] = []
     for o in recent_orders or []:
         dt = _parse_iso(o.get("ts_utc"))
@@ -324,8 +441,13 @@ def compute_implementation_shortfall(
     total_notional = ZERO
     total_fees = ZERO
     mark_gaps_bps: list[Decimal] = []
+    exec_slippages_bps: list[Decimal] = []
+    latest_fill_dt: datetime | None = None
 
     for o in filled:
+        fill_dt = _parse_iso(o.get("ts_utc"))
+        if fill_dt is not None and (latest_fill_dt is None or fill_dt > latest_fill_dt):
+            latest_fill_dt = fill_dt
         qty = abs(_d(o.get("filled_qty")))
         px = _d(o.get("avg_px"))
         fee = abs(_d(o.get("fee_usdt")))
@@ -337,10 +459,29 @@ def compute_implementation_shortfall(
         if px > ZERO and mark_px > ZERO:
             gap_bps = abs(px - mark_px) / mark_px * D("10000")
             mark_gaps_bps.append(gap_bps)
+        ref_px = _d(o.get("ref_px") or o.get("limit_px"))
+        if px > ZERO and ref_px > ZERO:
+            side = str(o.get("side") or "").lower()
+            signed_slip = ((px - ref_px) / ref_px * D("10000")) if side == "buy" else ((ref_px - px) / ref_px * D("10000"))
+            exec_slippages_bps.append(signed_slip)
 
     avg_fee_bps = (total_fees / total_notional * D("10000")) if total_notional > ZERO else ZERO
     avg_mark_gap_bps = (sum(mark_gaps_bps, ZERO) / D(len(mark_gaps_bps))) if mark_gaps_bps else ZERO
     chase_ratio_pct = (D(len(chase_fills)) / D(len(maker_attempts)) * D("100")) if maker_attempts else ZERO
+    exec_slippage_bps = (
+        str(round(sum(exec_slippages_bps, ZERO) / D(len(exec_slippages_bps)), 2))
+        if exec_slippages_bps
+        else None
+    )
+
+    if latest_fill_dt is not None:
+        measured_after_fill_minutes: float | None = round(max(0.0, (ref_now - latest_fill_dt).total_seconds() / 60.0), 2)
+        is_near_fill_window: bool | None = measured_after_fill_minutes <= NEAR_FILL_WINDOW_MINUTES
+        mark_gap_note = "near_fill_window" if is_near_fill_window else "measured_after_15m_includes_intraday_drift"
+    else:
+        measured_after_fill_minutes = None
+        is_near_fill_window = None
+        mark_gap_note = "no_fills_today"
 
     passed = avg_fee_bps <= MAX_AVG_FEE_BPS
     return {
@@ -355,6 +496,18 @@ def compute_implementation_shortfall(
         "avg_fee_bps": str(round(avg_fee_bps, 2)),
         "max_fee_bps_limit": str(MAX_AVG_FEE_BPS),
         "avg_mark_gap_bps": str(round(avg_mark_gap_bps, 2)),
+        "measured_after_fill_minutes": measured_after_fill_minutes,
+        "is_near_fill_window": is_near_fill_window,
+        "mark_gap_note": mark_gap_note,
+        "exec_slippage_bps": exec_slippage_bps,
+        "exec_slippage_note": "computed_from_order_ref_px" if exec_slippage_bps is not None else "ledger_has_no_decision_ref_px",
+        "time_invariant_metrics": {
+            "avg_fee_bps": str(round(avg_fee_bps, 2)),
+            "chase_ratio_pct": str(round(chase_ratio_pct, 2)),
+            "filled_count": len(filled),
+            "maker_attempts": len(maker_attempts),
+            "exec_slippage_bps": exec_slippage_bps,
+        },
     }
 
 
@@ -487,7 +640,12 @@ def evaluate_invariants(
     }
 
     # 6. Implementation shortfall telemetry
-    shortfall = compute_implementation_shortfall(recent_orders, acct.get("marks") or {}, today_taipei=today)
+    shortfall = compute_implementation_shortfall(
+        recent_orders,
+        acct.get("marks") or {},
+        today_taipei=today,
+        now_utc=now_utc,
+    )
 
     invariants = {
         "1_daily_run_ok": inv_daily,
@@ -821,12 +979,10 @@ def _own_failure(state_dir: Path, local_n, remote_n) -> int:
     detail = traceback.format_exc()
     kind = (sys.exc_info()[0] or Exception).__name__
     now_ms = int(datetime.now(UTC).timestamp() * 1000)
-    try:
+    with contextlib.suppress(OSError):
         state_dir.mkdir(parents=True, exist_ok=True)
         with (state_dir / "errors.log").open("a", encoding="utf-8") as handle:
             handle.write(datetime.now(UTC).isoformat() + "\n" + detail + "\n")
-    except OSError:
-        pass
     try:
         notifier.deliver(
             state_dir,
@@ -856,8 +1012,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-notify", action="store_true", help="record state only without toast/OmniKeep alerts")
     parser.add_argument("--dev-pause", type=int, metavar="MINUTES", help="create dev-pause.lock for N minutes and exit")
     parser.add_argument("--dev-resume", action="store_true", help="remove dev-pause.lock and exit")
+    parser.add_argument("--verify-chain", action="store_true", help="verify hash-chain integrity of soak_attestations.jsonl and exit")
+    parser.add_argument("--install-task", action="store_true", help="register/update Windows Scheduled Task and exit")
+    parser.add_argument("--task-name", default=TASK_NAME, help="Windows Scheduled Task name for --install-task")
+    parser.add_argument("--logon-type", choices=("interactive", "s4u"), default="interactive", help="task logon type for --install-task")
+    parser.add_argument("--interval-minutes", type=int, default=10, help="task repeat interval in minutes for --install-task")
     args = parser.parse_args(argv)
 
+    if args.verify_chain:
+        rows = load_attestations(args.attestations)
+        ok_chain, errs = verify_attestation_chain(args.attestations)
+        out = {
+            "ok": ok_chain,
+            "path": str(args.attestations),
+            "rows": len(rows),
+            "latest_day": rows[-1].get("taipei_day") if rows else None,
+            "clean_streak_days": compute_clean_streak(rows, min_day=args.new_engine_start_day),
+            "errors": errs,
+        }
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0 if ok_chain else 2
+    if args.install_task:
+        res_task = install_scheduled_task(
+            repo=REPO,
+            task_name=args.task_name,
+            logon_type=args.logon_type,
+            interval_minutes=args.interval_minutes,
+        )
+        print(json.dumps(res_task, ensure_ascii=False, indent=2))
+        return 0 if res_task.get("ok") else 2
     if args.dev_pause is not None:
         info = write_dev_pause(args.dev_pause_file, args.dev_pause)
         print(json.dumps({"dev_pause_set": True, "path": str(args.dev_pause_file), **info}, ensure_ascii=False))

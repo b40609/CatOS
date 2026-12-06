@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.server
+import io
 import json
+import os
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -318,6 +325,135 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             self.assertEqual(len(pos), 1)
             self.assertEqual(pos[0]["instId"], "BTC-USDT-SWAP")
             self.assertEqual(pos[0]["pos"], "5")
+
+    def test_implementation_shortfall_tracks_fill_window_and_ref_slippage(self):
+        fill_dt = datetime(2026, 12, 6, 8, 5, 30, tzinfo=TPE).astimezone(UTC)
+        inst, _ = _healthy_payloads(day="2026-12-06", run_ts=fill_dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        orders = inst["recent_orders"]
+        marks = {"BTC-USDT-SWAP": "60300"}  # 50 bps away from 60000
+
+        near = guard.compute_implementation_shortfall(
+            orders, marks, today_taipei="2026-12-06", now_utc=fill_dt + timedelta(minutes=8)
+        )
+        self.assertEqual(near["measured_after_fill_minutes"], 8.0)
+        self.assertTrue(near["is_near_fill_window"])
+        self.assertEqual(near["mark_gap_note"], "near_fill_window")
+        self.assertIsNone(near["exec_slippage_bps"])
+        self.assertEqual(near["exec_slippage_note"], "ledger_has_no_decision_ref_px")
+
+        late = guard.compute_implementation_shortfall(
+            orders, marks, today_taipei="2026-12-06", now_utc=fill_dt + timedelta(minutes=60)
+        )
+        self.assertEqual(late["measured_after_fill_minutes"], 60.0)
+        self.assertFalse(late["is_near_fill_window"])
+        self.assertEqual(late["mark_gap_note"], "measured_after_15m_includes_intraday_drift")
+        self.assertEqual(late["time_invariant_metrics"], near["time_invariant_metrics"])
+
+        # Order with ref_px reports true signed execution slippage independent of later marks
+        orders_with_ref = [dict(o) for o in orders]
+        orders_with_ref[1]["ref_px"] = "60060"  # sell at 60000 vs ref 60060 -> ~9.99 bps unfavorable slippage
+        with_ref = guard.compute_implementation_shortfall(
+            orders_with_ref, marks, today_taipei="2026-12-06", now_utc=fill_dt + timedelta(minutes=60)
+        )
+        self.assertIsNotNone(with_ref["exec_slippage_bps"])
+        self.assertAlmostEqual(float(with_ref["exec_slippage_bps"]), 9.99, delta=0.05)
+
+    def test_autostart_refuses_to_kill_non_catos_port_owner(self):
+        class _DummyHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"hello":"other_service"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _DummyHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                res = guard._autostart_server(REPO, Path(td), f"http://127.0.0.1:{port}", wait_timeout_s=3.0)
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["reason"], "port_occupied_by_non_catos")
+            # Confirm the non-CatOS server is still alive and serving
+            alive = guard._http_get_json(f"http://127.0.0.1:{port}/ping", timeout=2.0)
+            self.assertEqual(alive, {"hello": "other_service"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_autostart_real_pythonw_launches_isolated_catos_server(self):
+        pythonw = REPO / ".venv" / "Scripts" / "pythonw.exe"
+        exe = pythonw if pythonw.is_file() else Path(sys.executable)
+        port = e2e._pick_free_port()
+        base_url = f"http://127.0.0.1:{port}"
+        pid: int | None = None
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work_dir = root / "isolated_work"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            cmd = [str(exe), "-B", str(TOOLS / "catos_e2e_accept.py"), "--serve-isolated", str(work_dir), str(port)]
+            try:
+                res = guard._autostart_server(
+                    REPO,
+                    root / "state",
+                    base_url,
+                    launch_cmd=cmd,
+                    wait_timeout_s=25.0,
+                )
+                pid = res.get("pid")
+                self.assertTrue(res["ok"], f"real pythonw autostart failed: {res}")
+                self.assertIsInstance(pid, int)
+                self.assertGreater(pid, 0)
+                self.assertEqual(res["version"].get("contract"), "catos.workspace.v1")
+                if pythonw.is_file():
+                    self.assertTrue(str(res.get("exe", "")).lower().endswith("pythonw.exe"))
+            finally:
+                if pid:
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True,
+                            check=False,
+                        )
+                    else:
+                        with contextlib.suppress(OSError):
+                            os.kill(pid, signal.SIGTERM)
+
+    def test_task_install_command_and_verify_chain_cli(self):
+        cmd_i = guard.build_task_install_command(repo=REPO, logon_type="interactive", interval_minutes=10)
+        self.assertIn("LogonType Interactive", cmd_i)
+        self.assertIn("AtLogOn -User $env:USERNAME", cmd_i)
+        self.assertIn("pythonw.exe", cmd_i)
+
+        cmd_s = guard.build_task_install_command(repo=REPO, logon_type="s4u", interval_minutes=10)
+        self.assertIn("LogonType S4U", cmd_s)
+        self.assertIn("AtStartup", cmd_s)
+        self.assertIn("RunLevel Highest", cmd_s)
+
+        with tempfile.TemporaryDirectory() as td:
+            att = Path(td) / "soak.jsonl"
+            guard.append_attestation(att, {"taipei_day": "2026-12-06", "all_passed": True})
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--verify-chain", "--attestations", str(att)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["rows"], 1)
+
+            att.write_text(att.read_text(encoding="utf-8").replace("true", "false", 1), encoding="utf-8")
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc2 = guard.main(["--verify-chain", "--attestations", str(att)])
+            self.assertEqual(rc2, 2)
+            self.assertFalse(json.loads(buf2.getvalue())["ok"])
 
 
 if __name__ == "__main__":
