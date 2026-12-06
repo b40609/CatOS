@@ -1,10 +1,11 @@
-"""One-shot isolated end-to-end acceptance suite for CatOS (Strategy -> Backtest -> Optimize -> Demo -> Kill/Restart -> Reconcile -> Alert).
+"""One-shot isolated dual-simulator end-to-end acceptance suite for CatOS (Virtual Paper 14D + OKX Demo + Live Demo Read-Only Parity).
 
-Runs exclusively against an isolated temporary directory and random localhost ports; never touches
-``outputs/core-portfolio``, ``~/.catos`` or the live ``127.0.0.1:8770`` service.
+Runs all mutating steps exclusively against an isolated temporary directory and random localhost ports;
+never writes to ``outputs/core-portfolio``, ``~/.catos`` or the live ``127.0.0.1:8770`` service.
+Step 10 performs a strictly read-only GET parity check against live ``127.0.0.1:8770`` (disable with ``--skip-live-demo-check``).
 
 Usage:
-    .venv/Scripts/python.exe -B tools/catos_e2e_accept.py [--notify-live] [--out <json>]
+    .venv/Scripts/python.exe -B tools/catos_e2e_accept.py [--notify-live] [--skip-live-demo-check] [--out <json>]
 
 Exit code:
     0  all acceptance steps passed
@@ -424,9 +425,15 @@ def _stop_proc(proc: subprocess.Popen[Any] | None, *, hard_kill: bool = False) -
                 lh.close()
 
 
-def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT_OUT) -> dict[str, Any]:
+def run_acceptance(
+    *,
+    notify_live: bool = False,
+    live_demo_url: str | None = "http://127.0.0.1:8770",
+    out_path: Path | None = DEFAULT_OUT,
+) -> dict[str, Any]:
     started = datetime.now(UTC).isoformat()
     steps: list[dict[str, Any]] = []
+    expected_steps = 10 if live_demo_url else 9
 
     def record(name: str, fn) -> Any:
         t0 = time.monotonic()
@@ -451,6 +458,7 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
 
     overall_ok = True
     fatal_error = ""
+    paper_pre_restart: dict[str, Any] = {}
     with tempfile.TemporaryDirectory(prefix="catos-e2e-accept-") as td:
         work_dir = Path(td)
         proc1: subprocess.Popen[str] | None = None
@@ -506,7 +514,7 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 assert rec["owned_positions"], f"expected non-empty positions after starting two strategies: {rec}"
                 return {"reconciled": rec}
 
-            record("4_start_strategies_and_reconcile", step_start_two_and_reconcile)
+            record("4_demo_start_strategies_and_reconcile", step_start_two_and_reconcile)
 
             def step_pause_resume_keep_isolation():
                 _, before = _http_json("GET", f"{base1}/api/portfolio/instances")
@@ -528,9 +536,45 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 assert c4 == 200 and r4.get("ok") is True
                 return {"peer_qty_unchanged": True, "reconciled_after_keep": rec}
 
-            record("5_pause_resume_stop_keep_isolation", step_pause_resume_keep_isolation)
+            record("5_demo_pause_resume_stop_keep_isolation", step_pause_resume_keep_isolation)
 
-            def step_kill_and_cold_restart_resume():
+            def step_paper_virtual_sim_init_and_7d():
+                nonlocal paper_pre_restart
+                c_rst, r_rst = _http_json(
+                    "POST",
+                    f"{base1}/api/portfolio/paper/reset",
+                    {"total_capital_usdt": "10000"},
+                )
+                assert c_rst == 200, f"paper reset failed: {c_rst} {r_rst}"
+                ov0 = r_rst.get("overview") or {}
+                assert ov0.get("mode") == "paper" and ov0.get("zero_key_ready") is True, ov0
+
+                # Step 7 consecutive trading days on virtual paper simulator (all 4 strategies incl. 3-coin carry)
+                last_ov: dict[str, Any] = ov0
+                for day_i in range(7):
+                    c_st, r_st = _http_json("POST", f"{base1}/api/portfolio/paper/step", {"advance_days": 1})
+                    assert c_st == 200 and (r_st.get("step") or {}).get("ok") is True, f"paper step {day_i + 1} failed: {c_st} {r_st}"
+                    last_ov = r_st.get("overview") or {}
+                    rec = last_ov.get("reconcile") or {}
+                    assert rec.get("reconciled") is True, f"paper reconcile failed at day {day_i + 1}: {rec}"
+                    assert D(rec.get("max_qty_drift", "1")) == ZERO, f"paper qty drift at day {day_i + 1}: {rec}"
+
+                active_strats = [s["strategy_id"] for s in (last_ov.get("strategies") or []) if int(s.get("open_legs", 0)) > 0]
+                assert last_ov.get("step_count") == 7, f"expected 7 steps, got {last_ov.get('step_count')}"
+                assert len(active_strats) >= 2, f"expected active paper strategies after 7d: {last_ov.get('strategies')}"
+                paper_pre_restart = {
+                    "step_count": last_ov.get("step_count"),
+                    "bar_index": last_ov.get("bar_index"),
+                    "as_of_utc": last_ov.get("as_of_utc"),
+                    "total_equity_usdt": (last_ov.get("account") or {}).get("total_equity_usdt"),
+                    "active_strategies": active_strats,
+                    "reconcile": last_ov.get("reconcile"),
+                }
+                return paper_pre_restart
+
+            record("6_paper_virtual_sim_init_and_7d_step", step_paper_virtual_sim_init_and_7d)
+
+            def step_kill_and_cold_restart_both_modes():
                 nonlocal proc1, proc2
                 _, pre = _http_json("GET", f"{base1}/api/portfolio/instances")
                 pre_states = {i["strategy_id"]: i["state"] for i in pre["instances"]}
@@ -546,13 +590,13 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 proc2 = _launch_isolated_server(work_dir, port2)
                 _wait_ready(base2)
 
+                # (A) Verify OKX Demo ledger survived cold restart & runs rebalance + stop(flatten)
                 _, post = _http_json("GET", f"{base2}/api/portfolio/instances")
                 post_states = {i["strategy_id"]: i["state"] for i in post["instances"]}
-                assert post_states == pre_states, f"state lost across cold restart: {pre_states} -> {post_states}"
+                assert post_states == pre_states, f"demo state lost across cold restart: {pre_states} -> {post_states}"
                 post_rec = _check_reconcile(base2)
-                assert post_rec["owned_positions"] == pre_rec["owned_positions"], "positions diverged across cold restart"
+                assert post_rec["owned_positions"] == pre_rec["owned_positions"], "demo positions diverged across cold restart"
 
-                # Execute rebalance + stop(flatten) on the restarted server
                 c_reb, r_reb = _http_json("POST", f"{base2}/api/portfolio/instances/rebalance", {"dry_run": False})
                 assert c_reb == 200 and (r_reb.get("rebalance") or {}).get("ok") is True, f"post-restart rebalance failed: {c_reb} {r_reb}"
 
@@ -565,15 +609,58 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 assert core_final["state"] == "stopped" and not core_final["last_qty"] and not core_final["pending_run"], core_final
                 assert xsmom_final["state"] == "running" and bool(xsmom_final["last_qty"]), xsmom_final
                 final_rec = _check_reconcile(base2)
+
+                # (B) Verify Virtual Paper Sim ledger survived cold restart with zero drift, step days 8..14, flatten-all & reset
+                c_ov, paper_post = _http_json("GET", f"{base2}/api/portfolio/overview")
+                assert c_ov == 200, f"paper overview after restart failed: {c_ov}"
+                assert paper_post.get("step_count") == paper_pre_restart["step_count"], (
+                    f"paper step_count drifted: {paper_pre_restart['step_count']} -> {paper_post.get('step_count')}"
+                )
+                assert paper_post.get("bar_index") == paper_pre_restart["bar_index"], "paper bar_index drifted across restart"
+                assert (paper_post.get("account") or {}).get("total_equity_usdt") == paper_pre_restart["total_equity_usdt"], (
+                    "paper equity drifted across restart"
+                )
+                assert (paper_post.get("reconcile") or {}).get("reconciled") is True, paper_post.get("reconcile")
+
+                paper_day14 = paper_post
+                for day_i in range(7):
+                    c_st, r_st = _http_json("POST", f"{base2}/api/portfolio/paper/step", {"advance_days": 1})
+                    assert c_st == 200 and (r_st.get("step") or {}).get("ok") is True, f"paper day {8 + day_i} failed: {c_st} {r_st}"
+                    paper_day14 = r_st.get("overview") or {}
+                    rec14 = paper_day14.get("reconcile") or {}
+                    assert rec14.get("reconciled") is True, f"paper reconcile failed at day {8 + day_i}: {rec14}"
+
+                assert paper_day14.get("step_count") == 14, f"expected 14 paper steps, got {paper_day14.get('step_count')}"
+
+                c_fa, r_fa = _http_json(
+                    "POST",
+                    f"{base2}/api/portfolio/actions/flatten-all",
+                    {"confirm_text": "全平清倉", "reason": "e2e_dual_sim_verify"},
+                )
+                assert c_fa == 200, f"paper flatten-all failed: {c_fa} {r_fa}"
+                _, paper_after_flat = _http_json("GET", f"{base2}/api/portfolio/overview")
+                open_legs_after_flat = sum(int(s.get("open_legs", 0)) for s in (paper_after_flat.get("strategies") or []))
+                assert open_legs_after_flat == 0, f"paper still has open legs after flatten-all: {paper_after_flat.get('strategies')}"
+                assert (paper_after_flat.get("reconcile") or {}).get("reconciled") is True, paper_after_flat.get("reconcile")
+
+                c_reset2, r_reset2 = _http_json("POST", f"{base2}/api/portfolio/paper/reset", {"total_capital_usdt": "10000"})
+                assert c_reset2 == 200 and (r_reset2.get("overview") or {}).get("step_count") == 0, r_reset2
+
                 return {
                     "restarted_port": port2,
-                    "states_preserved": post_states,
-                    "core_flattened_cleanly": True,
-                    "peer_still_running": True,
-                    "final_reconcile": final_rec,
+                    "demo_states_preserved": post_states,
+                    "demo_core_flattened_cleanly": True,
+                    "demo_peer_still_running": True,
+                    "demo_final_reconcile": final_rec,
+                    "paper_cold_restart_exact_match": True,
+                    "paper_day14_equity_usdt": (paper_day14.get("account") or {}).get("total_equity_usdt"),
+                    "paper_day14_as_of_utc": paper_day14.get("as_of_utc"),
+                    "paper_day14_reconcile": paper_day14.get("reconcile"),
+                    "paper_flatten_all_zero_legs": True,
+                    "paper_reset_clean": True,
                 }
 
-            record("6_hard_kill_cold_restart_and_flatten", step_kill_and_cold_restart_resume)
+            record("7_hard_kill_cold_restart_both_sim_modes", step_kill_and_cold_restart_both_modes)
 
             def step_carry_overlap_tests():
                 from tests.test_catos_lite_instances import (
@@ -588,14 +675,14 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 )
                 return {"tests_run": result.testsRun, "failures": len(result.failures), "errors": len(result.errors)}
 
-            record("7_carry_directional_overlap_regression", step_carry_overlap_tests)
+            record("8_carry_directional_overlap_regression", step_carry_overlap_tests)
 
             def step_owner_alert():
                 import demo_bot_notify as notifier
 
-                title = "CatOS 完整流程驗收：告警鏈路實測"
+                title = "CatOS 雙模擬盤完整驗收：告警鏈路實測"
                 body = (
-                    f"隔離 E2E 全流程（研究→回測→優化→啟用→殺進程冷重啟接續→對帳 0 差）已通過（{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}）。"
+                    f"隔離雙模擬盤 E2E 全流程（虛擬模擬 14 天＋OKX 模擬硬殺冷重啟接續＋對帳 0 差）已通過（{datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}）。"
                     "此為自動化驗收測試通知，正式模擬盤未受干擾。"
                 )
                 if notify_live:
@@ -606,7 +693,31 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
                 cfg_exists = notifier.config_path().is_file()
                 return {"mode": "dry_check", "owner_alert_config_exists": cfg_exists, "title": title}
 
-            record("8_owner_alert_delivery", step_owner_alert)
+            record("9_owner_alert_delivery", step_owner_alert)
+
+            if live_demo_url:
+                def step_live_okx_demo_readonly_parity():
+                    c_v, ver = _http_json("GET", f"{live_demo_url}/api/workspace/version", timeout=8.0)
+                    assert c_v == 200 and ver.get("contract") == "catos.workspace.v1", f"live version check failed: {c_v} {ver}"
+                    c_i, inst = _http_json("GET", f"{live_demo_url}/api/portfolio/instances", timeout=15.0)
+                    assert c_i == 200, f"live instances read failed: {c_i}"
+                    assert inst.get("live_locked") is True, "live_locked must be True on production Demo"
+                    assert inst.get("kill_switch_engaged") is False, "kill_switch_engaged unexpectedly True"
+                    assert inst.get("disaster_latched") is False, "disaster_latched unexpectedly True"
+                    acct = inst.get("account") or {}
+                    assert len(acct.get("pending_orders") or []) == 0, f"live demo has pending orders: {acct.get('pending_orders')}"
+                    rec = _check_reconcile(live_demo_url)
+                    running = [i["strategy_id"] for i in (inst.get("instances") or []) if i.get("state") == "running"]
+                    return {
+                        "url": live_demo_url,
+                        "readonly_only": True,
+                        "equity_usdt": acct.get("equity_usdt"),
+                        "running_strategies": running,
+                        "reconciled_instruments": len(rec["okx_positions"]),
+                        "exact_3way_zero_drift": True,
+                    }
+
+                record("10_live_okx_demo_readonly_parity", step_live_okx_demo_readonly_parity)
 
         except Exception as exc:  # noqa: BLE001
             overall_ok = False
@@ -616,12 +727,13 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
             _stop_proc(proc2, hard_kill=False)
 
     report = {
-        "schema": "catos.e2e_accept.v1",
+        "schema": "catos.e2e_accept.v2",
         "started_at_utc": started,
         "finished_at_utc": datetime.now(UTC).isoformat(),
         "isolated": True,
         "notify_live": notify_live,
-        "passed": overall_ok and len(steps) == 8 and all(s["passed"] for s in steps),
+        "live_demo_checked": bool(live_demo_url),
+        "passed": overall_ok and len(steps) == expected_steps and all(s["passed"] for s in steps),
         "fatal_error": fatal_error,
         "steps_passed": sum(1 for s in steps if s["passed"]),
         "steps_total": len(steps),
@@ -634,8 +746,10 @@ def run_acceptance(*, notify_live: bool = False, out_path: Path | None = DEFAULT
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CatOS isolated end-to-end acceptance runner")
-    parser.add_argument("--notify-live", action="store_true", help="send one real OmniKeep test alert at step 8")
+    parser = argparse.ArgumentParser(description="CatOS isolated dual-simulator end-to-end acceptance runner")
+    parser.add_argument("--notify-live", action="store_true", help="send one real OmniKeep test alert at step 9")
+    parser.add_argument("--live-demo-url", default="http://127.0.0.1:8770", help="live Demo URL for read-only step 10 parity check")
+    parser.add_argument("--skip-live-demo-check", action="store_true", help="skip read-only step 10 against live :8770")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output report JSON path")
     parser.add_argument("--serve-isolated", nargs=2, metavar=("WORK_DIR", "PORT"), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -643,7 +757,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.serve_isolated:
         return _serve_isolated(Path(args.serve_isolated[0]), int(args.serve_isolated[1]))
 
-    report = run_acceptance(notify_live=args.notify_live, out_path=args.out)
+    live_url = None if args.skip_live_demo_check else args.live_demo_url
+    report = run_acceptance(notify_live=args.notify_live, live_demo_url=live_url, out_path=args.out)
     if report.get("fatal_error") and not any(not s["passed"] for s in report["steps"]):
         print(f"[FATAL] {report['fatal_error']}", flush=True)
     print(f"Summary: {report['steps_passed']}/{report['steps_total']} passed -> {args.out}", flush=True)

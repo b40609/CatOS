@@ -206,8 +206,8 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
     ```
   - 校驗日結憑證雜湊鏈完整性：`tools/portfolio_soak_guard.py --verify-chain`
   - 註冊或升級排程（一般權限 `interactive`，或於系統管理員 PowerShell 升級免登入 `s4u`）：`tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u`
-- **隔離端對端驗收與離線穩健性大考**（零干擾 `:8770`、零改金流核心）：
-  - 8 步隔離端對端全鏈路驗收（研究→回測→優化→啟用→硬殺冷重啟接續→對帳 0 差→告警）：`.venv/Scripts/python.exe -B tools/catos_e2e_accept.py`（加 `--notify-live` 實發一則測試告警）
+- **隔離雙模擬盤端對端驗收與離線穩健性大考**（零干擾 `:8770`、零改金流核心）：
+  - 10 步雙模擬盤同步端對端驗收（研究→回測→優化→隔離 OKX Demo 啟用對帳→虛擬模擬盤 Paper 14 天步進→雙模式硬殺冷重啟接續＋全平重置→收租疊加回歸→告警→真實 `:8770` 唯讀三方對帳）：`.venv/Scripts/python.exe -B tools/catos_e2e_accept.py`（加 `--notify-live` 實發一則測試告警、`--skip-live-demo-check` 供純離線環境）
   - 三大方向策略離線穩健性大考（MCPT 1,000 次置換、DSR、4H/1D 延遲執行壓測、Donchian 2D 參數高原與 CSCV PBO）：`.venv/Scripts/python.exe -B tools/strategy_robustness_audit.py --perms 1000 --seed 42`
 
 - 告警先跳這台電腦的 Windows 通知；`~/.catos/owner-alert.json` 存在時再經 OmniKeep 發到手機（Telegram／Web Push／LINE，看你在 OmniKeep 設了哪些）。內容是 `{"omnikeep_root": "<OmniKeep 資料夾>", "python": "<OmniKeep 用的 python.exe>"}`。CatOS 用那個 Python 在子行程呼叫 OmniKeep 的 `app.owner_alert.send`，只取回各管道送達幾則，不讀 OmniKeep 的設定或金鑰。OmniKeep 不在、失敗或沒有任何管道送達：記下原因，本機通知照發，之後每 5 分鐘補送（約一小時後改等 6 小時重發）。同一個問題 6 小時重發一次，解除時手機收到一則「狀況解除」。
