@@ -1411,5 +1411,194 @@ class SchedulerTests(unittest.TestCase):
             self.assertEqual(load_instances(store, cfg)["core_tsmom_1d"]["state"], "paused")
 
 
+class CarryDirectionalOverlapQuantizationTests(unittest.TestCase):
+    """Verify R7 observation 2: carry_3_spot_swap + directional overlap on the same SWAP instrument.
+
+    ``execute_demo_rebalance`` quantizes carry's swap leg (``align_carry_pair_orders``) and
+    directional's swap leg (``quantize_single_order``) separately toward zero, whereas
+    ``_shares_after_run`` computes ``expected_total`` by truncating the summed virtual target.
+    When both carry and directional have fractional lots on the same side (e.g. -1.6 + -1.6 = -3.2
+    vs floor(-1.6) + floor(-1.6) = -2), ``owned_total`` differs from ``expected_total`` by 1 lot.
+    These tests lock the exact accounting invariants and edge behaviour before carry is re-enabled.
+    """
+
+    def test_same_side_carry_and_directional_overlap_keeps_exact_whole_lot_sum(self):
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            carry_3_spot_swap={"state": "running", "alloc_pct": "10", "multiplier": "1"},
+            core_tsmom_1d={"state": "running", "alloc_pct": "31", "multiplier": "1"},
+        )
+        # Price = 1000, lot_step = 0.01 BTC (10 USDT/lot):
+        # carry wants -1.6 lots (-16 USDT -> separate floor = -1 lot = -0.01 BTC)
+        # directional wants -1.6 lots (-16 USDT -> separate floor = -1 lot = -0.01 BTC)
+        # actual owned_total = -0.02 BTC (-2 lots), whereas summed target -3.2 lots floors to -3 lots.
+        marks = {"BTC-USDT": D("1000"), "BTC-USDT-SWAP": D("1000")}
+        lot_steps = {"BTC-USDT": D("0.0001"), "BTC-USDT-SWAP": D("0.01")}
+        vt = {
+            "carry_3_spot_swap": {"BTC-USDT": "10", "BTC-USDT-SWAP": "-16"},
+            "core_tsmom_1d": {"BTC-USDT-SWAP": "-16"},
+        }
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "m1", "inst_id": "BTC-USDT", "side": "buy", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"},
+                {"cl_ord_id": "m2", "inst_id": "BTC-USDT-SWAP", "side": "sell", "order_type": "market", "filled_qty": "0.02", "state": "FILLED"},
+            ],
+            "lot_steps": {k: str(v) for k, v in lot_steps.items()},
+            "skipped": [],
+        }
+        owned = {"BTC-USDT": D("0.01"), "BTC-USDT-SWAP": D("-0.02")}
+        record_run(inst, res, marks, trigger="daily", owned_qty=owned)
+
+        carry_swap = D(inst["carry_3_spot_swap"]["last_qty"].get("BTC-USDT-SWAP", "0"))
+        dir_swap = D(inst["core_tsmom_1d"]["last_qty"].get("BTC-USDT-SWAP", "0"))
+        self.assertEqual(carry_swap + dir_swap, owned["BTC-USDT-SWAP"])
+        self.assertEqual(carry_swap % lot_steps["BTC-USDT-SWAP"], ZERO)
+        self.assertEqual(dir_swap % lot_steps["BTC-USDT-SWAP"], ZERO)
+        self.assertEqual(D(inst["carry_3_spot_swap"]["last_qty"]["BTC-USDT"]), D("0.01"))
+
+    def test_opposite_side_carry_short_and_directional_long_keeps_exact_whole_lot_sum(self):
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            carry_3_spot_swap={"state": "running", "alloc_pct": "10", "multiplier": "1"},
+            core_tsmom_1d={"state": "running", "alloc_pct": "31", "multiplier": "1"},
+        )
+        # carry short -1.6 lots -> floor -1 lot; directional long +2.7 lots -> floor +2 lots => net +1 lot (+0.01)
+        marks = {"BTC-USDT": D("1000"), "BTC-USDT-SWAP": D("1000")}
+        lot_steps = {"BTC-USDT": D("0.0001"), "BTC-USDT-SWAP": D("0.01")}
+        vt = {
+            "carry_3_spot_swap": {"BTC-USDT": "10", "BTC-USDT-SWAP": "-16"},
+            "core_tsmom_1d": {"BTC-USDT-SWAP": "27"},
+        }
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "m1", "inst_id": "BTC-USDT", "side": "buy", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"},
+                {"cl_ord_id": "m2", "inst_id": "BTC-USDT-SWAP", "side": "buy", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"},
+            ],
+            "lot_steps": {k: str(v) for k, v in lot_steps.items()},
+            "skipped": [],
+        }
+        owned = {"BTC-USDT": D("0.01"), "BTC-USDT-SWAP": D("0.01")}
+        record_run(inst, res, marks, trigger="daily", owned_qty=owned)
+
+        carry_swap = D(inst["carry_3_spot_swap"]["last_qty"].get("BTC-USDT-SWAP", "0"))
+        dir_swap = D(inst["core_tsmom_1d"]["last_qty"].get("BTC-USDT-SWAP", "0"))
+        self.assertEqual(carry_swap + dir_swap, owned["BTC-USDT-SWAP"])
+        self.assertEqual(carry_swap % lot_steps["BTC-USDT-SWAP"], ZERO)
+        self.assertEqual(dir_swap % lot_steps["BTC-USDT-SWAP"], ZERO)
+
+    def test_overlap_1lot_truncation_gap_while_peer_flattens_with_fresh_movers_clears_exit(self):
+        # When carry (-1.6 -> -1 lot) and running dir (-1.6 -> -1 lot) both open fresh alongside a
+        # flattening peer (+1 -> 0), the +1.2-lot residual splits across all three opposing movers
+        # proportionally, so the flattening peer receives < 1 lot and truncates cleanly to 0.
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            carry_3_spot_swap={"state": "running", "alloc_pct": "10", "multiplier": "1"},
+            core_tsmom_1d={"state": "running", "alloc_pct": "31", "multiplier": "1"},
+            donchian_ens_9={
+                "state": "stopped",
+                "stop_mode": "flatten",
+                "pending_run": True,
+                "last_qty": {"BTC-USDT-SWAP": "0.01"},
+            },
+        )
+        marks = {"BTC-USDT": D("1000"), "BTC-USDT-SWAP": D("1000")}
+        lot_steps = {"BTC-USDT": D("0.0001"), "BTC-USDT-SWAP": D("0.01")}
+        vt = {
+            "carry_3_spot_swap": {"BTC-USDT": "10", "BTC-USDT-SWAP": "-16"},
+            "core_tsmom_1d": {"BTC-USDT-SWAP": "-16"},
+        }
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "m1", "inst_id": "BTC-USDT", "side": "buy", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"},
+                {"cl_ord_id": "m2", "inst_id": "BTC-USDT-SWAP", "side": "sell", "order_type": "market", "filled_qty": "0.03", "state": "FILLED"},
+            ],
+            "lot_steps": {k: str(v) for k, v in lot_steps.items()},
+            "skipped": [],
+        }
+        owned = {"BTC-USDT": D("0.01"), "BTC-USDT-SWAP": D("-0.02")}
+        record_run(inst, res, marks, trigger="stop_flatten", owned_qty=owned)
+
+        total_swap = sum(
+            (D(inst[s]["last_qty"].get("BTC-USDT-SWAP", "0")) for s in ("carry_3_spot_swap", "core_tsmom_1d", "donchian_ens_9")),
+            ZERO,
+        )
+        self.assertEqual(total_swap, owned["BTC-USDT-SWAP"])
+        for s in ("carry_3_spot_swap", "core_tsmom_1d", "donchian_ens_9"):
+            q = D(inst[s]["last_qty"].get("BTC-USDT-SWAP", "0"))
+            self.assertEqual(q % lot_steps["BTC-USDT-SWAP"], ZERO)
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"].get("BTC-USDT-SWAP", "0")), ZERO)
+        self.assertFalse(inst["donchian_ens_9"]["pending_run"])
+
+    def test_overlap_1lot_truncation_gap_with_static_peers_pins_flattening_edge_and_preserves_sum(self):
+        # Exact R7 obs 2 worst case: carry and core_tsmom_1d ALREADY hold -1.6 lots worth of target
+        # (prev = -0.02 each -> delta = +0.004 > 0), while donchian_ens_9 is LONG (+0.02) flattening to 0
+        # (delta = -0.02 < 0). Because separate truncation delivers owned = -0.02 instead of summed
+        # expected_total = -0.03 (pure_rounding=False), positive residual +0.012 lands solely on the
+        # opposing flattening peer, leaving it with +0.01 (pending_run=True) while exact sum == owned.
+        cfg = LitePortfolioConfig()
+        inst = _instances(
+            cfg,
+            carry_3_spot_swap={
+                "state": "running",
+                "alloc_pct": "10",
+                "multiplier": "1",
+                "last_qty": {"BTC-USDT": "0.01", "BTC-USDT-SWAP": "-0.02"},
+            },
+            core_tsmom_1d={
+                "state": "running",
+                "alloc_pct": "31",
+                "multiplier": "1",
+                "last_qty": {"BTC-USDT-SWAP": "-0.02"},
+            },
+            donchian_ens_9={
+                "state": "stopped",
+                "stop_mode": "flatten",
+                "pending_run": True,
+                "last_qty": {"BTC-USDT-SWAP": "0.02"},
+            },
+        )
+        marks = {"BTC-USDT": D("1000"), "BTC-USDT-SWAP": D("1000")}
+        lot_steps = {"BTC-USDT": D("0.0001"), "BTC-USDT-SWAP": D("0.01")}
+        vt = {
+            "carry_3_spot_swap": {"BTC-USDT": "10", "BTC-USDT-SWAP": "-16"},
+            "core_tsmom_1d": {"BTC-USDT-SWAP": "-16"},
+        }
+        res = {
+            "ok": True,
+            "strategy_virtual_targets": vt,
+            "planned_orders": [],
+            "executed_orders": [
+                {"cl_ord_id": "m2", "inst_id": "BTC-USDT-SWAP", "side": "sell", "order_type": "market", "filled_qty": "0.01", "state": "FILLED"},
+            ],
+            "lot_steps": {k: str(v) for k, v in lot_steps.items()},
+            "skipped": [],
+        }
+        owned = {"BTC-USDT": D("0.01"), "BTC-USDT-SWAP": D("-0.02")}
+        record_run(inst, res, marks, trigger="stop_flatten", owned_qty=owned)
+
+        total_swap = sum(
+            (D(inst[s]["last_qty"].get("BTC-USDT-SWAP", "0")) for s in ("carry_3_spot_swap", "core_tsmom_1d", "donchian_ens_9")),
+            ZERO,
+        )
+        self.assertEqual(total_swap, owned["BTC-USDT-SWAP"])
+        for s in ("carry_3_spot_swap", "core_tsmom_1d", "donchian_ens_9"):
+            q = D(inst[s]["last_qty"].get("BTC-USDT-SWAP", "0"))
+            self.assertEqual(q % lot_steps["BTC-USDT-SWAP"], ZERO)
+        self.assertEqual(D(inst["donchian_ens_9"]["last_qty"].get("BTC-USDT-SWAP", "0")), D("0.01"))
+        self.assertTrue(inst["donchian_ens_9"]["pending_run"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,898 @@
+"""External watchdog, daily 08:10 attestation ledger, implementation-shortfall tracker & canary promotion notifier for CatOS portfolio demo.
+
+Design principles (Move 37+ / R2 + R6):
+- Zero modifications to ``catos_lite/`` trading core; read-only against ``127.0.0.1:8770`` APIs.
+- Never reads or prints credentials, never submits orders, never auto-upgrades leverage (1.0x -> 1.5x -> 2.0x
+  always requires operator decision; this guard only notifies when a gate is satisfied).
+- Respects ``outputs/core-portfolio/dev-pause.lock`` so frontend dev restarts never fight the watchdog.
+- Appends one hash-chained daily attestation record per Taipei day into ``soak_attestations.jsonl`` with
+  6 hard invariants (including execution implementation-shortfall fee/chase telemetry and honest catch-up delay).
+
+Usage:
+    .venv/Scripts/pythonw.exe tools/portfolio_soak_guard.py [--once] [--no-autostart] [--no-notify]
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-pause 20
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-resume
+
+Exit code:
+    0  healthy (or maintenance paused / within normal retry window)
+    2  one or more problems detected
+    1  internal guard error (recorded to errors.log and announced)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import socket
+import subprocess
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.request
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+REPO = Path(__file__).resolve().parents[1]
+for _p in (str(REPO), str(Path(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import demo_bot_notify as notifier  # standard library only
+
+D = Decimal
+ZERO = D("0")
+TPE = timezone(timedelta(hours=8))
+
+DEFAULT_BASE_URL = "http://127.0.0.1:8770"
+DEFAULT_PORTFOLIO_DIR = REPO / "outputs" / "core-portfolio"
+DEFAULT_STATE_DIR = REPO / "outputs" / "portfolio-soak-guard"
+DEFAULT_ATTESTATIONS = DEFAULT_PORTFOLIO_DIR / "soak_attestations.jsonl"
+DEFAULT_DEV_PAUSE = DEFAULT_PORTFOLIO_DIR / "dev-pause.lock"
+DEFAULT_SOAK_START_DAY = "2026-12-04"
+DEFAULT_NEW_ENGINE_START_DAY = "2026-12-06"
+
+DAILY_RUN_HOUR = 8
+DAILY_RUN_MINUTE = 5
+ATTEST_OPEN_MINUTE = 10      # 08:10 Taipei
+RETRY_GRACE_HOUR = 9
+RETRY_GRACE_MINUTE = 5       # 09:05 Taipei (covers 4 retries x 15m from 08:05)
+MONITOR_MAX_AGE_S = 900      # 15 minutes
+MAX_AUTOSTARTS_24H = 3
+AUTOSTART_COOLDOWN_S = 600   # 10 minutes
+MAX_AVG_FEE_BPS = D("15")    # OKX LV1 taker is 5 bps; > 15 bps flags fee/currency anomaly
+DEV_PAUSE_DEFAULT_EXPIRE_H = 4
+DIRECTIONAL_IDS = ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7")
+
+ALERT_TITLE = "CatOS 模擬盤守護：需要你看一下"
+SELF_TITLE = "CatOS 模擬盤守護程式發生錯誤"
+PROMO_TITLE = "CatOS 模擬盤達標通知"
+RECOVER_TITLE = "CatOS 8770 服務已自動拉起"
+
+
+def _d(val: Any, default: Decimal = ZERO) -> Decimal:
+    try:
+        if val is None or val == "":
+            return default
+        return D(str(val))
+    except (ArithmeticError, ValueError, TypeError):
+        return default
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        text = str(ts).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def _taipei_day(dt: datetime) -> str:
+    return dt.astimezone(TPE).strftime("%Y-%m-%d")
+
+
+def _day_num(day_str: str, start_day: str) -> int:
+    d0 = datetime.strptime(start_day, "%Y-%m-%d").date()
+    d1 = datetime.strptime(day_str, "%Y-%m-%d").date()
+    return (d1 - d0).days + 1
+
+
+def _canonical_hash(record_without_hash: dict[str, Any]) -> str:
+    payload = json.dumps(record_without_hash, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_attestations(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                rows.append(obj)
+        except ValueError:
+            continue
+    return rows
+
+
+def verify_attestation_chain(path: Path) -> tuple[bool, list[str]]:
+    """Verify hash-chain integrity of ``soak_attestations.jsonl``."""
+    rows = load_attestations(path)
+    errors: list[str] = []
+    expected_prev = "GENESIS"
+    seen_days: set[str] = set()
+    for idx, row in enumerate(rows):
+        day = str(row.get("taipei_day") or "")
+        if day in seen_days:
+            errors.append(f"line {idx + 1}: duplicate taipei_day {day}")
+        seen_days.add(day)
+        prev = str(row.get("prev_sha256") or "")
+        if prev != expected_prev:
+            errors.append(f"line {idx + 1}: prev_sha256 mismatch ({prev} != {expected_prev})")
+        given_hash = str(row.get("sha256") or "")
+        body = {k: v for k, v in row.items() if k != "sha256"}
+        calc = _canonical_hash(body)
+        if given_hash != calc:
+            errors.append(f"line {idx + 1}: sha256 mismatch ({given_hash} != {calc})")
+        expected_prev = given_hash
+    return len(errors) == 0, errors
+
+
+def append_attestation(path: Path, record: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    """Idempotently append one hash-chained attestation per Taipei day. Returns (written, final_row)."""
+    rows = load_attestations(path)
+    day = str(record["taipei_day"])
+    for existing in rows:
+        if existing.get("taipei_day") == day:
+            return False, existing
+    prev_hash = str(rows[-1]["sha256"]) if rows and rows[-1].get("sha256") else "GENESIS"
+    body = dict(record, prev_sha256=prev_hash)
+    body.pop("sha256", None)
+    row = dict(body, sha256=_canonical_hash(body))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return True, row
+
+
+def compute_clean_streak(rows: list[dict[str, Any]], *, min_day: str | None = None) -> int:
+    """Count consecutive trailing passing days (calendar-adjacent) in the attestation ledger."""
+    filtered = [r for r in rows if not min_day or str(r.get("taipei_day") or "") >= min_day]
+    if not filtered:
+        return 0
+    streak = 0
+    prev_date = None
+    for row in reversed(filtered):
+        if not row.get("all_passed"):
+            break
+        try:
+            cur_date = datetime.strptime(str(row["taipei_day"]), "%Y-%m-%d").date()
+        except (KeyError, ValueError):
+            break
+        if prev_date is not None and (prev_date - cur_date).days != 1:
+            break
+        streak += 1
+        prev_date = cur_date
+    return streak
+
+
+def compute_multiplier_streak(rows: list[dict[str, Any]], target_mult: Decimal) -> int:
+    """Count consecutive trailing passing days where all running directional strategies used >= target_mult."""
+    streak = 0
+    prev_date = None
+    for row in reversed(rows):
+        if not row.get("all_passed"):
+            break
+        mults = row.get("active_multipliers") or {}
+        if not mults:
+            break
+        if not all(_d(v) == target_mult for v in mults.values()):
+            break
+        try:
+            cur_date = datetime.strptime(str(row["taipei_day"]), "%Y-%m-%d").date()
+        except (KeyError, ValueError):
+            break
+        if prev_date is not None and (prev_date - cur_date).days != 1:
+            break
+        streak += 1
+        prev_date = cur_date
+    return streak
+
+
+def read_dev_pause(path: Path, now_utc: datetime) -> dict[str, Any]:
+    """Check maintenance pause lock created by frontend dev sessions to avoid port-restart races."""
+    if not path.is_file():
+        return {"active": False, "expired": False, "reason": ""}
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+        info = json.loads(raw) if raw.startswith("{") else {"note": raw}
+    except (OSError, ValueError):
+        info = {}
+    until = _parse_iso(info.get("until_utc"))
+    if until is None:
+        try:
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+            until = mtime + timedelta(hours=DEV_PAUSE_DEFAULT_EXPIRE_H)
+        except OSError:
+            return {"active": False, "expired": False, "reason": ""}
+    if now_utc <= until:
+        return {
+            "active": True,
+            "expired": False,
+            "until_utc": until.isoformat(),
+            "reason": str(info.get("note") or "dev_maintenance"),
+        }
+    return {
+        "active": False,
+        "expired": True,
+        "until_utc": until.isoformat(),
+        "reason": "dev_pause_lock_expired",
+    }
+
+
+def write_dev_pause(path: Path, minutes: int, note: str = "frontend_dev_restart") -> dict[str, Any]:
+    now = datetime.now(UTC)
+    until = now + timedelta(minutes=max(1, minutes))
+    payload = {"created_at_utc": now.isoformat(), "until_utc": until.isoformat(), "note": note}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
+def _http_get_json(url: str, timeout: float = 8.0) -> dict[str, Any]:
+    req = urllib.request.Request(url, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _tcp_port_open(host: str, port: int, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _autostart_server(repo: Path, state_dir: Path, base_url: str) -> dict[str, Any]:
+    """Start CatOS workspace_api cleanly in the background (never kills any unknown port owner)."""
+    parsed = urlparse(base_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = int(parsed.port or 8770)
+    if _tcp_port_open(host, port):
+        return {"ok": False, "reason": "port_occupied_by_non_catos"}
+
+    pythonw = repo / ".venv" / "Scripts" / "pythonw.exe"
+    exe = pythonw if pythonw.is_file() else Path(sys.executable)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    log_path = state_dir / "server-autostart.log"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    with log_path.open("a", encoding="utf-8") as logf:
+        logf.write(f"\n[{datetime.now(UTC).isoformat()}] autostarting catos.workspace_api via {exe}\n")
+        proc = subprocess.Popen(
+            [str(exe), "-B", "-m", "catos.workspace_api"],
+            cwd=str(repo),
+            stdout=logf,
+            stderr=logf,
+            creationflags=flags,
+            close_fds=True,
+        )
+    deadline = time.monotonic() + 20.0
+    last_err = ""
+    while time.monotonic() < deadline:
+        try:
+            ver = _http_get_json(f"{base_url}/api/workspace/version", timeout=2.0)
+            if ver.get("contract") == "catos.workspace.v1":
+                return {"ok": True, "pid": proc.pid, "version": ver}
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+        time.sleep(0.5)
+    return {"ok": False, "reason": "autostart_health_timeout", "pid": proc.pid, "last_error": last_err}
+
+
+def compute_implementation_shortfall(
+    recent_orders: list[dict[str, Any]],
+    marks: dict[str, Any],
+    *,
+    today_taipei: str,
+) -> dict[str, Any]:
+    """Compute daily execution cost & drift metrics (fees bps, mark gap bps, maker-chase ratio)."""
+    day_orders: list[dict[str, Any]] = []
+    for o in recent_orders or []:
+        dt = _parse_iso(o.get("ts_utc"))
+        if dt is not None and _taipei_day(dt) == today_taipei:
+            day_orders.append(o)
+
+    filled = [o for o in day_orders if str(o.get("state") or "") == "FILLED"]
+    maker_attempts = [
+        o for o in day_orders if str(o.get("order_type") or "") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr")
+    ]
+    chase_fills = [o for o in filled if str(o.get("cl_ord_id") or "").startswith("chs")]
+
+    total_notional = ZERO
+    total_fees = ZERO
+    mark_gaps_bps: list[Decimal] = []
+
+    for o in filled:
+        qty = abs(_d(o.get("filled_qty")))
+        px = _d(o.get("avg_px"))
+        fee = abs(_d(o.get("fee_usdt")))
+        notional = qty * px
+        total_notional += notional
+        total_fees += fee
+        iid = str(o.get("inst_id") or "")
+        mark_px = _d((marks or {}).get(iid))
+        if px > ZERO and mark_px > ZERO:
+            gap_bps = abs(px - mark_px) / mark_px * D("10000")
+            mark_gaps_bps.append(gap_bps)
+
+    avg_fee_bps = (total_fees / total_notional * D("10000")) if total_notional > ZERO else ZERO
+    avg_mark_gap_bps = (sum(mark_gaps_bps, ZERO) / D(len(mark_gaps_bps))) if mark_gaps_bps else ZERO
+    chase_ratio_pct = (D(len(chase_fills)) / D(len(maker_attempts)) * D("100")) if maker_attempts else ZERO
+
+    passed = avg_fee_bps <= MAX_AVG_FEE_BPS
+    return {
+        "passed": passed,
+        "today_orders_total": len(day_orders),
+        "filled_count": len(filled),
+        "maker_attempts": len(maker_attempts),
+        "chase_fills": len(chase_fills),
+        "chase_ratio_pct": str(round(chase_ratio_pct, 2)),
+        "total_notional_usdt": str(round(total_notional, 2)),
+        "daily_fees_usdt": str(round(total_fees, 6)),
+        "avg_fee_bps": str(round(avg_fee_bps, 2)),
+        "max_fee_bps_limit": str(MAX_AVG_FEE_BPS),
+        "avg_mark_gap_bps": str(round(avg_mark_gap_bps, 2)),
+    }
+
+
+def evaluate_invariants(
+    inst_payload: dict[str, Any],
+    hist_payload: dict[str, Any],
+    *,
+    now_utc: datetime,
+) -> dict[str, Any]:
+    """Evaluate the 6 hard invariants against read-only /instances and /demo/history payloads."""
+    now_tpe = now_utc.astimezone(TPE)
+    today = now_tpe.strftime("%Y-%m-%d")
+    sched = inst_payload.get("scheduler") or {}
+    acct = inst_payload.get("account") or {}
+    instances = inst_payload.get("instances") or []
+    recent_orders = inst_payload.get("recent_orders") or hist_payload.get("orders") or []
+
+    # 1. Daily run status + honest catch-up delay + retry window awareness
+    last_day = str(sched.get("last_auto_run_day") or "")
+    last_res = sched.get("last_result") or {}
+    attempts = int(sched.get("attempts_today") or 0)
+    max_attempts = int(sched.get("max_attempts") or 4)
+    before_attest_open = (now_tpe.hour, now_tpe.minute) < (DAILY_RUN_HOUR, ATTEST_OPEN_MINUTE)
+    in_retry_grace = (DAILY_RUN_HOUR, ATTEST_OPEN_MINUTE) <= (now_tpe.hour, now_tpe.minute) <= (RETRY_GRACE_HOUR, RETRY_GRACE_MINUTE)
+
+    delay_minutes = 0.0
+    delayed_catchup = False
+    run_ts_utc = str(last_res.get("ts") or "")
+    run_dt = _parse_iso(run_ts_utc)
+    if last_day == today and run_dt is not None:
+        target_tpe = datetime(now_tpe.year, now_tpe.month, now_tpe.day, DAILY_RUN_HOUR, DAILY_RUN_MINUTE, tzinfo=TPE)
+        delta_m = (run_dt.astimezone(TPE) - target_tpe).total_seconds() / 60.0
+        delay_minutes = round(max(0.0, delta_m), 2)
+        delayed_catchup = delay_minutes > 10.0
+
+    daily_ran_ok = last_day == today and bool(last_res.get("ok"))
+    if daily_ran_ok:
+        window_state = "attested_ready"
+        inv_daily = {"passed": True, "detail": f"last_auto_run_day={last_day}, ok=True, delay_min={delay_minutes}"}
+    elif before_attest_open:
+        window_state = "before_0810_taipei"
+        inv_daily = {"passed": True, "detail": f"尚未到 08:10 核證視窗（last_auto_run_day={last_day or 'none'}）"}
+    elif in_retry_grace and attempts < max_attempts:
+        window_state = "retry_window_waiting"
+        inv_daily = {"passed": True, "detail": f"位於 08:10-09:05 重試寬限窗（attempts={attempts}/{max_attempts}）"}
+    else:
+        window_state = "daily_missed_or_failed"
+        inv_daily = {
+            "passed": False,
+            "detail": f"今日 {today} 自動調倉未完成（last_day={last_day or 'none'}, ok={last_res.get('ok')}, error={sched.get('error')}）",
+        }
+
+    # 2. Three-way exact position reconciliation (OKX == owned_positions == sum(strategy last_qty))
+    okx_pos: dict[str, Decimal] = {}
+    for p in acct.get("positions") or []:
+        q = _d(p.get("qty"))
+        if q != ZERO:
+            okx_pos[str(p["inst_id"])] = q
+
+    owned_pos: dict[str, Decimal] = {}
+    for iid, q_s in (hist_payload.get("owned_positions") or {}).items():
+        q = _d(q_s)
+        if q != ZERO:
+            owned_pos[str(iid)] = q
+
+    strat_sum: dict[str, Decimal] = {}
+    for it in instances:
+        for iid, q_s in (it.get("last_qty") or {}).items():
+            q = _d(q_s)
+            if q != ZERO:
+                strat_sum[str(iid)] = strat_sum.get(str(iid), ZERO) + q
+    strat_sum = {k: v for k, v in strat_sum.items() if v != ZERO}
+
+    mismatches: list[dict[str, str]] = []
+    for iid in sorted(set(okx_pos) | set(owned_pos) | set(strat_sum)):
+        a, b, c = okx_pos.get(iid, ZERO), owned_pos.get(iid, ZERO), strat_sum.get(iid, ZERO)
+        if not (a == b == c):
+            mismatches.append({"inst_id": iid, "okx": str(a), "owned": str(b), "strat_sum": str(c)})
+    inv_reconcile = {
+        "passed": len(mismatches) == 0,
+        "instruments": len(okx_pos),
+        "mismatches": mismatches,
+    }
+
+    # 3. No open pending orders and no UNKNOWN/REJECTED orders today
+    pending_orders = acct.get("pending_orders") or []
+    bad_today: list[str] = []
+    for o in recent_orders:
+        dt = _parse_iso(o.get("ts_utc"))
+        st = str(o.get("state") or "")
+        if dt is not None and _taipei_day(dt) == today and st in ("UNKNOWN", "REJECTED"):
+            bad_today.append(f"{o.get('inst_id')}:{o.get('cl_ord_id')}({st})")
+    inv_orders = {
+        "passed": len(pending_orders) == 0 and len(bad_today) == 0,
+        "pending_count": len(pending_orders),
+        "bad_today": bad_today,
+    }
+
+    # 4. No unexpected halt / kill-switch / disaster latch / live unlock / all-directional-stopped
+    ks = bool(inst_payload.get("kill_switch_engaged"))
+    dl = bool(inst_payload.get("disaster_latched"))
+    live_locked = inst_payload.get("live_locked") is True
+    running_dirs = [it for it in instances if it.get("strategy_id") in DIRECTIONAL_IDS and it.get("state") == "running"]
+    active_multipliers = {str(it["strategy_id"]): str(it.get("multiplier") or "") for it in running_dirs}
+    halt_issues: list[str] = []
+    if ks:
+        halt_issues.append("kill_switch_engaged")
+    if dl:
+        halt_issues.append("disaster_latched")
+    if not live_locked:
+        halt_issues.append("live_locked_false")
+    if not running_dirs:
+        halt_issues.append("no_running_directional_strategy")
+    inv_halt = {
+        "passed": len(halt_issues) == 0,
+        "running_directional_count": len(running_dirs),
+        "issues": halt_issues,
+    }
+
+    # 5. Scheduler thread alive & monitor heartbeat fresh
+    thread_alive = bool(sched.get("thread_alive"))
+    mon_dt = _parse_iso(sched.get("last_monitor_at"))
+    mon_age_s = round((now_utc - mon_dt).total_seconds(), 1) if mon_dt is not None else None
+    mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S)
+    inv_monitor = {
+        "passed": mon_ok,
+        "thread_alive": thread_alive,
+        "last_monitor_at": sched.get("last_monitor_at"),
+        "monitor_age_s": mon_age_s,
+    }
+
+    # 6. Implementation shortfall telemetry
+    shortfall = compute_implementation_shortfall(recent_orders, acct.get("marks") or {}, today_taipei=today)
+
+    invariants = {
+        "1_daily_run_ok": inv_daily,
+        "2_reconcile_exact": inv_reconcile,
+        "3_no_open_or_bad_orders": inv_orders,
+        "4_no_unexpected_halt": inv_halt,
+        "5_monitor_fresh": inv_monitor,
+        "6_implementation_shortfall": shortfall,
+    }
+    all_passed = all(bool(v.get("passed")) for v in invariants.values())
+
+    return {
+        "taipei_day": today,
+        "window_state": window_state,
+        "daily_ran_ok": daily_ran_ok,
+        "run_ts_utc": run_ts_utc,
+        "delay_minutes": delay_minutes,
+        "delayed_catchup": delayed_catchup,
+        "equity_usdt": str(acct.get("equity_usdt") or ""),
+        "active_multipliers": active_multipliers,
+        "invariants": invariants,
+        "all_passed": all_passed,
+    }
+
+
+def _record_autostart_attempt(state_dir: Path, now_utc: datetime, outcome: dict[str, Any]) -> None:
+    path = state_dir / "autostart_history.jsonl"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts_utc": now_utc.isoformat(), **outcome}, ensure_ascii=False) + "\n")
+
+
+def _recent_autostarts(state_dir: Path, now_utc: datetime) -> list[datetime]:
+    path = state_dir / "autostart_history.jsonl"
+    if not path.is_file():
+        return []
+    out: list[datetime] = []
+    cutoff = now_utc - timedelta(hours=24)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+            dt = _parse_iso(row.get("ts_utc"))
+            if dt is not None and dt >= cutoff:
+                out.append(dt)
+        except ValueError:
+            continue
+    return out
+
+
+def _evaluate_promotions(
+    rows: list[dict[str, Any]],
+    *,
+    latest_row: dict[str, Any],
+    soak_start_day: str,
+    new_engine_start_day: str,
+    state_dir: Path,
+    now_ms: int,
+    local_notify,
+    remote_notify,
+) -> list[dict[str, Any]]:
+    """One-time canary promotion push notifications (never mutates leverage automatically)."""
+    if not latest_row.get("all_passed"):
+        return []
+    m_path = state_dir / "milestones.json"
+    sent_map = notifier.load(m_path) or {}
+    triggered: list[dict[str, Any]] = []
+
+    today = str(latest_row["taipei_day"])
+    soak_day = _day_num(today, soak_start_day)
+    clean_streak = compute_clean_streak(rows, min_day=new_engine_start_day)
+    mults = latest_row.get("active_multipliers") or {}
+    mult_vals = [_d(v) for v in mults.values()]
+    shortfall = (latest_row.get("invariants") or {}).get("6_implementation_shortfall") or {}
+    fee_bps = shortfall.get("avg_fee_bps", "0")
+
+    def fire_once(key: str, msg: str) -> None:
+        if key in sent_map:
+            return
+        sent_map[key] = {"sent_at_utc": datetime.fromtimestamp(now_ms / 1000, UTC).isoformat(), "taipei_day": today, "message": msg}
+        notifier.save(m_path, sent_map)
+        notifier.deliver(
+            state_dir,
+            f"milestone:{key}",
+            PROMO_TITLE,
+            msg,
+            now_ms,
+            local=local_notify,
+            remote=remote_notify,
+            repeat=False,
+            fields={"milestone": key, "taipei_day": today},
+        )
+        triggered.append({"milestone": key, "message": msg})
+
+    # Gate 1: 1.0x -> 1.5x (on/after 2026-12-08 with >= 3 consecutive clean daily runs on the new engine)
+    if mult_vals and all(m <= D("1.0") for m in mult_vals) and today >= "2026-12-08" and clean_streak >= 3:
+        fire_once(
+            "ready_for_1_5x",
+            f"CatOS 新版模擬盤 1.0x 已連續 {clean_streak} 個交易日 6/6 核證全過（今日權益 {latest_row.get('equity_usdt')} U、平均手續費 {fee_bps} bps、三方對帳 0 差）。可拍板升至 1.5x（未經你同意不會自動調高倍率）。",
+        )
+
+    # Gate 2: 1.5x -> 2.0x (4 consecutive clean days at 1.5x)
+    if mult_vals and all(m == D("1.5") for m in mult_vals) and compute_multiplier_streak(rows, D("1.5")) >= 4:
+        fire_once(
+            "ready_for_2_0x",
+            f"CatOS 模擬盤 1.5x 已連續 4 個交易日 6/6 核證全過（今日權益 {latest_row.get('equity_usdt')} U）。可拍板升至 2.0x。",
+        )
+
+    # Gate 3: 14-day soak complete
+    if soak_day >= 14 and clean_streak >= 7:
+        fire_once(
+            "soak_14d_complete",
+            f"CatOS 模擬盤已達第 {soak_day} 天（近期連穩 {clean_streak} 天、6/6 全過）。14 天觀察期達標，可檢視 soak_attestations.jsonl 並進入實盤前排程解耦（走法 2）。",
+        )
+
+    return triggered
+
+
+def run_once(
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    state_dir: Path = DEFAULT_STATE_DIR,
+    attestations_path: Path = DEFAULT_ATTESTATIONS,
+    dev_pause_path: Path = DEFAULT_DEV_PAUSE,
+    soak_start_day: str = DEFAULT_SOAK_START_DAY,
+    new_engine_start_day: str = DEFAULT_NEW_ENGINE_START_DAY,
+    now_utc: datetime | None = None,
+    allow_autostart: bool = True,
+    fetch_json=None,
+    autostart_fn=None,
+    local_notify=None,
+    remote_notify=None,
+) -> dict[str, Any]:
+    now = now_utc or datetime.now(UTC)
+    now_ms = int(now.timestamp() * 1000)
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fetch = _http_get_json if fetch_json is None else fetch_json
+    starter = (lambda: _autostart_server(REPO, state_dir, base_url)) if autostart_fn is None else autostart_fn
+    local_n = notifier.toast if local_notify is None else local_notify
+    remote_n = notifier.external if remote_notify is None else remote_notify
+
+    findings: list[dict[str, Any]] = []
+    pause = read_dev_pause(Path(dev_pause_path), now)
+    if pause["active"]:
+        result = {
+            "checked_at_utc": now.isoformat(),
+            "taipei_day": _taipei_day(now),
+            "status": "maintenance_paused",
+            "dev_pause": pause,
+            "findings": [],
+        }
+        notifier.save(state_dir / "last_check.json", result)
+        return result
+    if pause["expired"]:
+        findings.append(
+            {
+                "key": "dev_pause_expired",
+                "repeat": False,
+                "message": f"維護鎖檔 {Path(dev_pause_path).name} 已超過時限（{pause.get('until_utc')}），守護程式已自動恢復監看；請刪除舊鎖檔。",
+            }
+        )
+
+    autostart_event: dict[str, Any] | None = None
+    ver: dict[str, Any] | None = None
+    try:
+        ver = fetch(f"{base_url}/api/workspace/version")
+        if ver.get("contract") != "catos.workspace.v1":
+            raise ValueError(f"unexpected_contract:{ver.get('contract')}")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        if allow_autostart:
+            recent = _recent_autostarts(state_dir, now)
+            cooling = any((now - t).total_seconds() < AUTOSTART_COOLDOWN_S for t in recent)
+            if len(recent) >= MAX_AUTOSTARTS_24H:
+                findings.append(
+                    {
+                        "key": "server_down_too_many_restarts",
+                        "repeat": True,
+                        "message": f"CatOS 8770 無法連線（{type(exc).__name__}），且 24 小時內已自動拉起 {len(recent)} 次達上限，請人工檢查。",
+                    }
+                )
+            elif cooling:
+                findings.append(
+                    {
+                        "key": "server_down_cooling_down",
+                        "repeat": True,
+                        "message": f"CatOS 8770 無法連線（{type(exc).__name__}），10 分鐘內才剛嘗試重啟，暫停再次拉起。",
+                    }
+                )
+            else:
+                autostart_event = starter()
+                _record_autostart_attempt(state_dir, now, autostart_event)
+                if autostart_event.get("ok"):
+                    ver = autostart_event.get("version") or fetch(f"{base_url}/api/workspace/version")
+                    notifier.deliver(
+                        state_dir,
+                        f"autostart_recovered:{_taipei_day(now)}:{len(recent) + 1}",
+                        RECOVER_TITLE,
+                        f"偵測到 CatOS 8770 服務中斷，守護程式已自動拉起並驗證健康（PID {autostart_event.get('pid')}）。",
+                        now_ms,
+                        local=local_n,
+                        remote=remote_n,
+                        repeat=False,
+                        fields={"event": "autostart_recovered"},
+                    )
+                else:
+                    findings.append(
+                        {
+                            "key": "server_down_autostart_failed",
+                            "repeat": True,
+                            "message": f"CatOS 8770 無法連線且自動拉起失敗（{autostart_event.get('reason')}），絕不停止不明進程，請檢查埠占用或日誌。",
+                        }
+                    )
+        else:
+            findings.append(
+                {
+                    "key": "server_unreachable",
+                    "repeat": True,
+                    "message": f"CatOS 8770 無法連線（{type(exc).__name__}: {exc}），目前以 --no-autostart 執行未自動拉起。",
+                }
+            )
+
+    eval_res: dict[str, Any] | None = None
+    attestation_written = False
+    attestation_row: dict[str, Any] | None = None
+    chain_ok = True
+    chain_errors: list[str] = []
+    promotions: list[dict[str, Any]] = []
+    clean_streak = 0
+
+    if ver is not None:
+        inst_payload = fetch(f"{base_url}/api/portfolio/instances")
+        hist_payload = fetch(f"{base_url}/api/portfolio/demo/history")
+        eval_res = evaluate_invariants(inst_payload, hist_payload, now_utc=now)
+
+        for name, detail in eval_res["invariants"].items():
+            if not detail.get("passed"):
+                findings.append(
+                    {
+                        "key": f"invariant:{name}",
+                        "repeat": True,
+                        "message": f"CatOS 模擬盤不變式 {name} 未過：{json.dumps(detail, ensure_ascii=False)[:260]}",
+                    }
+                )
+
+        # Write hash-chained daily attestation once daily_ran_ok is true OR once the daily window failed past 09:05
+        if eval_res["window_state"] in ("attested_ready", "daily_missed_or_failed"):
+            existing_rows = load_attestations(Path(attestations_path))
+            provisional_row = {
+                "schema": "catos.soak_attestation.v1",
+                "taipei_day": eval_res["taipei_day"],
+                "soak_day": _day_num(eval_res["taipei_day"], soak_start_day),
+                "attested_at_utc": now.isoformat(),
+                "run_ts_utc": eval_res["run_ts_utc"],
+                "delay_minutes": eval_res["delay_minutes"],
+                "delayed_catchup": eval_res["delayed_catchup"],
+                "all_passed": eval_res["all_passed"],
+                "invariants": eval_res["invariants"],
+                "equity_usdt": eval_res["equity_usdt"],
+                "active_multipliers": eval_res["active_multipliers"],
+                "clean_streak_days": compute_clean_streak(
+                    existing_rows + [{"taipei_day": eval_res["taipei_day"], "all_passed": eval_res["all_passed"]}],
+                    min_day=new_engine_start_day,
+                ),
+            }
+            attestation_written, attestation_row = append_attestation(Path(attestations_path), provisional_row)
+
+        all_rows = load_attestations(Path(attestations_path))
+        chain_ok, chain_errors = verify_attestation_chain(Path(attestations_path))
+        clean_streak = compute_clean_streak(all_rows, min_day=new_engine_start_day)
+        if not chain_ok:
+            findings.append(
+                {
+                    "key": "attestation_chain_broken",
+                    "repeat": True,
+                    "message": f"日結憑證雜湊鏈校驗失敗：{'; '.join(chain_errors[:3])}",
+                }
+            )
+        elif attestation_row is not None:
+            promotions = _evaluate_promotions(
+                all_rows,
+                latest_row=attestation_row,
+                soak_start_day=soak_start_day,
+                new_engine_start_day=new_engine_start_day,
+                state_dir=state_dir,
+                now_ms=now_ms,
+                local_notify=local_n,
+                remote_notify=remote_n,
+            )
+
+    active_keys = {f["key"] for f in findings}
+    notifier.settle(
+        state_dir,
+        active_keys,
+        now_ms,
+        remote=remote_n,
+        fields={"taipei_day": _taipei_day(now), "guard": "portfolio_soak_guard"},
+    )
+    for item in findings:
+        notifier.deliver(
+            state_dir,
+            item["key"],
+            ALERT_TITLE,
+            item["message"],
+            now_ms,
+            local=local_n,
+            remote=remote_n,
+            repeat=item["repeat"],
+            fields={"problem": item["key"], "taipei_day": _taipei_day(now)},
+        )
+
+    result = {
+        "checked_at_utc": now.isoformat(),
+        "taipei_day": _taipei_day(now),
+        "soak_day": _day_num(_taipei_day(now), soak_start_day),
+        "status": "ok" if not any(f["repeat"] for f in findings) else "problem",
+        "server_healthy": ver is not None,
+        "autostart_event": autostart_event,
+        "evaluation": eval_res,
+        "attestation_written": attestation_written,
+        "attestation_chain_ok": chain_ok,
+        "attestation_chain_errors": chain_errors,
+        "clean_streak_days": clean_streak,
+        "promotions": promotions,
+        "findings": findings,
+    }
+    notifier.save(state_dir / "last_check.json", result)
+    return result
+
+
+def _own_failure(state_dir: Path, local_n, remote_n) -> int:
+    detail = traceback.format_exc()
+    kind = (sys.exc_info()[0] or Exception).__name__
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "errors.log").open("a", encoding="utf-8") as handle:
+            handle.write(datetime.now(UTC).isoformat() + "\n" + detail + "\n")
+    except OSError:
+        pass
+    try:
+        notifier.deliver(
+            state_dir,
+            "soak_guard:failed",
+            SELF_TITLE,
+            f"組合模擬盤守護程式執行失敗（{kind}）：請查看 outputs/portfolio-soak-guard/errors.log。",
+            now_ms,
+            local=local_n,
+            remote=remote_n,
+            fields={"problem": "soak_guard_failed"},
+        )
+    except Exception:  # noqa: BLE001
+        return 1
+    return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="CatOS portfolio demo soak guard & daily attestation verifier")
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    parser.add_argument("--attestations", type=Path, default=DEFAULT_ATTESTATIONS)
+    parser.add_argument("--dev-pause-file", type=Path, default=DEFAULT_DEV_PAUSE)
+    parser.add_argument("--soak-start-day", default=DEFAULT_SOAK_START_DAY)
+    parser.add_argument("--new-engine-start-day", default=DEFAULT_NEW_ENGINE_START_DAY)
+    parser.add_argument("--once", action="store_true", help="run a single check (default behaviour)")
+    parser.add_argument("--no-autostart", action="store_true", help="never attempt to launch workspace_api")
+    parser.add_argument("--no-notify", action="store_true", help="record state only without toast/OmniKeep alerts")
+    parser.add_argument("--dev-pause", type=int, metavar="MINUTES", help="create dev-pause.lock for N minutes and exit")
+    parser.add_argument("--dev-resume", action="store_true", help="remove dev-pause.lock and exit")
+    args = parser.parse_args(argv)
+
+    if args.dev_pause is not None:
+        info = write_dev_pause(args.dev_pause_file, args.dev_pause)
+        print(json.dumps({"dev_pause_set": True, "path": str(args.dev_pause_file), **info}, ensure_ascii=False))
+        return 0
+    if args.dev_resume:
+        removed = False
+        if args.dev_pause_file.exists():
+            args.dev_pause_file.unlink()
+            removed = True
+        print(json.dumps({"dev_pause_removed": removed, "path": str(args.dev_pause_file)}, ensure_ascii=False))
+        return 0
+
+    def _silent(title: str, body: str) -> dict[str, Any]:
+        return {"ok": False, "final": True, "detail": "no_notify"}
+
+    local_n, remote_n = (_silent, _silent) if args.no_notify else (notifier.toast, notifier.external)
+    try:
+        res = run_once(
+            base_url=args.base_url,
+            state_dir=args.state_dir,
+            attestations_path=args.attestations,
+            dev_pause_path=args.dev_pause_file,
+            soak_start_day=args.soak_start_day,
+            new_engine_start_day=args.new_engine_start_day,
+            allow_autostart=not args.no_autostart,
+            local_notify=local_n,
+            remote_notify=remote_n,
+        )
+    except Exception:  # noqa: BLE001
+        return _own_failure(args.state_dir, local_n, remote_n)
+
+    if sys.stdout is not None:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 2 if any(f.get("repeat") for f in res.get("findings") or []) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

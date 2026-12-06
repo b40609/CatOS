@@ -1,7 +1,12 @@
 # 下一步
 
-更新：2026-12-06。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-06（下午）。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **模擬盤 14 天自動化守護、隔離 E2E 驗收束與收租疊加補測（2026-12-06，升級版走法 3 / `3+`，0 改動金流核心與前端，外圍工具與測試未經跨家獨立驗收）**：
+  - **收租＋方向疊加 1 口截斷邊界補測**：於 `tests/test_catos_lite_instances.py` 新增 `CarryDirectionalOverlapQuantizationTests`（4/4 PASS），驗證同向／反向疊加均守住 `sum(shares) == owned_qty` 與整口不變式，並精確釘死靜態同儕下反號平倉留 1 口 `pending_run` 邊界。
+  - **單鍵隔離完整流程驗收束（`tools/catos_e2e_accept.py`）**：全隔離暫存根＋隨機埠＋磁碟持久化 Fake OKX 實跑 `--notify-live` 通過 **`8/8 PASS`**（`outputs/catos-e2e-accept/latest.json`）：研究目錄、回測、參數高原優化、啟用兩策略與三方對帳 0 差、暫停／繼續／保留隔離、**硬殺進程冷重啟接續＋平倉對帳 0 差**、收租疊加回歸、以及真實 OmniKeep 手機告警送達（`telegram=1, web_push=2`）。
+  - **外部自癒看門狗＋不可變日結憑證（`tools/portfolio_soak_guard.py`）**：零改金流核心，註冊並實測啟用 Windows 排程 `CatOS-Portfolio-SoakGuard-10m`（每 10 分鐘＋登入檢查，實機觸發退出碼 `0`）；支援 `outputs/core-portfolio/dev-pause.lock`（`--dev-pause N` / `--dev-resume`）防止前端微調重啟搶埠，避開 08:10–09:05 重試寬限窗並如實記錄休眠補跑延遲；每日核證 6 條硬不變式（含執行缺口 `avg_fee_bps <= 15 bps` 與追單率）寫入雜湊鏈 `outputs/core-portfolio/soak_attestations.jsonl`（今日 `2026-12-06` 6/6 PASS、`avg_fee_bps=5.00`、`delay_min=0.2`），達 12-08 連穩 3 日／1.5x 連穩 4 日／14 天達標時一次性推播手機（絕不自動升槓桿）。單元測試 `tests/test_portfolio_soak_guard.py` 7/7 PASS。
+  - **進實盤（Live）前必做架構升級（走法 2，依 `pysystemtrade` / `Freqtrade` 業界實務）**：將 `PortfolioScheduler` 與 `:8770` Web UI 進程徹底解耦並加上跨進程單一寫入者交易鎖（含跨家獨立驗收）；若前端微調期間發生 `> 2` 次看門狗搶埠則提前執行。
 **2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 [8888-migration-button-audit.md](design/8888-migration-button-audit.md)。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
 - **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1／B6-1 修正（2026-12-06 第 7 輪跨家獨立驗收 PASS，已合併 `main` 並上線 `127.0.0.1:8770`）**：
   - 完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉豁免緩衝帶、帳本納入停止平倉策略且未清零保留 `pending_run`）、R4-1（`execute_demo_rebalance` 回傳合約最小步長 `lot_steps`，`_shares_after_run` 以最大餘數法將策略份額整口化）、R4-2／S2／S3（`PortfolioScheduler` 分離 `daily_attempts`／`pending_attempts`、升級當天即時遷移舊計數器、同步故障退避 15 分鐘）、R5-1／B6-1（新增 `_incomplete_instruments` 並比對 `owned_total == expected_total` 判定 `pure_rounding`，僅於完整達成整口目標且有非平倉策略時將純取整殘差交給非平倉策略，部分成交／拒單／跳過則由平倉策略優先保留未成交缺口，場上僅剩平倉策略時不丟棄殘差）。
