@@ -337,6 +337,37 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [toggleCollapsed]);
 
+  // 手機固定視口殼下文件不該有捲動量。iOS 會為了露出輸入框把整個視窗往上推，
+  // 鍵盤收起後 iOS 26 常留下殘餘位移（visualViewport.offsetTop > 0），整個殼跟著上移。
+  // 不在編輯狀態時把視窗歸零；正在輸入時不干預，讓 iOS 正常把輸入框捲進可視區。
+  useEffect(() => {
+    if (!isMobile) return;
+    let timer: number | undefined;
+    const isEditing = () => {
+      const el = document.activeElement as HTMLElement | null;
+      return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+    };
+    const resetWindowScroll = () => {
+      if (isEditing()) return;
+      if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
+    };
+    const deferredReset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(resetWindowScroll, 80);
+    };
+    const vv = window.visualViewport;
+    window.addEventListener("scroll", deferredReset, { passive: true });
+    window.addEventListener("focusout", deferredReset);
+    vv?.addEventListener("resize", deferredReset);
+    resetWindowScroll();
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", deferredReset);
+      window.removeEventListener("focusout", deferredReset);
+      vv?.removeEventListener("resize", deferredReset);
+    };
+  }, [isMobile]);
+
   const openCommandPalette = () => {
     window.dispatchEvent(new CustomEvent("catos-open-command-palette"));
   };
@@ -345,7 +376,15 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
     !MOBILE_PRIMARY_TABS.some((tab) => tab.to === pathname);
 
   return (
-    <div className="min-h-[100dvh] overflow-x-clip bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground">
+    <div
+      className={cn(
+        "bg-background text-foreground antialiased selection:bg-primary/25 selection:text-foreground",
+        // 手機：固定視口殼。文件本身永不捲動，只有 <main> 捲動；頂欄與底欄是殼內的一般流元素，
+        // 不靠 position: fixed/sticky 對齊視口，避開 iOS 26 WebKit 鍵盤收起／工具列伸縮後
+        // fixed 元素錯位（WebKit bug 297779：底欄浮到畫面中間、頂欄被捲走）。
+        isMobile ? "fixed inset-0 flex flex-col overflow-hidden" : "min-h-[100dvh] overflow-x-clip"
+      )}
+    >
       {/* ==================== 桌機側邊欄（1:1 對標 Sentrix：品牌+回測圖表 / 獨立捲動分類 / 極簡底部+收合） ==================== */}
       {!isMobile && (
         <aside
@@ -710,11 +749,19 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         style={{ paddingLeft: effectiveWidth }}
         className={cn(
           "min-w-0",
+          isMobile && "flex min-h-0 flex-1 flex-col",
           !isResizing && "transition-[padding] duration-200 ease-out"
         )}
       >
         {/* 56px 頂部導覽列（1:1 復刻 Sentrix 頂列：圓角搜尋 + 分段切換 + 36px 純淨圖示群 + 右上光球帳號） */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2.5 border-b border-white/[0.07] bg-background/95 px-3.5 backdrop-blur-xl lg:px-5">
+        <header
+          className={cn(
+            "z-30 flex items-center justify-between gap-2.5 border-b border-white/[0.07] px-3.5 lg:px-5",
+            isMobile
+              ? "relative shrink-0 h-[calc(3.5rem+var(--safe-top))] pt-[var(--safe-top)] bg-background"
+              : "sticky top-0 h-14 bg-background/95 backdrop-blur-xl"
+          )}
+        >
           {/* 左側：行動端 Logo+搜尋膠囊 / 桌機搜尋膠囊+頁名 */}
           <div className="flex items-center gap-3 min-w-0 flex-1">
             {isMobile ? (
@@ -785,17 +832,24 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
           </div>
         </header>
 
-        <main className={cn("w-full min-w-0 p-3 lg:p-4", isMobile && "pb-24")}>
+        <main
+          data-app-scroll={isMobile ? "" : undefined}
+          className={cn(
+            "w-full min-w-0 p-3 lg:p-4",
+            isMobile &&
+              "min-h-0 flex-1 overflow-y-auto overflow-x-clip overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] pb-6"
+          )}
+        >
           {children}
         </main>
       </div>
 
-      {/* ==================== 行動端底部毛玻璃導覽列（1:1 對標 Sentrix 390px 手機版） ==================== */}
+      {/* ==================== 行動端底部導覽列（殼內一般流，永遠貼齊殼底，不用 fixed） ==================== */}
       {isMobile && (
         <>
           <nav
             aria-label={isZh ? "行動版導覽" : "Mobile navigation"}
-            className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-sidebar/95 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
+            className="relative z-40 shrink-0 border-t border-white/[0.08] bg-sidebar pb-[var(--safe-bottom)]"
           >
             <div className="grid h-16 grid-cols-5 items-center px-1">
               {MOBILE_PRIMARY_TABS.map(({ to, labelZh, labelEn, icon: Icon }) => {

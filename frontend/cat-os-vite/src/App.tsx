@@ -94,7 +94,14 @@ export function App() {
     <RouterProvider>
       <RouterView />
       {/* 全站操作回饋：所有 toast.success／toast.error 都靠這個容器顯示 */}
-      <Toaster theme="dark" position="bottom-right" richColors closeButton duration={6000} />
+      <Toaster
+        theme="dark"
+        position="bottom-right"
+        richColors
+        closeButton
+        duration={6000}
+        mobileOffset={{ bottom: "calc(5rem + env(safe-area-inset-bottom, 0px))" }}
+      />
     </RouterProvider>
   );
 }

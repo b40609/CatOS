@@ -422,7 +422,7 @@ export function ControlCenterPopover() {
         onClick={() => setIsOpen(false)}
         className="flex h-10 md:h-8 items-center justify-between rounded-md border border-border/60 bg-surface px-3 md:px-2.5 text-t2 font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:text-foreground"
       >
-        <span>{isZh ? "前往完整作業系統設定（字體 · 頭像 · 模組）" : "Full OS Settings"}</span>
+        <span>{isZh ? "外觀與偏好" : "Preferences"}</span>
         <ChevronRight className="size-3.5 shrink-0" />
       </Link>
     </div>

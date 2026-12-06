@@ -105,7 +105,7 @@ export function PreferencesPopover() {
         <div
           role="dialog"
           aria-label={isZh ? "外觀與語言設定" : "Appearance settings"}
-          className="fixed inset-x-3 top-14 z-50 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain md:absolute md:inset-x-auto md:right-0 md:top-10 md:w-[316px] md:max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover/98 p-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.85)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-3"
+          className="fixed inset-x-3 top-[calc(3.5rem+var(--safe-top))] z-50 max-h-[calc(100dvh-5rem-var(--safe-top))] overflow-y-auto overscroll-contain md:absolute md:inset-x-auto md:right-0 md:top-10 md:w-[316px] md:max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover/98 p-3.5 shadow-[0_24px_64px_rgba(0,0,0,0.85)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-3"
         >
           {/* 1. 語言分段 */}
           <div className="space-y-1.5">

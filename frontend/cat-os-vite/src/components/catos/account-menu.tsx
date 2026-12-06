@@ -75,8 +75,6 @@ export function AccountMenu() {
     avatarId,
     customAvatarUrl,
     displayName,
-    subAccountAlias,
-    traderBadge,
     surfaceTone,
     accentColor,
   } = usePersonalOs();
@@ -111,15 +109,15 @@ export function AccountMenu() {
         <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="lg" />
       </button>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 min-w-0">
-          <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
-          <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-t1 font-semibold text-primary">
-            {traderBadge}
-          </span>
-        </div>
-        <p className="mt-0.5 truncate text-t2 text-muted-foreground">
-          {subAccountAlias} · {isZh ? "本機量化終端" : "Local Quant OS"}
-        </p>
+        <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
+        <button
+          type="button"
+          onClick={() => openPreferences("identity")}
+          className="mt-0.5 inline-flex items-center gap-0.5 text-t2 text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          {isZh ? "編輯個人資料" : "Edit profile"}
+          <ChevronRight className="size-3" />
+        </button>
       </div>
       {isMobile && (
         <button
@@ -236,7 +234,7 @@ export function AccountMenu() {
             onClick={() => setMobileOpen((v) => !v)}
             aria-expanded={mobileOpen}
             aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
-            title={`${effectiveName} · ${traderBadge}`}
+            title={effectiveName}
             className="touch-hit group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
           >
             <CatAvatar
@@ -271,7 +269,7 @@ export function AccountMenu() {
                     </button>
                     <button type="button" onClick={() => openPreferences("theme")} className={cn(menuRowCls, "w-full h-11")}>
                       <Palette />
-                      <span>{isZh ? "完整外觀與字體設定" : "Appearance & Fonts"}</span>
+                      <span>{isZh ? "外觀與偏好" : "Preferences"}</span>
                       <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
                         <span className="size-2 rounded-full" style={{ backgroundColor: activeAccent.hex }} />
                         <span>{activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}</span>
@@ -303,7 +301,7 @@ export function AccountMenu() {
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
-            title={`${effectiveName} · ${traderBadge}`}
+            title={effectiveName}
             className="touch-hit group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
           >
             <CatAvatar
@@ -342,7 +340,7 @@ export function AccountMenu() {
                 className={menuRowCls}
               >
                 <Palette />
-                <span>{isZh ? "完整外觀與字體設定" : "Appearance & Fonts"}</span>
+                <span>{isZh ? "外觀與偏好" : "Preferences"}</span>
                 <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
                   <span
                     className="size-2 rounded-full"

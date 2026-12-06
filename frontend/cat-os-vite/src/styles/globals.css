@@ -186,6 +186,9 @@
  * ========================================================================= */
 :root {
   --ui-font-scale: 1;
+  /* 安全區（index.html 已設 viewport-fit=cover；非 iOS 或無瀏海時為 0） */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
   --ui-content-scale: 1;
   --text-t1: calc(10.5px * var(--ui-content-scale, 1));
   --text-t2: calc(11.5px * var(--ui-content-scale, 1));

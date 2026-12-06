@@ -85,7 +85,7 @@ export function CardManagerDropdown() {
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed inset-x-3 top-14 z-50 max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain md:absolute md:inset-x-auto md:right-0 md:top-9 md:w-[360px] md:max-w-[calc(100vw-24px)] rounded-xl bg-surface border border-primary/50 shadow-[0_16px_48px_rgba(0,0,0,0.85),0_0_24px_rgba(232,180,94,0.15)] animate-in fade-in zoom-in-95 duration-150 p-3 select-none flex flex-col gap-2.5"
+            className="fixed inset-x-3 top-[calc(3.5rem+var(--safe-top))] z-50 max-h-[calc(100dvh-5rem-var(--safe-top))] overflow-y-auto overscroll-contain md:absolute md:inset-x-auto md:right-0 md:top-9 md:w-[360px] md:max-w-[calc(100vw-24px)] rounded-xl bg-surface border border-primary/50 shadow-[0_16px_48px_rgba(0,0,0,0.85),0_0_24px_rgba(232,180,94,0.15)] animate-in fade-in zoom-in-95 duration-150 p-3 select-none flex flex-col gap-2.5"
           >
             {/* 標題 */}
             <div className="flex items-center justify-between pb-2 border-b border-border/70">

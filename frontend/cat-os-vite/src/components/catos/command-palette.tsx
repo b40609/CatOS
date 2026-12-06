@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "@/lib/router";
 import {
   CommandDialog,
@@ -15,23 +16,33 @@ import {
   ArrowLeftRight,
   BarChart3,
   Bot,
+  BrainCircuit,
   Building2,
-  FlaskConical,
+  CandlestickChart,
+  ClipboardList,
+  Cpu,
   Globe,
+  History,
+  Layers,
   LayoutDashboard,
   LayoutGrid,
+  Microscope,
   Newspaper,
   PanelBottom,
+  Radar,
   Radio,
-  Route,
-  ScanLine,
+  Repeat2,
   ScrollText,
+  Search,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Telescope,
   Users,
   Wallet,
+  X,
+  type LucideIcon,
 } from "lucide-react";
 import { useLayoutStore, type LayoutPresetId } from "@/state/layoutStore";
 import { usePersonalOs } from "@/state/personalOsStore";
@@ -39,11 +50,245 @@ import { useInspectorStore } from "@/state/inspectorStore";
 import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES } from "@/contracts";
 import { formatTimeframe } from "@/lib/format";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
+interface PageEntry {
+  to: string;
+  label: string;
+  hint?: string;
+  icon: LucideIcon;
+  keywords?: string[];
+}
+
+/** 全站頁面目錄：手機搜尋頁的「全部功能」格狀入口與桌機指令面板共用同一份 */
+const PAGE_GROUPS: { title: string; items: PageEntry[] }[] = [
+  {
+    title: "帳戶與執行",
+    items: [
+      { to: "/", label: "系統總覽", icon: LayoutDashboard, keywords: ["home", "首頁", "overview"] },
+      { to: "/account", label: "帳戶", hint: "權益 · 持倉 · 排程", icon: Wallet, keywords: ["account", "權益"] },
+      { to: "/demo-bot", label: "OKX 模擬盤", hint: "OKX Demo", icon: Radio, keywords: ["demo", "bot", "模擬"] },
+      { to: "/bots", label: "本機實例", icon: Cpu, keywords: ["bots", "local", "實例監控"] },
+      { to: "/live", label: "OKX 實盤", hint: "閘門與硬鎖", icon: ShieldCheck, keywords: ["live", "實盤閘門"] },
+    ],
+  },
+  {
+    title: "行情與情報",
+    items: [
+      { to: "/pro-chart", label: "專業圖表", hint: "多幣分頁 K 線", icon: CandlestickChart, keywords: ["chart", "kline", "K線", "圖表"] },
+      { to: "/markets", label: "行情總覽", hint: "報價 · 漲跌 · 費率", icon: BarChart3, keywords: ["markets", "行情", "報價"] },
+      { to: "/radar", label: "行情雷達", hint: "異動與自訂選幣", icon: Radar, keywords: ["radar", "選幣", "異動"] },
+      { to: "/derivatives", label: "衍生品", hint: "期權 · 費率 · CME", icon: Activity, keywords: ["GEX", "Hyperliquid", "資金費率", "funding", "OI", "清算"] },
+      { to: "/flows", label: "資金流", hint: "ETF · 穩定幣", icon: ArrowLeftRight, keywords: ["ETF", "flows", "穩定幣", "淨流入"] },
+      { to: "/us-stocks", label: "美股", hint: "指數 · 板塊 · 概念股", icon: Building2, keywords: ["stocks", "RRG", "板塊"] },
+      { to: "/macro", label: "總經", hint: "淨流動性 · CFTC", icon: Globe, keywords: ["FRED", "CFTC", "macro"] },
+      { to: "/news", label: "資訊早報", hint: "早報 · 日曆 · 公告", icon: Newspaper, keywords: ["news", "日曆", "公告"] },
+      { to: "/intel-hub", label: "即時情報", icon: Telescope, keywords: ["intel", "情報"] },
+      { to: "/copy", label: "鏈上鏡像", hint: "聰明錢 · 地址鏡像", icon: Users, keywords: ["mirror", "跟單", "鏡像"] },
+    ],
+  },
+  {
+    title: "策略研究",
+    items: [
+      { to: "/strategies", label: "策略中心", icon: Layers, keywords: ["strategies", "策略"] },
+      { to: "/backtest", label: "歷史回測", icon: History, keywords: ["backtest", "回測"] },
+      { to: "/optimization", label: "參數優化", icon: Settings2, keywords: ["optimization", "優化"] },
+      { to: "/validation", label: "滾動驗證", icon: Repeat2, keywords: ["walk-forward", "驗證"] },
+      { to: "/review", label: "策略覆盤", icon: ClipboardList, keywords: ["review", "覆盤"] },
+      { to: "/ai-lab", label: "AI 結構審查", icon: BrainCircuit, keywords: ["AI", "交易計畫"] },
+      { to: "/research-lab", label: "研究與計算機", hint: "槓桿存活 · 計算機", icon: Microscope, keywords: ["計算機", "research", "倉位"] },
+      { to: "/bot-studio", label: "機器人工作室", hint: "網格 · 定投 · 套利", icon: Bot, keywords: ["grid", "網格", "定投"] },
+    ],
+  },
+  {
+    title: "風控與系統",
+    items: [
+      { to: "/risk", label: "風控中心", hint: "Kill-Switch · 鎖存", icon: ShieldCheck, keywords: ["kill-switch", "kill", "re-arm", "熔斷", "鎖存", "緊急停止"] },
+      { to: "/logs", label: "系統日誌", icon: ScrollText, keywords: ["logs", "日誌"] },
+      { to: "/settings", label: "系統設定", icon: Settings2, keywords: ["settings", "設定"] },
+    ],
+  },
+];
+
+const QUICK_LINKS: { label: string; to: string }[] = [
+  { label: "專業圖表", to: "/pro-chart" },
+  { label: "行情雷達", to: "/radar" },
+  { label: "模擬盤", to: "/demo-bot" },
+  { label: "資金費率", to: "/derivatives" },
+  { label: "歷史回測", to: "/backtest" },
+  { label: "策略中心", to: "/strategies" },
+  { label: "風控中心", to: "/risk" },
+  { label: "計算機", to: "/research-lab" },
+];
+
+const matches = (entry: PageEntry, q: string) =>
+  [entry.label, entry.hint ?? "", entry.to, ...(entry.keywords ?? [])].some((s) => s.toLowerCase().includes(q));
+
+/** 手機版：全螢幕搜尋頁（輸入框＋取消、常用標籤、分組格狀功能入口；有字才列結果） */
+function MobileSearch({ onClose, onNavigate }: { onClose: () => void; onNavigate: (to: string) => void }) {
+  const [query, setQuery] = useState("");
+  const bots = useCatStore((s) => s.bots);
+  const q = query.trim().toLowerCase();
+
+  const results = useMemo(() => {
+    if (!q) return [];
+    return PAGE_GROUPS.flatMap((g) => g.items).filter((e) => matches(e, q));
+  }, [q]);
+  const botResults = useMemo(
+    () => (q ? bots.filter((b) => `${b.bot_id} ${b.inst_id ?? ""}`.toLowerCase().includes(q)) : []),
+    [q, bots]
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="搜尋"
+      className="fixed inset-0 z-50 flex flex-col bg-background pt-[var(--safe-top)] animate-in fade-in duration-150"
+    >
+      <form
+        role="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (results[0]) onNavigate(results[0].to);
+        }}
+        className="flex shrink-0 items-center gap-3 border-b border-white/[0.06] px-4 py-3"
+      >
+        <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3.5 focus-within:border-primary/60">
+          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜尋頁面或功能"
+            enterKeyHint="search"
+            aria-label="搜尋頁面或功能"
+            className="h-full min-w-0 flex-1 bg-transparent text-base text-foreground placeholder:text-muted-foreground focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="清除"
+              className="grid size-6 shrink-0 place-items-center rounded-full bg-white/[0.12] text-foreground/80 cursor-pointer"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+        </label>
+        <button
+          type="button"
+          onClick={onClose}
+          className="shrink-0 whitespace-nowrap px-1 text-base font-medium text-foreground cursor-pointer"
+        >
+          取消
+        </button>
+      </form>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1.5rem,var(--safe-bottom))]">
+        {!q ? (
+          <>
+            <section className="pt-4">
+              <h2 className="text-sm text-muted-foreground">常用</h2>
+              <div className="mt-2.5 flex flex-wrap gap-2">
+                {QUICK_LINKS.map((l) => (
+                  <button
+                    key={l.label}
+                    type="button"
+                    onClick={() => onNavigate(l.to)}
+                    className="h-9 whitespace-nowrap rounded-full border border-white/[0.07] bg-white/[0.05] px-4 text-sm font-medium text-foreground/90 cursor-pointer active:bg-white/[0.1]"
+                  >
+                    {l.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            <h2 className="mt-7 text-lg font-semibold text-foreground">全部功能</h2>
+            {PAGE_GROUPS.map((group) => (
+              <section key={group.title} className="mt-4">
+                <h3 className="text-sm text-muted-foreground">{group.title}</h3>
+                <div className="mt-3 grid grid-cols-4 gap-x-2 gap-y-4">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.to}
+                        type="button"
+                        onClick={() => onNavigate(item.to)}
+                        className="flex min-w-0 flex-col items-center gap-2 cursor-pointer"
+                      >
+                        <span className="grid size-12 place-items-center rounded-[6px] border border-white/[0.07] bg-surface text-foreground/90 active:bg-white/[0.08]">
+                          <Icon className="size-[22px]" strokeWidth={1.7} />
+                        </span>
+                        <span className="w-full text-center text-t3 leading-tight text-foreground/85">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </>
+        ) : results.length === 0 && botResults.length === 0 ? (
+          <p className="pt-16 text-center text-sm text-muted-foreground">找不到「{query.trim()}」相關的頁面</p>
+        ) : (
+          <div className="pt-4 space-y-4">
+            {results.length > 0 && (
+              <div className="overflow-hidden rounded-[6px] border border-white/[0.07] bg-surface divide-y divide-white/[0.06]">
+                {results.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.to}
+                      type="button"
+                      onClick={() => onNavigate(item.to)}
+                      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left cursor-pointer active:bg-white/[0.05]"
+                    >
+                      <Icon className="size-5 shrink-0 text-primary" strokeWidth={1.8} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-base text-foreground">{item.label}</span>
+                        {item.hint && <span className="block text-t3 text-muted-foreground">{item.hint}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {botResults.length > 0 && (
+              <section>
+                <h3 className="mb-2 text-sm text-muted-foreground">策略機器人</h3>
+                <div className="overflow-hidden rounded-[6px] border border-white/[0.07] bg-surface divide-y divide-white/[0.06]">
+                  {botResults.map((bot) => (
+                    <button
+                      key={bot.bot_id}
+                      type="button"
+                      onClick={() => onNavigate("/bots")}
+                      className="flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left cursor-pointer active:bg-white/[0.05]"
+                    >
+                      <Bot className={cn("size-5 shrink-0", ACTIVE_STATES.has(bot.state) ? "text-up" : "text-muted-foreground")} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block break-all font-mono text-sm text-foreground">{bot.bot_id}</span>
+                        <span className="block text-t3 text-muted-foreground">
+                          {bot.inst_id ?? "—"} · {formatTimeframe(bot.timeframe_ms)} · {bot.state}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
+  const isMobile = useIsMobile();
   const { navigate } = useRouter();
   const { applyLayoutPreset } = useLayoutStore();
   const { overviewLayout, showStatusBar, setOverviewLayout, setShowStatusBar } = usePersonalOs();
@@ -55,6 +300,10 @@ export function CommandPalette() {
       if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "Escape") {
+        setOpen(false);
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -98,14 +347,42 @@ export function CommandPalette() {
     toast.info(`已聚焦機器人: ${id}`);
   };
 
+  if (isMobile) {
+    return open && typeof document !== "undefined"
+      ? createPortal(<MobileSearch onClose={() => setOpen(false)} onNavigate={handleNav} />, document.body)
+      : null;
+  }
+
   return (
     <CommandDialog open={open} onOpenChange={setOpen}>
-      <CommandInput placeholder="輸入指令或快捷搜尋 (例如: 回測, 風控, T-Split, sim-control-sma)..." />
-      <CommandList className="text-xs max-h-[380px]">
-        <CommandEmpty>找不到符合的指令或目標</CommandEmpty>
+      <CommandInput placeholder="搜尋頁面或指令…" />
+      <CommandList className="text-xs max-h-[420px]">
+        <CommandEmpty>找不到符合的頁面或指令</CommandEmpty>
 
-        {/* 0. CatOS 作業系統控制 */}
-        <CommandGroup heading="CatOS 作業系統個人化">
+        {PAGE_GROUPS.map((group) => (
+          <CommandGroup key={group.title} heading={group.title}>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <CommandItem
+                  key={item.to}
+                  value={`${item.label} ${item.hint ?? ""} ${item.to}`}
+                  keywords={item.keywords}
+                  onSelect={() => handleNav(item.to)}
+                  className="cursor-pointer"
+                >
+                  <Icon className={cn("mr-2 size-4", item.to === "/live" ? "text-bad" : "text-primary")} />
+                  <span>{item.label}</span>
+                  {item.hint && <span className="ml-auto pl-3 text-t2 text-muted-foreground">{item.hint}</span>}
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        ))}
+
+        <CommandSeparator />
+
+        <CommandGroup heading="工作台">
           <CommandItem
             onSelect={() => {
               setOverviewLayout(overviewLayout === "focus" ? "workspace" : "focus");
@@ -115,7 +392,7 @@ export function CommandPalette() {
             className="cursor-pointer"
           >
             {overviewLayout === "focus" ? <LayoutGrid className="mr-2 size-4 text-primary" /> : <Sparkles className="mr-2 size-4 text-primary" />}
-            <span>{overviewLayout === "focus" ? "切換桌面排版：多窗分割工作台" : "切換桌面排版：流式聚焦桌面"}</span>
+            <span>{overviewLayout === "focus" ? "切換為多窗工作台" : "切換為聚焦桌面"}</span>
           </CommandItem>
           <CommandItem
             onSelect={() => {
@@ -125,7 +402,8 @@ export function CommandPalette() {
             className="cursor-pointer"
           >
             <SlidersHorizontal className="mr-2 size-4 text-primary" />
-            <span>開啟 CatOS 控制中心（主題 · 密度 · 頂列釘選）</span>
+            <span>控制中心</span>
+            <span className="ml-auto pl-3 text-t2 text-muted-foreground">主題 · 密度 · 釘選</span>
           </CommandItem>
           <CommandItem
             onSelect={() => {
@@ -135,173 +413,53 @@ export function CommandPalette() {
             className="cursor-pointer"
           >
             <PanelBottom className="mr-2 size-4 text-primary" />
-            <span>{showStatusBar ? "隱藏底部 OS 狀態列" : "顯示底部 OS 狀態列"}</span>
+            <span>{showStatusBar ? "隱藏底部狀態列" : "顯示底部狀態列"}</span>
           </CommandItem>
-        </CommandGroup>
-
-        <CommandSeparator />
-
-        {/* 1. 市場與情報導航 */}
-        <CommandGroup heading="市場與情報模組">
-          <CommandItem onSelect={() => handleNav("/pro-chart")} className="cursor-pointer">
-            <Activity className="mr-2 size-4 text-primary" />
-            <span>專業圖表（多幣分頁 · KLineChart）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/markets")} className="cursor-pointer">
-            <BarChart3 className="mr-2 size-4 text-primary" />
-            <span>行情總覽（OKX 即時報價 · 漲跌 · 費率）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/radar")} className="cursor-pointer">
-            <Radio className="mr-2 size-4 text-primary" />
-            <span>異動雷達與 11 套自訂選幣</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/derivatives")} className="cursor-pointer">
-            <Activity className="mr-2 size-4 text-primary" />
-            <span>衍生品中心（期權 GEX · Hyperliquid · 費率 · CME）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/flows")} className="cursor-pointer">
-            <ArrowLeftRight className="mr-2 size-4 text-primary" />
-            <span>資金流中心（ETF · 現貨淨流入 · 穩定幣）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/us-stocks")} className="cursor-pointer">
-            <Building2 className="mr-2 size-4 text-primary" />
-            <span>美股市場（四大指數 · 11 板塊 RRG · 加密概念股）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/macro")} className="cursor-pointer">
-            <Globe className="mr-2 size-4 text-primary" />
-            <span>總經（FRED 淨流動性 · CFTC 持倉）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/news")} className="cursor-pointer">
-            <Newspaper className="mr-2 size-4 text-primary" />
-            <span>資訊早報（AI 早報對帳 · 財經日曆 · 公告）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/copy")} keywords={["mirror", "跟單", "鏡像"]} className="cursor-pointer">
-            <Users className="mr-2 size-4 text-primary" />
-            <span>鏈上鏡像（聰明錢排行 · 指定地址鏡像規則）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/account")} className="cursor-pointer">
-            <Wallet className="mr-2 size-4 text-primary" />
-            <span>帳戶與執行（OKX 模擬盤權益 · 持倉 · 排程）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/bot-studio")} className="cursor-pointer">
-            <Bot className="mr-2 size-4 text-primary" />
-            <span>機器人工作室（網格 · 定投 · 中性套利）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/ai-lab")} className="cursor-pointer">
-            <SlidersHorizontal className="mr-2 size-4 text-primary" />
-            <span>AI 結構分析與 8 維交易計畫審查</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/research-lab")} className="cursor-pointer">
-            <FlaskConical className="mr-2 size-4 text-primary" />
-            <span>研究與計算機（槓桿存活 · 月報熱圖 · 5 合 1 計算機）</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/live")} className="cursor-pointer">
-            <ShieldCheck className="mr-2 size-4 text-bad" />
-            <span>OKX 實盤閘門與安全硬鎖</span>
-          </CommandItem>
-        </CommandGroup>
-
-        <CommandSeparator />
-
-        <CommandGroup heading="核心頁面快速跳轉">
-          <CommandItem onSelect={() => handleNav("/")} className="cursor-pointer">
-            <LayoutDashboard className="mr-2 size-4 text-primary" />
-            <span>系統總覽</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/strategies")} className="cursor-pointer">
-            <Activity className="mr-2 size-4 text-primary" />
-            <span>策略中心</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/backtest")} className="cursor-pointer">
-            <FlaskConical className="mr-2 size-4 text-primary" />
-            <span>歷史回測</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/optimization")} className="cursor-pointer">
-            <SlidersHorizontal className="mr-2 size-4 text-primary" />
-            <span>參數優化</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/validation")} className="cursor-pointer">
-            <Route className="mr-2 size-4 text-primary" />
-            <span>滾動驗證</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/review")} className="cursor-pointer">
-            <ScanLine className="mr-2 size-4 text-primary" />
-            <span>策略覆盤</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/bots")} className="cursor-pointer">
-            <Bot className="mr-2 size-4 text-primary" />
-            <span>實例監控</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/demo-bot")} className="cursor-pointer">
-            <Radio className="mr-2 size-4 text-primary" />
-            <span>模擬盤 Bot（OKX Demo）</span>
-          </CommandItem>
-          {/* 搜尋 kill-switch 等字時優先導到風控中心（Kill-Switch 總開關與鎖存狀態） */}
-          <CommandItem
-            onSelect={() => handleNav("/risk")}
-            keywords={["kill-switch", "re-arm", "熔斷", "鎖存"]}
-            className="cursor-pointer"
-          >
-            <ShieldCheck className="mr-2 size-4 text-primary" />
-            <span>風控中心</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/logs")} className="cursor-pointer">
-            <ScrollText className="mr-2 size-4 text-primary" />
-            <span>系統日誌</span>
-          </CommandItem>
-          <CommandItem onSelect={() => handleNav("/settings")} className="cursor-pointer">
-            <Settings2 className="mr-2 size-4 text-primary" />
-            <span>系統設定</span>
-          </CommandItem>
-        </CommandGroup>
-
-        <CommandSeparator />
-
-        {/* 2. 戰情工作台排版 */}
-        <CommandGroup heading="工作台排版預設 (Layout Presets)">
           <CommandItem onSelect={() => handleApplyPreset("tsplit")} className="cursor-pointer">
             <LayoutGrid className="mr-2 size-4 text-primary" />
-            <span>T-Split 5卡標準戰情 (上下解耦定案版)</span>
+            <span>T-Split 5 卡</span>
           </CommandItem>
           <CommandItem onSelect={() => handleApplyPreset("quad")} className="cursor-pointer">
             <LayoutGrid className="mr-2 size-4 text-primary" />
-            <span>4卡象限盯盤 (雙欄對稱 50:50)</span>
+            <span>4 卡象限</span>
           </CommandItem>
           <CommandItem onSelect={() => handleApplyPreset("full9")} className="cursor-pointer">
             <LayoutGrid className="mr-2 size-4 text-primary" />
-            <span>9卡全景對照 (全卡片並開)</span>
+            <span>9 卡全景</span>
           </CommandItem>
           <CommandItem onSelect={() => handleApplyPreset("empty")} className="cursor-pointer">
             <LayoutGrid className="mr-2 size-4 text-muted-foreground" />
-            <span>一鍵清空主畫面卡片 (自由自訂)</span>
+            <span>清空主畫面卡片</span>
           </CommandItem>
         </CommandGroup>
 
         <CommandSeparator />
 
-        {/* 4. 機器人聚焦 */}
-        <CommandGroup heading="策略機器人目標聚焦 (Bots)">
+        <CommandGroup heading="策略機器人">
           {bots.length === 0 && (
             <CommandItem disabled className="text-muted-foreground">
               <Bot className="mr-2 size-4 text-muted-foreground" />
-              <span>尚未取得模擬服務的 Bot 清單</span>
+              <span>尚未取得 Bot 清單</span>
             </CommandItem>
           )}
           {bots.map((bot) => (
             <CommandItem key={bot.bot_id} onSelect={() => handleSelectBot(bot.bot_id)} className="cursor-pointer">
               <Bot className={cn("mr-2 size-4", ACTIVE_STATES.has(bot.state) ? "text-emerald-400" : "text-muted-foreground")} />
-              <span>{bot.bot_id} ({bot.inst_id ?? "不適用"} · {formatTimeframe(bot.timeframe_ms)} · {bot.state})</span>
+              <span>{bot.bot_id}</span>
+              <span className="ml-auto pl-3 text-t2 text-muted-foreground">
+                {bot.inst_id ?? "不適用"} · {formatTimeframe(bot.timeframe_ms)} · {bot.state}
+              </span>
             </CommandItem>
           ))}
         </CommandGroup>
 
         <CommandSeparator />
 
-        {/* 5. 風控處置 */}
-        <CommandGroup heading="風控與應急處置 (Risk & Safety)">
+        <CommandGroup heading="應急">
           <CommandItem onSelect={() => handleNav("/risk")} keywords={["kill", "緊急停止"]} className="cursor-pointer">
             <AlertOctagon className="mr-2 size-4 text-bad" />
-            <span>Emergency Kill-Switch · 前往風控中心</span>
+            <span>Kill-Switch 緊急停止</span>
+            <span className="ml-auto pl-3 text-t2 text-muted-foreground">前往風控中心</span>
           </CommandItem>
         </CommandGroup>
       </CommandList>
