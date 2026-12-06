@@ -169,7 +169,6 @@ function ProChartPage() {
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
-  const subPaneIdsRef = useRef<string[]>([]);
 
   useEffect(() => {
     fetchProCatalog()
@@ -338,21 +337,22 @@ function ProChartPage() {
       },
     });
 
-    // Reset previous indicators cleanly
-    chart.removeIndicator({ paneId: "candle_pane" });
-    for (const pid of subPaneIdsRef.current) {
-      chart.removeIndicator({ paneId: pid });
-    }
-    subPaneIdsRef.current = [];
+    // Reset ALL previous indicators and orphan sub-panes cleanly (klinecharts v10:
+    // removeIndicator() with no filter clears every pane and destroys empty sub-panes).
+    chart.removeIndicator();
 
     const bundle = INDICATOR_BUNDLES.find((b) => b.id === bundleId) || INDICATOR_BUNDLES[0];
     for (const ind of bundle.mainIndicators) {
       chart.createIndicator({ name: ind, paneId: "candle_pane" }, true);
     }
-    for (const sub of bundle.subIndicators) {
-      const pid = chart.createIndicator(sub, false);
-      if (pid) subPaneIdsRef.current.push(pid);
-    }
+    const subHeight = bundle.subIndicators.length > 1 ? 92 : 112;
+    bundle.subIndicators.forEach((sub, idx) => {
+      const subPaneId = `sub_pane_${idx}`;
+      chart.createIndicator({ name: sub, paneId: subPaneId }, false);
+      chart.setPaneOptions({ id: subPaneId, height: subHeight, minHeight: 72 });
+    });
+    chart.setPaneOptions({ id: "candle_pane", minHeight: 240 });
+    chart.resize();
 
     // Key support & resistance overlays
     chart.removeOverlay();
@@ -793,16 +793,29 @@ function ProChartPage() {
           {/* 右側面板：即時 SMC 結構快覽 ＋ 支撐壓力價位梯 */}
           <aside className="space-y-3 xl:col-span-3">
             <section className="panel p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-t4 font-semibold text-foreground">SMC 結構快覽</h2>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="text-t4 font-semibold text-foreground shrink-0">SMC 結構快覽</h2>
+                  <span className="truncate rounded bg-white/[0.05] px-1.5 py-0.5 text-t1 text-muted-foreground">
+                    本機歸檔基準
+                  </span>
+                </div>
                 <Link
                   to="/ai-lab"
-                  className="inline-flex items-center gap-0.5 text-t1 font-medium text-primary hover:underline"
+                  className="inline-flex shrink-0 items-center gap-0.5 text-t1 font-medium text-primary hover:underline"
                 >
                   <span>完整分析</span>
                   <ArrowUpRight className="size-3" />
                 </Link>
               </div>
+              {dataSource === "live" &&
+                summary?.price &&
+                smc?.plan?.entry_high &&
+                Math.abs(smc.plan.entry_high - summary.price) / summary.price > 0.05 && (
+                  <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-t1 text-amber-200/90 leading-snug">
+                    SMC 結構價位係依本機歷史歸檔計算，與目前 OKX 即時價有落差，僅供結構參考。
+                  </div>
+                )}
 
               {smc ? (
                 <>
