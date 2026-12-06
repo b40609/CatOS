@@ -1218,8 +1218,8 @@ export function AllocationDonutCard({ className }: { className?: string }) {
                       <span className="font-sans truncate">{kpi.label}</span>
                       <span className="font-mono text-primary/90 shrink-0 tabular-nums truncate">{kpi.meta}</span>
                     </div>
-                    <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-                      <span className={cn("font-mono font-semibold tabular-nums leading-tight truncate", compactKpi ? "text-t4" : "text-base", kpi.valueTone)}>
+                    <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-1.5 min-w-0">
+                      <span className={cn("font-mono font-semibold tabular-nums leading-tight whitespace-nowrap sm:truncate", compactKpi ? "text-t4" : "text-base", kpi.valueTone)}>
                         {kpi.value}
                       </span>
                       <span className="text-t1 font-mono text-muted-foreground/80 shrink-0 tabular-nums truncate">

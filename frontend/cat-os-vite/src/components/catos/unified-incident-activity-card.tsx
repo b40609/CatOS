@@ -898,7 +898,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
 
       {/* 2. 主內容區 */}
       {category === 'ACTION' ? (
-        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain custom-scrollbar">
+        <div className="flex-1 min-h-0 max-h-[420px] lg:max-h-none flex flex-col overflow-y-auto overscroll-contain custom-scrollbar">
           {/* 上半：待處理手風琴（與下方流水共用同一條光軌） */}
           <div className="tl-zone shrink-0 border-b border-white/[0.06] px-3 pt-2 pb-2.5">
             {actionItems.length === 0 ? (
@@ -1020,7 +1020,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
               </button>
             </div>
           )}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-2 custom-scrollbar">
+          <div className="flex-1 min-h-0 max-h-[380px] lg:max-h-none overflow-y-auto overscroll-contain px-3 py-2 custom-scrollbar">
             {showEmpty ? (
               <div className="h-full flex flex-col items-center justify-center text-muted-foreground gap-1">
                 <Inbox className="size-6 text-muted-foreground/50 mb-1" />

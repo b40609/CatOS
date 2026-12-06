@@ -90,18 +90,18 @@ function BotManagement() {
   return (
     <AppShell>
       {/* 頂部摘要條 */}
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded border border-border/80 bg-surface/90 px-3 py-1.5 text-xs font-mono shadow-xs backdrop-blur-md">
-        <div className="flex items-center gap-2.5">
-          <span className="font-mono text-t1 font-bold text-primary bg-primary/10 border border-primary/25 rounded px-1.5 py-0.5 uppercase tracking-wider">FLEET</span>
-          <span className="text-muted-foreground">總數: <strong className="text-foreground">{totalBots}</strong></span>
-          <span className="text-border">|</span>
-          <span className="text-up font-bold flex items-center gap-1"><PulseBeacon size={3.5} variant="up" /> 運行: {runningBots}</span>
-          <span className="text-border">|</span>
-          <span className="text-muted-foreground">停止: <strong className="text-foreground">{stoppedBots}</strong></span>
-          <span className="text-border">|</span>
-          <span className={cn("font-bold", errorBots > 0 ? "text-down" : "text-muted-foreground")}>異常: {errorBots}</span>
-          <span className="text-border">|</span>
-          <span className="text-muted-foreground">風控期間損益: <strong className={cn("font-bold", toneOf(summary?.period_pnl))}>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded border border-border/80 bg-surface/90 px-3 py-2 text-xs font-mono shadow-xs backdrop-blur-md">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <span className="font-mono text-t1 font-bold text-primary bg-primary/10 border border-primary/25 rounded px-1.5 py-0.5 uppercase tracking-wider whitespace-nowrap">FLEET</span>
+          <span className="text-muted-foreground whitespace-nowrap">總數: <strong className="text-foreground">{totalBots}</strong></span>
+          <span className="hidden sm:inline text-border">|</span>
+          <span className="text-up font-bold inline-flex items-center gap-1 whitespace-nowrap"><PulseBeacon size={3.5} variant="up" /> 運行: {runningBots}</span>
+          <span className="hidden sm:inline text-border">|</span>
+          <span className="text-muted-foreground whitespace-nowrap">停止: <strong className="text-foreground">{stoppedBots}</strong></span>
+          <span className="hidden sm:inline text-border">|</span>
+          <span className={cn("font-bold whitespace-nowrap", errorBots > 0 ? "text-down" : "text-muted-foreground")}>異常: {errorBots}</span>
+          <span className="hidden sm:inline text-border">|</span>
+          <span className="text-muted-foreground whitespace-nowrap">風控期間損益: <strong className={cn("font-bold", toneOf(summary?.period_pnl))}>
             {formatDecimal(summary?.period_pnl, { sign: true, prefix: "$" })}</strong></span>
         </div>
         <div className="flex items-center gap-2">
@@ -206,24 +206,24 @@ function BotManagement() {
 
             {/* 最近決策 */}
             <div className="rounded border border-border/70 bg-secondary/40 p-2.5 space-y-1.5 font-mono text-xs">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <span className="px-1.5 py-0.2 rounded bg-primary/15 text-primary text-t1 font-bold border border-primary/25">最近決策</span>
-                  <span className="font-bold text-foreground text-t3">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary text-t1 font-bold border border-primary/25 whitespace-nowrap shrink-0">最近決策</span>
+                  <span className="font-bold text-foreground text-t3 break-all sm:break-normal">
                     {selectedBot.last_disposition ?? "尚無 signal"}{selectedBot.last_reason ? ` · ${selectedBot.last_reason}` : ""}
                   </span>
                 </div>
-                <div className="flex items-center gap-1 text-t1 text-muted-foreground">
-                  <Clock className="size-3 text-primary/80" />
+                <div className="flex items-center gap-1 text-t1 text-muted-foreground whitespace-nowrap shrink-0">
+                  <Clock className="size-3 text-primary/80 shrink-0" />
                   <span>合成時間:</span>
                   <span className="text-foreground font-semibold">{formatClock(selectedBot.last_synthetic_time_ms)}</span>
                 </div>
               </div>
-              <div className="flex items-center gap-3 text-t1 text-muted-foreground pt-0.5">
-                <span>bars <strong className="text-foreground">{selectedBot.bars}</strong> / 預熱 <strong className="text-foreground">{selectedBot.warmup_bars}</strong></span>
-                <span>成交 <strong className="text-foreground">{selectedBot.fills}</strong></span>
-                <span>部位 <strong className="text-foreground">{positionText(selectedBot, positions.find((p) => p.bot_id === selectedBot.bot_id)?.notional)}</strong></span>
-                <span>mark <strong className="text-foreground">{formatDecimal(selectedBot.mark, { prefix: "$" })}</strong></span>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-t1 text-muted-foreground pt-0.5">
+                <span className="whitespace-nowrap">bars <strong className="text-foreground">{selectedBot.bars}</strong> / 預熱 <strong className="text-foreground">{selectedBot.warmup_bars}</strong></span>
+                <span className="whitespace-nowrap">成交 <strong className="text-foreground">{selectedBot.fills}</strong></span>
+                <span className="whitespace-nowrap">部位 <strong className="text-foreground">{positionText(selectedBot, positions.find((p) => p.bot_id === selectedBot.bot_id)?.notional)}</strong></span>
+                <span className="whitespace-nowrap">mark <strong className="text-foreground">{formatDecimal(selectedBot.mark, { prefix: "$" })}</strong></span>
               </div>
             </div>
 

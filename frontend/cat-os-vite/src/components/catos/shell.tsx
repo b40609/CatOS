@@ -828,8 +828,9 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               <div
                 role="dialog"
                 aria-label={isZh ? "全部功能導覽" : "All sections"}
-                className="relative z-10 max-h-[82dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-3 pb-6 shadow-2xl space-y-4"
+                className="relative z-10 max-h-[82dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl space-y-4"
               >
+                <div className="mx-auto -mb-1 h-1 w-9 rounded-full bg-white/20" aria-hidden="true" />
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Bot className="size-4 text-primary" />
@@ -841,14 +842,10 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                     type="button"
                     onClick={() => setMobileMoreOpen(false)}
                     aria-label={isZh ? "關閉選單" : "Close menu"}
-                    className="grid size-9 place-items-center rounded-full bg-white/[0.07] text-muted-foreground hover:text-foreground cursor-pointer"
+                    className="touch-hit grid size-9 place-items-center rounded-full bg-white/[0.07] text-muted-foreground hover:text-foreground cursor-pointer"
                   >
                     <X className="size-4" />
                   </button>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-muted-foreground">環境依頁面顯示</span>
                 </div>
 
                 {visibleGroups.map((group) => {
@@ -904,7 +901,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                               : "border-white/[0.07] bg-white/[0.03] text-foreground/85 hover:bg-white/[0.07]"
                           )}
                         >
-                          <NavLabel zh={item.nameZh} en={item.nameEn} />
+                          <span className="truncate">{isZh ? item.nameZh : item.nameEn}</span>
                           <ChevronRight className="size-3.5 text-muted-foreground" />
                         </Link>
                       );

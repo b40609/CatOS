@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bot,
+  ChevronDown,
   Layers,
   Plus,
   Radio,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { AppShell } from "@/components/catos/shell";
 import {
   fetchLiveCandles,
@@ -157,6 +159,8 @@ function ProChartPage() {
   const [candleStyle, setCandleStyle] = useState<CandleStyle>("candle_solid");
   const [showKeyLevels, setShowKeyLevels] = useState(true);
   const [showBundleDrawer, setShowBundleDrawer] = useState(false);
+  const [mobileQuoteExpanded, setMobileQuoteExpanded] = useState(false);
+  const isMobile = useIsMobile();
 
   const [payload, setPayload] = useState<ProCandlesResponse | null>(null);
   const [smc, setSmc] = useState<ProSmcResponse | null>(null);
@@ -267,6 +271,16 @@ function ProChartPage() {
             line: { show: true, style: "dashed", size: 1 },
           },
         },
+        tooltip: {
+          showRule: isMobile ? "follow_cross" : "always",
+          showType: isMobile ? "rect" : "standard",
+        },
+      },
+      indicator: {
+        tooltip: {
+          showRule: isMobile ? "follow_cross" : "always",
+          showType: isMobile ? "rect" : "standard",
+        },
       },
       xAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
@@ -288,7 +302,7 @@ function ProChartPage() {
         },
       },
     });
-  }, [candleStyle, conv, accent, surface]);
+  }, [candleStyle, conv, accent, surface, isMobile]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -408,15 +422,15 @@ function ProChartPage() {
     <AppShell>
       <div className="space-y-3">
         {/* 1. 多幣分頁標籤列（對標 Sentrix Pro Chart 頂部多標籤頁） */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible">
             {tabs.map((tab) => {
               const active = tab.id === activeTab.id;
               return (
                 <div
                   key={tab.id}
                   className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-t2 transition-colors",
+                    "inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg border px-2.5 text-t2 transition-colors",
                     active
                       ? "border-primary/65 bg-primary/[0.10] text-foreground font-semibold"
                       : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground"
@@ -445,7 +459,7 @@ function ProChartPage() {
             <button
               type="button"
               onClick={addNewTab}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-dashed border-white/[0.14] px-2.5 text-t2 text-muted-foreground hover:border-white/[0.28] hover:text-foreground cursor-pointer"
+              className="inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-dashed border-white/[0.14] px-2.5 text-t2 text-muted-foreground hover:border-white/[0.28] hover:text-foreground cursor-pointer"
             >
               <Plus className="size-3.5" />
               <span>{isZh ? "新增分頁" : "New Tab"}</span>
@@ -521,48 +535,61 @@ function ProChartPage() {
           </div>
         )}
 
-        {/* 2. 報價與核心數據帶 */}
-        <section className="panel px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <select
-                aria-label="選擇交易對"
-                value={activeTab.symbol}
-                onChange={(e) => {
-                  const nextSym = e.target.value;
-                  const meta = symbols.find((s) => s.symbol === nextSym);
-                  const nextIv =
-                    dataSource === "live"
-                      ? activeTab.interval
-                      : meta?.intervals.includes(activeTab.interval)
-                      ? activeTab.interval
-                      : "4H";
-                  updateActiveTab({ symbol: nextSym, interval: nextIv });
-                }}
-                className="h-9 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
-              >
-                {(symbols.length > 0
-                  ? symbols
-                  : [
-                      { symbol: "BTC-USDT-SWAP" },
-                      { symbol: "ETH-USDT-SWAP" },
-                      { symbol: "SOL-USDT-SWAP" },
-                    ]
-                ).map((s) => (
-                  <option key={s.symbol} value={s.symbol} className="bg-[#121216] text-foreground">
-                    {s.symbol}
-                  </option>
-                ))}
-              </select>
+        {/* 2. 報價與核心數據帶（手機預設兩小行：合約＋詳情 / 完整大字價格，不截斷任何數字，把首屏還給 K 線） */}
+        <section className="panel px-3 py-2.5 md:px-4 md:py-3">
+          <div className="flex flex-col gap-2.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-4">
+            <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <select
+                  aria-label="選擇交易對"
+                  value={activeTab.symbol}
+                  onChange={(e) => {
+                    const nextSym = e.target.value;
+                    const meta = symbols.find((s) => s.symbol === nextSym);
+                    const nextIv =
+                      dataSource === "live"
+                        ? activeTab.interval
+                        : meta?.intervals.includes(activeTab.interval)
+                        ? activeTab.interval
+                        : "4H";
+                    updateActiveTab({ symbol: nextSym, interval: nextIv });
+                  }}
+                  className="h-9 min-w-0 flex-1 md:flex-initial rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
+                >
+                  {(symbols.length > 0
+                    ? symbols
+                    : [
+                        { symbol: "BTC-USDT-SWAP" },
+                        { symbol: "ETH-USDT-SWAP" },
+                        { symbol: "SOL-USDT-SWAP" },
+                      ]
+                  ).map((s) => (
+                    <option key={s.symbol} value={s.symbol} className="bg-[#121216] text-foreground">
+                      {s.symbol}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setMobileQuoteExpanded((v) => !v)}
+                  aria-expanded={mobileQuoteExpanded}
+                  aria-label={mobileQuoteExpanded ? "收合行情詳情" : "展開行情詳情"}
+                  className="touch-hit md:hidden inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-white/[0.10] bg-white/[0.03] px-2.5 text-t2 text-muted-foreground cursor-pointer"
+                >
+                  <span>詳情</span>
+                  <ChevronDown className={cn("size-3.5 transition-transform", mobileQuoteExpanded && "rotate-180")} />
+                </button>
+              </div>
 
               <div className="flex items-baseline gap-2.5">
-                <span className="text-xl font-bold num text-foreground">
+                <span className="text-xl font-bold num text-foreground whitespace-nowrap">
                   {fmtPrice(summary?.price)}
                 </span>
                 {summary && (
                   <span
                     className={cn(
-                      "text-t3 font-semibold num",
+                      "text-t3 font-semibold num shrink-0 whitespace-nowrap",
                       summary.change_24h_pct >= 0 ? "text-up" : "text-down"
                     )}
                   >
@@ -573,7 +600,7 @@ function ProChartPage() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-t2">
+            <div className={cn("flex-wrap items-center gap-3 md:gap-4 text-t2", mobileQuoteExpanded ? "flex border-t border-white/[0.06] pt-2.5 md:border-0 md:pt-0" : "hidden md:flex")}>
               <div>
                 <div className="text-t1 text-muted-foreground">24h 高低價</div>
                 <div className="mt-0.5 flex items-center gap-2 num">
@@ -641,16 +668,16 @@ function ProChartPage() {
         {/* 3. 主工作區：左 KLineChart 專業畫布 ＋ 右側 SMC 與關鍵價位面板 */}
         <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
           <section className="panel flex flex-col overflow-hidden xl:col-span-9">
-            {/* 圖表工具列 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-2">
-              <div className="flex flex-wrap items-center gap-1">
+            {/* 圖表工具列（手機單行橫滑精簡不疊三層） */}
+            <div className="flex flex-col gap-1.5 border-b border-white/[0.07] px-2.5 py-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2 md:px-3">
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0">
                 {availableIntervals.map((iv) => (
                   <button
                     key={iv}
                     type="button"
                     onClick={() => updateActiveTab({ interval: iv })}
                     className={cn(
-                      "h-7 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer num",
+                      "h-7 shrink-0 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer num",
                       activeTab.interval === iv
                         ? "bg-primary/18 text-primary font-semibold"
                         : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
@@ -660,45 +687,45 @@ function ProChartPage() {
                   </button>
                 ))}
 
-                <span className="mx-1 h-4 w-px bg-white/[0.09]" />
+                <span className="mx-1 h-4 w-px shrink-0 bg-white/[0.09]" />
 
                 <button
                   type="button"
                   onClick={() => setShowBundleDrawer((v) => !v)}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
                     showBundleDrawer
                       ? "border-primary/60 bg-primary/15 text-primary"
                       : "border-white/[0.10] bg-white/[0.03] text-foreground/90 hover:bg-white/[0.07]"
                   )}
                 >
                   <SlidersHorizontal className="size-3.5" />
-                  <span>指標組合：{activeBundle.nameZh}</span>
+                  <span>{isMobile ? activeBundle.nameZh : `指標組合：${activeBundle.nameZh}`}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setShowKeyLevels((v) => !v)}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
+                    "inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md border px-2.5 text-t2 font-medium transition-colors cursor-pointer",
                     showKeyLevels
                       ? "border-primary/50 bg-primary/12 text-primary"
                       : "border-white/[0.10] bg-white/[0.03] text-muted-foreground hover:text-foreground"
                   )}
                 >
                   <Layers className="size-3.5" />
-                  <span>關鍵價位線</span>
+                  <span>{isMobile ? "價位線" : "關鍵價位線"}</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto md:overflow-visible">
                 {CANDLE_STYLES.map((st) => (
                   <button
                     key={st.id}
                     type="button"
                     onClick={() => setCandleStyle(st.id)}
                     className={cn(
-                      "h-7 rounded-md px-2 text-t1 font-medium transition-colors cursor-pointer",
+                      "h-7 shrink-0 whitespace-nowrap rounded-md px-2 text-t1 font-medium transition-colors cursor-pointer",
                       candleStyle === st.id
                         ? "bg-white/[0.14] text-foreground"
                         : "text-muted-foreground hover:text-foreground"
@@ -711,7 +738,7 @@ function ProChartPage() {
                   type="button"
                   onClick={() => reloadData(true)}
                   aria-label="重新載入圖表"
-                  className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
+                  className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
                 >
                   <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
                 </button>
@@ -747,7 +774,7 @@ function ProChartPage() {
             )}
 
             {/* KLineChart v10 容器 */}
-            <div className="relative h-[520px] w-full bg-background/40">
+            <div className="relative h-[460px] sm:h-[520px] w-full bg-background/40">
               <div ref={chartHostRef} className="size-full" />
               {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">

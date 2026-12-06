@@ -8,8 +8,11 @@ import {
   Settings2,
   ShieldCheck,
   User,
+  X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useRouter } from "@/lib/router";
 import {
   DropdownMenu,
@@ -56,6 +59,17 @@ export function AccountMenu() {
 
   const [copied, setCopied] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const isMobile = useIsMobile();
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [mobileOpen]);
 
   const {
     avatarId,
@@ -71,6 +85,7 @@ export function AccountMenu() {
   const [modalTab, setModalTab] = useState<"presets" | "identity" | "theme" | "trading" | "api">("presets");
 
   const openPreferences = (tab: "presets" | "identity" | "theme" | "trading" | "api") => {
+    setMobileOpen(false);
     setModalTab(tab);
     setIsModalOpen(true);
   };
@@ -85,201 +100,292 @@ export function AccountMenu() {
     ? "bg-zinc-500"
     : "bg-rose-400";
 
+  const headerIdentity = (
+    <div className="flex items-center gap-3 px-1 pb-3">
+      <button
+        type="button"
+        onClick={() => openPreferences("identity")}
+        title={isZh ? "更換頭貼或編輯個人檔案" : "Change avatar or edit profile"}
+        className="rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+      >
+        <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="lg" />
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
+          <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-t1 font-semibold text-primary">
+            {traderBadge}
+          </span>
+        </div>
+        <p className="mt-0.5 truncate text-t2 text-muted-foreground">
+          {subAccountAlias} · {isZh ? "本機量化終端" : "Local Quant OS"}
+        </p>
+      </div>
+      {isMobile && (
+        <button
+          type="button"
+          onClick={() => setMobileOpen(false)}
+          aria-label={isZh ? "關閉帳號選單" : "Close account menu"}
+          className="touch-hit grid size-8 shrink-0 place-items-center rounded-full bg-white/[0.07] text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          <X className="size-4" />
+        </button>
+      )}
+    </div>
+  );
+
+  const statusGrid = (
+    <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-white/[0.04] p-2.5">
+      <div className="min-w-0">
+        <div className="text-t1 text-muted-foreground">
+          {isZh ? "本機引擎" : "Local Engine"}
+        </div>
+        <div className="mt-1 flex items-center gap-1.5 text-t3 font-semibold text-foreground">
+          <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+          <span className="truncate">
+            {engineOnline
+              ? isZh ? "已連線" : "Online"
+              : connection.status === "loading" || connection.status === "idle"
+              ? isZh ? "連線中" : "Connecting"
+              : isZh ? "異常" : "Offline"}
+          </span>
+        </div>
+      </div>
+      <div className="min-w-0 border-l border-white/[0.07] pl-2.5">
+        <div className="text-t1 text-muted-foreground">
+          {isZh ? "執行槽位" : "Slot"}
+        </div>
+        <div className="mt-1 truncate text-t3 font-semibold text-foreground">
+          {service
+            ? isZh
+              ? SLOT_ZH[service.slot] ?? service.slot
+              : service.slot
+            : "—"}
+        </div>
+      </div>
+    </div>
+  );
+
+  const diagSection = (
+    <div className="mt-2.5 border-t border-white/[0.07] pt-2">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setDiagOpen((v) => !v);
+        }}
+        aria-expanded={diagOpen}
+        className="flex h-9 md:h-8 w-full items-center justify-between rounded-lg px-2 text-t2 text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground cursor-pointer"
+      >
+        <span>{isZh ? "實例診斷資訊" : "Instance diagnostics"}</span>
+        <ChevronDown
+          className={cn(
+            "size-3.5 transition-transform duration-150",
+            diagOpen && "rotate-180"
+          )}
+        />
+      </button>
+
+      {diagOpen && (
+        <div className="mt-1.5 space-y-1.5 rounded-xl bg-black/35 px-2.5 py-2 text-t1 num">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Instance</span>
+            <div className="flex items-center gap-1.5 text-foreground/90">
+              <span>{instanceShort}</span>
+              {instanceId && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigator.clipboard?.writeText(instanceId);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1200);
+                  }}
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                  title={isZh ? "複製完整 instance id" : "Copy full instance id"}
+                >
+                  {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Build</span>
+            <span className="text-foreground/90">
+              {service ? `${shortId(service.build_id, 8)}${service.restart_required ? " · drift" : ""}` : "—"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Endpoint</span>
+            <span className={engineOnline ? "text-emerald-400" : "text-muted-foreground"}>
+              127.0.0.1:8770{connection.http_status ? ` · ${connection.http_status}` : ""}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
-          title={`${effectiveName} · ${traderBadge}`}
-          className="group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
-        >
-          <CatAvatar
-            avatarId={avatarId}
-            customUrl={customAvatarUrl}
-            size="md"
-            className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
-          />
-        </DropdownMenuTrigger>
+      {isMobile ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((v) => !v)}
+            aria-expanded={mobileOpen}
+            aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
+            title={`${effectiveName} · ${traderBadge}`}
+            className="touch-hit group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
+          >
+            <CatAvatar
+              avatarId={avatarId}
+              customUrl={customAvatarUrl}
+              size="md"
+              className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
+            />
+          </button>
 
-        <DropdownMenuContent
-          side="bottom"
-          align="end"
-          sideOffset={10}
-          className="w-[320px] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
-        >
-          {/* 1. 頂部身分列 */}
-          <div className="flex items-center gap-3 px-1 pb-3">
-            <button
-              type="button"
-              onClick={() => openPreferences("identity")}
-              title={isZh ? "更換頭貼或編輯個人檔案" : "Change avatar or edit profile"}
-              className="rounded-full transition-transform hover:scale-105 active:scale-95 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-            >
-              <CatAvatar avatarId={avatarId} customUrl={customAvatarUrl} size="lg" />
-            </button>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 min-w-0">
-                <p className="truncate text-sm font-semibold text-foreground">{effectiveName}</p>
-                <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-t1 font-semibold text-primary">
-                  {traderBadge}
-                </span>
-              </div>
-              <p className="mt-0.5 truncate text-t2 text-muted-foreground">
-                {subAccountAlias} · {isZh ? "本機量化終端" : "Local Quant OS"}
-              </p>
-            </div>
-          </div>
-
-          {/* 2. Sentrix 同款淺層 66px 雙格狀態卡片 */}
-          <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-white/[0.04] p-2.5">
-            <div className="min-w-0">
-              <div className="text-t1 text-muted-foreground">
-                {isZh ? "本機引擎" : "Local Engine"}
-              </div>
-              <div className="mt-1 flex items-center gap-1.5 text-t3 font-semibold text-foreground">
-                <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
-                <span className="truncate">
-                  {engineOnline
-                    ? isZh ? "已連線" : "Online"
-                    : connection.status === "loading" || connection.status === "idle"
-                    ? isZh ? "連線中" : "Connecting"
-                    : isZh ? "異常" : "Offline"}
-                </span>
-              </div>
-            </div>
-            <div className="min-w-0 border-l border-white/[0.07] pl-2.5">
-              <div className="text-t1 text-muted-foreground">
-                {isZh ? "執行槽位" : "Slot"}
-              </div>
-              <div className="mt-1 truncate text-t3 font-semibold text-foreground">
-                {service
-                  ? isZh
-                    ? SLOT_ZH[service.slot] ?? service.slot
-                    : service.slot
-                  : "—"}
-              </div>
-            </div>
-          </div>
-
-          {/* 3. 分組常用入口（38–40px 一列，無重複項目） */}
-          <DropdownMenuGroup className="space-y-0.5">
-            <DropdownMenuItem
-              onClick={() => openPreferences("identity")}
-              className={menuRowCls}
-            >
-              <User />
-              <span>{isZh ? "個人檔案與名稱" : "Profile & Name"}</span>
-              <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">
-                {effectiveName}
-              </span>
-            </DropdownMenuItem>
-
-            <DropdownMenuItem
-              onClick={() => openPreferences("theme")}
-              className={menuRowCls}
-            >
-              <Palette />
-              <span>{isZh ? "完整外觀與字體設定" : "Appearance & Fonts"}</span>
-              <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
-                <span
-                  className="size-2 rounded-full"
-                  style={{ backgroundColor: activeAccent.hex }}
+          {mobileOpen &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <div className="fixed inset-0 z-50 flex flex-col justify-end">
+                <div
+                  onClick={() => setMobileOpen(false)}
+                  className="fixed inset-0 bg-black/65 backdrop-blur-xs"
                 />
-                <span>
-                  {activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}
-                </span>
-              </span>
-            </DropdownMenuItem>
-
-            <DropdownMenuItem
-              onClick={() => navigate("/strategies")}
-              className={menuRowCls}
-            >
-              <Activity />
-              <span>{isZh ? "策略中心" : "Strategy Hub"}</span>
-              <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-            </DropdownMenuItem>
-
-            <DropdownMenuItem
-              onClick={() => navigate("/risk")}
-              className={menuRowCls}
-            >
-              <ShieldCheck />
-              <span>{isZh ? "風控中心" : "Risk Control"}</span>
-              <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-            </DropdownMenuItem>
-
-            <DropdownMenuItem
-              onClick={() => navigate("/settings")}
-              className={menuRowCls}
-            >
-              <Settings2 />
-              <span>{isZh ? "系統設定" : "System Settings"}</span>
-              <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-            </DropdownMenuItem>
-          </DropdownMenuGroup>
-
-          {/* 4. 底部預設收合之實例診斷資訊 */}
-          <div className="mt-2.5 border-t border-white/[0.07] pt-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setDiagOpen((v) => !v);
-              }}
-              aria-expanded={diagOpen}
-              className="flex h-8 w-full items-center justify-between rounded-lg px-2 text-t2 text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground cursor-pointer"
-            >
-              <span>{isZh ? "實例診斷資訊" : "Instance diagnostics"}</span>
-              <ChevronDown
-                className={cn(
-                  "size-3.5 transition-transform duration-150",
-                  diagOpen && "rotate-180"
-                )}
-              />
-            </button>
-
-            {diagOpen && (
-              <div className="mt-1.5 space-y-1.5 rounded-xl bg-black/35 px-2.5 py-2 text-t1 num">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Instance</span>
-                  <div className="flex items-center gap-1.5 text-foreground/90">
-                    <span>{instanceShort}</span>
-                    {instanceId && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          navigator.clipboard?.writeText(instanceId);
-                          setCopied(true);
-                          setTimeout(() => setCopied(false), 1200);
-                        }}
-                        className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                        title={isZh ? "複製完整 instance id" : "Copy full instance id"}
-                      >
-                        {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
-                      </button>
-                    )}
+                <div
+                  role="dialog"
+                  aria-label={isZh ? "帳號與個人檔案" : "Account & Profile"}
+                  className="relative z-10 w-full max-h-[84dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl"
+                >
+                  <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-white/20" aria-hidden="true" />
+                  {headerIdentity}
+                  {statusGrid}
+                  <div className="space-y-0.5">
+                    <button type="button" onClick={() => openPreferences("identity")} className={cn(menuRowCls, "w-full h-11")}>
+                      <User />
+                      <span>{isZh ? "個人檔案與名稱" : "Profile & Name"}</span>
+                      <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">{effectiveName}</span>
+                    </button>
+                    <button type="button" onClick={() => openPreferences("theme")} className={cn(menuRowCls, "w-full h-11")}>
+                      <Palette />
+                      <span>{isZh ? "完整外觀與字體設定" : "Appearance & Fonts"}</span>
+                      <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
+                        <span className="size-2 rounded-full" style={{ backgroundColor: activeAccent.hex }} />
+                        <span>{activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}</span>
+                      </span>
+                    </button>
+                    <button type="button" onClick={() => { setMobileOpen(false); navigate("/strategies"); }} className={cn(menuRowCls, "w-full h-11")}>
+                      <Activity />
+                      <span>{isZh ? "策略中心" : "Strategy Hub"}</span>
+                      <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                    </button>
+                    <button type="button" onClick={() => { setMobileOpen(false); navigate("/risk"); }} className={cn(menuRowCls, "w-full h-11")}>
+                      <ShieldCheck />
+                      <span>{isZh ? "風控中心" : "Risk Control"}</span>
+                      <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                    </button>
+                    <button type="button" onClick={() => { setMobileOpen(false); navigate("/settings"); }} className={cn(menuRowCls, "w-full h-11")}>
+                      <Settings2 />
+                      <span>{isZh ? "系統設定" : "System Settings"}</span>
+                      <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                    </button>
                   </div>
+                  {diagSection}
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Build</span>
-                  <span className="text-foreground/90">
-                    {service ? `${shortId(service.build_id, 8)}${service.restart_required ? " · drift" : ""}` : "—"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-muted-foreground">Endpoint</span>
-                  <span className={engineOnline ? "text-emerald-400" : "text-muted-foreground"}>
-                    127.0.0.1:8770{connection.http_status ? ` · ${connection.http_status}` : ""}
-                  </span>
-                </div>
-              </div>
+              </div>,
+              document.body,
             )}
-          </div>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </>
+      ) : (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
+            title={`${effectiveName} · ${traderBadge}`}
+            className="touch-hit group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
+          >
+            <CatAvatar
+              avatarId={avatarId}
+              customUrl={customAvatarUrl}
+              size="md"
+              className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
+            />
+          </DropdownMenuTrigger>
+
+          <DropdownMenuContent
+            side="bottom"
+            align="end"
+            sideOffset={10}
+            collisionPadding={12}
+            className="w-[min(320px,calc(100vw-24px))] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
+          >
+            {headerIdentity}
+            {statusGrid}
+
+            {/* 3. 分組常用入口（38–40px 一列，無重複項目） */}
+            <DropdownMenuGroup className="space-y-0.5">
+              <DropdownMenuItem
+                onClick={() => openPreferences("identity")}
+                className={menuRowCls}
+              >
+                <User />
+                <span>{isZh ? "個人檔案與名稱" : "Profile & Name"}</span>
+                <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">
+                  {effectiveName}
+                </span>
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => openPreferences("theme")}
+                className={menuRowCls}
+              >
+                <Palette />
+                <span>{isZh ? "完整外觀與字體設定" : "Appearance & Fonts"}</span>
+                <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: activeAccent.hex }}
+                  />
+                  <span>
+                    {activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}
+                  </span>
+                </span>
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => navigate("/strategies")}
+                className={menuRowCls}
+              >
+                <Activity />
+                <span>{isZh ? "策略中心" : "Strategy Hub"}</span>
+                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => navigate("/risk")}
+                className={menuRowCls}
+              >
+                <ShieldCheck />
+                <span>{isZh ? "風控中心" : "Risk Control"}</span>
+                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+              </DropdownMenuItem>
+
+              <DropdownMenuItem
+                onClick={() => navigate("/settings")}
+                className={menuRowCls}
+              >
+                <Settings2 />
+                <span>{isZh ? "系統設定" : "System Settings"}</span>
+                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+
+            {diagSection}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
       <PersonalOsModal
         isOpen={isModalOpen}

@@ -173,12 +173,12 @@ export function KpiTile({
   sparkColor?: string;
 }) {
   return (
-    <div className="relative min-w-0 overflow-hidden rounded-md border border-border bg-surface px-4 py-3">
+    <div className="relative min-w-0 overflow-hidden rounded-md border border-border bg-surface px-3.5 py-3 sm:px-4">
       <div className="text-t2 text-muted-foreground">{label}</div>
-      <div className="mt-1 text-xl font-semibold leading-tight tracking-tight text-foreground">{value}</div>
+      <div className="mt-1 text-lg sm:text-xl font-semibold leading-tight tracking-tight text-foreground">{value}</div>
       {sub && <div className="mt-0.5 text-t2 text-muted-foreground">{sub}</div>}
       {spark && spark.length > 1 && (
-        <div className="pointer-events-none absolute bottom-2 right-3 h-9 w-28 opacity-80">
+        <div className="pointer-events-none mt-2 h-6 w-full opacity-80 sm:absolute sm:bottom-2 sm:right-3 sm:mt-0 sm:h-9 sm:w-28">
           <Sparkline points={spark} color={sparkColor} />
         </div>
       )}
@@ -539,10 +539,130 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
       }
       bodyClassName="p-0"
     >
-      <div className="overflow-x-auto">
+      {/* 手機版：原生持倉／掛單／停損卡片列，無橫向截斷 */}
+      <div className="md:hidden">
         {tab === "pos" && (
-          <table className="w-full text-left text-t3">
-            <thead className="text-t1 text-muted-foreground">
+          rows.length === 0 ? (
+            <EmptyHint text={account ? "目前沒有部位" : "還沒有帳戶快照"} />
+          ) : (
+            <div className="divide-y divide-white/[0.05]">
+              {rows.map((r) => {
+                const q = toPlotNumber(r.qty);
+                const p = r.position;
+                const spot = account?.spot.find((asset) => `${asset.ccy}-USDT` === r.inst_id);
+                const sideText = spot ? "Spot" : q > 0 ? "Long" : "Short";
+                return (
+                  <div key={r.inst_id} className="space-y-2 px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold text-t3 text-foreground truncate">{r.inst_id}</span>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 text-t1 font-semibold",
+                            spot
+                              ? "bg-white/[0.06] text-muted-foreground"
+                              : q > 0
+                                ? "bg-up/15 text-up"
+                                : "bg-down/15 text-down",
+                          )}
+                        >
+                          {sideText}
+                        </span>
+                      </div>
+                      <div className="text-right font-mono text-t3 font-semibold tabular-nums shrink-0">
+                        {p ? <Money value={p.upl_usdt} sign /> : "—"}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-white/[0.02] px-2.5 py-1.5 text-t1 font-mono tabular-nums">
+                      <div>
+                        <span className="font-sans text-muted-foreground">均價 </span>
+                        <span className="text-foreground/90">{p ? formatDecimal(p.avg_px, { digits: 4 }, "—") : "—"}</span>
+                      </div>
+                      <div className="text-right">
+                        <span className="font-sans text-muted-foreground">價值 </span>
+                        <span className="text-foreground/90">
+                          {spot ? `${formatDecimal(spot.eq_usd, { digits: 2 }, "—")} USD` : positionValueUsdt(p?.notional_usdt)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {r.shares.map((s) => (
+                        <span key={s.strategy_id} className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-white/[0.04] px-1.5 py-0.5 text-t1">
+                          <span className="size-1.5 rounded-full" style={{ background: STRATEGY_COLOR[s.strategy_id] }} />
+                          {STRATEGY_SHORT[s.strategy_id] ?? s.strategy_id}
+                          <span className="font-mono text-muted-foreground">{formatDecimal(s.qty, { digits: 4, sign: true })}</span>
+                        </span>
+                      ))}
+                      {Math.abs(toPlotNumber(r.other_qty)) > 1e-9 && (
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-white/[0.04] px-1.5 py-0.5 text-t1 text-muted-foreground">
+                          其他 <span className="font-mono">{formatDecimal(r.other_qty, { digits: 4, sign: true })}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
+        {tab === "orders" && (
+          (account?.pending_orders ?? []).length === 0 ? (
+            <EmptyHint text="目前沒有未成交掛單" />
+          ) : (
+            <div className="divide-y divide-white/[0.05]">
+              {(account?.pending_orders ?? []).map((o) => (
+                <div key={o.cl_ord_id || `${o.inst_id}-${o.c_time}`} className="space-y-1.5 px-3.5 py-3 text-t2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-foreground truncate">{o.inst_id}</span>
+                      <span className={cn("text-t1 font-semibold", o.side === "buy" ? "text-up" : "text-down")}>
+                        {o.side === "buy" ? "Buy" : "Sell"}
+                      </span>
+                      <span className="text-t1 text-muted-foreground">{o.ord_type}</span>
+                    </div>
+                    <span className="font-mono text-foreground shrink-0">{o.px || "市價"}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-t1 text-muted-foreground font-mono">
+                    <span>數量 {o.sz} / 已成 {o.filled || "0"}</span>
+                    <span>{o.c_time ? formatDateTime(Number(o.c_time)) : "—"}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        )}
+        {tab === "algos" && (
+          (account?.algo_orders ?? []).length === 0 ? (
+            <EmptyHint text="沒有交易所端條件單" />
+          ) : (
+            <div className="divide-y divide-white/[0.05]">
+              {(account?.algo_orders ?? []).map((a) => (
+                <div key={a.algo_cl_ord_id || `${a.inst_id}-${a.trigger_px}`} className="space-y-1.5 px-3.5 py-3 text-t2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-foreground truncate">{a.inst_id}</span>
+                      <span className={cn("text-t1 font-semibold", a.side === "buy" ? "text-up" : "text-down")}>
+                        {a.side === "buy" ? "Buy" : "Sell"}
+                      </span>
+                      <span className="text-t1 text-muted-foreground">{a.ord_type}</span>
+                    </div>
+                    <span className="font-mono text-foreground shrink-0">觸發 {a.trigger_px || "—"}</span>
+                  </div>
+                  <div className="text-t1 text-muted-foreground font-mono">
+                    數量 {a.sz || (a.close_fraction ? `整倉 ${a.close_fraction}` : "—")}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        )}
+      </div>
+
+      {/* 桌機版完整表格 */}
+      <div className="hidden overflow-x-auto md:block">
+        {tab === "pos" && (
+          <table className="w-full min-w-[540px] text-left text-t3">
+            <thead className="text-t1 text-muted-foreground whitespace-nowrap">
               <tr className="border-b border-white/[0.06]">
                 <th className="px-4 py-2 font-medium">商品</th>
                 <th className="px-2 py-2 font-medium">Side</th>
@@ -566,15 +686,15 @@ export function PositionsCard({ data, filter }: { data: InstancesResponse; filte
                 const spot = account?.spot.find((asset) => `${asset.ccy}-USDT` === r.inst_id);
                 return (
                   <tr key={r.inst_id} className="hover:bg-white/[0.02]">
-                    <td className="px-4 py-2 font-medium text-foreground">{r.inst_id}</td>
-                    <td className={cn("px-2 py-2", q > 0 ? "text-up" : q < 0 ? "text-down" : "text-muted-foreground")}>{spot ? "Spot" : q > 0 ? "Long" : "Short"}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{p ? formatDecimal(p.avg_px, { digits: 4 }, "—") : "—"}</td>
-                    <td className="px-2 py-2 text-right font-mono tabular-nums">{spot ? `${formatDecimal(spot.eq_usd, { digits: 2 }, "—")} USD` : positionValueUsdt(p?.notional_usdt)}</td>
-                    <td className="px-2 py-2 text-right">{p ? <Money value={p.upl_usdt} sign /> : "—"}</td>
+                    <td className="px-4 py-2 font-medium text-foreground whitespace-nowrap">{r.inst_id}</td>
+                    <td className={cn("px-2 py-2 whitespace-nowrap", q > 0 ? "text-up" : q < 0 ? "text-down" : "text-muted-foreground")}>{spot ? "Spot" : q > 0 ? "Long" : "Short"}</td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">{p ? formatDecimal(p.avg_px, { digits: 4 }, "—") : "—"}</td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">{spot ? `${formatDecimal(spot.eq_usd, { digits: 2 }, "—")} USD` : positionValueUsdt(p?.notional_usdt)}</td>
+                    <td className="px-2 py-2 text-right whitespace-nowrap">{p ? <Money value={p.upl_usdt} sign /> : "—"}</td>
                     <td className="px-4 py-2">
                       <div className="flex flex-wrap gap-1">
                         {r.shares.map((s) => (
-                          <span key={s.strategy_id} className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] px-1.5 py-0.5 text-t1">
+                          <span key={s.strategy_id} className="inline-flex items-center gap-1 whitespace-nowrap rounded-md bg-white/[0.04] px-1.5 py-0.5 text-t1">
                             <span className="size-1.5 rounded-full" style={{ background: STRATEGY_COLOR[s.strategy_id] }} />
                             {STRATEGY_SHORT[s.strategy_id] ?? s.strategy_id}
                             <span className="font-mono text-muted-foreground">{formatDecimal(s.qty, { digits: 4, sign: true })}</span>
@@ -682,46 +802,92 @@ export function ActivityCard({ data, limit = 12 }: { data: InstancesResponse; li
       bodyClassName="p-0"
     >
       {tab === "fills" ? (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-t3">
-            <thead className="text-t1 text-muted-foreground">
-              <tr className="border-b border-white/[0.06]">
-                <th className="px-4 py-2 font-medium">時間</th>
-                <th className="px-2 py-2 font-medium">商品</th>
-                <th className="px-2 py-2 font-medium">Side</th>
-                <th className="px-2 py-2 text-right font-medium">成交 / 要求</th>
-                <th className="px-2 py-2 text-right font-medium">均價</th>
-                <th className="px-4 py-2 font-medium">結果</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.04]">
-              {data.recent_orders.length === 0 && (
-                <tr>
-                  <td colSpan={6}>
-                    <EmptyHint text="還沒有成交" />
-                  </td>
+        <>
+          {/* 手機版：原生緊湊成交明細列，完整無截斷 */}
+          <div className="md:hidden">
+            {data.recent_orders.length === 0 ? (
+              <EmptyHint text="還沒有成交" />
+            ) : (
+              <div className="max-h-[400px] overflow-y-auto overscroll-contain divide-y divide-white/[0.05]">
+                {data.recent_orders.slice(0, limit).map((o) => (
+                  <div key={o.cl_ord_id} className="space-y-1.5 px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-semibold text-t3 text-foreground truncate">{o.inst_id}</span>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded px-1.5 py-0.5 text-t1 font-semibold",
+                            o.side === "buy" ? "bg-up/15 text-up" : "bg-down/15 text-down",
+                          )}
+                        >
+                          {o.side === "buy" ? "Buy" : "Sell"}
+                        </span>
+                      </div>
+                      <span
+                        className={cn(
+                          "shrink-0 whitespace-nowrap text-t2 font-medium",
+                          o.state === "FILLED" ? "text-ok" : o.state === "REJECTED" || o.state === "UNKNOWN" ? "text-bad" : "text-muted-foreground",
+                        )}
+                      >
+                        {ORDER_STATE_ZH[o.state] ?? o.state}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-t1 font-mono tabular-nums text-muted-foreground">
+                      <span>
+                        成 {formatDecimal(o.filled_qty, { digits: 4 }, "0")} / {formatDecimal(o.requested_qty, { digits: 4 }, "0")}
+                        {toPlotNumber(o.avg_px) > 0 ? ` · @ ${formatDecimal(o.avg_px, { digits: 4 })}` : ""}
+                      </span>
+                      <span className="shrink-0">{formatDateTime(isoMs(o.ts_utc))}</span>
+                    </div>
+                    {reasonZh(o.reason) && <div className="text-t1 text-muted-foreground">{reasonZh(o.reason)}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 桌機版完整表格 */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full min-w-[540px] text-left text-t3">
+              <thead className="text-t1 text-muted-foreground whitespace-nowrap">
+                <tr className="border-b border-white/[0.06]">
+                  <th className="px-4 py-2 font-medium">時間</th>
+                  <th className="px-2 py-2 font-medium">商品</th>
+                  <th className="px-2 py-2 font-medium">Side</th>
+                  <th className="px-2 py-2 text-right font-medium">成交 / 要求</th>
+                  <th className="px-2 py-2 text-right font-medium">均價</th>
+                  <th className="px-4 py-2 font-medium">結果</th>
                 </tr>
-              )}
-              {data.recent_orders.slice(0, limit).map((o) => (
-                <tr key={o.cl_ord_id}>
-                  <td className="px-4 py-2 text-muted-foreground">{formatDateTime(isoMs(o.ts_utc))}</td>
-                  <td className="px-2 py-2 text-foreground">{o.inst_id}</td>
-                  <td className={cn("px-2 py-2", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "Buy" : "Sell"}</td>
-                  <td className="px-2 py-2 text-right font-mono tabular-nums">
-                    {formatDecimal(o.filled_qty, { digits: 4 }, "0")} / {formatDecimal(o.requested_qty, { digits: 4 }, "0")}
-                  </td>
-                  <td className="px-2 py-2 text-right font-mono tabular-nums">{toPlotNumber(o.avg_px) > 0 ? formatDecimal(o.avg_px, { digits: 4 }) : "—"}</td>
-                  <td className="px-4 py-2">
-                    <span className={cn(o.state === "FILLED" ? "text-ok" : o.state === "REJECTED" || o.state === "UNKNOWN" ? "text-bad" : "text-muted-foreground")}>
-                      {ORDER_STATE_ZH[o.state] ?? o.state}
-                    </span>
-                    {reasonZh(o.reason) && <span className="ml-2 text-t2 text-muted-foreground">{reasonZh(o.reason)}</span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-white/[0.04]">
+                {data.recent_orders.length === 0 && (
+                  <tr>
+                    <td colSpan={6}>
+                      <EmptyHint text="還沒有成交" />
+                    </td>
+                  </tr>
+                )}
+                {data.recent_orders.slice(0, limit).map((o) => (
+                  <tr key={o.cl_ord_id}>
+                    <td className="px-4 py-2 text-muted-foreground whitespace-nowrap">{formatDateTime(isoMs(o.ts_utc))}</td>
+                    <td className="px-2 py-2 text-foreground whitespace-nowrap">{o.inst_id}</td>
+                    <td className={cn("px-2 py-2 whitespace-nowrap", o.side === "buy" ? "text-up" : "text-down")}>{o.side === "buy" ? "Buy" : "Sell"}</td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatDecimal(o.filled_qty, { digits: 4 }, "0")} / {formatDecimal(o.requested_qty, { digits: 4 }, "0")}
+                    </td>
+                    <td className="px-2 py-2 text-right font-mono tabular-nums whitespace-nowrap">{toPlotNumber(o.avg_px) > 0 ? formatDecimal(o.avg_px, { digits: 4 }) : "—"}</td>
+                    <td className="px-4 py-2 whitespace-nowrap">
+                      <span className={cn("whitespace-nowrap", o.state === "FILLED" ? "text-ok" : o.state === "REJECTED" || o.state === "UNKNOWN" ? "text-bad" : "text-muted-foreground")}>
+                        {ORDER_STATE_ZH[o.state] ?? o.state}
+                      </span>
+                      {reasonZh(o.reason) && <span className="ml-2 text-t2 text-muted-foreground">{reasonZh(o.reason)}</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
         <ul className="divide-y divide-white/[0.04]">
           {data.events.length === 0 && (

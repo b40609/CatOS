@@ -258,14 +258,14 @@ function RadarPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] pt-3">
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto border-t border-white/[0.07] pt-3 pb-0.5 md:flex-wrap md:overflow-visible">
             {tabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
                 className={cn(
-                  "h-8 rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
+                  "h-9 md:h-8 shrink-0 whitespace-nowrap rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
                   tab === t.id
                     ? "bg-primary/20 text-primary font-semibold"
                     : "bg-white/[0.04] text-muted-foreground hover:text-foreground"
@@ -304,10 +304,67 @@ function RadarPage() {
                 共掃描 {liveMarket?.total_usdt_swaps ?? 0} 檔合約 · 零金鑰唯讀公開端點
               </span>
             </div>
-            <div className="overflow-x-auto">
+
+            {/* 手機版卡片清單 */}
+            <div className="divide-y divide-white/[0.06] md:hidden">
+              {(liveMarket?.top_volume_rows ?? []).map((r, idx) => (
+                <div key={r.symbol} className="space-y-2 px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-t1 text-muted-foreground num">#{idx + 1}</span>
+                      <span className="font-semibold text-foreground">{r.base}</span>
+                      <span className="text-t1 text-muted-foreground whitespace-nowrap">USDT-SWAP</span>
+                    </div>
+                    <div className="flex items-baseline gap-2 shrink-0 num">
+                      <span className="font-semibold text-foreground">{fmtPrice(r.last)}</span>
+                      <span className={cn("text-t2 font-semibold", r.change_24h_pct >= 0 ? "text-up" : "text-down")}>
+                        {fmtNum(r.change_24h_pct, 2, true)}%
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-white/[0.02] px-2.5 py-2 text-t1 num">
+                    <div>
+                      <div className="text-muted-foreground">24h 成交額</div>
+                      <div className="mt-0.5 font-medium text-foreground/90">{fmtUsd(r.vol_24h_usd)}</div>
+                    </div>
+                    <div>
+                      <div className="text-muted-foreground">OI</div>
+                      <div className="mt-0.5 font-medium text-foreground/90">{fmtUsd(r.oi_usd)}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-muted-foreground">資金費率</div>
+                      <div className={cn("mt-0.5 font-medium", (r.funding_rate_pct ?? 0) < 0 ? "text-emerald-400" : "text-foreground/90")}>
+                        {r.funding_rate_pct !== null ? `${fmtNum(r.funding_rate_pct, 4, true)}%` : "—"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-t1 text-muted-foreground num">
+                      結算 {fmtCountdown(r.countdown_sec)}
+                      {r.funding_apr_pct !== null ? ` · 年化 ${fmtNum(r.funding_apr_pct, 1, true)}%` : ""}
+                    </span>
+                    <Link
+                      to="/pro-chart"
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-white/[0.10] px-2.5 text-t1 text-foreground/85 hover:bg-white/[0.06]"
+                    >
+                      <CandlestickChart className="size-3.5" />
+                      <span>看圖</span>
+                    </Link>
+                  </div>
+                </div>
+              ))}
+              {!liveLoading && (liveMarket?.top_volume_rows?.length ?? 0) === 0 && (
+                <div className="px-4 py-8 text-center text-t3 text-muted-foreground">
+                  目前無法取得 OKX 公開行情，請稍後點擊「即時同步」重試。
+                </div>
+              )}
+            </div>
+
+            {/* 桌機版完整表格 */}
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-t2">
                 <thead>
-                  <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
+                  <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground whitespace-nowrap">
                     <th className="px-3.5 py-2.5 font-medium">#</th>
                     <th className="px-3.5 py-2.5 font-medium">合約</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">最新價</th>
@@ -516,10 +573,139 @@ function RadarPage() {
         {/* 主表格（適用於 主力 10 檔 / 吸籌費率極值 / 自訂雷達結果） */}
         {tab !== "crowding" && tab !== "live-top20" && (
           <section className="panel overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* 手機版排序條 ＋ 卡片清單（避免 9 欄硬塞造成直排折字與切半） */}
+            <div className="md:hidden">
+              <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
+                <span className="shrink-0 text-t1 text-muted-foreground">排序：</span>
+                {(
+                  [
+                    { key: "change_24h_pct", label: "24H" },
+                    { key: "change_7d_pct", label: "7D" },
+                    { key: "rsi_4h", label: "RSI(4H)" },
+                    { key: "funding_apr_pct", label: "費率年化" },
+                    { key: "atr_pct_4h", label: "ATR%" },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => toggleSort(s.key)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-t1 font-medium cursor-pointer",
+                      sortKey === s.key
+                        ? "bg-primary/20 text-primary font-semibold"
+                        : "bg-white/[0.04] text-muted-foreground"
+                    )}
+                  >
+                    <span>{s.label}</span>
+                    <ArrowUpDown className="size-3" />
+                  </button>
+                ))}
+              </div>
+
+              <div className="divide-y divide-white/[0.06]">
+                {sortedRows.map((row) => (
+                  <div key={row.symbol} className="space-y-2.5 px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-bold text-foreground">{row.base}</span>
+                        <span className="shrink-0 whitespace-nowrap rounded bg-white/[0.07] px-2 py-0.5 text-t1 text-foreground/85">
+                          {row.regime}
+                        </span>
+                      </div>
+                      <div className="flex items-baseline gap-2 shrink-0 num">
+                        <span className="text-sm font-semibold text-foreground">{fmtPrice(row.price)}</span>
+                        <span className={cn("text-t2 font-semibold", row.change_24h_pct >= 0 ? "text-up" : "text-down")}>
+                          {fmtNum(row.change_24h_pct, 2, true)}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-white/[0.02] px-2.5 py-2 text-t1 num">
+                      <div>
+                        <div className="text-muted-foreground">7D / OI</div>
+                        <div className={cn("mt-0.5 font-medium", row.change_7d_pct >= 0 ? "text-up" : "text-down")}>
+                          {fmtNum(row.change_7d_pct, 2, true)}%
+                        </div>
+                        {row.liveOverlay && (
+                          <div className="text-muted-foreground">{fmtUsd(row.oi_usd)}</div>
+                        )}
+                      </div>
+                      <div>
+                        <div className="text-muted-foreground">RSI(4H) / ATR</div>
+                        <div
+                          className={cn(
+                            "mt-0.5 font-medium",
+                            row.rsi_4h >= 65
+                              ? "text-amber-300"
+                              : row.rsi_4h <= 35
+                              ? "text-emerald-400"
+                              : "text-foreground/90"
+                          )}
+                        >
+                          {row.rsi_4h.toFixed(1)}
+                        </div>
+                        <div className="text-muted-foreground">{row.atr_pct_4h.toFixed(2)}%</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-muted-foreground">費率 / 年化</div>
+                        <div className={cn("mt-0.5 font-medium", row.funding_rate_pct < 0 ? "text-emerald-400" : "text-foreground")}>
+                          {fmtNum(row.funding_rate_pct, 4, true)}%
+                        </div>
+                        <div className="text-muted-foreground">{fmtNum(row.funding_apr_pct, 1, true)}%</div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        {row.risk_flags.length > 0 ? (
+                          row.risk_flags.map((f) => (
+                            <span
+                              key={f}
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 py-0.5 text-t1 text-amber-300"
+                            >
+                              <AlertTriangle className="size-3 shrink-0" />
+                              {f}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-t1 text-muted-foreground">
+                            命中 {row.matched_templates.length} 項條件
+                          </span>
+                        )}
+                      </div>
+                      <div className="inline-flex items-center gap-1.5 shrink-0">
+                        <Link
+                          to="/pro-chart"
+                          className="inline-flex h-8 items-center gap-1 rounded-md border border-white/[0.10] px-2.5 text-t1 text-foreground/85 hover:bg-white/[0.06]"
+                        >
+                          <CandlestickChart className="size-3.5" />
+                          <span>看圖</span>
+                        </Link>
+                        <Link
+                          to="/ai-lab"
+                          className="inline-flex h-8 items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2.5 text-t1 text-primary hover:bg-primary/20"
+                        >
+                          <Sparkles className="size-3.5" />
+                          <span>審查</span>
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {!loading && sortedRows.length === 0 && (
+                  <div className="px-4 py-8 text-center text-t3 text-muted-foreground">
+                    目前沒有符合此條件範本的幣種，請切換其他專家範本檢視。
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 桌機版完整表格 */}
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-t2">
                 <thead>
-                  <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground">
+                  <tr className="border-b border-white/[0.08] bg-white/[0.02] text-t1 text-muted-foreground whitespace-nowrap">
                     <th className="px-3.5 py-2.5 font-medium">幣種 / 結構</th>
                     <th className="px-3.5 py-2.5 font-medium text-right">
                       {useLiveOverlay && isLiveConnected ? "OKX 最新價 / OI" : "歸檔收盤價"}
@@ -561,10 +747,10 @@ function RadarPage() {
                 <tbody className="divide-y divide-white/[0.06] num">
                   {sortedRows.map((row) => (
                     <tr key={row.symbol} className="hover:bg-white/[0.03] transition-colors">
-                      <td className="px-3.5 py-2.5">
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-foreground">{row.base}</span>
-                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-t1 text-muted-foreground font-sans">
+                          <span className="whitespace-nowrap rounded bg-white/[0.06] px-1.5 py-0.5 text-t1 text-muted-foreground font-sans">
                             {row.regime}
                           </span>
                         </div>
