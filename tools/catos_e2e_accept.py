@@ -629,6 +629,7 @@ def run_acceptance(
                     paper_day14 = r_st.get("overview") or {}
                     rec14 = paper_day14.get("reconcile") or {}
                     assert rec14.get("reconciled") is True, f"paper reconcile failed at day {8 + day_i}: {rec14}"
+                    assert D(rec14.get("max_qty_drift", "1")) == ZERO, f"paper qty drift at day {8 + day_i}: {rec14}"
 
                 assert paper_day14.get("step_count") == 14, f"expected 14 paper steps, got {paper_day14.get('step_count')}"
 
@@ -710,7 +711,7 @@ def run_acceptance(
                     running = [i["strategy_id"] for i in (inst.get("instances") or []) if i.get("state") == "running"]
                     return {
                         "url": live_demo_url,
-                        "readonly_only": True,
+                        "http_get_only_no_order_mutation": True,
                         "equity_usdt": acct.get("equity_usdt"),
                         "running_strategies": running,
                         "reconciled_instruments": len(rec["okx_positions"]),

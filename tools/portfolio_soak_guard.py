@@ -134,27 +134,86 @@ def load_attestations(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def verify_attestation_chain(path: Path) -> tuple[bool, list[str]]:
-    """Verify hash-chain integrity of ``soak_attestations.jsonl``."""
-    rows = load_attestations(path)
+def inspect_attestation_chain(path: Path) -> dict[str, Any]:
+    """Strictly parse every non-blank line and verify hash-chain integrity of ``soak_attestations.jsonl``."""
+    if not path.is_file():
+        return {
+            "exists": False,
+            "empty": True,
+            "rows": 0,
+            "unparseable_lines": 0,
+            "latest_day": None,
+            "valid_rows": [],
+            "errors": ["attestation file does not exist (no evidence yet)"],
+        }
+    raw_lines = path.read_text(encoding="utf-8").splitlines()
     errors: list[str] = []
+    valid_rows: list[dict[str, Any]] = []
     expected_prev = "GENESIS"
     seen_days: set[str] = set()
-    for idx, row in enumerate(rows):
-        day = str(row.get("taipei_day") or "")
-        if day in seen_days:
-            errors.append(f"line {idx + 1}: duplicate taipei_day {day}")
-        seen_days.add(day)
-        prev = str(row.get("prev_sha256") or "")
+    unparseable = 0
+    non_blank = 0
+
+    for line_no, raw in enumerate(raw_lines, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        non_blank += 1
+        try:
+            obj = json.loads(stripped)
+        except ValueError as exc:
+            unparseable += 1
+            errors.append(f"line {line_no}: unparseable JSON ({exc})")
+            expected_prev = "<BROKEN_JSON_LINE>"
+            continue
+        if not isinstance(obj, dict):
+            unparseable += 1
+            errors.append(f"line {line_no}: expected JSON object, got {type(obj).__name__}")
+            expected_prev = "<BROKEN_JSON_LINE>"
+            continue
+
+        day = str(obj.get("taipei_day") or "")
+        if not day:
+            errors.append(f"line {line_no}: missing taipei_day")
+        elif day in seen_days:
+            errors.append(f"line {line_no}: duplicate taipei_day {day}")
+        else:
+            seen_days.add(day)
+
+        prev = str(obj.get("prev_sha256") or "")
         if prev != expected_prev:
-            errors.append(f"line {idx + 1}: prev_sha256 mismatch ({prev} != {expected_prev})")
-        given_hash = str(row.get("sha256") or "")
-        body = {k: v for k, v in row.items() if k != "sha256"}
+            errors.append(f"line {line_no}: prev_sha256 mismatch ({prev} != {expected_prev})")
+        given_hash = str(obj.get("sha256") or "")
+        body = {k: v for k, v in obj.items() if k != "sha256"}
         calc = _canonical_hash(body)
-        if given_hash != calc:
-            errors.append(f"line {idx + 1}: sha256 mismatch ({given_hash} != {calc})")
-        expected_prev = given_hash
-    return len(errors) == 0, errors
+        if not given_hash or given_hash != calc:
+            errors.append(f"line {line_no}: sha256 mismatch ({given_hash} != {calc})")
+        expected_prev = given_hash or "<MISSING_SHA256>"
+        valid_rows.append(obj)
+
+    empty = non_blank == 0
+    if empty:
+        errors.append("attestation file is empty (no evidence yet)")
+
+    return {
+        "exists": True,
+        "empty": empty,
+        "rows": len(valid_rows),
+        "unparseable_lines": unparseable,
+        "latest_day": valid_rows[-1].get("taipei_day") if valid_rows else None,
+        "valid_rows": valid_rows,
+        "errors": errors,
+    }
+
+
+def verify_attestation_chain(path: Path, *, allow_empty: bool = True) -> tuple[bool, list[str]]:
+    """Verify strict line-by-line JSON & hash-chain integrity of ``soak_attestations.jsonl``."""
+    info = inspect_attestation_chain(path)
+    if info["empty"] and info["unparseable_lines"] == 0:
+        if allow_empty:
+            return True, []
+        return False, list(info["errors"])
+    return len(info["errors"]) == 0, list(info["errors"])
 
 
 def append_attestation(path: Path, record: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
@@ -459,7 +518,7 @@ def compute_implementation_shortfall(
         if px > ZERO and mark_px > ZERO:
             gap_bps = abs(px - mark_px) / mark_px * D("10000")
             mark_gaps_bps.append(gap_bps)
-        ref_px = _d(o.get("ref_px") or o.get("limit_px"))
+        ref_px = _d(o.get("ref_px"))
         if px > ZERO and ref_px > ZERO:
             side = str(o.get("side") or "").lower()
             signed_slip = ((px - ref_px) / ref_px * D("10000")) if side == "buy" else ((ref_px - px) / ref_px * D("10000"))
@@ -1020,14 +1079,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.verify_chain:
-        rows = load_attestations(args.attestations)
-        ok_chain, errs = verify_attestation_chain(args.attestations)
+        info = inspect_attestation_chain(args.attestations)
+        ok_chain, errs = verify_attestation_chain(args.attestations, allow_empty=False)
+        status = "ok" if ok_chain else ("empty_no_evidence" if info["empty"] and info["unparseable_lines"] == 0 else "corrupted")
         out = {
             "ok": ok_chain,
+            "status": status,
+            "empty": info["empty"],
+            "exists": info["exists"],
             "path": str(args.attestations),
-            "rows": len(rows),
-            "latest_day": rows[-1].get("taipei_day") if rows else None,
-            "clean_streak_days": compute_clean_streak(rows, min_day=args.new_engine_start_day),
+            "rows": info["rows"],
+            "unparseable_lines": info["unparseable_lines"],
+            "latest_day": info["latest_day"],
+            "clean_streak_days": compute_clean_streak(info["valid_rows"], min_day=args.new_engine_start_day),
             "errors": errs,
         }
         print(json.dumps(out, ensure_ascii=False, indent=2))

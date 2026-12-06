@@ -455,6 +455,74 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             self.assertEqual(rc2, 2)
             self.assertFalse(json.loads(buf2.getvalue())["ok"])
 
+    def test_verify_chain_rejects_corrupted_truncated_garbage_and_empty_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Missing file -> CLI fails honestly as empty_no_evidence (while allow_empty=True stays ok for day-0)
+            missing = root / "missing.jsonl"
+            ok_day0, errs_day0 = guard.verify_attestation_chain(missing, allow_empty=True)
+            self.assertTrue(ok_day0, errs_day0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--verify-chain", "--attestations", str(missing)])
+            self.assertEqual(rc, 2)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertTrue(out["empty"])
+            self.assertEqual(out["status"], "empty_no_evidence")
+
+            # 2. Empty file -> CLI fails as empty_no_evidence
+            empty_f = root / "empty.jsonl"
+            empty_f.write_text("\n   \n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--verify-chain", "--attestations", str(empty_f)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(json.loads(buf.getvalue())["status"], "empty_no_evidence")
+
+            # 3. Truncated last line (B1 reproduction) -> MUST fail in both verify_attestation_chain & CLI
+            trunc = root / "trunc.jsonl"
+            guard.append_attestation(trunc, {"taipei_day": "2026-12-06", "all_passed": True})
+            guard.append_attestation(trunc, {"taipei_day": "2026-12-07", "all_passed": True})
+            with trunc.open("a", encoding="utf-8") as fh:
+                fh.write('{"taipei_day": "2026-12-08", "all_pass')
+            ok_t, errs_t = guard.verify_attestation_chain(trunc, allow_empty=True)
+            self.assertFalse(ok_t)
+            self.assertTrue(any("line 3: unparseable JSON" in e for e in errs_t), errs_t)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--verify-chain", "--attestations", str(trunc)])
+            self.assertEqual(rc, 2)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["status"], "corrupted")
+            self.assertEqual(out["unparseable_lines"], 1)
+
+            # 4. All-garbage file & non-object JSON line -> MUST fail
+            garbage = root / "garbage.jsonl"
+            garbage.write_text("not json at all\n[1, 2, 3]\n", encoding="utf-8")
+            ok_g, errs_g = guard.verify_attestation_chain(garbage, allow_empty=True)
+            self.assertFalse(ok_g)
+            self.assertEqual(len(errs_g), 2)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--verify-chain", "--attestations", str(garbage)])
+            self.assertEqual(rc, 2)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["unparseable_lines"], 2)
+
+            # 5. Also verify limit_px alone is NOT treated as decision ref_px slippage
+            fill_dt = datetime(2026, 12, 6, 8, 5, 30, tzinfo=TPE).astimezone(UTC)
+            inst, _ = _healthy_payloads(day="2026-12-06", run_ts=fill_dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            orders_limit_only = [dict(o) for o in inst["recent_orders"]]
+            orders_limit_only[1]["limit_px"] = "60500"
+            sf = guard.compute_implementation_shortfall(
+                orders_limit_only, {"BTC-USDT-SWAP": "60000"}, today_taipei="2026-12-06", now_utc=fill_dt + timedelta(minutes=5)
+            )
+            self.assertIsNone(sf["exec_slippage_bps"])
+
 
 if __name__ == "__main__":
     unittest.main()
