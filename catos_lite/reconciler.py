@@ -30,6 +30,11 @@ class ReconcileConfig:
     kill_switch_path: Path | None = None
     dry_run: bool = False
     no_buffer_insts: frozenset[str] = frozenset()
+    # 2026-12-07 Phase A: when given, an emergency flatten only closes what this engine owns
+    # (same sign, at most the owned size) and never touches foreign or excluded instruments.
+    owned_qty: dict[str, Decimal] | None = None
+    # Instruments isolated for an unexplained position gap: no order of any kind is sent for them.
+    excluded_insts: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -74,6 +79,21 @@ def is_kill_switch_engaged(path: Path | None) -> bool:
     return bool(kill_switch_status(path)["engaged"])
 
 
+def _ref_kwargs(broker: BrokerAdapter, ref_px: Decimal | None) -> dict[str, Decimal]:
+    """Pass the decision-time reference price only to brokers that record it (OkxDemoBroker)."""
+    if ref_px is not None and ref_px > ZERO and getattr(broker, "accepts_ref_px", False):
+        return {"ref_px": ref_px}
+    return {}
+
+
+def _maker_round_cl(inst_id: str, run_key: str, leg_tag: str, rnd: int) -> str:
+    # Round 0 keeps the historic id; later rounds use prefix "mkrr<n>" ('r' is never a hex digit, so a
+    # reader can tell a first maker attempt "mkr<hex>" from a re-quote "mkrr<n><hex>").
+    if rnd == 0:
+        return make_cl_ord_id("mkr", inst_id, run_key, leg_tag)
+    return make_cl_ord_id(f"mkrr{rnd}", inst_id, run_key, leg_tag)
+
+
 def _execute_maker_chase(
     broker: BrokerAdapter,
     *,
@@ -84,46 +104,109 @@ def _execute_maker_chase(
     reduce_only: bool,
     run_key: str,
     leg_tag: str,
+    fallback_ref_px: Decimal | None = None,
 ) -> tuple[list[OrderResult], bool, str]:
-    """Execute a single leg as TAKER or MAKER_CHASE; halts immediately on UNKNOWN."""
+    """Execute a single leg as TAKER or MAKER_CHASE; halts immediately on UNKNOWN.
+
+    MAKER_CHASE (2026-12-07 Phase A, P1-1): up to ``broker.post_only_rounds`` rounds. Each round posts a
+    post-only at the best quote for the remaining size, waits ``post_only_wait_s`` (inside the broker) and
+    reads the order. If it is not done and the best quote has moved away, the order is cancelled and its
+    terminal state confirmed (filled size accumulated) before re-posting only the remainder at the new
+    quote; if the quote has not moved the same order keeps resting for the next round. Only after the last
+    round does the remainder go to a market chase. Any UNKNOWN or unconfirmed cancel halts at once, so the
+    same size is never live twice. Brokers without ``post_only_rounds`` keep the historic single round.
+    """
     with localcontext(ACCOUNTING_CTX):
         if exec_mode == "TAKER":
             cl = make_cl_ord_id("mkt", inst_id, run_key, leg_tag)
+            # TAKER: the broker reads the BBO right before submitting and records its mid as ref_px.
             res = broker.place_market(inst_id=inst_id, side=side, qty=qty, cl_ord_id=cl, reduce_only=reduce_only)
             if res.state == "UNKNOWN":
                 return [res], True, f"unknown_market_order:{inst_id}:{cl}"
             return [res], False, ""
 
-        # MAKER_CHASE: 1) Post-Only at BBO -> 2) if not fully filled, cancel & confirm -> 3) chase remaining via Market
+        rounds = max(1, int(getattr(broker, "post_only_rounds", 1) or 1))
         bbo = broker.get_bbo(inst_id)
-        limit_px = bbo.bid if side == "buy" else bbo.ask
-        cl_m = make_cl_ord_id("mkr", inst_id, run_key, leg_tag)
-        m_res = broker.place_post_only(
-            inst_id=inst_id, side=side, qty=qty, price=limit_px, cl_ord_id=cl_m, reduce_only=reduce_only
-        )
-        orders: list[OrderResult] = [m_res]
+        ref_px = bbo.mid if bbo.mid > ZERO else fallback_ref_px
+        orders: list[OrderResult] = []
+        filled_done = ZERO  # filled size of maker orders already in a terminal state
+        live_cl: str | None = None
+        live_px: Decimal | None = None
+        live_filled = ZERO
+        for rnd in range(rounds):
+            rem = qty - filled_done
+            if rem <= ZERO:
+                return orders, False, ""
+            if live_cl is None:
+                limit_px = bbo.bid if side == "buy" else bbo.ask
+                cl_m = _maker_round_cl(inst_id, run_key, leg_tag, rnd)
+                m_res = broker.place_post_only(
+                    inst_id=inst_id, side=side, qty=rem, price=limit_px, cl_ord_id=cl_m, reduce_only=reduce_only,
+                    **_ref_kwargs(broker, ref_px),
+                )
+                orders.append(m_res)
+                if m_res.state == "UNKNOWN":
+                    return orders, True, f"unknown_post_only:{inst_id}:{cl_m}"
+                if m_res.state == "FILLED" or m_res.filled_qty >= rem:
+                    return orders, False, ""
+                if m_res.state in ("CANCELED", "REJECTED"):
+                    # Post-only crossed or was refused: nothing rests; its partial fill (if any) is final.
+                    filled_done += m_res.filled_qty
+                    if rnd + 1 < rounds:
+                        bbo = broker.get_bbo(inst_id)
+                    continue
+                live_cl, live_px, live_filled = cl_m, limit_px, m_res.filled_qty
+            else:
+                # Same quote still best: let the resting order work one more period, then read it.
+                waiter = getattr(broker, "wait_post_only", None)
+                if callable(waiter):
+                    waiter()
+                q_res = broker.get_order(inst_id=inst_id, cl_ord_id=live_cl)
+                orders.append(q_res)
+                if q_res.state == "UNKNOWN":
+                    return orders, True, f"unknown_post_only:{inst_id}:{live_cl}"
+                live_filled = max(live_filled, q_res.filled_qty)
+                if q_res.state == "FILLED" or filled_done + live_filled >= qty:
+                    return orders, False, ""
+                if q_res.state in ("CANCELED", "REJECTED"):
+                    filled_done += live_filled
+                    live_cl, live_px, live_filled = None, None, ZERO
+                    if rnd + 1 < rounds:
+                        bbo = broker.get_bbo(inst_id)
+                    continue
 
-        if m_res.state == "UNKNOWN":
-            return orders, True, f"unknown_post_only:{inst_id}:{cl_m}"
-        if m_res.state == "FILLED" or m_res.filled_qty >= qty:
-            return orders, False, ""
+            if rnd + 1 >= rounds:
+                break
+            new_bbo = broker.get_bbo(inst_id)
+            new_px = new_bbo.bid if side == "buy" else new_bbo.ask
+            if new_px == live_px:
+                bbo = new_bbo
+                continue
+            # Quote moved away: cancel and confirm terminal before re-posting only the remainder.
+            c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=live_cl)
+            orders.append(c_res)
+            if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{live_cl}"
+            filled_done += max(live_filled, c_res.filled_qty)
+            live_cl, live_px, live_filled = None, None, ZERO
+            bbo = new_bbo
 
-        if m_res.state not in ("CANCELED", "REJECTED"):
-            c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=cl_m)
+        if live_cl is not None:
+            c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=live_cl)
             orders.append(c_res)
             # P2-2 FIX: Cancel MUST reach confirmed terminal state (FILLED/CANCELED/REJECTED) before chase!
             if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
-                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{cl_m}"
-            final_filled = c_res.filled_qty
-        else:
-            final_filled = m_res.filled_qty
+                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{live_cl}"
+            filled_done += max(live_filled, c_res.filled_qty)
 
-        rem = qty - final_filled
+        rem = qty - filled_done
         if rem <= ZERO:
             return orders, False, ""
 
         cl_c = make_cl_ord_id("chs", inst_id, run_key, leg_tag)
-        ch_res = broker.place_market(inst_id=inst_id, side=side, qty=rem, cl_ord_id=cl_c, reduce_only=reduce_only)
+        ch_res = broker.place_market(
+            inst_id=inst_id, side=side, qty=rem, cl_ord_id=cl_c, reduce_only=reduce_only, **_ref_kwargs(broker, ref_px)
+        )
         orders.append(ch_res)
         if ch_res.state == "UNKNOWN":
             return orders, True, f"unknown_chase_order:{inst_id}:{cl_c}"
@@ -167,15 +250,21 @@ def reconcile_targets(
             outcome.alerts.append(f"EMERGENCY_FLATTEN:{reason}")
             # Override every open position to 0 via TAKER reduce-only (SWAP first, then SPOT)
             flatten_syms = sorted(
-                (s for s, q in snap.positions_qty.items() if q != ZERO),
+                (s for s, q in snap.positions_qty.items() if q != ZERO and s not in config.excluded_insts),
                 key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
             )
             for sym in flatten_syms:
                 cur_q = snap.positions_qty[sym]
-                px = snap.mark_prices[sym]
+                px = snap.mark_prices.get(sym, ZERO)
                 side = "sell" if cur_q > ZERO else "buy"
                 qty = abs(cur_q)
-                po = PlannedOrder(sym, side, qty, abs(cur_q) * px, "TAKER", True, "emergency_flatten", reason)
+                if config.owned_qty is not None:
+                    own_q = config.owned_qty.get(sym, ZERO)
+                    if own_q == ZERO or (own_q > ZERO) != (cur_q > ZERO):
+                        outcome.skipped.append(f"{sym}:emergency_flatten_not_owned")
+                        continue
+                    qty = min(abs(cur_q), abs(own_q))
+                po = PlannedOrder(sym, side, qty, qty * px, "TAKER", True, "emergency_flatten", reason)
                 outcome.planned_orders.append(po)
                 if not config.dry_run:
                     ords, halted, h_reason = _execute_maker_chase(
@@ -238,6 +327,13 @@ def reconcile_targets(
             - {f"{c}-USDT" for c in carry_coins}
             - {f"{c}-USDT-SWAP" for c in carry_coins}
         )
+        for sym in sorted(config.excluded_insts):
+            outcome.skipped.append(f"{sym}:isolated_position_gap")
+        all_non_carry_syms = [s for s in all_non_carry_syms if s not in config.excluded_insts]
+        carry_coins = {
+            c for c in carry_coins
+            if f"{c}-USDT" not in config.excluded_insts and f"{c}-USDT-SWAP" not in config.excluded_insts
+        }
 
         for sym in all_non_carry_syms:
             px = snap.mark_prices.get(sym)
@@ -303,6 +399,7 @@ def reconcile_targets(
                 reduce_only=po.is_reduce and po.inst_id.endswith("-SWAP"),
                 run_key=config.run_key,
                 leg_tag="red" if po.is_reduce else "inc",
+                fallback_ref_px=snap.mark_prices.get(po.inst_id),
             )
             outcome.executed_orders.extend(ords)
             if halted:

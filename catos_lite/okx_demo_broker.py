@@ -24,7 +24,7 @@ from __future__ import annotations
 import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, localcontext
 import hashlib
 import hmac
@@ -131,6 +131,17 @@ FILLS_CONFIRM_MAX_AGE_S = 2 * 86_400.0
 # Right after an ambiguous submit, look for the fills a few times before declaring UNKNOWN.
 SUBMIT_FILLS_CHECKS = 3
 SUBMIT_FILLS_WAIT_S = 1.0
+
+# 2026-12-07 Phase A (P1-1): follow the best quote for a few rounds before chasing with a market order.
+DEFAULT_POST_ONLY_ROUNDS = 3
+DEFAULT_POST_ONLY_WAIT_S = 15.0
+
+# 2026-12-07 Phase A (P1-3): OKX bill types that change a position without an order of ours.
+# 9 = ADL (auto-deleveraging). Its subType (e.g. 127 seen on 2026-12-05) is recorded for audit only:
+# the direction is taken from the engine's own position (ADL only ever reduces it) and the size must
+# reconcile the observed gap exactly, so an unverified subType or unit never moves the ledger.
+POSITION_ADJUSTMENT_BILL_TYPES: tuple[str, ...] = ("9",)
+KILL_SWITCH_ACTOR = "demo-bot"  # catos.kill_switch.ACTORS; the reason text names the portfolio engine
 
 
 class DemoBrokerError(Exception):
@@ -522,7 +533,8 @@ class OkxDemoBroker:
         clock_ms: Callable[[], int] | None = None,
         sleep: Callable[[float], None] | None = None,
         monotonic: Callable[[], float] | None = None,
-        post_only_wait_s: float = 2.0,
+        post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
+        post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
     ):
         assert_mode_authorized(self.mode)
         if td_mode not in ("cross", "isolated"):
@@ -535,6 +547,9 @@ class OkxDemoBroker:
         self._sleep = sleep or time.sleep
         self._monotonic = monotonic or time.monotonic
         self._post_only_wait_s = max(0.0, float(post_only_wait_s))
+        # Read by reconciler._execute_maker_chase (segmented BBO follow) and its ref_px plumbing.
+        self.post_only_rounds = max(1, int(post_only_rounds))
+        self.accepts_ref_px = True
         self._gate = threading.Lock()
         self._last_req: float | None = None
         self._specs: dict[str, InstrumentSpec] = {}
@@ -547,6 +562,15 @@ class OkxDemoBroker:
 
     def __repr__(self) -> str:
         return f"OkxDemoBroker(mode=demo, td_mode={self.td_mode})"
+
+    @property
+    def post_only_wait_s(self) -> float:
+        return self._post_only_wait_s
+
+    def wait_post_only(self) -> None:
+        """One resting period for a post-only order that is still the best quote (segmented BBO follow)."""
+        if self._post_only_wait_s > 0:
+            self._sleep(self._post_only_wait_s)
 
     def _request(
         self,
@@ -768,6 +792,50 @@ class OkxDemoBroker:
                 break
         return out
 
+    def get_position_adjustment_bills(
+        self, *, bill_types: tuple[str, ...] = POSITION_ADJUSTMENT_BILL_TYPES, limit: int = 100, max_pages: int = 3
+    ) -> list[dict[str, Any]]:
+        """Paginated ADL (type=9) bills for SWAP. Only rows whose own ``type`` echoes the request are kept."""
+        page_size = max(1, min(100, int(limit)))
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for bill_type in bill_types:
+            after_id: str | None = None
+            for _ in range(max(1, int(max_pages))):
+                params = {"instType": "SWAP", "type": bill_type, "limit": str(page_size)}
+                if after_id:
+                    params["after"] = after_id
+                rows = self._request("GET", "/api/v5/account/bills", params=params)
+                if not rows:
+                    break
+                added = 0
+                for r in rows:
+                    bid = str(r.get("billId", ""))
+                    if not bid or bid in seen or str(r.get("type", "")) != bill_type:
+                        continue
+                    seen.add(bid)
+                    added += 1
+                    out.append(
+                        {
+                            "bill_id": bid,
+                            "bill_type": bill_type,
+                            "sub_type": str(r.get("subType", "")),
+                            "ts_ms": int(r.get("ts", "0") or "0"),
+                            "inst_id": str(r.get("instId", "")),
+                            "sz": str(_dec(r.get("sz"), ZERO)),
+                            "px": str(_dec(r.get("px"), ZERO)),
+                            "bal_chg": str(_dec(r.get("balChg"), ZERO)),
+                            "pnl": str(_dec(r.get("pnl"), ZERO)),
+                            "fee": str(_dec(r.get("fee"), ZERO)),
+                        }
+                    )
+                if len(rows) < page_size or added == 0:
+                    break
+                after_id = str(rows[-1].get("billId", "")) or None
+                if not after_id:
+                    break
+        return out
+
     def get_bbo(self, inst_id: str) -> BBO:
         if not _INST_RE.match(inst_id):
             raise DemoBrokerError(f"不合法商品代碼：{inst_id}")
@@ -926,6 +994,7 @@ class OkxDemoBroker:
         price: Decimal,
         cl_ord_id: str,
         reduce_only: bool = False,
+        ref_px: Decimal | None = None,
     ) -> OrderResult:
         assert_mode_authorized(self.mode)
         if not _INST_RE.match(inst_id) or not _CL_ORD_RE.match(cl_ord_id):
@@ -953,7 +1022,9 @@ class OkxDemoBroker:
             payload["reduceOnly"] = True
 
         if self._bound_store is not None:
-            self._bound_store.register_order_intent(cl_ord_id, inst_id, side, "post_only", q.base_qty)
+            self._bound_store.register_order_intent(
+                cl_ord_id, inst_id, side, "post_only", q.base_qty, ref_px=ref_px if ref_px is not None else price
+            )
 
         try:
             self._request("POST", "/api/v5/trade/order", payload=payload)
@@ -1009,6 +1080,7 @@ class OkxDemoBroker:
         qty: Decimal,
         cl_ord_id: str,
         reduce_only: bool = False,
+        ref_px: Decimal | None = None,
     ) -> OrderResult:
         assert_mode_authorized(self.mode)
         if not _INST_RE.match(inst_id) or not _CL_ORD_RE.match(cl_ord_id):
@@ -1037,7 +1109,10 @@ class OkxDemoBroker:
             payload["reduceOnly"] = True
 
         if self._bound_store is not None:
-            self._bound_store.register_order_intent(cl_ord_id, inst_id, side, "market", q.base_qty)
+            # ref_px = decision-time BBO mid (a chase keeps the mid seen when its maker leg was decided).
+            self._bound_store.register_order_intent(
+                cl_ord_id, inst_id, side, "market", q.base_qty, ref_px=ref_px if ref_px is not None else bbo.mid
+            )
 
         try:
             self._request("POST", "/api/v5/trade/order", payload=payload)
@@ -1303,7 +1378,8 @@ def connect_okx_demo(
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),
     sender: HttpSender | None = None,
-    post_only_wait_s: float = 2.0,
+    post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
+    post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
     cred_sets, resolved_path = load_demo_credential_sets(path)
     if len(cred_sets) == 1:
@@ -1313,6 +1389,7 @@ def connect_okx_demo(
             contract_leverage=contract_leverage,
             sender=sender,
             post_only_wait_s=post_only_wait_s,
+            post_only_rounds=post_only_rounds,
         )
         acct_cfg = broker.get_account_config()
         return broker, {
@@ -1332,6 +1409,7 @@ def connect_okx_demo(
             contract_leverage=contract_leverage,
             sender=sender,
             post_only_wait_s=post_only_wait_s,
+            post_only_rounds=post_only_rounds,
         )
         try:
             acct_cfg = cand.get_account_config()
@@ -1396,7 +1474,8 @@ class DemoExecutionStore:
                     fee_usdt TEXT NOT NULL,
                     state TEXT NOT NULL,
                     reason TEXT NOT NULL,
-                    tag TEXT NOT NULL
+                    tag TEXT NOT NULL,
+                    ref_px TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS demo_funding_bills (
                     bill_id TEXT PRIMARY KEY,
@@ -1414,8 +1493,26 @@ class DemoExecutionStore:
                     title TEXT NOT NULL,
                     detail_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS demo_external_adjustments (
+                    bill_id TEXT PRIMARY KEY,
+                    ts_ms INTEGER NOT NULL,
+                    bill_type TEXT NOT NULL,
+                    sub_type TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    base_qty TEXT NOT NULL,
+                    px TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    shares_applied INTEGER NOT NULL DEFAULT 0,
+                    recorded_at TEXT NOT NULL,
+                    raw_json TEXT NOT NULL
+                );
                 """
             )
+            # 2026-12-07 Phase A (P1-1): idempotent upgrade of ledgers created before ref_px existed.
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(demo_orders)").fetchall()}
+            if "ref_px" not in cols:
+                conn.execute("ALTER TABLE demo_orders ADD COLUMN ref_px TEXT NOT NULL DEFAULT ''")
 
     def kv_get(self, key: str, default: Any = None) -> Any:
         with self._connect() as conn:
@@ -1429,18 +1526,79 @@ class DemoExecutionStore:
                 (key, json.dumps(value, ensure_ascii=False)),
             )
 
+    def kv_set_marking_adjustments(self, key: str, value: Any, bill_ids: list[str]) -> None:
+        """Write a kv value and mark ADL adjustments as applied to strategy shares in ONE transaction."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+            for bid in bill_ids:
+                conn.execute("UPDATE demo_external_adjustments SET shares_applied = 1 WHERE bill_id = ?", (bid,))
+
+    # --- 2026-12-07 Phase A (P1-3): exchange-side position changes (ADL) reconciled into the ledger
+    def known_adjustment_bill_ids(self) -> set[str]:
+        with self._connect() as conn:
+            return {str(r["bill_id"]) for r in conn.execute("SELECT bill_id FROM demo_external_adjustments").fetchall()}
+
+    def record_external_adjustments(self, rows: list[dict[str, Any]]) -> int:
+        """Insert verified adjustment bills keyed by OKX billId (idempotent: a known billId is never re-applied)."""
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        inserted = 0
+        with self._connect() as conn:
+            for r in rows:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO demo_external_adjustments
+                      (bill_id, ts_ms, bill_type, sub_type, inst_id, side, base_qty, px, status, shares_applied,
+                       recorded_at, raw_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        r["bill_id"],
+                        int(r.get("ts_ms") or 0),
+                        str(r.get("bill_type", "")),
+                        str(r.get("sub_type", "")),
+                        r["inst_id"],
+                        r["side"],
+                        str(r["base_qty"]),
+                        str(r.get("px", "0")),
+                        r["status"],
+                        0 if r["status"] == "applied" else 1,
+                        ts,
+                        json.dumps(r.get("raw") or {}, ensure_ascii=False),
+                    ),
+                )
+                inserted += max(0, cur.rowcount)
+        return inserted
+
+    def get_external_adjustments(self, *, pending_shares_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM demo_external_adjustments"
+        if pending_shares_only:
+            sql += " WHERE status = 'applied' AND shares_applied = 0"
+        sql += " ORDER BY ts_ms, bill_id"
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql).fetchall()]
+
     def get_or_update_risk_state(
         self,
         current_equity_usdt: Decimal,
         *,
         disaster_daily_loss_pct: Decimal,
         now_utc: datetime | None = None,
+        hard_daily_loss_pct: Decimal | None = None,
     ) -> dict[str, Any]:
-        """P1-1 FIX: Persist Taipei-day (UTC+8) baseline equity & disaster_latched across runs."""
+        """P1-1 FIX: Persist Taipei-day (UTC+8) baseline equity & disaster_latched across runs.
+
+        2026-12-07 Phase A (P0-2): also called by the 5-minute monitor, so the first observation after
+        Taipei 00:00 fixes the day baseline (never the 08:05 run). With ``hard_daily_loss_pct`` a breach of
+        the hard line persists ``hard_latched`` (and the soft latch); neither is ever reset by a new day.
+        """
         with localcontext(ACCOUNTING_CTX):
             today_tp = _taipei_today(now_utc)
             saved_day = self.kv_get("taipei_day")
             latched = bool(self.kv_get("disaster_latched", False))
+            hard_latched = bool(self.kv_get("hard_latched", False))
             baseline_raw = self.kv_get("day_baseline_equity")
 
             if saved_day != today_tp or baseline_raw is None:
@@ -1461,12 +1619,27 @@ class DemoExecutionStore:
                     f"OKX Demo 觸發極端日損防線（-{round(dd_pct, 2)}% >= -{disaster_daily_loss_pct}%），已落盤鎖定暫停新增部位（合法減倉照常）",
                     {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
                 )
+            newly_hard = False
+            if hard_daily_loss_pct is not None and dd_pct >= hard_daily_loss_pct and not hard_latched:
+                hard_latched = True
+                newly_hard = True
+                latched = True
+                self.kv_set("hard_latched", True)
+                self.kv_set("disaster_latched", True)
+                self.log_event(
+                    "error",
+                    f"OKX Demo 觸發硬日損全平線（-{round(dd_pct, 2)}% >= -{hard_daily_loss_pct}%），"
+                    "已鎖定：只減倉全平本引擎部位並拉起共用總開關，跨日不自動解除",
+                    {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
+                )
             return {
                 "taipei_day": today_tp,
                 "day_baseline_equity": baseline,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched,
                 "newly_latched": newly_latched,
+                "hard_latched": hard_latched,
+                "newly_hard_latched": newly_hard,
             }
 
     def peek_risk_state(
@@ -1504,6 +1677,7 @@ class DemoExecutionStore:
                 "baseline_known": has_baseline,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched or (dd_pct >= disaster_daily_loss_pct),
+                "hard_latched": bool(self.kv_get("hard_latched", False)),
             }
 
     def clear_disaster_latch(
@@ -1533,6 +1707,9 @@ class DemoExecutionStore:
                 self.kv_set("day_baseline_equity", str(round(baseline, 6)))
 
             self.kv_set("disaster_latched", False)
+            # The hard latch is cleared only here, after the caller has confirmed the shared Kill-Switch is clear.
+            self.kv_set("hard_latched", False)
+            self.kv_set("hard_ks_engaged", False)
             self.log_event(
                 "warn",
                 "操作者已手動解除 Demo 極端日損停新增鎖定（同日基準維持不變）",
@@ -1557,20 +1734,28 @@ class DemoExecutionStore:
         side: str,
         order_type: str,
         requested_qty: Decimal,
+        *,
+        ref_px: Decimal | None = None,
     ) -> None:
-        """Write-ahead order ownership intent BEFORE network transmission."""
+        """Write-ahead order ownership intent BEFORE network transmission.
+
+        ``ref_px`` (2026-12-07 Phase A, P1-1) is the decision-time reference price (BBO mid) used by the
+        soak guard's implementation shortfall; empty when unknown.
+        """
         if not cl_ord_id:
             return
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ref_s = _fmt_dec(ref_px) if ref_px is not None and ref_px > ZERO else ""
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO demo_orders
-                  (cl_ord_id, ts_utc, inst_id, side, order_type, requested_qty, filled_qty, avg_px, fee_usdt, state, reason, tag)
-                VALUES (?, ?, ?, ?, ?, ?, '0', '0', '0', 'SUBMITTING', 'write_ahead_intent', ?)
+                  (cl_ord_id, ts_utc, inst_id, side, order_type, requested_qty, filled_qty, avg_px, fee_usdt, state, reason, tag,
+                   ref_px)
+                VALUES (?, ?, ?, ?, ?, ?, '0', '0', '0', 'SUBMITTING', 'write_ahead_intent', ?, ?)
                 ON CONFLICT(cl_ord_id) DO NOTHING
                 """,
-                (cl_ord_id, ts, inst_id, side, order_type, str(requested_qty), CATOS_ORDER_TAG),
+                (cl_ord_id, ts, inst_id, side, order_type, str(requested_qty), CATOS_ORDER_TAG, ref_s),
             )
 
     def owns_order(self, cl_ord_id: str) -> bool:
@@ -1585,6 +1770,9 @@ class DemoExecutionStore:
         with localcontext(ACCOUNTING_CTX):
             with self._connect() as conn:
                 rows = conn.execute("SELECT inst_id, side, filled_qty FROM demo_orders").fetchall()
+                adj = conn.execute(
+                    "SELECT inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
+                ).fetchall()
             net: dict[str, Decimal] = {}
             for r in rows:
                 fq = D(str(r["filled_qty"] or "0"))
@@ -1593,6 +1781,13 @@ class DemoExecutionStore:
                 iid = str(r["inst_id"])
                 signed = fq if str(r["side"]).lower() == "buy" else -fq
                 net[iid] = net.get(iid, ZERO) + signed
+            # Verified exchange-side reductions (ADL) without an order of ours.
+            for r in adj:
+                q = D(str(r["base_qty"] or "0"))
+                if q <= ZERO:
+                    continue
+                iid = str(r["inst_id"])
+                net[iid] = net.get(iid, ZERO) + (q if str(r["side"]).lower() == "buy" else -q)
             return {k: v for k, v in net.items() if abs(v) > D("1e-12")}
 
     def has_managed_spot_orders(self, inst_id: str) -> bool:
@@ -1727,8 +1922,17 @@ class DemoExecutionStore:
                 }
                 for r in conn.execute("SELECT * FROM demo_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             ]
+            adjustments = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT bill_id, ts_ms, bill_type, sub_type, inst_id, side, base_qty, px, status, shares_applied,"
+                    " recorded_at FROM demo_external_adjustments ORDER BY ts_ms DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            ]
             return {
                 "orders": orders,
+                "external_adjustments": adjustments,
                 "funding_bills": bills,
                 "total_funding_bills_count": total_bills_count,
                 "total_funding_reconciled_usdt": str(round(total_funding, 6)),
@@ -1745,11 +1949,19 @@ def audit_demo_ownership(
     algo_orders: list[dict[str, Any]],
     specs: dict[str, InstrumentSpec],
     store: DemoExecutionStore | None,
+    owned_extra: dict[str, Decimal] | None = None,
 ) -> dict[str, Any]:
-    """Strictly verify every open order, algo order, SWAP position & carry SPOT balance belongs to this engine."""
+    """Strictly verify every open order, algo order, SWAP position & carry SPOT balance belongs to this engine.
+
+    ``owned_extra`` (2026-12-07 Phase A, P1-3) adds verified-but-not-yet-recorded ADL reductions so a
+    read-only preflight shows the same verdict a real run will reach after recording them.
+    """
     with localcontext(ACCOUNTING_CTX):
-        owned = store.get_owned_positions_qty() if store is not None else {}
+        owned = dict(store.get_owned_positions_qty()) if store is not None else {}
+        for k, v in (owned_extra or {}).items():
+            owned[k] = owned.get(k, ZERO) + v
         blockers: list[str] = []
+        swap_gap_blockers: list[str] = []
         foreign_orders: list[str] = []
         foreign_algos: list[str] = []
         foreign_swaps: list[str] = []
@@ -1786,10 +1998,12 @@ def audit_demo_ownership(
             tol = (spec.lot_sz * spec.ct_val * D("0.01")) if spec is not None else D("1e-8")
             if abs(act_q - own_q) > tol:
                 foreign_swaps.append(iid)
-                blockers.append(
+                msg = (
                     f"偵測到非本組合引擎歸屬或張數不符之永續部位 {iid}（帳戶實倉 {_fmt_dec(act_q)} vs 本引擎歸屬帳 {_fmt_dec(own_q)}）；"
                     "依 INVARIANTS 禁止自動歸因、接管或平掉外部倉位（請使用獨立模擬盤子帳戶或先停妥單幣 Bot）。"
                 )
+                blockers.append(msg)
+                swap_gap_blockers.append(msg)
 
         for coin in CARRY_3_COINS:
             sp_id = f"{coin}-USDT"
@@ -1819,7 +2033,111 @@ def audit_demo_ownership(
             "foreign_swaps": foreign_swaps,
             "foreign_spots": foreign_spots,
             "blockers": blockers,
+            "swap_gap_blockers": swap_gap_blockers,
         }
+
+
+def sync_position_adjustments(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore | None,
+    *,
+    snap: AccountSnapshot,
+    specs: dict[str, InstrumentSpec],
+    record: bool,
+) -> dict[str, Any]:
+    """P1-3 (2026-12-07): reconcile OKX ADL bills (type=9) into the engine ledger, idempotently by billId.
+
+    A new bill is accepted only when it explains the observed gap exactly: the engine holds the instrument,
+    the exchange position is smaller in size on the same side (ADL only reduces), and
+    ``owned + sum(new bills) == actual`` within 1% of a lot. Then each bill is recorded ``applied`` (it
+    enters ``get_owned_positions_qty`` and later reduces the strategies' shares). When the ledger already
+    equals the exchange (e.g. repaired by hand) the bills are recorded ``no_gap`` with no quantity effect.
+    Anything else stays unexplained: nothing is recorded and the instrument keeps blocking as foreign.
+    With ``record=False`` nothing is written; ``owned_extra`` previews what recording would add.
+    """
+    out: dict[str, Any] = {"applied": [], "no_gap": [], "unexplained": [], "owned_extra": {}, "error": None}
+    if store is None:
+        return out
+    try:
+        bills = broker.get_position_adjustment_bills()
+    except DemoBrokerError as exc:
+        out["error"] = str(exc)[:300]
+        return out
+    known = store.known_adjustment_bill_ids()
+    fresh = [b for b in bills if b["bill_id"] not in known and b["inst_id"].endswith("-SWAP")]
+    if not fresh:
+        return out
+    with localcontext(ACCOUNTING_CTX):
+        owned = store.get_owned_positions_qty()
+        by_inst: dict[str, list[dict[str, Any]]] = {}
+        for b in fresh:
+            by_inst.setdefault(b["inst_id"], []).append(b)
+        rows: list[dict[str, Any]] = []
+        for inst, items in sorted(by_inst.items()):
+            items.sort(key=lambda b: (b["ts_ms"], b["bill_id"]))
+            spec = specs.get(inst)
+            if spec is None:
+                try:
+                    spec = broker.get_spec(inst)
+                except DemoBrokerError:
+                    out["unexplained"].append({"inst_id": inst, "bill_ids": [b["bill_id"] for b in items], "why": "no_spec"})
+                    continue
+            ct_val = spec.ct_val if spec.inst_type == "SWAP" else ONE
+            tol = spec.lot_sz * ct_val * D("0.01")
+            act = snap.positions_qty.get(inst, ZERO)
+            own = owned.get(inst, ZERO)
+            gap = act - own
+            base_each = [abs(_dec(b["sz"], ZERO)) * ct_val for b in items]
+            if abs(gap) <= tol:
+                for b, q in zip(items, base_each):
+                    rows.append({**b, "side": "", "base_qty": _fmt_dec(q), "status": "no_gap", "raw": b})
+                out["no_gap"].append({"inst_id": inst, "bill_ids": [b["bill_id"] for b in items]})
+                continue
+            reduces_only = own != ZERO and abs(act) < abs(own) and (act == ZERO or (act > ZERO) == (own > ZERO))
+            side = "buy" if own < ZERO else "sell"
+            total = sum(base_each, ZERO)
+            signed_total = total if side == "buy" else -total
+            if not reduces_only or total <= ZERO or abs(gap - signed_total) > tol:
+                out["unexplained"].append(
+                    {
+                        "inst_id": inst,
+                        "bill_ids": [b["bill_id"] for b in items],
+                        "gap_base": _fmt_dec(gap),
+                        "bills_base": _fmt_dec(signed_total),
+                        "why": "gap_not_explained_by_adl_bills",
+                    }
+                )
+                continue
+            for b, q in zip(items, base_each):
+                rows.append({**b, "side": side, "base_qty": _fmt_dec(q), "status": "applied", "raw": b})
+            out["applied"].append(
+                {"inst_id": inst, "side": side, "base_qty": _fmt_dec(total), "bill_ids": [b["bill_id"] for b in items]}
+            )
+            out["owned_extra"][inst] = signed_total
+        if record and rows:
+            store.record_external_adjustments(rows)
+            for a in out["applied"]:
+                store.log_event(
+                    "error",
+                    f"OKX 自動減倉（ADL）已對帳入帳：{a['inst_id']} {a['side']} {a['base_qty']}（帳單 {', '.join(a['bill_ids'])}）",
+                    {"kind": "adl_reconciled", **a},
+                )
+            for g in out["no_gap"]:
+                store.log_event(
+                    "warn",
+                    f"OKX ADL 帳單 {', '.join(g['bill_ids'])} 已記錄（{g['inst_id']} 歸屬帳與實倉本來就一致，不調整數量）",
+                    {"kind": "adl_no_gap", **g},
+                )
+        if record:
+            for u in out["unexplained"]:
+                store.log_event(
+                    "error",
+                    f"OKX ADL 帳單無法解釋 {u['inst_id']} 的倉差，維持隔離該合約（不新開倉、不自動歸因）",
+                    {"kind": "adl_unexplained", **u},
+                )
+        if record:
+            out["owned_extra"] = {}  # now part of store.get_owned_positions_qty()
+    return out
 
 
 def _record_from_fills(broker: OkxDemoBroker, store: DemoExecutionStore, item: dict[str, str]) -> bool:
@@ -1904,7 +2222,10 @@ def preflight_demo_account(
     *,
     store: DemoExecutionStore | None = None,
     main_bot_accounts_dir: Path | None = None,
+    sync_adjustments: bool = False,
 ) -> dict[str, Any]:
+    """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
+    the read-only status view only previews them (``owned_extra``) and writes nothing new."""
     with localcontext(ACCOUNTING_CTX):
         unresolved_own = reconcile_unresolved_demo_orders(broker, store)
         acct_cfg = broker.get_account_config()
@@ -1914,9 +2235,12 @@ def preflight_demo_account(
         raw_pos = broker.get_raw_positions()
         specs = broker.load_instruments(list(ALL_10_SWAPS) + [f"{c}-USDT" for c in CARRY_3_COINS])
         bills = broker.get_funding_bills(limit=100, max_pages=3)
+        adl = sync_position_adjustments(broker, store, snap=snap, specs=specs, record=sync_adjustments)
 
         blockers: list[str] = []
         warnings: list[str] = []
+        if adl.get("error"):
+            warnings.append(f"讀不到 OKX ADL 帳單（{adl['error']}），本次無法自動對帳交易所端減倉。")
 
         # Hard isolation check against main single-coin Demo Bot account uid!
         uid_digest = str(acct_cfg.get("uid_digest", ""))
@@ -1966,6 +2290,7 @@ def preflight_demo_account(
             algo_orders=algos,
             specs=specs,
             store=store,
+            owned_extra=adl.get("owned_extra") or None,
         )
         blockers.extend(ownership["blockers"])
         foreign_spots = ownership["foreign_spots"]
@@ -2020,10 +2345,15 @@ def preflight_demo_account(
             if qty != ZERO
         ]
 
+        gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
         return {
             "ready_to_trade": len(blockers) == 0,
             "blockers": blockers,
             "warnings": warnings,
+            # P1-3: True when the only blockers are unexplained SWAP position gaps -> a real run isolates
+            # those instruments and runs reduce-only on the rest instead of freezing the whole book.
+            "isolatable_position_gap": gap_only,
+            "position_adjustments": {k: v for k, v in adl.items() if k != "owned_extra"},
             "foreign_spots": foreign_spots,
             "foreign_swaps": foreign_swaps,
             "foreign_orders": ownership["foreign_orders"],
@@ -2060,7 +2390,9 @@ def run_demo_min_roundtrip_test(
         raise DemoBrokerError("偵測到外部共用總開關已觸發，拒絕執行 Demo 實機測試單。")
 
     broker.bind_store(store)
-    pf = preflight_demo_account(broker, LitePortfolioConfig(), store=store, main_bot_accounts_dir=main_bot_accounts_dir)
+    pf = preflight_demo_account(
+        broker, LitePortfolioConfig(), store=store, main_bot_accounts_dir=main_bot_accounts_dir, sync_adjustments=True
+    )
     if not pf["ready_to_trade"]:
         raise DemoBrokerError("OKX Demo 帳戶預檢未過，拒絕送出測試單：" + "；".join(pf["blockers"]))
 
@@ -2190,10 +2522,15 @@ def execute_demo_rebalance(
     proportional scaling, quantiser, reconciler, latches) is unchanged.
     """
     assert_mode_authorized(broker.mode)
-    if is_kill_switch_engaged(kill_switch_path):
-        raise DemoBrokerError("偵測到共用總開關已觸發，禁止任何 Demo 下單。")
-
     broker.bind_store(store)
+    if is_kill_switch_engaged(kill_switch_path):
+        # 2026-12-07 Phase A (P0-2): the Kill-Switch used to raise here, which made the reconciler's
+        # must_flatten dead code and left every position on. Now: reduce-only flatten of what this engine
+        # owns (never foreign positions), no new risk, and stay flat until the user clears the switch.
+        return _emergency_rebalance_result(
+            broker, store, reason="kill_switch_engaged", kill_switch_path=kill_switch_path,
+            engage_kill_switch=False, dry_run=dry_run,
+        )
 
     # P1-4 FIX: Refuse synthetic fallback or stale offline signals BEFORE touching Demo!
     fresh_ok, fresh_msg = check_market_signal_freshness(
@@ -2203,9 +2540,21 @@ def execute_demo_rebalance(
         store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
         raise DemoBrokerError(fresh_msg)
 
-    pf = preflight_demo_account(broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir)
+    pf = preflight_demo_account(
+        broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir, sync_adjustments=True
+    )
+    isolated: frozenset[str] = frozenset()
     if not pf["ready_to_trade"]:
-        raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
+        if not pf.get("isolatable_position_gap"):
+            raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
+        # P1-3: an unexplained gap on one SWAP no longer freezes the whole book. That instrument gets no
+        # order at all (no takeover, no new risk) and every other instrument runs reduce-only.
+        isolated = frozenset(pf["foreign_swaps"])
+        store.log_event(
+            "error",
+            f"偵測到無法解釋的永續倉差（{', '.join(sorted(isolated))}），已隔離該合約；其餘合約本次只減倉、不新增",
+            {"kind": "position_gap_isolated", "isolated": sorted(isolated), "blockers": pf["blockers"]},
+        )
 
     snap = broker.get_snapshot()
     bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
@@ -2215,8 +2564,20 @@ def execute_demo_rebalance(
     risk_persist = store.get_or_update_risk_state(
         snap.equity_usdt,
         disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+        hard_daily_loss_pct=config.hard_daily_loss_pct,
         now_utc=now_utc,
     )
+    if risk_persist["hard_latched"]:
+        # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
+        return _emergency_rebalance_result(
+            broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
+            engage_kill_switch=bool(risk_persist.get("newly_hard_latched")), dry_run=dry_run,
+            extra={
+                "dd_pct": str(round(risk_persist["dd_pct"], 4)),
+                "taipei_day": risk_persist["taipei_day"],
+                "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
+            },
+        )
 
     builder_notes: list[str] = []
     if virtual_targets_builder is not None:
@@ -2319,17 +2680,21 @@ def execute_demo_rebalance(
             quant_notes.append(f"{iid} 方向跳過（{q.reason}）")
 
     run_key = _next_run_key("dm")
-    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only
+    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only or bool(isolated)
     rec_cfg = ReconcileConfig(
         run_key=run_key,
         buffer_pct=config.rebalance_buffer_pct,
         carry_buffer_pct=D("0.10"),
         min_trade_usdt=config.min_trade_usdt,
         soft_daily_loss_pct=config.disaster_daily_loss_pct,
-        hard_daily_loss_pct=D("99.0"),
+        # 2026-12-07 Phase A (P0-2): the real hard line replaces the old 99% dummy; an emergency flatten
+        # inside the reconciler only closes what this engine owns and skips isolated instruments.
+        hard_daily_loss_pct=config.hard_daily_loss_pct,
         kill_switch_path=kill_switch_path,
         dry_run=dry_run,
         no_buffer_insts=frozenset(no_buffer_insts or ()),
+        owned_qty=store.get_owned_positions_qty(),
+        excluded_insts=isolated,
     )
     rstate = RiskState(
         taipei_day=risk_persist["taipei_day"],
@@ -2340,6 +2705,18 @@ def execute_demo_rebalance(
     outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate)
     for o in outcome.executed_orders:
         store.record_order(o)
+    if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
+        # Equity crossed the hard line between the risk read and the reconcile: persist and lock as well.
+        store.kv_set("hard_latched", True)
+        store.kv_set("disaster_latched", True)
+        ks_note = _engage_shared_kill_switch(kill_switch_path, "hard_daily_loss_in_reconcile")
+        if ks_note in ("engaged", "already_engaged"):
+            store.kv_set("hard_ks_engaged", True)
+        store.log_event(
+            "error",
+            "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
+            {"kill_switch": ks_note, "run_key": run_key},
+        )
 
     snap_after = broker.get_snapshot() if not dry_run else snap
     store.log_event(
@@ -2411,7 +2788,115 @@ def execute_demo_rebalance(
         "alerts": outcome.alerts,
         "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
+        "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
+        "kill_switch_engaged": bool(outcome.kill_switch_active),
+        "isolated_insts": sorted(isolated),
+        "position_adjustments": pf.get("position_adjustments"),
     }
+
+
+def _engage_shared_kill_switch(kill_switch_path: Path | None, reason: str) -> str:
+    """Engage the shared CatOS Kill-Switch (user-only clear). Returns a short note; never raises."""
+    if kill_switch_path is None:
+        return "no_kill_switch_path"
+    from catos.kill_switch import KillSwitchError
+    from catos.kill_switch import engage as ks_engage
+
+    try:
+        _rec, appended = ks_engage(reason=f"catos-portfolio {reason}"[:200], actor=KILL_SWITCH_ACTOR, path=kill_switch_path)
+        return "engaged" if appended else "already_engaged"
+    except (KillSwitchError, OSError, ValueError) as exc:  # the flatten still runs; the failure is logged
+        return f"engage_failed:{type(exc).__name__}"
+
+
+def emergency_flatten_and_lock(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    *,
+    reason: str,
+    kill_switch_path: Path | None,
+    engage_kill_switch: bool,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """P0-2 (2026-12-07): reduce-only market flatten of this engine's own positions (+ own open orders).
+
+    Used for the Kill-Switch and the hard daily-loss line, from the daily run and from the 5-minute
+    monitor. Foreign positions and orders are never touched (``flatten_demo_account``). With
+    ``engage_kill_switch`` the shared switch is engaged first, so every other writer stops too.
+    """
+    assert_mode_authorized(broker.mode)
+    broker.bind_store(store)
+    # A hard-line latch engages the shared switch exactly once (also when the breach was first seen by a
+    # dry run or a monitor tick); after the user clears the switch it is not re-engaged until re-armed.
+    is_hard = reason.startswith("hard")
+    if engage_kill_switch or (is_hard and not bool(store.kv_get("hard_ks_engaged", False))):
+        ks_note = _engage_shared_kill_switch(kill_switch_path, reason)
+        if is_hard and ks_note in ("engaged", "already_engaged"):
+            store.kv_set("hard_ks_engaged", True)
+    else:
+        ks_note = "not_requested"
+    store.log_event(
+        "error",
+        f"組合引擎緊急只減倉全平啟動（{reason}）：只平本引擎歸屬部位，鎖定禁止新開倉直到使用者解除",
+        {"kind": "emergency_flatten", "reason": reason, "kill_switch": ks_note, **(extra or {})},
+    )
+    res = flatten_demo_account(broker, store, reason=reason)
+    res["kill_switch"] = ks_note
+    res["reason"] = reason
+    return res
+
+
+def _emergency_rebalance_result(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    *,
+    reason: str,
+    kill_switch_path: Path | None,
+    engage_kill_switch: bool,
+    dry_run: bool,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Rebalance-shaped result for a Kill-Switch / hard-line run (``ok`` False: no target was traded)."""
+    owned = store.get_owned_positions_qty()
+    planned = [
+        {
+            "inst_id": iid,
+            "side": "sell" if q > ZERO else "buy",
+            "qty": _fmt_dec(abs(q)),
+            "delta_usdt": "0",
+            "exec_mode": "TAKER",
+            "is_reduce": True,
+            "strategy_id": "emergency_flatten",
+            "note": reason,
+        }
+        for iid, q in sorted(owned.items())
+    ]
+    base: dict[str, Any] = {
+        "ok": False,
+        "dry_run": dry_run,
+        "halted": True,
+        "halt_reason": reason,
+        "kill_switch_engaged": reason == "kill_switch_engaged",
+        "hard_latched": reason == "hard_daily_loss_latched",
+        "disaster_latched": reason == "hard_daily_loss_latched" or bool(store.kv_get("disaster_latched", False)),
+        "planned_orders": planned,
+        "executed_orders": [],
+        "skipped": [],
+        "strategy_virtual_targets": {},
+        "mark_prices": {},
+        "emergency_flatten": None,
+        **(extra or {}),
+    }
+    if dry_run:
+        return base
+    fl = emergency_flatten_and_lock(
+        broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch, extra=extra
+    )
+    base["emergency_flatten"] = fl
+    base["executed_orders"] = fl.get("executed_orders") or []
+    if fl.get("halt_reason"):
+        base["halt_reason"] = f"{reason}:{fl['halt_reason']}"
+    return base
 
 
 def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten") -> dict[str, Any]:

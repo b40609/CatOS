@@ -14,7 +14,7 @@ Implements every Astra 1,795-day audit guardrail using pure Decimal arithmetic:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
+from decimal import ROUND_DOWN, Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
 from .config import DIRECTIONAL_STRATEGY_IDS, STRATEGY_IDS, LitePortfolioConfig
@@ -39,6 +39,79 @@ ACCOUNTING_CTX.traps[FloatOperation] = True
 # OKX Tier-1 conservative MMR + liquidation fee proxy (1.05% aligned with Astra 1,795-day audit)
 MMR_PLUS_LIQ_RATE = D("0.0105")
 WORST_ENTRY_FEE_RATE = D("0.0005")
+
+
+CENT = D("0.01")
+
+
+def directional_short_total(virtual: dict[str, dict[str, Decimal]]) -> Decimal:
+    """Sum of |merged directional net| over coins whose merged directional net is short (carry excluded)."""
+    nets: dict[str, Decimal] = {}
+    for sid in DIRECTIONAL_STRATEGY_IDS:
+        for sym, v in (virtual.get(sid) or {}).items():
+            nets[sym] = nets.get(sym, ZERO) + v
+    return sum((-n for n in nets.values() if n < ZERO), ZERO)
+
+
+def apply_total_short_cap(
+    virtual: dict[str, dict[str, Decimal]],
+    cap_usdt: Decimal,
+    *,
+    scalable: set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """P0-3 (2026-12-07): shrink the short legs of short-net coins by one common factor so total short <= cap.
+
+    Only coins whose merged directional net is short are touched, and inside them only the scalable short
+    legs move: long legs never move, legs are only scaled by a factor in [0, 1] (never flip or grow), and
+    amounts are truncated toward zero to the cent so the capped total never rounds above the cap. The
+    factor is the largest one that meets the cap, so when frozen legs (``scalable`` excludes paused / kept
+    instances, which a cap must never trade) already use part of the budget, the scalable short legs absorb
+    the whole excess; if the frozen legs alone exceed the cap the scalable shorts go to zero. ``None`` means
+    every directional strategy is scalable. Carry SWAP shorts are hedged 1:1 by spot and are not part of the
+    directional book. Returns the scaled coins.
+    """
+    with localcontext(ACCOUNTING_CTX):
+        if cap_usdt <= ZERO:
+            return []
+        sids = [sid for sid in DIRECTIONAL_STRATEGY_IDS if sid in virtual]
+        can = [sid for sid in sids if scalable is None or sid in scalable]
+        nets: dict[str, Decimal] = {}
+        for sid in sids:
+            for sym, v in virtual[sid].items():
+                nets[sym] = nets.get(sym, ZERO) + v
+        short_coins = sorted(sym for sym, n in nets.items() if n < ZERO)
+        if sum((-nets[s] for s in short_coins), ZERO) <= cap_usdt:
+            return []
+        movable: dict[str, Decimal] = {}
+        for sym in short_coins:
+            movable[sym] = sum((v for sid in can if (v := virtual[sid].get(sym, ZERO)) < ZERO), ZERO)
+        if all(m == ZERO for m in movable.values()):
+            return []
+
+        def short_total(k: Decimal) -> Decimal:
+            return sum((max(ZERO, -(nets[s] - movable[s] + k * movable[s])) for s in short_coins), ZERO)
+
+        # short_total(k) is non-decreasing in k: bisect for the largest k in [0, 1] that meets the cap.
+        lo, hi = ZERO, ONE
+        if short_total(ZERO) <= cap_usdt:
+            for _ in range(110):
+                mid = (lo + hi) / 2
+                if short_total(mid) <= cap_usdt:
+                    lo = mid
+                else:
+                    hi = mid
+        k = lo
+        scaled: list[str] = []
+        for sym in short_coins:
+            if movable[sym] == ZERO:
+                continue
+            for sid in can:
+                v = virtual[sid].get(sym)
+                if v is not None and v < ZERO:
+                    q = (v * k).quantize(CENT, rounding=ROUND_DOWN)
+                    virtual[sid][sym] = abs(q) if q == ZERO else q
+            scaled.append(sym.replace("-USDT-SWAP", ""))
+        return scaled
 
 
 @dataclass(frozen=True)
@@ -146,6 +219,9 @@ def compute_virtual_and_net_targets(
                         for sid in DIRECTIONAL_STRATEGY_IDS:
                             if sym in virtual[sid]:
                                 virtual[sid][sym] = round(virtual[sid][sym] * scale, 2)
+
+            # P0-3: merged directional short book cap (after the single-coin cap, before the carry leg).
+            apply_total_short_cap(virtual, active_eq * (config.max_total_short_pct / HUNDRED))
 
         # 3. Single-writer net targets per instrument
         net_targets: dict[str, Decimal] = {}
@@ -459,6 +535,8 @@ def evaluate_config_and_stress(
             ),
             "stress_30_pass": stress_30_pass,
             "stress_40_pass": stress_40_pass,
+            "directional_short_total_usdt": str(round(directional_short_total(virtual), 2)),
+            "max_total_short_usdt": str(round(active_eq * (config.max_total_short_pct / HUNDRED), 2)),
             "cash_floor_20_pass": usdt_free_after_im >= ZERO,
             "gross_cap_2x_pass": stress_30_pass and stress_40_pass,
         }

@@ -492,8 +492,12 @@ def compute_implementation_shortfall(
             day_orders.append(o)
 
     filled = [o for o in day_orders if str(o.get("state") or "") == "FILLED"]
+    # One maker attempt per leg: segmented BBO re-quotes (2026-12-07, ids "mkrr<n>...") are the same leg.
     maker_attempts = [
-        o for o in day_orders if str(o.get("order_type") or "") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr")
+        o
+        for o in day_orders
+        if (str(o.get("order_type") or "") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr"))
+        and not str(o.get("cl_ord_id") or "").startswith("mkrr")
     ]
     chase_fills = [o for o in filled if str(o.get("cl_ord_id") or "").startswith("chs")]
 
@@ -934,9 +938,29 @@ def run_once(
     promotions: list[dict[str, Any]] = []
     clean_streak = 0
 
+    portfolio_payloads: tuple[dict[str, Any], dict[str, Any]] | None = None
     if ver is not None:
-        inst_payload = fetch(f"{base_url}/api/portfolio/instances")
-        hist_payload = fetch(f"{base_url}/api/portfolio/demo/history")
+        # 2026-12-07 Phase A (P1-4 prerequisite): the portfolio API can be busy for seconds while a rebalance
+        # holds its lock; a timeout here is a structured finding, never a crash into _own_failure.
+        try:
+            portfolio_payloads = (
+                fetch(f"{base_url}/api/portfolio/instances"),
+                fetch(f"{base_url}/api/portfolio/demo/history"),
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            findings.append(
+                {
+                    "key": "portfolio_api_unavailable",
+                    "repeat": True,
+                    "message": (
+                        f"CatOS 8770 組合 API 讀取失敗（{type(exc).__name__}: {str(exc)[:160]}），"
+                        "可能正在調倉持鎖；本輪跳過不變式檢查，下一輪重試。"
+                    ),
+                }
+            )
+
+    if portfolio_payloads is not None:
+        inst_payload, hist_payload = portfolio_payloads
         eval_res = evaluate_invariants(inst_payload, hist_payload, now_utc=now)
 
         for name, detail in eval_res["invariants"].items():

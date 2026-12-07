@@ -35,18 +35,19 @@ from .demo_instances import (
     EQUITY_CURVE_KV,
     STOP_MODES,
     STRATEGY_META,
+    XSMOM_KV,
     PortfolioScheduler,
     accrue_marks,
     append_equity_point,
     attribute_positions,
-    build_instance_targets,
     clear_flattened_shares,
     committed_alloc_pct,
+    emergency_flatten_instances,
     fetch_account_view,
-    flattening_instruments,
     load_instances,
+    rebalance_instances,
     record_failure,
-    record_run,
+    resolve_xsmom_prev_tranches,
     save_instances,
     single_strategy_targets,
     spot_permission_missing,
@@ -54,12 +55,13 @@ from .demo_instances import (
 )
 from .ledger import LitePaperEngine, MarketSeriesStore
 from .okx_demo_broker import (
+    DEFAULT_POST_ONLY_ROUNDS,
+    DEFAULT_POST_ONLY_WAIT_S,
     DemoBrokerError,
     DemoExecutionStore,
     HttpSender,
     check_market_signal_freshness,
     connect_okx_demo,
-    execute_demo_rebalance,
     flatten_demo_account,
     preflight_demo_account,
     refresh_market_snapshot_from_okx,
@@ -67,6 +69,7 @@ from .okx_demo_broker import (
     run_demo_min_roundtrip_test,
 )
 from .optimizer import run_plateau_optimization
+from .reconciler import is_kill_switch_engaged
 from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
@@ -430,15 +433,26 @@ def mount_portfolio_routes(
     if not lazy:
         _ctx()
 
+    def _env_num(name: str, default: float) -> float:
+        try:
+            return float(os.environ.get(name, "") or default)
+        except ValueError:
+            return default
+
     def _connect_demo_from_config():
         c = _ctx()
         cfg = c["engine"].get_config()
+        # P1-1 (2026-12-07): segmented post-only BBO follow, default 3 rounds x 15 s (env-tunable); the
+        # in-memory test sender keeps 0 s waits.
         return connect_okx_demo(
             path=demo_credentials_path,
             td_mode=cfg.td_mode,
             contract_leverage=cfg.contract_leverage,
             sender=demo_sender,
-            post_only_wait_s=0.0 if demo_sender is not None else 2.0,
+            post_only_wait_s=(
+                0.0 if demo_sender is not None else _env_num("CATOS_PORTFOLIO_POST_ONLY_WAIT_S", DEFAULT_POST_ONLY_WAIT_S)
+            ),
+            post_only_rounds=int(_env_num("CATOS_PORTFOLIO_POST_ONLY_ROUNDS", DEFAULT_POST_ONLY_ROUNDS)),
         )
 
     def _latest_market_snap(broker: Any) -> dict[str, Any]:
@@ -453,12 +467,49 @@ def mount_portfolio_routes(
         with lock:
             c = _ctx()
             store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
+            # so the day baseline is fixed within 5 minutes of 00:00 and a hard-line breach latches at once.
+            eq = D(str(view.get("equity_usdt") or "0"))
+            if eq > ZERO:
+                risk = store.get_or_update_risk_state(
+                    eq,
+                    disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+                    hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+                )
+                view["risk"] = {
+                    "taipei_day": risk["taipei_day"],
+                    "day_baseline_usdt": str(round(risk["day_baseline_equity"], 2)),
+                    "dd_pct": str(round(risk["dd_pct"], 4)),
+                    "disaster_latched": bool(risk["disaster_latched"]),
+                    "hard_latched": bool(risk["hard_latched"]),
+                    "newly_hard_latched": bool(risk["newly_hard_latched"]),
+                }
             store.kv_set(ACCOUNT_KV, view)
             append_equity_point(store, view["equity_usdt"])
-            instances = load_instances(store, c["engine"].get_config())
+            instances = load_instances(store, cfg)
             accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
             save_instances(store, instances)
         return view
+
+    def _emergency_flatten(reason: str, engage_kill_switch: bool) -> dict[str, Any]:
+        """Scheduler hook: reduce-only flatten of this engine's positions (Kill-Switch / hard daily loss)."""
+        with lock:
+            c = _ctx()
+            broker, _ = _connect_demo_from_config()
+            res = emergency_flatten_instances(
+                broker,
+                c["demo_store"],
+                config=c["engine"].get_config(),
+                reason=reason,
+                kill_switch_path=_resolve_ks(),
+                engage_kill_switch=engage_kill_switch,
+            )
+        try:
+            _refresh_account()
+        except (DemoBrokerError, OSError):
+            pass
+        return res
 
     def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, under lock)."""
@@ -470,31 +521,22 @@ def mount_portfolio_routes(
             try:
                 broker, _ = _connect_demo_from_config()
                 snap = _latest_market_snap(broker)
-
-                def _builder(equity: Decimal, marks: dict[str, Decimal]):
-                    return build_instance_targets(cfg, snap, equity_usdt=equity, marks=marks, instances=instances)
-
-                res = execute_demo_rebalance(
-                    broker,
-                    store,
-                    config=cfg,
-                    market_snap=snap,
-                    kill_switch_path=_resolve_ks(),
-                    main_bot_accounts_dir=main_bot_accounts_dir,
-                    dry_run=dry_run,
-                    virtual_targets_builder=_builder,
-                    no_buffer_insts=flattening_instruments(instances),
-                )
             except DemoBrokerError as exc:
                 if not dry_run:
                     record_failure(instances, str(exc), trigger=trigger)
                     save_instances(store, instances)
                 raise
-            if not dry_run:
-                marks = {k: D(v) for k, v in (res.get("mark_prices") or {}).items()}
-                accrue_marks(instances, marks)
-                record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
-                save_instances(store, instances)
+            res = rebalance_instances(
+                broker,
+                store,
+                config=cfg,
+                market_snap=snap,
+                instances=instances,
+                trigger=trigger,
+                kill_switch_path=_resolve_ks(),
+                main_bot_accounts_dir=main_bot_accounts_dir,
+                dry_run=dry_run,
+            )
         if not dry_run:
             try:
                 _refresh_account()
@@ -517,6 +559,8 @@ def mount_portfolio_routes(
             run_rebalance=lambda trigger: _instances_rebalance(trigger),
             refresh_account=_refresh_account,
             notify=notifier,
+            kill_switch_engaged=lambda: is_kill_switch_engaged(_resolve_ks()),
+            emergency_flatten=_emergency_flatten,
         )
         previous_lifespan = app.router.lifespan_context
         sched = scheduler
@@ -949,6 +993,11 @@ def mount_portfolio_routes(
                     else None
                 ),
                 "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
+                "hard_daily_loss_pct": str(cfg.hard_daily_loss_pct),
+                "hard_latched": bool(risk.get("hard_latched")),
+                "max_total_short_pct": str(cfg.max_total_short_pct),
+                "xsmom_tranches": store.kv_get(XSMOM_KV),
+                "external_adjustments": hist.get("external_adjustments", []),
                 "fees_total_usdt": hist["total_fees_usdt"],
                 "orders_total_count": hist["total_orders_count"],
                 "contract_leverage": str(cfg.contract_leverage),
@@ -988,7 +1037,9 @@ def mount_portfolio_routes(
             market_store = c["market_store"]
             snap = market_store.snapshot_at(len(market_store.common_days) - 1)
             legs, _ = single_strategy_targets(
-                cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult
+                cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
+                # read-only: the saved 7-tranche book is fed in, nothing is written back
+                xsmom_prev_tranches=resolve_xsmom_prev_tranches(store.kv_get(XSMOM_KV), snap),
             )
             gross = sum((abs(v) for v in legs.values()), ZERO)
             swap_gross = sum((abs(v) for k, v in legs.items() if k.endswith("-SWAP")), ZERO)

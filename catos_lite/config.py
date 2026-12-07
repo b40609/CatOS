@@ -60,6 +60,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
         "single_coin_dir_cap_pct": "20",
         "contract_leverage": "3",
         "disaster_daily_loss_pct": "20",
+        "hard_daily_loss_pct": "30",
+        "max_total_short_pct": "35",
     },
     "demo_step_1_5x": {
         "id": "demo_step_1_5x",
@@ -72,6 +74,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
         "single_coin_dir_cap_pct": "20",
         "contract_leverage": "3",
         "disaster_daily_loss_pct": "20",
+        "hard_daily_loss_pct": "30",
+        "max_total_short_pct": "35",
     },
     "steady": {
         "id": "steady",
@@ -84,6 +88,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
         "single_coin_dir_cap_pct": "20",
         "contract_leverage": "3",
         "disaster_daily_loss_pct": "20",
+        "hard_daily_loss_pct": "30",
+        "max_total_short_pct": "35",
     },
     "recommended": {
         "id": "recommended",
@@ -96,6 +102,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
         "single_coin_dir_cap_pct": "25",
         "contract_leverage": "3",
         "disaster_daily_loss_pct": "20",
+        "hard_daily_loss_pct": "30",
+        "max_total_short_pct": "35",
     },
     "aggressive": {
         "id": "aggressive",
@@ -108,6 +116,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
         "single_coin_dir_cap_pct": "35",
         "contract_leverage": "3",
         "disaster_daily_loss_pct": "25",
+        "hard_daily_loss_pct": "35",
+        "max_total_short_pct": "35",
     },
 }
 
@@ -162,6 +172,13 @@ class LitePortfolioConfig:
 
     # Disaster guardrail (replaces counter-productive -10% Hard flatten lockout)
     disaster_daily_loss_pct: Decimal = D("20.0")  # Alert + pause new entries on extreme daily drop (no blind market dump)
+    # 2026-12-07 Phase A (P0-2): layered daily-loss guard. Soft (disaster_daily_loss_pct) stops new risk;
+    # Hard flattens this engine's own positions reduce-only, engages the shared Kill-Switch and stays latched
+    # across midnight until the user clears it. Always soft <= hard (validated), replacing the old 99% dummy.
+    hard_daily_loss_pct: Decimal = D("30.0")  # noqa: RUF009 - same Decimal default style as the fields above
+    # 2026-12-07 Phase A (P0-3): merged directional short book cap (sum of |net short| per coin, % of equity).
+    # Carry SWAP shorts are excluded (hedged 1:1 by spot). Shorts are scaled pro rata; longs untouched.
+    max_total_short_pct: Decimal = D("35.0")  # noqa: RUF009
     min_stress_mgn_ratio: Decimal = D("3.0")      # Post-stress (30% market / 40% coin, spot-illiquid) USDT mgnRatio >= 3x
     rebalance_buffer_pct: Decimal = D("0.12")
     min_trade_usdt: Decimal = D("5")
@@ -218,6 +235,15 @@ class LitePortfolioConfig:
                 errors.append("單幣方向淨名目上限須介於 5% 至 50% 之間（推薦 25% 防單幣翻倍軋空）。")
             if self.disaster_daily_loss_pct < D("10") or self.disaster_daily_loss_pct > D("40"):
                 errors.append("極端日損停新增防線須介於 10% 至 40%（推薦 20%，避免 -10% 過早割肉）。")
+            if self.hard_daily_loss_pct < D("15") or self.hard_daily_loss_pct > D("50"):
+                errors.append("硬日損全平線須介於 15% 至 50%（預設 30%）。")
+            if self.hard_daily_loss_pct < self.disaster_daily_loss_pct:
+                errors.append(
+                    f"硬日損全平線（{self.hard_daily_loss_pct}%）不得低於停新增防線（{self.disaster_daily_loss_pct}%），"
+                    "否則會先全平才停新增，分層倒掛。"
+                )
+            if self.max_total_short_pct < D("5") or self.max_total_short_pct > D("200"):
+                errors.append("全組合總空頭名目上限須介於 5% 至 200%（預設 35%）。")
         return errors
 
     def to_dict(self) -> dict[str, Any]:
@@ -244,6 +270,8 @@ class LitePortfolioConfig:
             "directional_weights": {k: str(v) for k, v in self.directional_weights.items()},
             "strategy_enabled": {k: bool(v) for k, v in self.strategy_enabled.items()},
             "disaster_daily_loss_pct": str(self.disaster_daily_loss_pct),
+            "hard_daily_loss_pct": str(self.hard_daily_loss_pct),
+            "max_total_short_pct": str(self.max_total_short_pct),
             "min_stress_mgn_ratio": str(self.min_stress_mgn_ratio),
             "rebalance_buffer_pct": str(self.rebalance_buffer_pct),
             "min_trade_usdt": str(self.min_trade_usdt),
@@ -265,8 +293,11 @@ class LitePortfolioConfig:
                 "single_coin_dir_cap_pct",
                 "contract_leverage",
                 "disaster_daily_loss_pct",
+                "hard_daily_loss_pct",
+                "max_total_short_pct",
             ):
-                merged.setdefault(k, preset_vals[k])
+                if k in preset_vals:
+                    merged.setdefault(k, preset_vals[k])
 
         dw = dict(ref.directional_weights)
         if isinstance(merged.get("directional_weights"), dict):
@@ -283,6 +314,12 @@ class LitePortfolioConfig:
             if isinstance(merged.get("carry_coins"), list) and merged["carry_coins"]
             else ref.carry_coins
         )
+        soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
+        if "hard_daily_loss_pct" in merged:
+            hard = _d(merged["hard_daily_loss_pct"])
+        else:
+            # Configs saved before 2026-12-07 have no hard line: never let the default fall below their soft line.
+            hard = max(ref.hard_daily_loss_pct, soft)
         return cls(
             total_capital_usdt=_d(merged.get("total_capital_usdt", ref.total_capital_usdt)),
             preset_id=str(merged.get("preset_id", ref.preset_id)),
@@ -301,7 +338,9 @@ class LitePortfolioConfig:
             pause_new_entries=bool(merged.get("pause_new_entries", ref.pause_new_entries)),
             directional_weights=dw,
             strategy_enabled=se,
-            disaster_daily_loss_pct=_d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct)),
+            disaster_daily_loss_pct=soft,
+            hard_daily_loss_pct=hard,
+            max_total_short_pct=_d(merged.get("max_total_short_pct", ref.max_total_short_pct)),
             min_stress_mgn_ratio=ref.min_stress_mgn_ratio,
             rebalance_buffer_pct=_d(merged.get("rebalance_buffer_pct", ref.rebalance_buffer_pct)),
             min_trade_usdt=_d(merged.get("min_trade_usdt", ref.min_trade_usdt)),
