@@ -216,6 +216,10 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     # Read-only CatOS Pro live public-market & macro intel endpoints (user authorised 2026-12-02).
     from catos.live_intel import mount_live_intel
     mount_live_intel(app)
+    # Yaozi replacement engine: radar / options lab / Mountain Capital sources, read-only, own SQLite
+    # (data/intel_radar.sqlite3) written by a separate scanner process; never shares the portfolio lock.
+    from catos.intel_v2_api import mount_intel_v2
+    mount_intel_v2(app)
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 
