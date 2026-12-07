@@ -1,6 +1,13 @@
 # 下一步
 
-更新：2026-12-07（凌晨）。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-07（晚間）。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+
+- **情報引擎 intel-v2（Yaozi 取代 Phase 1＋2）、山頂資本三源與 LIQ 4H 實證（2026-12-07，`253a966e`～`51ed2311`，只讀公開 API、不下單，未動 `catos_lite/`，未經跨家獨立驗收）**：
+  - 新模組：`catos/intel_radar.py`（五態市況、資金費光譜、OI／市值水位、關鍵價位距離、多窗主動買賣與 OI 變化、趨勢矩陣與相對 BTC 脫鉤、SMF 兩軸評分、5m→15m→1h→4h 異動卡與自適應出場、事後檢討、`/proof` 不倖存者偏差勝率）、`catos/options_lab.py`（DVOL、7D RV、IV−RV、等到期 ATM／25Δ RR／Fly、Black-76 二階 Greeks 曲面與 IV 平移壓測、SABR、偏斜 z 分數、避險與到期損益、8H 報告、六所深度、幣安多空比、CVD）、`catos/intel_sources_ext.py`（Hyperliquid 排行榜分群、BGeometrics 鯊魚／鯨魚、Farside ETF 流量）、`catos/intel_v2_api.py`（`/api/intel-v2/*` 共 17 條唯讀路由）。獨立 SQLite `data/intel_radar.sqlite3`（git 忽略），自己的 `threading.Lock`，不共用 `catos_lite` 的鎖。
+  - 掃描器是獨立程序，不在 `:8770` 裡跑：Windows 排程 `CatOS-IntelRadar-Scan-5m`（`python -m catos.intel_radar install-task` 註冊，`pythonw` 無視窗、每 5 分鐘、`IgnoreNew`、單次上限 10 分鐘）。12-07 18:19 起用 `Interactive` 上線（只在使用者登入期間跑；這台 shell 沒有管理員權限，免登入要使用者點 UAC 後跑 `install-task --logon-type s4u`），實機兩輪 `LastTaskResult = 0`，含外部來源 43.6 秒、一般輪 12.0 秒，宇宙 1,068 檔 0 錯誤。日誌 `outputs/intel-radar/scan.log`（JSON 行，5 MB 輪替）。保留期限：觀測 10 天、掃描紀錄 3 天且只留最新 12 份完整 payload、期權快照 3 天、每小時期權結構與 LIQ 30 天、Hyperliquid 分群 90 天；`/proof` 的樣本在開卡滿 24 小時凍結進 `proof_samples`，不受觀測刪除影響。Hyperliquid 排行榜約 39 MB，分群改每 4 小時抓一次。
+  - **`:8770` 沒有重啟**，`/api/intel-v2/*` 要等下次重啟服務才會出現（重啟前先 `tools/portfolio_soak_guard.py --dev-pause 20`）；掃描器資料已經在累積。前端頁面還沒做。
+  - **LIQ 4H 實證判定 Fail**（Binance 4H、樣本外、成本 0.30%、同時點換幣 MCPT）：LIQ ▲ 平均超額 +0.585% 但中位數 −0.359%、勝過大盤 45.4%、MCPT p = 0.787／0.816，是右偏報酬下平均數對中位數的假象；LIQ ▼ p = 0.665，加 7D 資金費篩選 p = 0.668。高資金費做空 p = 0.015，五項檢定 Bonferroni 後 0.075 不顯著且做空仍虧，只當「避免追多」的候選濾網。OI 歷史沒有免費來源，OI 篩選沒驗。工具 `tools/liq_research.py`。
+  - 驗證：`tests/test_intel_v2.py` 33/33（Greeks 對數值微分、SABR 參數還原、證明凍結與倖存者偏差、保留期限、CLI 日誌、排程指令、隔離：不 import `catos_lite`、不連 `*.yalgo.io`）；後端完整 `unittest` 1,225 OK（skipped 1）；實網 smoke 宇宙 1,067 檔 8.1 秒 0 錯誤，Coinbase 深度 `URLError`（其餘五所正常）；`git diff origin/main -- catos_lite/` 0 位元組。完整報告在狀態 repo `CatOS/reports/2026-12-07-yaozi取代引擎交付與liq實證.md`。
 
 - **iOS 26 底欄浮到畫面中間根治＋偏好彈窗、手機搜尋、個人資料重做（2026-12-07，`6accd6e7`，純前端，未動金流核心、未重啟 `:8770`，未經獨立驗收）**：
   - 根因：iOS 26 WebKit bug 297779（鍵盤收起或工具列伸縮後 `visualViewport.offsetTop` 殘留，`position: fixed` 底欄畫在畫面中間、頂欄被捲走；使用者截圖偏移約 335pt 等於鍵盤高）。改法：手機外層殼 `fixed inset-0 flex flex-col overflow-hidden`，`<main>` 是唯一捲動區，頂欄與底欄改成一般 flex 子元素（不再 fixed、拿掉 backdrop-filter），非輸入狀態殘留的視窗捲動自動歸零（`shell.tsx`）；`index.html` 加 `viewport-fit=cover`，`globals.css` 加 `--safe-top`／`--safe-bottom`；Toaster、卡片管理、偏好浮層改用安全區變數。
