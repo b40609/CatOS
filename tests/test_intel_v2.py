@@ -16,9 +16,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
 from catos import intel_radar as ir
 from catos import intel_sources_ext as ext
 from catos import options_lab as ol
@@ -27,6 +24,15 @@ from catos.intel_v2_api import mount_intel_v2
 ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 12, 7, 6, 3, tzinfo=UTC)
 _NET_GUARD = mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("real network call in offline test"))
+
+
+def _client(db_path, fetcher=None):
+    """Local import keeps the module import block identical under any ruff first-party detection."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    kwargs = {"db_path": db_path} if fetcher is None else {"db_path": db_path, "fetcher": fetcher}
+    return TestClient(mount_intel_v2(FastAPI(), **kwargs))
 
 
 def setUpModule():
@@ -468,8 +474,7 @@ class ScanAndApiTests(unittest.TestCase):
         self.assertFalse(any("interval=4h" in u for u in calls))
         self.assertEqual(len(ir.list_cards(store)), 1)  # same symbol never gets a second open card
 
-        app = mount_intel_v2(FastAPI(), db_path=self.db, fetcher=fake_fetcher([]))
-        client = TestClient(app)
+        client = _client(self.db, fake_fetcher([]))
         st = client.get("/api/intel-v2/status").json()
         self.assertEqual(st["last_scan"]["universe_n"], len(SYMS))
         self.assertEqual(client.get("/api/intel-v2/radar?section=funding").json()["funding"]["count"], len(SYMS))
@@ -496,7 +501,7 @@ class ScanAndApiTests(unittest.TestCase):
         def broken(*a, **k):
             raise OSError("down")
         self.assertEqual(ir.run_scan(store, fetcher=broken, deep_n=5, now=NOW)["status"], "degraded")
-        client = TestClient(mount_intel_v2(FastAPI(), db_path=Path(self.tmp.name) / "fresh.sqlite3"))
+        client = _client(Path(self.tmp.name) / "fresh.sqlite3")
         self.assertEqual(client.get("/api/intel-v2/radar").json()["state"], "no_snapshot")
 
     def test_stored_option_chain_feeds_surface_and_stress(self):
@@ -505,7 +510,7 @@ class ScanAndApiTests(unittest.TestCase):
         code = far.strftime("%d%b%y").upper()
         rows = _chain_rows(expiries=((code, 10),))
         store.kv_set("options_chain_BTC", json.dumps(rows))
-        client = TestClient(mount_intel_v2(FastAPI(), db_path=self.db))
+        client = _client(self.db)
         s = client.get("/api/intel-v2/options/BTC/surface?greek=charm&iv_shift=1").json()
         self.assertEqual(s["greek"], "charm")
         self.assertEqual(client.get("/api/intel-v2/options/BTC/surface?iv_shift=3").status_code, 422)
