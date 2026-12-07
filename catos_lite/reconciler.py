@@ -35,6 +35,9 @@ class ReconcileConfig:
     owned_qty: dict[str, Decimal] | None = None
     # Instruments isolated for an unexplained position gap: no order of any kind is sent for them.
     excluded_insts: frozenset[str] = frozenset()
+    # 2026-12-08 R1 B8: the merged directional short book cannot be brought back under its hard cap (frozen
+    # legs, min trade): reductions still run, but no directional order may add short exposure.
+    block_short_increase: bool = False
 
 
 @dataclass
@@ -366,7 +369,9 @@ def reconcile_targets(
                 reduces.append(
                     PlannedOrder(sym, close_side, abs(cur_qty), abs(cur_notional), exec_mode, True, strat_id, "reversal_close")
                 )
-                if not block_increase:
+                if config.block_short_increase and tgt_notional < ZERO:
+                    outcome.skipped.append(f"{sym}:short_cap_blocked_reversal_open")
+                elif not block_increase:
                     open_side = "buy" if tgt_notional > ZERO else "sell"
                     increases.append(
                         PlannedOrder(sym, open_side, abs(tgt_notional) / px, abs(tgt_notional), exec_mode, False, strat_id, "reversal_open")
@@ -382,6 +387,8 @@ def reconcile_targets(
                     reduces.append(po)
                 elif block_increase:
                     outcome.skipped.append(f"{sym}:soft_latched_blocked_increase")
+                elif config.block_short_increase and side == "sell":
+                    outcome.skipped.append(f"{sym}:short_cap_blocked_increase")
                 else:
                     increases.append(po)
 

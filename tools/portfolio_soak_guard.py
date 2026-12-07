@@ -495,14 +495,23 @@ def compute_implementation_shortfall(
         if dt is not None and _taipei_day(dt) == today_taipei:
             day_orders.append(o)
 
-    filled = [o for o in day_orders if str(o.get("state") or "") == "FILLED"]
+    # 2026-12-08 R1 B4: every order with a real fill counts, whatever its terminal state (a post-only that
+    # filled 9 of 10 and was then cancelled, a partial before a reject). One row per client order id, so a
+    # ledger row seen twice is never double counted.
+    filled_by_id: dict[str, dict[str, Any]] = {}
+    for o in day_orders:
+        if abs(_d(o.get("filled_qty"))) <= ZERO:
+            continue
+        key = str(o.get("cl_ord_id") or "") or f"_row{len(filled_by_id)}"
+        filled_by_id[key] = o
+    filled = list(filled_by_id.values())
     # One maker attempt per leg: segmented BBO re-quotes (2026-12-07, ids "mkrr<n>...") are the same leg.
-    maker_attempts = [
-        o
-        for o in day_orders
-        if (str(o.get("order_type") or "") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr"))
-        and not str(o.get("cl_ord_id") or "").startswith("mkrr")
-    ]
+    maker_ids: dict[str, dict[str, Any]] = {}
+    for o in day_orders:
+        cid = str(o.get("cl_ord_id") or "")
+        if (str(o.get("order_type") or "") == "post_only" or cid.startswith("mkr")) and not cid.startswith("mkrr"):
+            maker_ids[cid or f"_row{len(maker_ids)}"] = o
+    maker_attempts = list(maker_ids.values())
     chase_fills = [o for o in filled if str(o.get("cl_ord_id") or "").startswith("chs")]
 
     total_notional = ZERO
@@ -695,16 +704,24 @@ def evaluate_invariants(
     }
 
     # 5. Scheduler thread (embedded) or daemon heartbeat (external) alive & monitor heartbeat fresh
+    # 2026-12-08 R1 B10: freshness is measured on the last SUCCESSFUL account read (``last_monitor_ok_at``;
+    # older payloads only have ``last_monitor_at``, which the fixed scheduler also writes on success only),
+    # and a standing ``monitor_error`` fails the check: a live heartbeat plus failing reads is not healthy.
     thread_alive = bool(sched.get("thread_alive"))
-    mon_dt = _parse_iso(sched.get("last_monitor_at"))
+    mon_ok_ts = sched.get("last_monitor_ok_at") or sched.get("last_monitor_at")
+    mon_dt = _parse_iso(mon_ok_ts)
     mon_age_s = round((now_utc - mon_dt).total_seconds(), 1) if mon_dt is not None else None
-    mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S)
+    monitor_error = sched.get("monitor_error") or None
+    mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S) and not monitor_error
     sched_mode = str(sched.get("mode") or "embedded")
     inv_monitor = {
         "passed": mon_ok,
         "mode": sched_mode,
         "thread_alive": thread_alive,
         "last_monitor_at": sched.get("last_monitor_at"),
+        "last_monitor_ok_at": mon_ok_ts,
+        "last_monitor_attempt_at": sched.get("last_monitor_attempt_at"),
+        "monitor_error": monitor_error,
         "monitor_age_s": mon_age_s,
     }
     if sched_mode == "external":
@@ -752,18 +769,70 @@ def daemon_health(sched: dict[str, Any], now_utc: datetime) -> tuple[bool, float
     return ok, age
 
 
-def exec_in_progress(inst_payload: dict[str, Any], now_utc: datetime) -> dict[str, Any] | None:
+EXEC_BUSY_STATE_FILE = "exec_busy_since.json"
+HOLDER_CLOCK_SKEW_S = 60.0
+
+
+def _read_busy_since(state_dir: Path | None) -> datetime | None:
+    if state_dir is None:
+        return None
+    try:
+        raw = json.loads((Path(state_dir) / EXEC_BUSY_STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _parse_iso(raw.get("since")) if isinstance(raw, dict) else None
+
+
+def exec_in_progress(
+    inst_payload: dict[str, Any], now_utc: datetime, *, state_dir: Path | None = None
+) -> dict[str, Any] | None:
     """The portfolio exec lock is held (a rebalance / flatten is mid-flight): the lock-free snapshot may show
     half a run (orders filled, shares not yet saved), so the invariants wait for the next round. A holder
-    older than EXEC_DEFER_MAX_S is not deferred any more (stuck run must surface)."""
+    older than EXEC_DEFER_MAX_S is not deferred any more (stuck run must surface).
+
+    2026-12-08 R1 B2: the holder's own ``acquired_at`` is only a hint (its sidecar can fail to publish on
+    Windows, leaving ``held_s`` null). With ``state_dir`` the guard keeps its own clock of how long it has
+    seen the lock busy without a break; past EXEC_DEFER_MAX_S it evaluates regardless of what the sidecar
+    says. A holder whose age cannot be verified (missing / future ``acquired_at``) may not hide a stale
+    monitor either: then the check runs at once."""
     lock = inst_payload.get("exec_lock")
+    busy_file = Path(state_dir) / EXEC_BUSY_STATE_FILE if state_dir is not None else None
     if not isinstance(lock, dict) or lock.get("busy") is not True:
+        if busy_file is not None:
+            try:
+                busy_file.unlink()
+            except OSError:
+                pass
+        return None
+    since_busy = _read_busy_since(state_dir)
+    if since_busy is None or since_busy > now_utc:
+        since_busy = now_utc
+        if busy_file is not None:
+            try:
+                busy_file.parent.mkdir(parents=True, exist_ok=True)
+                notifier.save(busy_file, {"since": now_utc.isoformat(), "purpose": lock.get("purpose"), "pid": lock.get("pid")})
+            except OSError:
+                return None  # cannot keep the busy clock: never defer blindly (fail closed)
+    busy_for_s = round((now_utc - since_busy).total_seconds(), 1)
+    if busy_for_s > EXEC_DEFER_MAX_S:
         return None
     since = _parse_iso(lock.get("acquired_at"))
     age = round((now_utc - since).total_seconds(), 1) if since is not None else None
-    if age is not None and age > EXEC_DEFER_MAX_S:
+    holder_known = age is not None and age >= -HOLDER_CLOCK_SKEW_S
+    if holder_known and age is not None and age > EXEC_DEFER_MAX_S:
         return None
-    return {"purpose": lock.get("purpose"), "pid": lock.get("pid"), "held_s": age}
+    if not holder_known:
+        sched = inst_payload.get("scheduler") or {}
+        mon_dt = _parse_iso(sched.get("last_monitor_ok_at") or sched.get("last_monitor_at"))
+        if mon_dt is None or (now_utc - mon_dt).total_seconds() > MONITOR_MAX_AGE_S:
+            return None
+    return {
+        "purpose": lock.get("purpose"),
+        "pid": lock.get("pid"),
+        "held_s": age if holder_known else None,
+        "holder_known": holder_known,
+        "busy_for_s": busy_for_s,
+    }
 
 
 def _autostart_daemon(
@@ -1088,7 +1157,7 @@ def run_once(
                         ),
                     }
                 )
-        deferred = exec_in_progress(portfolio_payloads[0], now)
+        deferred = exec_in_progress(portfolio_payloads[0], now, state_dir=state_dir)
 
     if portfolio_payloads is not None and deferred is None:
         inst_payload, hist_payload = portfolio_payloads

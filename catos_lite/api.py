@@ -44,6 +44,7 @@ from .demo_instances import (
     save_instances,
     single_strategy_targets,
     spot_permission_missing,
+    stale_signal_reason,
     validate_params,
 )
 from .ledger import MarketSeriesStore
@@ -52,6 +53,7 @@ from .okx_demo_broker import (
     HttpSender,
     check_market_signal_freshness,
     flatten_demo_account,
+    hard_latch_rearm_block,
     preflight_demo_account,
     resolve_credentials_path,
     run_demo_min_roundtrip_test,
@@ -466,6 +468,17 @@ def mount_portfolio_routes(
             return None
         return runtime.queue_run_request(trigger, sid=sid, instances=instances)
 
+    def _save_or_cancel(store: Any, instances: dict[str, dict[str, Any]], sid: str) -> None:
+        """R1 B3 (2026-12-08): a pause / stop-keep revokes this strategy's queued start/resume in the same
+        transaction as the state change (external mode); other strategies' queued requests are untouched."""
+        if mode == "external":
+            runtime.cancel_run_request(sid, instances=instances)
+        else:
+            save_instances(store, instances)
+
+    def _bump_intent(rec: dict[str, Any]) -> None:
+        rec["intent_rev"] = int(rec.get("intent_rev") or 0) + 1
+
     def _queued_response(sid: str, rec: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
         """External mode: the change is saved and a run is queued for the daemon (returns at once)."""
         status = runtime.external_scheduler_status(runtime.peek_instances())
@@ -833,6 +846,17 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=409, detail="共用 Kill-Switch 仍處於鎖定狀態，請先解除總開關再重設日損鎖定。")
             c = _ctx()
             demo_store = c["demo_store"]
+            # R1 B9 (2026-12-08): a hard latch is re-armed only after its shared Kill-Switch engage was written
+            # and then cleared by the user; an unwritten one is written now and this re-arm refused.
+            block = hard_latch_rearm_block(demo_store, _resolve_ks())
+            if block is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "硬日損鎖存尚未經過共用 Kill-Switch 觸發並由你解除（"
+                        f"{block}）；已補寫總開關，請先檢視並解除總開關後再重設日損鎖定。"
+                    ),
+                )
             try:
                 broker, _ = _connect_demo_from_config()
                 cfg = c["engine"].get_config()
@@ -937,6 +961,7 @@ def mount_portfolio_routes(
         )
         market_store = c["market_store"]
         snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+        stale_reason = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
         legs, _ = single_strategy_targets(
             cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
             # read-only: the saved 7-tranche book is fed in, nothing is written back
@@ -959,6 +984,9 @@ def mount_portfolio_routes(
             "gross_usdt": str(round(gross, 2)),
             "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
             "signal_as_of_utc": snap.get("as_of_utc"),
+            # R1 B6: the snapshot is older than the bar XSMOM already traded on; a real run refuses to send.
+            "stale_market_snapshot": stale_reason is not None,
+            "stale_reason": stale_reason,
             "errors": errors,
             "spot_permission_missing": sid == "carry_3_spot_swap" and spot_permission_missing(store),
             "alloc_used_by_others_pct": str(committed_alloc_pct(instances, exclude=sid)),
@@ -1000,6 +1028,7 @@ def mount_portfolio_routes(
                     "updated_at": now,
                 }
             )
+            _bump_intent(rec)
             queued = _save_or_queue(store, instances, sid, "start")
             store.log_event(
                 "info",
@@ -1020,8 +1049,11 @@ def mount_portfolio_routes(
             if rec.get("state") != "running":
                 raise HTTPException(status_code=409, detail="只有運行中的策略可以暫停。")
             rec["state"] = "paused"
+            # R1 B3: a paused share is frozen and needs no run: an unrun start/resume is revoked.
+            rec["pending_run"] = False
             rec["updated_at"] = _now_iso()
-            save_instances(store, instances)
+            _bump_intent(rec)
+            _save_or_cancel(store, instances, sid)
             store.log_event("info", f"暫停策略：{STRATEGY_LABELS.get(sid, sid)}（部位留著、不調倉）", {})
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
@@ -1037,6 +1069,7 @@ def mount_portfolio_routes(
             rec["state"] = "running"
             rec["pending_run"] = True
             rec["updated_at"] = _now_iso()
+            _bump_intent(rec)
             queued = _save_or_queue(store, instances, sid, "resume")
             store.log_event("info", f"繼續策略：{STRATEGY_LABELS.get(sid, sid)}", {})
             if queued is not None:
@@ -1072,9 +1105,10 @@ def mount_portfolio_routes(
             rec["stop_mode"] = req.mode
             rec["pending_run"] = req.mode == "flatten" and bool(rec.get("last_qty"))
             rec["updated_at"] = now
+            _bump_intent(rec)
             queued = _save_or_queue(store, instances, sid, "stop_flatten") if rec["pending_run"] else None
             if queued is None:
-                save_instances(store, instances)
+                _save_or_cancel(store, instances, sid)
             store.log_event(
                 "warn",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",

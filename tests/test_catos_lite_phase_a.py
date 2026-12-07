@@ -716,9 +716,14 @@ class _AdlSender(FakeOkxDemoSender):
 class AdlReconciliationTests(unittest.TestCase):
     """P1-3: an OKX ADL bill (type=9) is reconciled by billId instead of locking the whole book."""
 
+    # 2026-12-08 R1 B5 fixture correction (input only, no assertion changed): the bill time used to be a fixed
+    # 2024-12-05 stamp, i.e. BEFORE the engine's position in ``_setup`` existed. Since R1 B5 a bill older than
+    # the current holding can no longer explain its gap, so the ADL now happens after the position opened
+    # (module import time + 1 day, later than ``_setup``'s fill in any test run).
     ADL: ClassVar[dict[str, str]] = {
         "billId": "adl-20261205-1", "type": "9", "subType": "127", "instId": "BTC-USDT-SWAP",
-        "sz": "2", "px": "61000", "ts": "1733400000000", "balChg": "-1.2", "pnl": "-1.2", "fee": "0",
+        "sz": "2", "px": "61000", "ts": str(int(datetime.now(UTC).timestamp() * 1000) + 86_400_000),
+        "balChg": "-1.2", "pnl": "-1.2", "fee": "0",
     }
 
     def _setup(self, td: str, adl_rows: list[dict]):

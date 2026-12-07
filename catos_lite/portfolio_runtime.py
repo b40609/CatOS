@@ -28,18 +28,19 @@ from typing import Any
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
+    EQUITY_CURVE_KV,
     INSTANCE_KV,
     RUN_REQUEST_KV,
     SCHEDULER_KV,
     PortfolioScheduler,
     accrue_marks,
-    append_equity_point,
     emergency_flatten_instances,
     fetch_account_view,
     load_instances,
     peek_instances,
     rebalance_instances,
     record_failure,
+    request_still_valid,
     save_instances,
     scheduler_public_status,
 )
@@ -51,6 +52,7 @@ from .okx_demo_broker import (
     DemoExecutionStore,
     HttpSender,
     connect_okx_demo,
+    ensure_hard_kill_switch,
     refresh_market_snapshot_from_okx,
 )
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
@@ -63,6 +65,7 @@ ZERO = D("0")
 SCHEDULER_MODES = ("embedded", "external", "off")
 SCHEDULER_MODE_ENV = "CATOS_PORTFOLIO_SCHEDULER_MODE"
 HTTP_LOCK_WAIT_S = 2.0          # HTTP write endpoints: short wait, then 409
+REFRESH_ATTEMPTS = 2            # R1 B1: one re-read when a newer write raced the lock-free account GETs
 SCHEDULER_LOCK_WAIT_S = 300.0   # scheduler: waits out a manual rebalance started from the web
 DEFAULT_HEARTBEAT_S = 10.0
 MIN_DAEMON_GRACE_S = 5.0
@@ -236,35 +239,62 @@ class PortfolioRuntime:
         return market_store.snapshot_at(len(market_store.common_days) - 1)
 
     def refresh_account(self, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
-        """Read the live account (no lock: GETs only), then write it back inside the exec lock."""
-        broker, _ = self.connect_demo()
-        view = fetch_account_view(broker)
-        with self.exec_section("account_refresh", wait=wait):
+        """Read the live account (no lock: GETs only), then write it back inside the exec lock.
+
+        2026-12-08 R1 B1: the account-state revision is read BEFORE the GETs and must be unchanged when the
+        write-back runs (compare-and-set under the exec lock). A rebalance / flatten / newer refresh that
+        committed in between makes this snapshot stale: it is dropped (never written, never fed to the risk
+        latch) and the read is retried once on the new baseline. Account view, equity point, instance marks
+        and the risk state are written from ONE revision.
+        """
+        last_stale: dict[str, Any] | None = None
+        for _attempt in range(REFRESH_ATTEMPTS):
             store = self.demo_store
-            cfg = self.config()
-            # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-            # so the day baseline is fixed within 5 minutes of 00:00 and a hard-line breach latches at once.
-            eq = D(str(view.get("equity_usdt") or "0"))
-            if eq > ZERO:
-                risk = store.get_or_update_risk_state(
-                    eq,
-                    disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
-                    hard_daily_loss_pct=cfg.hard_daily_loss_pct,
-                )
-                view["risk"] = {
-                    "taipei_day": risk["taipei_day"],
-                    "day_baseline_usdt": str(round(risk["day_baseline_equity"], 2)),
-                    "dd_pct": str(round(risk["dd_pct"], 4)),
-                    "disaster_latched": bool(risk["disaster_latched"]),
-                    "hard_latched": bool(risk["hard_latched"]),
-                    "newly_hard_latched": bool(risk["newly_hard_latched"]),
-                }
-            store.kv_set(ACCOUNT_KV, view)
-            append_equity_point(store, view["equity_usdt"])
-            instances = load_instances(store, cfg)
-            accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
-            save_instances(store, instances)
-        return view
+            rev_before = store.account_rev()
+            broker, _ = self.connect_demo()
+            view = fetch_account_view(broker)
+            with self.exec_section("account_refresh", wait=wait):
+                if store.account_rev() != rev_before:
+                    last_stale = view
+                    continue
+                self._write_account(store, view, rev_before)
+            return view
+        # Every attempt raced a newer write: keep the newest committed view (already newer than ours).
+        newest = self.demo_store.kv_get(ACCOUNT_KV)
+        out = dict(newest) if isinstance(newest, dict) else dict(last_stale or {})
+        out["stale_snapshot_discarded"] = True
+        return out
+
+    def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
+        """Caller holds the exec lock and has checked ``rev`` is current."""
+        cfg = self.config()
+        # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
+        # so the day baseline is fixed within 5 minutes of 00:00 and a hard-line breach latches at once.
+        eq = D(str(view.get("equity_usdt") or "0"))
+        if eq > ZERO:
+            risk = store.get_or_update_risk_state(
+                eq,
+                disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+                hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+            )
+            view["risk"] = {
+                "taipei_day": risk["taipei_day"],
+                "day_baseline_usdt": str(round(risk["day_baseline_equity"], 2)),
+                "dd_pct": str(round(risk["dd_pct"], 4)),
+                "disaster_latched": bool(risk["disaster_latched"]),
+                "hard_latched": bool(risk["hard_latched"]),
+                "newly_hard_latched": bool(risk["newly_hard_latched"]),
+            }
+            if risk["hard_latched"]:
+                # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
+                view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        view["account_rev"] = rev + 1
+        instances = load_instances(store, cfg)
+        accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
+        curve = _equity_curve_with(store, view["equity_usdt"])
+        # One transaction, conditional on the revision: view, equity curve and instance marks together.
+        if not store.kv_set_if_rev({ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}, rev):
+            raise DemoBrokerError("account_state_rev_changed_inside_exec_lock")
 
     def _refresh_after_trade(self) -> None:
         try:
@@ -288,15 +318,35 @@ class PortfolioRuntime:
         self._refresh_after_trade()
         return res
 
-    def instances_rebalance(self, trigger: str, *, dry_run: bool = False, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
+    def instances_rebalance(
+        self,
+        trigger: str,
+        *,
+        dry_run: bool = False,
+        wait: float = SCHEDULER_LOCK_WAIT_S,
+        request_entries: list[dict[str, Any]] | None = None,
+        include_pending: bool = False,
+    ) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock).
 
         The instances are loaded, traded and saved inside ONE exec-lock section, so no other process can
-        write ``strategy_instances_v1`` in between (no lost update)."""
+        write ``strategy_instances_v1`` in between (no lost update).
+
+        ``request_entries`` (2026-12-08 R1 B3): a queued / pending run re-checks under the lock that at least
+        one entry is still valid (or, with ``include_pending``, some strategy still has ``pending_run``);
+        otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
             cfg = self.config()
             instances = load_instances(store, cfg)
+            if request_entries is not None:
+                still = [e for e in request_entries if request_still_valid(e, instances)]
+                pending = include_pending and any(r.get("pending_run") for r in instances.values())
+                if not still and not pending:
+                    return {
+                        "ok": True, "stale_request": True, "trigger": trigger, "planned_orders": [],
+                        "executed_orders": [], "entries": request_entries,
+                    }
             try:
                 broker, _ = self.connect_demo()
                 snap = self.latest_market_snap(broker)
@@ -327,21 +377,56 @@ class PortfolioRuntime:
         self, trigger: str, *, sid: str | None = None, instances: dict[str, dict[str, Any]] | None = None
     ) -> dict[str, Any]:
         """Caller holds the exec lock. Bumps the request sequence the daemon compares with its handled one;
-        with ``instances`` both are written in one transaction."""
+        with ``instances`` both are written in one transaction.
+
+        2026-12-08 R1 B3: ``requests`` keeps the latest entry per strategy (strategy, trigger, the strategy's
+        ``intent_rev`` and expected state), so the daemon can verify each request against the strategy's
+        state under the lock and a stale one never triggers a run for the others."""
         store = self.demo_store
         prev = store.kv_get(RUN_REQUEST_KV) or {}
+        seq = int(prev.get("seq") or 0) + 1
+        now_s = _iso(datetime.now(UTC))
+        handled = int((store.kv_get(SCHEDULER_KV) or {}).get("handled_request_seq") or 0)
+        per = {
+            k: v for k, v in (prev.get("requests") or {}).items()
+            if isinstance(v, dict) and int(v.get("seq") or 0) > handled
+        }
+        rec = (instances or {}).get(sid or "") or {}
+        entry = {
+            "seq": seq, "trigger": trigger, "strategy_id": sid, "intent_rev": rec.get("intent_rev"),
+            "expect_state": rec.get("state"), "requested_at": now_s,
+        }
+        if sid:
+            per[sid] = entry
         req = {
-            "seq": int(prev.get("seq") or 0) + 1,
+            "seq": seq,
             "trigger": trigger,
             "strategy_id": sid,
-            "requested_at": _iso(datetime.now(UTC)),
+            "requested_at": now_s,
             "requested_by_pid": os.getpid(),
+            "requests": per,
         }
         if instances is not None:
             store.kv_set_many({INSTANCE_KV: instances, RUN_REQUEST_KV: req})
         else:
             store.kv_set(RUN_REQUEST_KV, req)
         return req
+
+    def cancel_run_request(self, sid: str, *, instances: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+        """Caller holds the exec lock: drop ``sid``'s queued request and save ``instances`` in ONE
+        transaction (2026-12-08 R1 B3: a pause / stop-keep revokes that strategy's pending start/resume)."""
+        store = self.demo_store
+        prev = store.kv_get(RUN_REQUEST_KV)
+        if not isinstance(prev, dict):
+            save_instances(store, instances)
+            return None
+        per = dict(prev.get("requests") or {})
+        removed = per.pop(sid, None)
+        req = {**prev, "requests": per}
+        if removed is None and prev.get("strategy_id") == sid and "requests" not in prev:
+            req["canceled_strategy_id"] = sid  # legacy single request: the daemon validates it anyway
+        store.kv_set_many({INSTANCE_KV: instances, RUN_REQUEST_KV: req})
+        return removed
 
     def read_run_request(self) -> dict[str, Any] | None:
         raw = self.demo_store.kv_get(RUN_REQUEST_KV)
@@ -367,7 +452,16 @@ class PortfolioRuntime:
             emergency_flatten=lambda reason, engage: self.emergency_flatten(reason, engage),
             get_run_request=self.read_run_request if mode == "external" else None,
             mode=mode,
+            run_checked=lambda trigger, entries, include_pending: self.instances_rebalance(
+                trigger, request_entries=list(entries), include_pending=include_pending
+            ),
+            ensure_hard_kill_switch=self.ensure_hard_kill_switch,
         )
+
+    def ensure_hard_kill_switch(self) -> str:
+        """R1 B9: retry the shared Kill-Switch write of a hard latch (short exec-lock section)."""
+        with self.exec_section("hard_ks_ensure", wait=SCHEDULER_LOCK_WAIT_S):
+            return ensure_hard_kill_switch(self.demo_store, self.resolve_ks())
 
     # --- external mode status, as the web process sees it
     def external_scheduler_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:
@@ -397,6 +491,21 @@ class PortfolioRuntime:
             }
         )
         return out
+
+
+def _equity_curve_with(store: DemoExecutionStore, equity_usdt: str, now_utc: datetime | None = None) -> list[Any]:
+    """``append_equity_point`` without the write (the caller commits it with the account view)."""
+    from .demo_instances import CURVE_MAX_POINTS, CURVE_MIN_GAP_S
+
+    now = now_utc or datetime.now(UTC)
+    curve = list(store.kv_get(EQUITY_CURVE_KV, []) or [])
+    point = [_iso(now), equity_usdt]
+    last_ts = _parse_iso(curve[-1][0]) if curve and isinstance(curve[-1], list) and curve[-1] else None
+    if last_ts is not None and (now - last_ts).total_seconds() < CURVE_MIN_GAP_S:
+        curve[-1] = point
+    else:
+        curve.append(point)
+    return curve[-CURVE_MAX_POINTS:]
 
 
 def daemon_liveness(daemon: dict[str, Any], now: datetime) -> tuple[bool, float | None, float]:

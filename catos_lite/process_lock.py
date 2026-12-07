@@ -114,13 +114,45 @@ def read_owner(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _write_owner(path: Path, info: dict[str, Any]) -> None:
+OWNER_REPLACE_RETRIES = 4
+OWNER_RETRY_BASE_S = 0.02
+
+
+def _write_owner(path: Path, info: dict[str, Any]) -> bool:
+    """Publish the sidecar; True only when the new holder info really landed.
+
+    2026-12-08 R1 B2: on Windows ``os.replace`` fails while any reader keeps the sidecar open without
+    FILE_SHARE_DELETE, which used to leave a held OS lock with no ``acquired_at`` (the soak guard then
+    deferred forever). Retry with a short backoff, then fall back to an in-place rewrite (readers open with
+    read/write sharing, so overwriting is allowed where renaming is not). A torn in-place read only makes
+    ``read_owner`` return ``{}``; the guard bounds an unknown holder by its own busy clock anyway.
+    """
+    data = json.dumps(info, ensure_ascii=False)
+    owner = _owner_path(path)
+    tmp = owner.with_suffix(".tmp")
     try:
-        tmp = _owner_path(path).with_suffix(".tmp")
-        tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, _owner_path(path))
+        tmp.write_text(data, encoding="utf-8")
     except OSError:
-        pass
+        tmp = None  # type: ignore[assignment]
+    if tmp is not None:
+        for attempt in range(OWNER_REPLACE_RETRIES):
+            try:
+                os.replace(tmp, owner)
+                return True
+            except OSError:
+                time.sleep(OWNER_RETRY_BASE_S * (2**attempt))
+        with contextlib.suppress(OSError):
+            tmp.unlink()  # the in-place rewrite below replaces it
+    try:
+        with owner.open("r+b" if owner.exists() else "wb") as fh:
+            raw = data.encode("utf-8")
+            fh.seek(0)
+            fh.write(raw)
+            fh.truncate(len(raw))
+            fh.flush()
+        return True
+    except OSError:
+        return False
 
 
 class SingleInstanceLock:
@@ -171,6 +203,7 @@ class ExecLock:
         self._depth = 0
         self._handle: BinaryIO | None = None
         self._info: dict[str, Any] = {}
+        self.owner_published: bool | None = None
 
     def acquire(self, timeout: float, *, purpose: str = "") -> bool:
         deadline = time.monotonic() + max(0.0, float(timeout))
@@ -195,7 +228,8 @@ class ExecLock:
         self._handle = handle
         self._depth = 1
         self._info = {"pid": os.getpid(), "purpose": purpose, "acquired_at": _now_iso(), "thread": threading.current_thread().name}
-        _write_owner(self.path, self._info)
+        # B2: remember whether other processes can actually see who holds the lock (never a silent success).
+        self.owner_published = _write_owner(self.path, self._info)
         return True
 
     def release(self) -> None:
@@ -229,7 +263,7 @@ class ExecLock:
 
     def holder(self) -> dict[str, Any]:
         if self._depth > 0 and self._info:
-            return dict(self._info)
+            return {**self._info, "owner_published": self.owner_published}
         return read_owner(self.path)
 
     def probe(self) -> dict[str, Any]:
