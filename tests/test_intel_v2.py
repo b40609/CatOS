@@ -359,16 +359,70 @@ class CardStateMachineTests(unittest.TestCase):
             self.store.write(lambda c, s=sym: c.execute(
                 "INSERT INTO cards(symbol, direction, stage, opened_ms, open_price, best_price, worst_price, last_price, last_ms,"
                 " stage_times_json) VALUES(?,?,?,?,?,?,?,?,?,?)", (s, 1, "5m", b0, 10.0, 10.0, 10.0, 10.0, b0, "{}")))
+        self.assertEqual(ir.resolve_proof_samples(self.store, self.t0), 2)
+        self.assertEqual(ir.resolve_proof_samples(self.store, self.t0), 0)  # frozen once
         p = ir.compute_proof(self.store, self.t0)
+        self.assertEqual(p["pending"], 0)
         self.assertEqual(p["cards_total"], 2)
         self.assertEqual(p["resolved"], 1)
         self.assertEqual(p["unresolved_no_price"], 1)
         self.assertEqual(p["up_rate_pct"], 100.0)
         self.assertAlmostEqual(p["baseline_up_pct"], 25.0, delta=0.01)  # vol-matched cell U0-U3, not raw 5/40
         self.assertAlmostEqual(p["up_multiple"], 4.0, delta=0.01)
+        self.store.write(lambda c: c.execute("DELETE FROM universe_obs"))  # retention prune must not change history
+        again = ir.compute_proof(self.store, self.t0)
+        self.assertEqual((again["resolved"], again["up_multiple"]), (1, 4.0))
+        self.assertEqual(ir.compute_proof(self.store, self.t0, move_pct=10.0)["move_pct"], 10.0)
+        with self.assertRaises(ValueError):
+            ir.compute_proof(self.store, self.t0, move_pct=15.0)
         empty = ir.compute_proof(ir.RadarStore(Path(self.tmp.name) / "e.sqlite3"), self.t0)
         self.assertEqual(empty["resolved"], 0)
         self.assertIsNone(empty["up_multiple"])
+
+    def test_prune_bounds_file_but_keeps_compact_history(self):
+        now = self.t0
+        for i in range(20):
+            self.store.write(lambda c, i=i: c.execute(
+                "INSERT INTO scans(ts_ms, universe_n, deep_n, latency_ms, errors_json, payload_json) VALUES(?,?,?,?,?,?)",
+                (now - i * 300000, 1, 1, 1, "[]", json.dumps({"i": i}))))
+        old_ms = now - 40 * 86400000
+        self.store.save_ext("options_BTC", {"x": 1}, ts_ms=old_ms)
+        self.store.save_ext("options_report_BTC", {"x": 1}, ts_ms=old_ms, bucket="2026-10-28T00")
+        self.store.save_ext("options_BTC", {"x": 2}, ts_ms=now)
+        self.store.write(lambda c: c.executemany("INSERT INTO universe_obs VALUES(?,?,?,?,?,?,?,?)",
+                                                 [(old_ms, "OLD", 1, 0, 0, 0, 0, 0), (now, "NEW", 1, 0, 0, 0, 0, 0)]))
+        self.store.prune(now)
+        kept = self.store.read("SELECT COUNT(*) n FROM scans WHERE payload_json IS NOT NULL")[0]["n"]
+        self.assertEqual(kept, ir.SCAN_PAYLOADS_KEEP)
+        self.assertEqual(self.store.read("SELECT COUNT(*) n FROM scans")[0]["n"], 20)
+        self.assertEqual(ir.latest_payload(self.store), {"i": 0})
+        self.assertEqual(self.store.latest_ext("options_BTC")["x"], 2)
+        self.assertEqual(len(self.store.ext_history("options_BTC", since_ms=0)), 1)
+        self.assertEqual(len(self.store.ext_history("options_report_BTC", since_ms=0)), 1)
+        self.assertEqual([r["symbol"] for r in self.store.read("SELECT symbol FROM universe_obs")], ["NEW"])
+
+    def test_cli_logs_success_and_failure_lines(self):
+        log = Path(self.tmp.name) / "logs" / "scan.log"
+        db = str(Path(self.tmp.name) / "cli.sqlite3")
+        with mock.patch.object(ir, "run_scan", return_value={"status": "ok", "universe_n": 3, "errors": []}):
+            self.assertEqual(ir.main(["scan", "--db", db, "--no-ext", "--log", str(log)]), 0)
+        with mock.patch.object(ir, "run_scan", side_effect=RuntimeError("boom")):
+            self.assertEqual(ir.main(["scan", "--db", db, "--no-ext", "--log", str(log)]), 1)
+        lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(lines[0]["status"], "ok")
+        self.assertEqual(lines[1]["fatal"], "RuntimeError")
+
+    def test_install_task_command_is_windowless_bounded_and_single_instance(self):
+        cmd = ir.build_install_task_ps(Path("C:/dev/CatOS"))
+        self.assertIn("pythonw.exe", cmd)
+        self.assertIn("-m catos.intel_radar scan --log", cmd)
+        self.assertIn("-MultipleInstances IgnoreNew", cmd)
+        self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 10)", cmd)
+        self.assertIn("-LogonType Interactive", cmd)
+        self.assertIn("-Minutes 5)", cmd)
+        self.assertIn("-LogonType S4U", ir.build_install_task_ps(Path("C:/dev/CatOS"), logon_type="s4u"))
+        with self.assertRaises(ValueError):
+            ir.build_install_task_ps(Path("C:/x"), logon_type="system")
 
     def test_postmortem_fills_forward_returns(self):
         b0 = self.t0 - self.t0 % ir.BUCKET_MS - 2 * 86400000
@@ -483,6 +537,8 @@ class ScanAndApiTests(unittest.TestCase):
         self.assertEqual(client.get("/api/intel-v2/cards?state=bad").status_code, 422)
         self.assertIn("segments", client.get("/api/intel-v2/regime?hours=48").json())
         self.assertIn("resolved", client.get("/api/intel-v2/proof").json())
+        self.assertEqual(client.get("/api/intel-v2/proof?move_pct=15").status_code, 422)
+        self.assertEqual(client.get("/api/intel-v2/options/BTC/history").json()["items"], [])
         self.assertIn("rows", client.get("/api/intel-v2/liq").json())
         self.assertEqual(client.get("/api/intel-v2/options/BTC").json()["state"], "no_snapshot")
         self.assertEqual(client.get("/api/intel-v2/options/DOGE").status_code, 422)

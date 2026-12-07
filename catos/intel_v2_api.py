@@ -106,8 +106,11 @@ def mount_intel_v2(app, *, db_path: Path | str | None = None, fetcher: FetcherFn
         return {"state": state, "items": list_cards(store(), state=state, limit=limit)}
 
     @app.get("/api/intel-v2/proof")
-    def proof(days: int = Query(90, ge=1, le=365), move_pct: float = Query(20.0, gt=0, le=100)):
-        return compute_proof(store(), int(time.time() * 1000), lookback_days=days, move_pct=move_pct)
+    def proof(days: int = Query(90, ge=1, le=365), move_pct: float = Query(20.0)):
+        try:
+            return compute_proof(store(), int(time.time() * 1000), lookback_days=days, move_pct=move_pct)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.get("/api/intel-v2/liq")
     def liq():
@@ -124,6 +127,12 @@ def mount_intel_v2(app, *, db_path: Path | str | None = None, fetcher: FetcherFn
                 cache.set(f"chain:{cur}", rows)
             return hit
         return store().latest_ext(f"options_{cur}") or no_snapshot(f"options_{cur}")
+
+    @app.get("/api/intel-v2/options/{currency}/history")
+    def option_history(currency: str, days: int = Query(30, ge=1, le=400)):
+        cur = _cur(currency)
+        rows = store().ext_history(f"options_hist_{cur}", since_ms=int(time.time() * 1000) - days * 86400000)
+        return {"currency": cur, "days": days, "items": [{"ts_ms": ts, **p} for ts, p in rows]}
 
     @app.get("/api/intel-v2/options/{currency}/reports")
     def option_reports(currency: str, limit: int = Query(9, ge=1, le=90)):

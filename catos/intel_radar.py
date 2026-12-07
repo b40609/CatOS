@@ -45,7 +45,11 @@ STAGES = ("5m", "15m", "1h", "4h")
 GRADES = (("S", 50), ("A", 20), ("B", -19), ("C", -49))
 PATTERNS = ("預熱", "蓄力突破", "埋伏", "FOMO", "增倉或負費率", "趨勢反轉", "派發")
 BUCKET_MS = 15 * 60 * 1000
-OBS_KEEP_DAYS = 35
+OBS_KEEP_DAYS = 10          # 15-minute whole-market observations (~1,000 rows per bucket)
+SCAN_PAYLOADS_KEEP = 12     # full radar payloads kept (one hour at 5-minute scans); metadata rows kept 3 days
+EXT_KEEP_DAYS = {"options_BTC": 3, "options_ETH": 3, "liq_4h": 30, "hl_cohorts": 90}
+PROOF_MOVES = (10.0, 20.0, 30.0)
+PROOF_TOL_MS = 45 * 60 * 1000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans(scan_id INTEGER PRIMARY KEY AUTOINCREMENT, ts_ms INTEGER NOT NULL,
@@ -63,6 +67,8 @@ CREATE TABLE IF NOT EXISTS card_postmortem(card_id INTEGER PRIMARY KEY, ret_1h R
 CREATE TABLE IF NOT EXISTS ext_snapshots(source TEXT NOT NULL, ts_ms INTEGER NOT NULL, bucket TEXT,
   payload_json TEXT, PRIMARY KEY(source, ts_ms));
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS proof_samples(card_id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, opened_ms INTEGER NOT NULL,
+  status TEXT NOT NULL, r24 REAL, base_json TEXT, cell_n INTEGER, resolved_ms INTEGER);
 """
 
 
@@ -115,6 +121,18 @@ class RadarStore:
         out = json.loads(rows[0]["payload_json"])
         out.setdefault("stored_at_ms", rows[0]["ts_ms"])
         return out
+
+    def prune(self, now_ms: int) -> None:
+        """Bound the file: old full payloads go, compact history (reports, ETF, whales, option history) stays."""
+        def _w(c):
+            c.execute("DELETE FROM universe_obs WHERE bucket_ms<?", (now_ms - OBS_KEEP_DAYS * 86400000,))
+            c.execute("DELETE FROM scans WHERE ts_ms<?", (now_ms - 3 * 86400000,))
+            c.execute("UPDATE scans SET payload_json=NULL WHERE payload_json IS NOT NULL AND scan_id NOT IN "
+                      "(SELECT scan_id FROM scans WHERE payload_json IS NOT NULL ORDER BY ts_ms DESC LIMIT ?)",
+                      (SCAN_PAYLOADS_KEEP,))
+            for source, days in EXT_KEEP_DAYS.items():
+                c.execute("DELETE FROM ext_snapshots WHERE source=? AND ts_ms<?", (source, now_ms - days * 86400000))
+        self.write(_w)
 
     def ext_history(self, source: str, *, since_ms: int) -> list[tuple[int, dict]]:
         rows = self.read("SELECT ts_ms, payload_json FROM ext_snapshots WHERE source=? AND ts_ms>=? ORDER BY ts_ms", (source, since_ms))
@@ -742,19 +760,18 @@ def update_postmortems(store: RadarStore, now_ms: int) -> int:
     return len(ops)
 
 
-def compute_proof(store: RadarStore, now_ms: int, *, lookback_days: int = 90, move_pct: float = 20.0) -> dict[str, Any]:
-    """24h-later P(up > move) and P(down > move) for every card ever opened (open, closed or on a symbol
-    that later vanished), against a volatility-matched point-in-time baseline of the whole universe at
-    the card's opening bucket. Delisted / vanished symbols stay in both numerators' denominators as
-    `unresolved` counts instead of silently disappearing (no survivorship)."""
-    since = now_ms - lookback_days * 86400000
-    cards = store.read("SELECT card_id, symbol, opened_ms, open_price FROM cards WHERE opened_ms>=? AND opened_ms<=?",
-                       (since, now_ms - 24 * 3600000))
-    pools: dict[int, list[tuple[float, float]]] = {}
-    resolved = unresolved = up_hits = dn_hits = 0
-    exp_up = exp_dn = 0.0
-    daily: dict[str, dict[str, float]] = {}
-    for c in cards:
+def resolve_proof_samples(store: RadarStore, now_ms: int) -> int:
+    """Freeze each card's 24h outcome and its volatility-matched point-in-time baseline once 24h (+45 min
+    tolerance) have passed, so `/proof` keeps its full lookback after raw observations are pruned.
+    Baseline = the other symbols present in the card's opening 15-minute bucket (delisted later or not)
+    whose prior-24h absolute move is closest to the card's own (nearest 10%). A card with no price 24h
+    later is frozen as `unresolved` and stays in the denominator report (no survivorship)."""
+    rows = store.read("SELECT c.card_id, c.symbol, c.opened_ms, c.open_price FROM cards c LEFT JOIN proof_samples s "
+                      "ON s.card_id=c.card_id WHERE s.card_id IS NULL AND c.opened_ms<=?",
+                      (now_ms - 24 * 3600000 - PROOF_TOL_MS,))
+    pools: dict[int, list[tuple[float, float, str]]] = {}
+    ops = []
+    for c in rows:
         b0 = c["opened_ms"] - c["opened_ms"] % BUCKET_MS
         if b0 not in pools:
             start = store.read("SELECT symbol, price, chg24h_pct FROM universe_obs WHERE bucket_ms=?", (b0,))
@@ -762,25 +779,49 @@ def compute_proof(store: RadarStore, now_ms: int, *, lookback_days: int = 90, mo
                 "SELECT symbol, price FROM universe_obs WHERE bucket_ms=?", (b0 + 24 * 3600000,))}
             pools[b0] = [(abs(r["chg24h_pct"] or 0), (end[r["symbol"]] / r["price"] - 1) * 100, r["symbol"])
                          for r in start if r["price"] and r["symbol"] in end]
-        p24 = _price_near(store, c["symbol"], c["opened_ms"] + 24 * 3600000)
-        day = datetime.fromtimestamp(c["opened_ms"] / 1000, UTC).strftime("%Y-%m-%d")
-        drow = daily.setdefault(day, {"cards": 0, "resolved": 0, "up": 0, "down": 0, "exp_up": 0.0, "exp_dn": 0.0})
-        drow["cards"] += 1
         pool = pools[b0]
+        p24 = _price_near(store, c["symbol"], c["opened_ms"] + 24 * 3600000)
         if p24 is None or len(pool) < 20:
-            unresolved += 1
+            ops.append((c["card_id"], c["symbol"], c["opened_ms"], "unresolved", None, None, len(pool), now_ms))
             continue
         own = next((abs(r["chg24h_pct"] or 0) for r in store.read(
             "SELECT chg24h_pct FROM universe_obs WHERE bucket_ms=? AND symbol=?", (b0, c["symbol"]))), None)
-        others = [p for p in pool if p[2] != c["symbol"]]
+        others = [x for x in pool if x[2] != c["symbol"]]
         if own is None:
             cell = others
-        else:  # the 10% of other symbols whose prior-24h absolute move is closest to the card's own
+        else:
             k = max(1, len(others) // 10)
-            cell = sorted(others, key=lambda p: (abs(p[0] - own), p[2]))[:k]
-        e_up = sum(1 for _, r, _s in cell if r >= move_pct) / len(cell)
-        e_dn = sum(1 for _, r, _s in cell if r <= -move_pct) / len(cell)
-        r24 = (p24 / c["open_price"] - 1) * 100
+            cell = sorted(others, key=lambda x: (abs(x[0] - own), x[2]))[:k]
+        base = {str(int(m)): [sum(1 for _, r, _s in cell if r >= m) / len(cell),
+                              sum(1 for _, r, _s in cell if r <= -m) / len(cell)] for m in PROOF_MOVES}
+        ops.append((c["card_id"], c["symbol"], c["opened_ms"], "resolved", (p24 / c["open_price"] - 1) * 100,
+                    json.dumps(base), len(cell), now_ms))
+    if ops:
+        store.write(lambda con: con.executemany("INSERT OR REPLACE INTO proof_samples VALUES(?,?,?,?,?,?,?,?)", ops))
+    return len(ops)
+
+
+def compute_proof(store: RadarStore, now_ms: int, *, lookback_days: int = 90, move_pct: float = 20.0) -> dict[str, Any]:
+    """Aggregate the frozen samples: P(24h up > move) and P(down > move) of cards versus their
+    volatility-matched baselines. Read-only; samples are written by the scanner."""
+    if move_pct not in PROOF_MOVES:
+        raise ValueError(f"move_pct must be one of {PROOF_MOVES}")
+    since = now_ms - lookback_days * 86400000
+    due = store.read("SELECT COUNT(*) n FROM cards WHERE opened_ms>=? AND opened_ms<=?", (since, now_ms - 24 * 3600000))[0]["n"]
+    samples = store.read("SELECT * FROM proof_samples WHERE opened_ms>=? ORDER BY opened_ms", (since,))
+    key = str(int(move_pct))
+    resolved = unresolved = up_hits = dn_hits = 0
+    exp_up = exp_dn = 0.0
+    daily: dict[str, dict[str, float]] = {}
+    for smp in samples:
+        day = datetime.fromtimestamp(smp["opened_ms"] / 1000, UTC).strftime("%Y-%m-%d")
+        drow = daily.setdefault(day, {"cards": 0, "resolved": 0, "up": 0, "down": 0, "exp_up": 0.0, "exp_dn": 0.0})
+        drow["cards"] += 1
+        if smp["status"] != "resolved":
+            unresolved += 1
+            continue
+        e_up, e_dn = json.loads(smp["base_json"])[key]
+        r24 = smp["r24"]
         resolved += 1
         up_hits += r24 >= move_pct
         dn_hits += r24 <= -move_pct
@@ -799,8 +840,8 @@ def compute_proof(store: RadarStore, now_ms: int, *, lookback_days: int = 90, mo
         return round(100.0 * x / n, 2) if n else None
 
     return {
-        "lookback_days": lookback_days, "move_pct": move_pct, "cards_total": len(cards), "resolved": resolved,
-        "unresolved_no_price": unresolved,
+        "lookback_days": lookback_days, "move_pct": move_pct, "cards_total": due, "resolved": resolved,
+        "unresolved_no_price": unresolved, "pending": max(0, due - resolved - unresolved),
         "up_rate_pct": rate(up_hits, resolved), "down_rate_pct": rate(dn_hits, resolved),
         "baseline_up_pct": rate(exp_up, resolved), "baseline_down_pct": rate(exp_dn, resolved),
         "up_multiple": ratio(up_hits, exp_up), "down_multiple": ratio(dn_hits, exp_dn),
@@ -809,7 +850,7 @@ def compute_proof(store: RadarStore, now_ms: int, *, lookback_days: int = 90, mo
         "daily": [{"day": d, **{k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()}}
                   for d, r in sorted(daily.items())],
         "method": ("基準＝開卡當下 15 分鐘桶的全市場點時快照（含之後下市的幣），依開卡前 24h 絕對漲跌幅取最接近的 10% 同波動鄰居；"
-                   "24h 後無價格的卡計入 unresolved，不從分母靜默剔除。"),
+                   "滿 24h 由掃描器凍結結果；24h 後無價格的卡計入 unresolved，不從分母靜默剔除；pending＝已滿 24h 但掃描器尚未凍結。"),
     }
 
 
@@ -1009,10 +1050,10 @@ def run_scan(store: RadarStore, *, fetcher: FetcherFn = default_http_fetch, deep
         store.kv_set("liq_bar_ms", str(cur_4h))
     obs = [(bucket, r["symbol"], r["price"], r["chg24h_pct"], r["funding_apr"], r.get("oi_usd"), r.get("mcap_usd"), r["qv24h"])
            for r in uni.values()]
-    store.write(lambda c: (c.executemany("INSERT OR REPLACE INTO universe_obs VALUES(?,?,?,?,?,?,?,?)", obs),
-                           c.execute("DELETE FROM universe_obs WHERE bucket_ms<?", (now_ms - OBS_KEEP_DAYS * 86400000,))))
+    store.write(lambda c: c.executemany("INSERT OR REPLACE INTO universe_obs VALUES(?,?,?,?,?,?,?,?)", obs))
     card_stats = advance_cards(store, deep, now_ms, regime_now)
     pm = update_postmortems(store, now_ms)
+    proof_frozen = resolve_proof_samples(store, now_ms)
     fng = (raw.get("fng") or {}).get("data") or []
     matrix = []
     for sym, d in deep.items():
@@ -1034,7 +1075,7 @@ def run_scan(store: RadarStore, *, fetcher: FetcherFn = default_http_fetch, deep
         "matrix": matrix,
         "desync": [{"symbol": r["symbol"], **(r["vs_btc"] or {})} for r in matrix
                    if r.get("vs_btc") and (r["vs_btc"].get("independent") or r["vs_btc"].get("desync_tfs"))],
-        "cards": card_stats, "postmortems_updated": pm,
+        "cards": card_stats, "postmortems_updated": pm, "proof_samples_frozen": proof_frozen,
         "liq_4h_updated": bool(liq),
         "latency_ms": latency, "errors": errors,
         "methodology": {
@@ -1049,7 +1090,7 @@ def run_scan(store: RadarStore, *, fetcher: FetcherFn = default_http_fetch, deep
     store.write(lambda c: c.execute("INSERT INTO scans(ts_ms, universe_n, deep_n, latency_ms, errors_json, payload_json)"
                                     " VALUES(?,?,?,?,?,?)", (now_ms, len(uni), len(deep), latency["total"], json.dumps(errors),
                                                              json.dumps(payload, ensure_ascii=False))))
-    store.write(lambda c: c.execute("DELETE FROM scans WHERE ts_ms<?", (now_ms - 3 * 86400000,)))
+    store.prune(now_ms)
     return payload
 
 
@@ -1086,7 +1127,7 @@ def compute_liq_panel(h4_by_symbol: dict[str, list[dict[str, float]]]) -> dict[s
 # ============================================================================
 
 def latest_payload(store: RadarStore) -> dict[str, Any] | None:
-    rows = store.read("SELECT payload_json FROM scans ORDER BY ts_ms DESC LIMIT 1")
+    rows = store.read("SELECT payload_json FROM scans WHERE payload_json IS NOT NULL ORDER BY ts_ms DESC LIMIT 1")
     return json.loads(rows[0]["payload_json"]) if rows else None
 
 
@@ -1110,6 +1151,50 @@ def list_cards(store: RadarStore, *, state: str = "open", limit: int = 100) -> l
     return out
 
 
+def _emit(log_path: str | None, obj: dict[str, Any]) -> None:
+    """One JSON line per event; to a size-capped file when run windowless (pythonw has no console)."""
+    line = json.dumps(obj, ensure_ascii=False, default=str)
+    if not log_path:
+        print(line, flush=True)
+        return
+    path = Path(log_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 5 * 1024 * 1024:
+        path.replace(path.with_name(path.name + ".1"))
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+TASK_NAME = "CatOS-IntelRadar-Scan-5m"
+
+
+def build_install_task_ps(repo: Path, *, task_name: str = TASK_NAME, logon_type: str = "interactive",
+                          interval_minutes: int = 5) -> str:
+    """One-line PowerShell that registers the windowless scanner task (same pattern as the soak guard).
+    interactive = runs while the user is logged on (no admin needed); s4u = also when logged off (needs UAC)."""
+    if logon_type not in ("interactive", "s4u"):
+        raise ValueError(f"unsupported logon_type: {logon_type}")
+    mins = max(1, min(60, int(interval_minutes)))
+    repo_s = str(Path(repo).resolve()).replace("'", "''")
+    pyw = str(Path(repo).resolve() / ".venv" / "Scripts" / "pythonw.exe").replace("'", "''")
+    tn = task_name.replace("'", "''")
+    first = "New-ScheduledTaskTrigger -AtStartup" if logon_type == "s4u" else "New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME"
+    principal = ("-LogonType S4U -RunLevel Highest" if logon_type == "s4u" else "-LogonType Interactive -RunLevel Limited")
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
+        rf"-Argument '-B -m catos.intel_radar scan --log outputs\intel-radar\scan.log' -WorkingDirectory '{repo_s}'; "
+        f"$t1 = {first}; "
+        "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
+        f"-RepetitionInterval (New-TimeSpan -Minutes {mins}) -RepetitionDuration (New-TimeSpan -Days 3650); "
+        f"$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME {principal}; "
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
+        "-MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10); "
+        f"Register-ScheduledTask -TaskName '{tn}' -Action $a -Trigger @($t1, $t2) -Principal $p -Settings $s -Force | Out-Null; "
+        f"$i = Get-ScheduledTask -TaskName '{tn}'; Write-Output ($i.TaskName + '|' + $i.Principal.LogonType + '|' + $i.State)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="CatOS intel radar scanner (separate process; public read-only APIs)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1119,20 +1204,45 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--loop", action="store_true")
     s.add_argument("--interval", type=int, default=300)
     s.add_argument("--no-ext", action="store_true", help="skip options lab + Mountain Capital sources")
+    s.add_argument("--log", default=None, help="append JSON lines here instead of stdout (5 MB rotation)")
+    it = sub.add_parser("install-task", help="register the windowless 5-minute Windows Scheduled Task and exit")
+    it.add_argument("--logon-type", choices=("interactive", "s4u"), default="interactive")
+    it.add_argument("--interval-minutes", type=int, default=5)
+    it.add_argument("--task-name", default=TASK_NAME)
     args = ap.parse_args(argv)
+    if args.cmd == "install-task":
+        import subprocess
+
+        cmd = build_install_task_ps(ROOT, task_name=args.task_name, logon_type=args.logon_type,
+                                    interval_minutes=args.interval_minutes)
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                             capture_output=True, text=True, check=False)
+        print((out.stdout or "").strip() or (out.stderr or "").strip()[-2000:])
+        return out.returncode
     store = RadarStore(args.db)
     while True:
         t0 = time.monotonic()
-        res = run_scan(store, deep_n=args.deep)
-        print(json.dumps({"scanned_at": res.get("scanned_at"), "status": res.get("status"), "universe_n": res.get("universe_n"),
-                          "deep_n": res.get("deep_n"), "errors": res.get("errors", [])[:10]}, ensure_ascii=False), flush=True)
-        if not args.no_ext:
-            from catos.intel_sources_ext import collect_ext
+        code = 0
+        try:
+            res = run_scan(store, deep_n=args.deep)
+            event: dict[str, Any] = {"scanned_at": res.get("scanned_at"), "status": res.get("status"),
+                                     "universe_n": res.get("universe_n"), "deep_n": res.get("deep_n"),
+                                     "cards": res.get("cards"), "errors": res.get("errors", [])[:10]}
+            if not args.no_ext:
+                from catos.intel_sources_ext import collect_ext
 
-            ext = collect_ext(store)
-            print(json.dumps({"ext": {k: v.get("status") for k, v in ext.items()}}, ensure_ascii=False), flush=True)
+                ext = collect_ext(store)
+                event["ext"] = {k: v.get("status") for k, v in ext.items()}
+            event["wall_s"] = round(time.monotonic() - t0, 1)
+            _emit(args.log, event)
+        except Exception as exc:  # noqa: BLE001 - a scheduled scan must log its failure, not vanish
+            import traceback
+
+            code = 1
+            _emit(args.log, {"at": datetime.now(UTC).isoformat(), "fatal": type(exc).__name__,
+                             "traceback": traceback.format_exc()[-4000:]})
         if not args.loop:
-            return 0
+            return code
         time.sleep(max(30.0, args.interval - (time.monotonic() - t0)))
 
 

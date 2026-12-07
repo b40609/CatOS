@@ -40,6 +40,7 @@ FARSIDE = {
     "ETH": "https://farside.co.uk/ethereum-etf-flow-all-data/",
 }
 
+HL_COHORT_EVERY_S = 4 * 3600  # the public leaderboard is ~39 MB per download; cohorts move slowly
 PNL_COHORTS = (
     ("money_printer", "印鈔機", 1_000_000, float("inf")),
     ("smart_money", "聰明錢", 100_000, 1_000_000),
@@ -301,9 +302,12 @@ def collect_ext(store: RadarStore, *, fetcher: FetcherFn = default_http_fetch, f
             if payload.get("status") != "degraded":
                 store.save_ext(f"options_{cur}", payload, ts_ms=now_ms)
                 store.save_ext(f"options_report_{cur}", payload["report"], ts_ms=now_ms, bucket=payload["report"]["bucket"])
+                hour = datetime.fromtimestamp(now_ms / 1000, UTC).strftime("%Y-%m-%dT%H")
+                store.save_ext(f"options_hist_{cur}", {"cards": payload["cards"], "constant_maturity": payload["constant_maturity"]},
+                               ts_ms=now_ms, bucket=hour)
                 store.kv_set(f"options_chain_{cur}", json.dumps(rows))
         _mark(store, "options")
-    if force or _due(store, "hl_cohorts", 60 * 60):
+    if force or _due(store, "hl_cohorts", HL_COHORT_EVERY_S):
         hl = fetch_hl_cohorts(fetcher=fetcher)
         results["hl_cohorts"] = hl
         if hl.get("status") != "degraded":
