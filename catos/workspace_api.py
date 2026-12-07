@@ -148,7 +148,7 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                demo_bot_root=None, demo_bot_accounts_dir=None, demo_bot_client_factory=None,
                demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
                portfolio_demo_sender=None, portfolio_kill_switch_path=None,
-               portfolio_demo_credentials_path=None):
+               portfolio_demo_credentials_path=None, portfolio_scheduler_mode=None):
     import os
     from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
@@ -209,6 +209,15 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         # 2026-12-03: strategies run on their own daily schedule until the user stops them (production root only).
         auto_scheduler=not is_isolated and os.environ.get("CATOS_PORTFOLIO_SCHEDULER", "1") != "0",
         notifier=_portfolio_owner_alert,
+        # 2026-12-07 Phase B: "external" = the standalone catos_lite.portfolio_daemon trades, this web process
+        # only reads (lock-free) and queues start/resume/stop for it; "embedded" = the old in-process thread;
+        # "off" = no scheduler. Unset keeps the auto_scheduler behaviour above. Isolated roots (tests) never
+        # read the environment variable, only the explicit argument.
+        scheduler_mode=(
+            portfolio_scheduler_mode
+            if portfolio_scheduler_mode is not None or is_isolated
+            else (os.environ.get("CATOS_PORTFOLIO_SCHEDULER_MODE") or None)
+        ),
     )
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics

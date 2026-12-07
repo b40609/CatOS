@@ -71,6 +71,10 @@ MAX_AVG_FEE_BPS = D("15")    # OKX LV1 taker is 5 bps; > 15 bps flags fee/curren
 NEAR_FILL_WINDOW_MINUTES = 15.0
 DEV_PAUSE_DEFAULT_EXPIRE_H = 4
 TASK_NAME = "CatOS-Portfolio-SoakGuard-10m"
+# 2026-12-07 Phase B: external scheduler mode (standalone catos_lite.portfolio_daemon).
+DAEMON_HEARTBEAT_MAX_AGE_S = 120     # the daemon beats every 10 s; > 2 minutes silent = stale or down
+EXEC_DEFER_MAX_S = 900               # a rebalance holding the exec lock defers the check for up to 15 minutes
+DAEMON_RECOVER_TITLE = "CatOS 組合排程行程已自動拉起"
 DIRECTIONAL_IDS = ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7")
 
 ALERT_TITLE = "CatOS 模擬盤守護：需要你看一下"
@@ -690,17 +694,23 @@ def evaluate_invariants(
         "issues": halt_issues,
     }
 
-    # 5. Scheduler thread alive & monitor heartbeat fresh
+    # 5. Scheduler thread (embedded) or daemon heartbeat (external) alive & monitor heartbeat fresh
     thread_alive = bool(sched.get("thread_alive"))
     mon_dt = _parse_iso(sched.get("last_monitor_at"))
     mon_age_s = round((now_utc - mon_dt).total_seconds(), 1) if mon_dt is not None else None
     mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S)
+    sched_mode = str(sched.get("mode") or "embedded")
     inv_monitor = {
         "passed": mon_ok,
+        "mode": sched_mode,
         "thread_alive": thread_alive,
         "last_monitor_at": sched.get("last_monitor_at"),
         "monitor_age_s": mon_age_s,
     }
+    if sched_mode == "external":
+        daemon_ok, hb_age_s = daemon_health(sched, now_utc)
+        inv_monitor.update({"daemon_alive": bool(sched.get("daemon_alive")), "heartbeat_age_s": hb_age_s})
+        inv_monitor["passed"] = bool(mon_ok and daemon_ok)
 
     # 6. Implementation shortfall telemetry
     shortfall = compute_implementation_shortfall(
@@ -734,15 +744,79 @@ def evaluate_invariants(
     }
 
 
-def _record_autostart_attempt(state_dir: Path, now_utc: datetime, outcome: dict[str, Any]) -> None:
-    path = state_dir / "autostart_history.jsonl"
+def daemon_health(sched: dict[str, Any], now_utc: datetime) -> tuple[bool, float | None]:
+    """External mode: (daemon alive with a fresh heartbeat, heartbeat age in seconds)."""
+    hb = _parse_iso(sched.get("last_heartbeat_at"))
+    age = round((now_utc - hb).total_seconds(), 1) if hb is not None else None
+    ok = bool(sched.get("daemon_alive")) and age is not None and age <= DAEMON_HEARTBEAT_MAX_AGE_S
+    return ok, age
+
+
+def exec_in_progress(inst_payload: dict[str, Any], now_utc: datetime) -> dict[str, Any] | None:
+    """The portfolio exec lock is held (a rebalance / flatten is mid-flight): the lock-free snapshot may show
+    half a run (orders filled, shares not yet saved), so the invariants wait for the next round. A holder
+    older than EXEC_DEFER_MAX_S is not deferred any more (stuck run must surface)."""
+    lock = inst_payload.get("exec_lock")
+    if not isinstance(lock, dict) or lock.get("busy") is not True:
+        return None
+    since = _parse_iso(lock.get("acquired_at"))
+    age = round((now_utc - since).total_seconds(), 1) if since is not None else None
+    if age is not None and age > EXEC_DEFER_MAX_S:
+        return None
+    return {"purpose": lock.get("purpose"), "pid": lock.get("pid"), "held_s": age}
+
+
+def _autostart_daemon(
+    repo: Path,
+    state_dir: Path,
+    base_url: str,
+    *,
+    launch_cmd: list[str] | None = None,
+    wait_timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Launch the standalone portfolio daemon windowless and wait for its heartbeat on /instances.
+
+    Safe by construction: a second daemon exits on scheduler.lock (code 3), so this never doubles a writer."""
+    pythonw = repo / ".venv" / "Scripts" / "pythonw.exe"
+    exe = pythonw if pythonw.is_file() else Path(sys.executable)
+    cmd = list(launch_cmd) if launch_cmd is not None else [
+        str(exe), "-B", "-m", "catos_lite.portfolio_daemon", "run", "--log", str(Path("outputs") / "core-portfolio" / "daemon.log"),
+    ]
+    state_dir.mkdir(parents=True, exist_ok=True)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    # A Windows venv pythonw.exe is a launcher whose interpreter is a child process with another pid, so the
+    # new daemon is recognised by a heartbeat that started after this launch, not by Popen.pid.
+    launched_at = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    with (state_dir / "daemon-autostart.log").open("a", encoding="utf-8") as logf:
+        logf.write(f"\n[{datetime.now(UTC).isoformat()}] autostarting daemon via {' '.join(cmd)}\n")
+        proc = subprocess.Popen(cmd, cwd=str(repo), stdout=logf, stderr=logf, creationflags=flags, close_fds=True)
+    _DETACHED_PROCS[:] = [p for p in _DETACHED_PROCS if p.poll() is None]
+    _DETACHED_PROCS.append(proc)
+    deadline = time.monotonic() + max(1.0, float(wait_timeout_s))
+    last_err = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return {"ok": False, "reason": "daemon_exited", "pid": proc.pid, "exit_code": proc.returncode}
+        try:
+            sched = (_http_get_json(f"{base_url}/api/portfolio/instances", timeout=2.0).get("scheduler") or {})
+            started = _parse_iso(sched.get("daemon_started_at"))
+            if sched.get("daemon_alive") and started is not None and started >= launched_at:
+                return {"ok": True, "pid": sched.get("daemon_pid"), "launcher_pid": proc.pid}
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+        time.sleep(0.5)
+    return {"ok": False, "reason": "daemon_heartbeat_timeout", "pid": proc.pid, "last_error": last_err}
+
+
+def _record_autostart_attempt(state_dir: Path, now_utc: datetime, outcome: dict[str, Any], *, kind: str = "server") -> None:
+    path = state_dir / ("autostart_history.jsonl" if kind == "server" else f"{kind}_autostart_history.jsonl")
     state_dir.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"ts_utc": now_utc.isoformat(), **outcome}, ensure_ascii=False) + "\n")
 
 
-def _recent_autostarts(state_dir: Path, now_utc: datetime) -> list[datetime]:
-    path = state_dir / "autostart_history.jsonl"
+def _recent_autostarts(state_dir: Path, now_utc: datetime, *, kind: str = "server") -> list[datetime]:
+    path = state_dir / ("autostart_history.jsonl" if kind == "server" else f"{kind}_autostart_history.jsonl")
     if not path.is_file():
         return []
     out: list[datetime] = []
@@ -840,6 +914,8 @@ def run_once(
     autostart_fn=None,
     local_notify=None,
     remote_notify=None,
+    daemon_autostart: bool = False,
+    daemon_autostart_fn=None,
 ) -> dict[str, Any]:
     now = now_utc or datetime.now(UTC)
     now_ms = int(now.timestamp() * 1000)
@@ -959,11 +1035,68 @@ def run_once(
                 }
             )
 
+    # 2026-12-07 Phase B: external scheduler mode. The web answering while the standalone daemon is down or
+    # silent is its own problem (never reported as server_unreachable); optionally relaunch it.
+    daemon_event: dict[str, Any] | None = None
+    daemon_down = False
+    deferred: dict[str, Any] | None = None
     if portfolio_payloads is not None:
+        sched0 = portfolio_payloads[0].get("scheduler") or {}
+        if str(sched0.get("mode") or "") == "external":
+            d_ok, d_age = daemon_health(sched0, now)
+            if not d_ok and daemon_autostart:
+                recent_d = _recent_autostarts(state_dir, now, kind="daemon")
+                if len(recent_d) < MAX_AUTOSTARTS_24H and not any(
+                    (now - t).total_seconds() < AUTOSTART_COOLDOWN_S for t in recent_d
+                ):
+                    d_starter = (
+                        (lambda: _autostart_daemon(REPO, state_dir, base_url))
+                        if daemon_autostart_fn is None
+                        else daemon_autostart_fn
+                    )
+                    daemon_event = d_starter()
+                    _record_autostart_attempt(state_dir, now, daemon_event, kind="daemon")
+                    if daemon_event.get("ok"):
+                        try:
+                            portfolio_payloads = (fetch(f"{base_url}/api/portfolio/instances"), portfolio_payloads[1])
+                            d_ok, d_age = daemon_health(portfolio_payloads[0].get("scheduler") or {}, now)
+                        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                            d_ok = False
+                        if d_ok:
+                            notifier.deliver(
+                                state_dir,
+                                f"daemon_autostart_recovered:{_taipei_day(now)}:{len(recent_d) + 1}",
+                                DAEMON_RECOVER_TITLE,
+                                f"偵測到組合排程行程沒有心跳，守護程式已自動拉起並驗證心跳（PID {daemon_event.get('pid')}）。",
+                                now_ms,
+                                local=local_n,
+                                remote=remote_n,
+                                repeat=False,
+                                fields={"event": "daemon_autostart_recovered"},
+                            )
+            if not d_ok:
+                daemon_down = True
+                findings.append(
+                    {
+                        "key": "portfolio_daemon_stale_or_down",
+                        "repeat": True,
+                        "message": (
+                            "CatOS 8770 正常回應，但獨立組合排程行程沒有心跳（"
+                            f"daemon_alive={sched0.get('daemon_alive')}，最後心跳 {sched0.get('last_heartbeat_at') or '無'}，"
+                            f"距今 {d_age if d_age is not None else '—'} 秒）；自動調倉、5 分鐘監看與 Kill-Switch 全平都不會執行。"
+                            + (f" 自動拉起：{daemon_event.get('reason') or daemon_event.get('ok')}" if daemon_event else "")
+                        ),
+                    }
+                )
+        deferred = exec_in_progress(portfolio_payloads[0], now)
+
+    if portfolio_payloads is not None and deferred is None:
         inst_payload, hist_payload = portfolio_payloads
         eval_res = evaluate_invariants(inst_payload, hist_payload, now_utc=now)
 
         for name, detail in eval_res["invariants"].items():
+            if daemon_down and name == "5_monitor_fresh":
+                continue  # already reported once as portfolio_daemon_stale_or_down
             if not detail.get("passed"):
                 findings.append(
                     {
@@ -1046,6 +1179,8 @@ def run_once(
         "status": "ok" if not any(f["repeat"] for f in findings) else "problem",
         "server_healthy": ver is not None,
         "autostart_event": autostart_event,
+        "daemon_autostart_event": daemon_event,
+        "deferred": ({"reason": "exec_in_progress", **deferred} if deferred is not None else None),
         "evaluation": eval_res,
         "attestation_written": attestation_written,
         "attestation_chain_ok": chain_ok,
@@ -1092,6 +1227,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--new-engine-start-day", default=DEFAULT_NEW_ENGINE_START_DAY)
     parser.add_argument("--once", action="store_true", help="run a single check (default behaviour)")
     parser.add_argument("--no-autostart", action="store_true", help="never attempt to launch workspace_api")
+    parser.add_argument(
+        "--daemon-autostart",
+        action="store_true",
+        help="external scheduler mode: relaunch the standalone portfolio daemon when its heartbeat is missing (default off)",
+    )
     parser.add_argument("--no-notify", action="store_true", help="record state only without toast/OmniKeep alerts")
     parser.add_argument("--dev-pause", type=int, metavar="MINUTES", help="create dev-pause.lock for N minutes and exit")
     parser.add_argument("--dev-resume", action="store_true", help="remove dev-pause.lock and exit")
@@ -1156,6 +1296,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_autostart=not args.no_autostart,
             local_notify=local_n,
             remote_notify=remote_n,
+            daemon_autostart=bool(args.daemon_autostart),
         )
     except Exception:  # noqa: BLE001
         return _own_failure(args.state_dir, local_n, remote_n)

@@ -46,7 +46,9 @@ SCHEMA_VERSION = 1
 GENESIS = "0" * 64
 CONFIRM_WORD = "解除"
 # "demo-bot": the OKX Demo Bot engages on a Hard loss (INVARIANTS: Hard starts the Kill-Switch). Only http/cli clear.
-ACTORS = frozenset({"http", "cli", "demo-bot"})
+# "catos-portfolio" (2026-12-07 Phase B): the four-strategy portfolio engine engages on its hard daily-loss line;
+# it may only engage, never clear (CLEAR_ACTORS unchanged).
+ACTORS = frozenset({"http", "cli", "demo-bot", "catos-portfolio"})
 CLEAR_ACTORS = frozenset({"http", "cli"})
 MAX_FILE_BYTES = 4_000_000
 MAX_RECORDS = 10_000

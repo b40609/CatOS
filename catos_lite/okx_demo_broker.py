@@ -141,7 +141,11 @@ DEFAULT_POST_ONLY_WAIT_S = 15.0
 # the direction is taken from the engine's own position (ADL only ever reduces it) and the size must
 # reconcile the observed gap exactly, so an unverified subType or unit never moves the ledger.
 POSITION_ADJUSTMENT_BILL_TYPES: tuple[str, ...] = ("9",)
-KILL_SWITCH_ACTOR = "demo-bot"  # catos.kill_switch.ACTORS; the reason text names the portfolio engine
+SQLITE_BUSY_TIMEOUT_MS = 15000
+# 2026-12-07 Phase B: the portfolio engine's own actor (Phase A borrowed "demo-bot"), so the shared audit
+# chain tells the single-coin Bot and the portfolio engine apart. Engage-only: catos.kill_switch.CLEAR_ACTORS
+# stays {"http", "cli"}.
+KILL_SWITCH_ACTOR = "catos-portfolio"
 
 
 class DemoBrokerError(Exception):
@@ -1441,8 +1445,12 @@ class DemoExecutionStore:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=15)
+        # 2026-12-07 Phase B: shared by the web process and the standalone scheduler process. WAL lets
+        # readers see the last commit while a writer is busy; every method is one short transaction (no
+        # network I/O inside), and busy_timeout bounds a writer-vs-writer wait.
+        conn = sqlite3.connect(str(self.db_path), timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
         conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         try:
@@ -1525,6 +1533,15 @@ class DemoExecutionStore:
                 "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (key, json.dumps(value, ensure_ascii=False)),
             )
+
+    def kv_set_many(self, values: dict[str, Any]) -> None:
+        """2026-12-07 Phase B: several kv writes in ONE transaction (readers see all or none of them)."""
+        with self._connect() as conn:
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
 
     def kv_set_marking_adjustments(self, key: str, value: Any, bill_ids: list[str]) -> None:
         """Write a kv value and mark ADL adjustments as applied to strategy shares in ONE transaction."""

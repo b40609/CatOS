@@ -46,6 +46,7 @@ from .okx_demo_broker import (
     emergency_flatten_and_lock,
     execute_demo_rebalance,
 )
+from .process_lock import SCHEDULER_LOCK_NAME, SingleInstanceLock
 from .risk import apply_total_short_cap, compute_virtual_and_net_targets
 
 LOG = logging.getLogger(__name__)
@@ -64,6 +65,10 @@ EQUITY_CURVE_KV = "account_equity_curve_v1"
 # from today's rank on every run). Keyed by the signal bar (market ``day_ms``) so same-day retries,
 # manual runs and previews never advance a slot twice.
 XSMOM_KV = "xsmom_tranches_v1"
+# 2026-12-07 Phase B (P1-4): the standalone scheduler process writes its own heartbeat/status here (never
+# mixed into strategy_instances_v1), and the web process queues "run now" requests for it here.
+DAEMON_STATUS_KV = "portfolio_daemon_status_v1"
+RUN_REQUEST_KV = "portfolio_run_request_v1"
 XSMOM_TRANCHES = 7
 EMERGENCY_RETRY_S = 60
 EMERGENCY_RENOTIFY_S = 1800  # an unfinished emergency flatten retries every minute but re-notifies every 30 min
@@ -203,6 +208,18 @@ def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
         return inst
+    for sid in STRATEGY_IDS:
+        if sid not in raw:
+            raw[sid] = _blank_instance(config, sid)
+    return raw
+
+
+def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
+    """Read-only twin of ``load_instances`` (2026-12-07 Phase B): never writes, so lock-free readers
+    (``GET /instances``, the scheduler's due check) cannot race a writer's read-modify-write."""
+    raw = store.kv_get(INSTANCE_KV)
+    if not isinstance(raw, dict) or not raw:
+        return default_instances(config, store.get_owned_positions_qty())
     for sid in STRATEGY_IDS:
         if sid not in raw:
             raw[sid] = _blank_instance(config, sid)
@@ -1393,6 +1410,8 @@ class PortfolioScheduler:
         tick_seconds: float = 30.0,
         kill_switch_engaged: Callable[[], bool] | None = None,
         emergency_flatten: Callable[[str, bool], dict[str, Any]] | None = None,
+        get_run_request: Callable[[], dict[str, Any] | None] | None = None,
+        mode: str = "embedded",
     ) -> None:
         self.work_dir = work_dir
         self.get_store = get_store
@@ -1404,35 +1423,26 @@ class PortfolioScheduler:
         # 2026-12-07 Phase A (P0-2): checked every tick; with positions on, a reduce-only flatten runs.
         self.kill_switch_engaged = kill_switch_engaged
         self.emergency_flatten = emergency_flatten
+        # 2026-12-07 Phase B: "run now" requests queued by the web process (external mode).
+        self.get_run_request = get_run_request
+        self.mode = mode
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._lock_handle: Any = None
+        self._instance_lock = SingleInstanceLock(work_dir / SCHEDULER_LOCK_NAME)
         self.owner = False
         self.last_tick_error: str | None = None
 
-    # --- process guard
+    # --- process guard (2026-12-07 Phase B: shared cross-platform implementation in process_lock)
     def _acquire_lock(self) -> bool:
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        path = self.work_dir / "scheduler.lock"
-        handle = path.open("a+b")
-        try:
-            if handle.tell() == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            try:
-                import msvcrt
+        return self._instance_lock.acquire(purpose=f"portfolio_scheduler:{self.mode}")
 
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except ImportError:  # pragma: no cover - non-Windows
-                import fcntl
+    def acquire_ownership(self) -> bool:
+        """Take ``scheduler.lock`` without starting the thread (the standalone daemon runs ``tick`` itself)."""
+        self.owner = self._acquire_lock()
+        return self.owner
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            handle.close()
-            return False
-        self._lock_handle = handle
-        return True
+    def release_ownership(self) -> None:
+        self._release_lock()
 
     def start(self) -> bool:
         if self._thread is not None:
@@ -1456,24 +1466,8 @@ class PortfolioScheduler:
         self._release_lock()
 
     def _release_lock(self) -> None:
-        handle, self._lock_handle = self._lock_handle, None
         self.owner = False
-        if handle is None:
-            return
-        try:
-            handle.seek(0)
-            try:
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            except ImportError:  # pragma: no cover - non-Windows
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        finally:
-            handle.close()
+        self._instance_lock.release()
 
     # --- state
     def state(self) -> dict[str, Any]:
@@ -1650,12 +1644,33 @@ class PortfolioScheduler:
             and daily_attempts < MAX_DAILY_ATTEMPTS
         )
         due_pending = pending_run and lock_reason is None and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
-        if due_daily or due_pending:
-            trigger = "daily" if due_daily else "pending_retry"
+        # 2026-12-07 Phase B: a start/resume/stop queued by the web process (external mode) runs on the next
+        # tick, like the synchronous run the embedded endpoint used to do: it ignores the pending retry timer
+        # and attempt budget once per request, keeps its trigger label, and still never runs while locked.
+        request: dict[str, Any] | None = None
+        if self.get_run_request is not None and lock_reason is None:
+            try:
+                request = self.get_run_request()
+            except Exception:  # unreadable request queue: fall back to the ordinary pending retry
+                LOG.warning("portfolio run request unreadable", exc_info=True)
+                request = None
+        req_seq = int((request or {}).get("seq") or 0)
+        due_request = request is not None and req_seq > int(st.get("handled_request_seq") or 0)
+        if due_daily or due_request or due_pending:
+            if due_daily:
+                trigger = "daily"
+            elif due_request:
+                trigger = str((request or {}).get("trigger") or "pending_retry")[:40]
+            else:
+                trigger = "pending_retry"
+            if due_request:
+                # Handled once whatever the outcome: a failure leaves pending_run set, so the ordinary
+                # pending retry (15 minutes, 4 attempts) takes over exactly as before.
+                st["handled_request_seq"] = req_seq
             if trigger == "daily":
                 daily_attempts += 1
                 st["daily_attempts"] = daily_attempts
-            else:
+            elif not due_request:
                 pending_attempts += 1
                 st["pending_attempts"] = pending_attempts
             st["attempts"] = max(daily_attempts, pending_attempts)
@@ -1771,36 +1786,63 @@ class PortfolioScheduler:
         return did
 
     def public_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:
-        now = now_utc or _now_utc()
-        st = self.state()
-        today = taipei_day(now)
-        same_day = st.get("attempts_day") == today
-        any_running = any(r.get("state") == "running" for r in instances.values())
-        any_pending = any(r.get("pending_run") for r in instances.values())
-        candidates: list[str] = []
-        if any_running:
-            daily_retry = st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None)
-            if same_day and daily_retry and st.get("last_auto_run_day") != today and int(st.get("daily_attempts", st.get("attempts", 0))) < MAX_DAILY_ATTEMPTS:
-                candidates.append(daily_retry)
-            else:
-                candidates.append(_iso(next_daily_run(now, last_run_day=st.get("last_auto_run_day"))))
-        if any_pending and same_day and st.get("pending_next_retry_at") and int(st.get("pending_attempts", 0)) < MAX_DAILY_ATTEMPTS:
-            candidates.append(st["pending_next_retry_at"])
-        nxt_s = min(candidates) if candidates else None
-        return {
-            "enabled": self.owner,
-            "thread_alive": bool(self._thread and self._thread.is_alive()),
-            "daily_run_time_taipei": f"{DAILY_RUN_HM[0]:02d}:{DAILY_RUN_HM[1]:02d}",
-            "next_run_at": nxt_s,
-            "last_auto_run_day": st.get("last_auto_run_day"),
-            "last_result": st.get("last_result"),
-            "error": st.get("error"),
-            "attempts_today": st.get("attempts", 0) if same_day else 0,
-            "max_attempts": MAX_DAILY_ATTEMPTS,
-            "last_monitor_at": st.get("last_monitor_at"),
-            "monitor_error": st.get("monitor_error"),
-            "tick_error": self.last_tick_error,
-        }
+        out = scheduler_public_status(
+            self.state(),
+            instances,
+            now_utc,
+            enabled=self.owner,
+            thread_alive=bool(self._thread and self._thread.is_alive()),
+            tick_error=self.last_tick_error,
+        )
+        out["mode"] = self.mode
+        return out
+
+
+def scheduler_public_status(
+    st: dict[str, Any],
+    instances: dict[str, dict[str, Any]],
+    now_utc: datetime | None = None,
+    *,
+    enabled: bool,
+    thread_alive: bool,
+    tick_error: str | None,
+) -> dict[str, Any]:
+    """Scheduler status from its persisted state (``portfolio_scheduler_v1``).
+
+    2026-12-07 Phase B: a module function so the web process can show the standalone daemon's schedule from
+    the shared SQLite without owning the scheduler; the embedded thread uses it too (same contract).
+    """
+    now = now_utc or _now_utc()
+    today = taipei_day(now)
+    same_day = st.get("attempts_day") == today
+    any_running = any(r.get("state") == "running" for r in instances.values())
+    any_pending = any(r.get("pending_run") for r in instances.values())
+    candidates: list[str] = []
+    if any_running:
+        daily_retry = st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None)
+        if same_day and daily_retry and st.get("last_auto_run_day") != today and int(st.get("daily_attempts", st.get("attempts", 0))) < MAX_DAILY_ATTEMPTS:
+            candidates.append(daily_retry)
+        else:
+            candidates.append(_iso(next_daily_run(now, last_run_day=st.get("last_auto_run_day"))))
+    if any_pending and same_day and st.get("pending_next_retry_at") and int(st.get("pending_attempts", 0)) < MAX_DAILY_ATTEMPTS:
+        candidates.append(st["pending_next_retry_at"])
+    nxt_s = min(candidates) if candidates else None
+    return {
+        "enabled": enabled,
+        "thread_alive": thread_alive,
+        "daily_run_time_taipei": f"{DAILY_RUN_HM[0]:02d}:{DAILY_RUN_HM[1]:02d}",
+        "next_run_at": nxt_s,
+        "last_auto_run_day": st.get("last_auto_run_day"),
+        "last_result": st.get("last_result"),
+        "error": st.get("error"),
+        "attempts_today": st.get("attempts", 0) if same_day else 0,
+        "max_attempts": MAX_DAILY_ATTEMPTS,
+        "last_monitor_at": st.get("last_monitor_at"),
+        "monitor_error": st.get("monitor_error"),
+        "tick_error": tick_error,
+        "last_emergency": st.get("last_emergency"),
+        "trading_locked": st.get("trading_locked"),
+    }
 
 
 def sleep_ms(ms: int) -> None:  # pragma: no cover - small helper for manual scripts
