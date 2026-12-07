@@ -396,6 +396,388 @@ def gamma_profile(chain, spot: float, *, span_pct: float = 15.0, steps: int = 61
     }
 
 
+# ============================================================================
+# White-box FutureMap spatial layer (KB negative-gamma zones, WB/SQ walls, freshness state machine)
+# ============================================================================
+
+def extract_option_walls(chain: list[dict[str, Any]], spot: float, *, window_pct: float = 30.0) -> dict[str, Any]:
+    """Extract Call Wall (SQ), Put Wall (WB), and spot Charm exposure from parsed Deribit option chain."""
+    if not chain or spot <= 0:
+        return {
+            "put_wall": None,
+            "put_wall_oi": 0.0,
+            "put_wall_gex_m": 0.0,
+            "call_wall": None,
+            "call_wall_oi": 0.0,
+            "call_wall_gex_m": 0.0,
+            "net_charm_usd_per_day": 0.0,
+        }
+    for o in chain:
+        o.setdefault("spot_ref", spot)
+
+    lo_k = spot * (1.0 - window_pct / 100.0)
+    hi_k = spot * (1.0 + window_pct / 100.0)
+    scoped = [o for o in chain if o["oi"] > 0 and o["iv"] > 0 and lo_k <= o["strike"] <= hi_k]
+    if not scoped:
+        scoped = [o for o in chain if o["oi"] > 0 and o["iv"] > 0]
+
+    by_strike: dict[float, dict[str, float]] = {}
+    for o in scoped:
+        fwd = spot * (o["fwd"] / o["spot_ref"]) if o.get("spot_ref") else spot
+        g = bs_greeks(fwd, o["strike"], o["t"], o["iv"], o["type"])
+        gex_usd = g["gamma"] * o["oi"] * spot * spot * 0.01
+        b = by_strike.setdefault(
+            o["strike"],
+            {"call_oi": 0.0, "put_oi": 0.0, "call_gex": 0.0, "put_gex": 0.0},
+        )
+        if o["type"] == "C":
+            b["call_oi"] += o["oi"]
+            b["call_gex"] += gex_usd
+        else:
+            b["put_oi"] += o["oi"]
+            b["put_gex"] -= gex_usd  # negative dealer gamma on short puts
+
+    call_cands = [(k, v) for k, v in by_strike.items() if v["call_oi"] > 0 and k >= spot]
+    if not call_cands:
+        call_cands = [(k, v) for k, v in by_strike.items() if v["call_oi"] > 0]
+    put_cands = [(k, v) for k, v in by_strike.items() if v["put_oi"] > 0 and k <= spot]
+    if not put_cands:
+        put_cands = [(k, v) for k, v in by_strike.items() if v["put_oi"] > 0]
+
+    best_call = max(call_cands, key=lambda kv: (kv[1]["call_gex"], kv[1]["call_oi"], -abs(kv[0] - spot))) if call_cands else None
+    best_put = min(put_cands, key=lambda kv: (kv[1]["put_gex"], -kv[1]["put_oi"], abs(kv[0] - spot))) if put_cands else None
+    spot_exp = _exposure(chain, spot)
+
+    return {
+        "put_wall": best_put[0] if best_put else None,
+        "put_wall_oi": round(best_put[1]["put_oi"], 2) if best_put else 0.0,
+        "put_wall_gex_m": round(best_put[1]["put_gex"] / 1e6, 3) if best_put else 0.0,
+        "call_wall": best_call[0] if best_call else None,
+        "call_wall_oi": round(best_call[1]["call_oi"], 2) if best_call else 0.0,
+        "call_wall_gex_m": round(best_call[1]["call_gex"] / 1e6, 3) if best_call else 0.0,
+        "net_charm_usd_per_day": round(spot_exp["charm"], 2),
+    }
+
+
+def _bar_bounds(item: Any) -> tuple[float, float, float] | None:
+    """Normalize a price scalar or OHLC mapping/sequence into (low, high, close)."""
+    if isinstance(item, (int, float)):
+        v = float(item)
+        return (v, v, v) if math.isfinite(v) and v > 0 else None
+    if isinstance(item, dict):
+        c = _safe_float(item.get("close", item.get("c")))
+        lo = _safe_float(item.get("low", item.get("l")), default=c)
+        hi = _safe_float(item.get("high", item.get("h")), default=c)
+        if c > 0 and lo > 0 and hi >= lo:
+            return (lo, hi, c)
+        return None
+    if isinstance(item, (list, tuple)) and len(item) >= 3:
+        lo, hi, c = _safe_float(item[0]), _safe_float(item[1]), _safe_float(item[2])
+        if c > 0 and lo > 0 and hi >= lo:
+            return (lo, hi, c)
+    return None
+
+
+def evaluate_level_freshness(
+    level_price: float | None,
+    price_history: list[Any] | None = None,
+    *,
+    touch_tol_pct: float = 0.35,
+    exit_hysteresis_mult: float = 1.5,
+    prior_state: dict[str, Any] | None = None,
+    reset_shift_pct: float = 1.5,
+) -> dict[str, Any] | None:
+    """Deterministic freshness state machine for structural levels (`UNTESTED` vs degraded `TESTED`).
+
+    - A level starts `UNTESTED` (`touch_count == 0`, `strength_weight == 1.0`).
+    - During the very first live touch episode (`touch_count == 1` and still inside the hysteresis band,
+      `completed_touches == 0`), it represents an active first test (`freshness == "UNTESTED"`,
+      `touch_phase == "FIRST_TOUCH"`).
+    - Once price departs the hysteresis zone (`completed_touches >= 1`) or enters the zone a second+ time
+      (`touch_count >= 2`), the level permanently degrades to `TESTED` (`strength_weight` drops to 0.5 / 0.25)
+      until the option wall migrates by `>= reset_shift_pct`.
+    """
+    if level_price is None or level_price <= 0:
+        return None
+
+    tol = max(0.01, float(touch_tol_pct)) / 100.0
+    hyst = tol * max(1.05, float(exit_hysteresis_mult))
+    band_low = level_price * (1.0 - tol)
+    band_high = level_price * (1.0 + tol)
+    exit_low = level_price * (1.0 - hyst)
+    exit_high = level_price * (1.0 + hyst)
+
+    touch_count = 0
+    completed_touches = 0
+    in_band = False
+    state_reset = False
+    prior_last_ts: int | None = None
+
+    if isinstance(prior_state, dict):
+        prev_px = _safe_float(prior_state.get("level_price"))
+        if prev_px > 0 and abs(level_price - prev_px) / prev_px < (reset_shift_pct / 100.0):
+            touch_count = max(0, int(prior_state.get("touch_count", 0)))
+            completed_touches = max(0, int(prior_state.get("completed_touches", 0)))
+            in_band = bool(prior_state.get("currently_in_band", False))
+            if prior_state.get("last_ts_ms") is not None:
+                prior_last_ts = int(prior_state["last_ts_ms"])
+        elif prev_px > 0:
+            state_reset = True
+
+    prev_close: float | None = None
+    last_ts_seen: int | None = prior_last_ts
+    for raw in price_history or []:
+        if isinstance(raw, dict) and raw.get("t") is not None:
+            bar_ts = int(_safe_float(raw.get("t")))
+            if prior_last_ts is not None and bar_ts <= prior_last_ts:
+                continue
+            last_ts_seen = bar_ts
+        bounds = _bar_bounds(raw)
+        if bounds is None:
+            continue
+        lo, hi, c = bounds
+        overlaps_band = (lo <= band_high) and (hi >= band_low)
+        gapped_across = (
+            prev_close is not None
+            and ((prev_close < band_low and lo > band_high) or (prev_close > band_high and hi < band_low))
+        )
+
+        if not in_band:
+            if overlaps_band:
+                in_band = True
+                touch_count += 1
+                # If the bar touched and closed outside the wider hysteresis zone on the same bar
+                if c < exit_low or c > exit_high:
+                    in_band = False
+                    completed_touches += 1
+            elif gapped_across:
+                touch_count += 1
+                completed_touches += 1
+                in_band = False
+        else:
+            if hi < exit_low or lo > exit_high or c < exit_low or c > exit_high:
+                in_band = False
+                completed_touches += 1
+
+        prev_close = c
+
+    is_untested = (touch_count == 0) or (touch_count == 1 and completed_touches == 0 and in_band)
+    freshness = "UNTESTED" if is_untested else "TESTED"
+    if touch_count == 0:
+        phase = "VIRGIN"
+        weight = 1.0
+    elif is_untested:
+        phase = "FIRST_TOUCH"
+        weight = 1.0
+    elif in_band:
+        phase = "RETEST_DEGRADED"
+        weight = 0.5 if touch_count == 2 else 0.25
+    else:
+        phase = "TESTED_COOLDOWN"
+        weight = 0.5 if completed_touches == 1 else 0.25
+
+    return {
+        "level_price": round(level_price, 2),
+        "band_low": round(band_low, 2),
+        "band_high": round(band_high, 2),
+        "freshness": freshness,
+        "touch_phase": phase,
+        "touch_count": touch_count,
+        "completed_touches": completed_touches,
+        "currently_in_band": in_band,
+        "strength_weight": weight,
+        "state_reset": state_reset,
+        "last_ts_ms": last_ts_seen,
+    }
+
+
+def _extract_negative_gamma_zones(
+    chain: list[dict[str, Any]],
+    spot: float,
+    *,
+    span_pct: float = 20.0,
+    steps: int = 81,
+) -> list[dict[str, Any]]:
+    """Scan continuous net GEX curve and extract deterministic `KB` (negative-gamma kill-box) price intervals."""
+    if not chain or spot <= 0 or steps < 5:
+        return []
+    for o in chain:
+        o.setdefault("spot_ref", spot)
+    xs = [spot * (1.0 - span_pct / 100.0 + 2.0 * span_pct / 100.0 * i / (steps - 1)) for i in range(steps)]
+    ys = [_exposure(chain, x)["gamma"] / 1e6 for x in xs]  # in USD millions per 1% move
+
+    zones: list[dict[str, Any]] = []
+    cur_lo: float | None = None
+    cur_min_gex = 0.0
+    cur_min_px = 0.0
+
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        if y < 0.0:
+            if cur_lo is None:
+                if i > 0 and ys[i - 1] >= 0.0 and ys[i - 1] != y:
+                    # Linear zero-crossing interpolation
+                    x_prev, y_prev = xs[i - 1], ys[i - 1]
+                    cur_lo = x_prev + (x - x_prev) * (0.0 - y_prev) / (y - y_prev)
+                else:
+                    cur_lo = x
+                cur_min_gex = y
+                cur_min_px = x
+            else:
+                if y < cur_min_gex:
+                    cur_min_gex = y
+                    cur_min_px = x
+        else:
+            if cur_lo is not None:
+                x_prev, y_prev = xs[i - 1], ys[i - 1]
+                hi = x_prev + (x - x_prev) * (0.0 - y_prev) / (y - y_prev) if y != y_prev else x
+                zones.append(
+                    {
+                        "zone_code": "KB",
+                        "label": "負 Gamma 絞肉降倉／禁開新倉區",
+                        "price_low": round(cur_lo, 2),
+                        "price_high": round(hi, 2),
+                        "peak_negative_gex_price": round(cur_min_px, 2),
+                        "min_net_gex_m": round(cur_min_gex, 3),
+                        "contains_spot": bool(cur_lo <= spot <= hi),
+                        "risk_posture": "REDUCE_OR_NO_NEW_ENTRY",
+                    }
+                )
+                cur_lo = None
+
+    if cur_lo is not None:
+        hi = xs[-1]
+        zones.append(
+            {
+                "zone_code": "KB",
+                "label": "負 Gamma 絞肉降倉／禁開新倉區",
+                "price_low": round(cur_lo, 2),
+                "price_high": round(hi, 2),
+                "peak_negative_gex_price": round(cur_min_px, 2),
+                "min_net_gex_m": round(cur_min_gex, 3),
+                "contains_spot": bool(cur_lo <= spot <= hi),
+                "risk_posture": "REDUCE_OR_NO_NEW_ENTRY",
+            }
+        )
+    return zones
+
+
+def build_future_map(
+    chain: list[dict[str, Any]],
+    spot: float,
+    *,
+    price_history: list[Any] | None = None,
+    touch_tol_pct: float = 0.35,
+    prior_levels_state: dict[str, dict[str, Any]] | None = None,
+    span_pct: float = 20.0,
+    steps: int = 81,
+) -> dict[str, Any]:
+    """Build deterministic white-box FutureMap layer on top of Deribit options GEX, Walls and Charm."""
+    if not chain or spot <= 0:
+        return {
+            "schema": "catos.future_map.v1",
+            "status": "degraded",
+            "spot": round(spot, 2) if spot > 0 else 0.0,
+            "spot_regime": None,
+            "kill_box_zones": [],
+            "spatial_levels": [],
+            "levels_state": {},
+        }
+
+    gp = gamma_profile(chain, spot, span_pct=span_pct, steps=steps)
+    walls = extract_option_walls(chain, spot)
+    kb_zones = _extract_negative_gamma_zones(chain, spot, span_pct=span_pct, steps=steps)
+
+    net_gex_spot = gp["net_gex_at_spot_m"]
+    in_kb = net_gex_spot < 0.0 or any(z["contains_spot"] for z in kb_zones)
+    for z in kb_zones:
+        if z["price_low"] <= spot <= z["price_high"]:
+            z["contains_spot"] = in_kb
+
+    charm_day = walls["net_charm_usd_per_day"]
+    if charm_day > 500_000:
+        charm_note = "造市商每日 Charm 為正（隨時間流逝需被動回補／降低多頭對沖）"
+    elif charm_day < -500_000:
+        charm_note = "造市商每日 Charm 為負（隨時間流逝需被動調整空方對沖流）"
+    else:
+        charm_note = "造市商每日 Charm 時間衰減對沖流中性"
+
+    history_seq = list(price_history) if price_history else [spot]
+    prior = prior_levels_state or {}
+
+    level_specs = [
+        ("WB", "put_wall", walls["put_wall"], "Put Wall 賣權結構牆（WB）", walls["put_wall_gex_m"], walls["put_wall_oi"]),
+        ("ZG", "zero_gamma", gp["flip"], "Zero Gamma 波動翻轉軸（ZG）", 0.0, 0.0),
+        ("SQ", "call_wall", walls["call_wall"], "Call Wall 買權擠壓／磁吸牆（SQ）", walls["call_wall_gex_m"], walls["call_wall_oi"]),
+    ]
+
+    spatial_levels: list[dict[str, Any]] = []
+    next_state: dict[str, dict[str, Any]] = {}
+
+    for code, metric_key, px, role_label, gex_m, wall_oi in level_specs:
+        if px is None or px <= 0:
+            continue
+        fr = evaluate_level_freshness(
+            px,
+            history_seq,
+            touch_tol_pct=touch_tol_pct,
+            prior_state=prior.get(code),
+        )
+        if fr is None:
+            continue
+        next_state[code] = fr
+        dist_pct = ((px / spot) - 1.0) * 100.0
+        spatial_levels.append(
+            {
+                "code": code,
+                "source_metric": metric_key,
+                "label": role_label,
+                "price": fr["level_price"],
+                "distance_from_spot_pct": round(dist_pct, 2),
+                "band_low": fr["band_low"],
+                "band_high": fr["band_high"],
+                "gex_m": gex_m,
+                "open_interest": wall_oi,
+                "freshness": fr["freshness"],
+                "touch_phase": fr["touch_phase"],
+                "touch_count": fr["touch_count"],
+                "completed_touches": fr["completed_touches"],
+                "currently_in_band": fr["currently_in_band"],
+                "strength_weight": fr["strength_weight"],
+            }
+        )
+
+    spatial_levels.sort(key=lambda r: r["price"])
+
+    return {
+        "schema": "catos.future_map.v1",
+        "status": "ok",
+        "deterministic": True,
+        "spot": round(spot, 2),
+        "touch_tol_pct": touch_tol_pct,
+        "spot_regime": {
+            "zone_code": "KB" if in_kb else "PG",
+            "in_kill_box": in_kb,
+            "net_gex_at_spot_m": net_gex_spot,
+            "zero_gamma": gp["flip"],
+            "put_wall_wb": walls["put_wall"],
+            "call_wall_sq": walls["call_wall"],
+            "net_charm_usd_per_day": charm_day,
+            "charm_structure_note": charm_note,
+            "risk_posture": "REDUCE_OR_NO_NEW_ENTRY" if in_kb else "NORMAL_RISK_BUDGET",
+            "posture_label": "負 Gamma 絞肉降倉／禁開新倉區（KB）" if in_kb else "正 Gamma 波動抑制穩定區（PG）",
+            "recommended_exposure_cap_mult": 0.50 if in_kb else 1.00,
+        },
+        "kill_box_zones": kb_zones,
+        "spatial_levels": spatial_levels,
+        "levels_state": next_state,
+        "methodology": (
+            "白盒 FutureMap：由 Black-76 全鏈淨 GEX 連續剖面切出 net_gex < 0 的 KB（絞肉降倉／禁開新倉區）；"
+            "Put Wall 對應 WB、Call Wall 對應 SQ、Gamma Flip 對應 ZG；價位新鮮度首次觸碰前與首測當下為 UNTESTED（權重 1.0），"
+            "離開遲滯帶後或二次以上觸碰自動降級為 TESTED（權重 0.5 / 0.25）。純風控空間定位，非交易指令。"
+        ),
+    }
+
+
 def max_pain(points: list[dict[str, Any]]) -> float | None:
     strikes = sorted({p["strike"] for p in points if p["oi"] > 0})
     if not strikes:
@@ -652,6 +1034,7 @@ def compute_options_lab(currency: str, deribit_rows: list[dict[str, Any]], *, pe
     one_m = next((r for r in cm if r["tenor"] == "1M"), {})
     gp = gamma_profile(chain, spot)
     mp = max_pain(expiries[0])
+    fmap = build_future_map(chain, spot, price_history=perp_closes)
     sabr = []
     for v in expiries[:8]:
         fwd = statistics.median(o["fwd"] for o in v)
@@ -696,7 +1079,10 @@ def compute_options_lab(currency: str, deribit_rows: list[dict[str, Any]], *, pe
             "max_pain_nearest": mp,
         },
         "levels": {"flip": gp["flip"], "max_positive_gamma_strike": gp["max_positive_gamma_strike"],
-                   "max_negative_gamma_strike": gp["max_negative_gamma_strike"], "max_pain": mp},
+                   "max_negative_gamma_strike": gp["max_negative_gamma_strike"], "max_pain": mp,
+                   "put_wall": fmap["spot_regime"]["put_wall_wb"] if fmap.get("spot_regime") else None,
+                   "call_wall": fmap["spot_regime"]["call_wall_sq"] if fmap.get("spot_regime") else None},
+        "future_map": fmap,
         "gamma_profile": gp["profile"],
         "expiries": [{k: v for k, v in r.items() if k != "t"} for r in exp_rows],
         "constant_maturity": cm,

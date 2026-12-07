@@ -1,11 +1,11 @@
 """CatOS localhost app: research and local-sim APIs plus the built React UI on one port."""
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
-from pathlib import Path
 import os
 import socket
+from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -112,7 +112,7 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
         return {"contract": "catos.workspace.v1", "build_id": loaded_build,
                 "current_build_id": current, "restart_required": loaded_build != current,
                 "ui": "ready" if (dist / "index.html").is_file() else "not_built",
-                "runtime_controls": [], "observed_at": datetime.now(timezone.utc).isoformat()}
+                "runtime_controls": [], "observed_at": datetime.now(UTC).isoformat()}
 
     @app.get("/api/workspace/local-sim/runs")
     def runs():
@@ -149,10 +149,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
                portfolio_demo_sender=None, portfolio_kill_switch_path=None,
                portfolio_demo_credentials_path=None):
-    import os
-    from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
     from catos.replay_api import mount_replay
+    from catos.research_api import create_app as create_research_app
     app = mount_workspace(create_research_app(output_dir=output_dir),
                           evidence_root=evidence_root, ui_dist=ui_dist)
     # Read-only approvals and Bot replay progress (step 2); UI approval/launch lives under /api/workspace/demo-bot.
@@ -220,6 +219,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     # (data/intel_radar.sqlite3) written by a separate scanner process; never shares the portfolio lock.
     from catos.intel_v2_api import mount_intel_v2
     mount_intel_v2(app)
+    # CatOS V2 Declarative Backtest Engine & Unified Multi-Strategy Portfolio Workbench (read-only).
+    from catos.backtest_os_api import mount_backtest_os
+    mount_backtest_os(app, data_dir=portfolio_data_dir)
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 
