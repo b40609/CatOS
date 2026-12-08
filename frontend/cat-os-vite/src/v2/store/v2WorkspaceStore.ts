@@ -50,8 +50,8 @@ export const V2_CARD_REGISTRY: Record<V2CardId, V2CardMeta> = {
   },
   allocation: {
     id: "allocation",
-    titleZh: "資金配置總覽",
-    titleEn: "Capital Allocation",
+    titleZh: "曝險與配置",
+    titleEn: "Exposure & Allocation",
     descZh: "資金配置比例尺與多維度互動式圓餅圖",
     defaultColSpan: 4,
     defaultHeight: 430,

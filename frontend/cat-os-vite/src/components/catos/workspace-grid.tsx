@@ -7,7 +7,9 @@ import {
   type CardId,
 } from "@/state/layoutStore";
 import {
+  cloneTree,
   countLeaves,
+  findNode,
   getAllCardIds,
   moveAndSplit,
   reorderLeafTabs,
@@ -19,7 +21,7 @@ import {
   type TabInsertPreview,
 } from "@/lib/layout-tree/tree-node-renderer";
 import type { ExtendedSeamStyle } from "@/lib/layout-tree/tree-splitter";
-import type { DropPosition } from "@/lib/layout-tree/types";
+import type { DropPosition, LayoutNode } from "@/lib/layout-tree/types";
 import { ALL_CARDS, CARD_DEFAULT_MIN_HEIGHTS } from "./card-registry";
 import {
   LayoutGrid,
@@ -32,6 +34,9 @@ import {
   PanelRight,
   PanelTop,
   PanelBottom,
+  Minimize2,
+  RotateCcw,
+  X,
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
@@ -97,6 +102,22 @@ interface PendingFlipState {
   rects: Map<string, DOMRect>;
   draggedCardId?: CardId;
 }
+
+interface UndoCloseSnapshot {
+  prevTree: LayoutNode;
+  cardId: CardId;
+  label: string;
+}
+
+/** 各分割線雙擊還原的預設黃金比例（涵蓋 v2 總覽樹與舊版相容樹） */
+const DEFAULT_SPLIT_RATIOS: Record<string, number> = {
+  "v2-split-root": 0.46,
+  "v2-split-top": 0.62,
+  "v2-split-bottom": 0.58,
+  "v2-scroll-outer": 0.72,
+  "v2-scroll-bottom": 0.5,
+  "split-root": 0.6,
+};
 
 /** 計算五分區落點並加上 ±3.5% 防抖遲滯帶（源自 FlexLayout + VS Code 邊緣演算法） */
 function resolveDropZoneWithHysteresis(
@@ -263,11 +284,16 @@ export function WorkspaceGrid({
     addTabToLeafNode,
     switchLeafTabNode,
     removeTabFromLeafNode,
+    maximizedLeafId,
+    toggleMaximizeLeaf,
+    restoreMaximizedLeaf,
     showToast,
   } = useLayoutStore();
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [isResizing, setIsResizing] = useState(false);
+  const [undoClose, setUndoClose] = useState<UndoCloseSnapshot | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const isMobile = useIsMobile();
 
   // 業界級拖曳系統（上層頁籤列排序互換 ＋ 跨格頁籤列指定位置插入 ＋ 透明灰水銀覆蓋層 ＋ 1:1 GPU 跟手浮卡 ＋ FLIP 落位）
@@ -393,7 +419,7 @@ export function WorkspaceGrid({
       cancelAnimationFrame(raf);
       window.clearTimeout(fallbackTimer);
     };
-  }, [rootNode]);
+  }, [rootNode, maximizedLeafId]);
 
   // 統計目前樹中卡片數
   const totalLeaves = countLeaves(rootNode);
@@ -409,9 +435,141 @@ export function WorkspaceGrid({
     updateSplitRatio(splitId, ratio, persist);
   };
 
-  const handleResetSplit = (splitId: string) => {
-    updateSplitRatio(splitId, splitId === "split-root" ? 0.6 : 0.5, true);
-  };
+  const handleResetSplit = useCallback(
+    (splitId: string) => {
+      captureCardRects();
+      updateSplitRatio(splitId, DEFAULT_SPLIT_RATIOS[splitId] ?? 0.5, true);
+    },
+    [captureCardRects, updateSplitRatio]
+  );
+
+  // 滿版專注（雙擊標題列／頁籤放大與 Esc 還原，附 260ms GPU FLIP 過渡）
+  const maximizedLeaf = useMemo(() => {
+    if (!maximizedLeafId || !rootNode) return null;
+    const found = findNode(rootNode, maximizedLeafId);
+    return found && found.type === "leaf" ? found : null;
+  }, [maximizedLeafId, rootNode]);
+
+  useEffect(() => {
+    if (maximizedLeafId && !maximizedLeaf) {
+      restoreMaximizedLeaf();
+    }
+  }, [maximizedLeafId, maximizedLeaf, restoreMaximizedLeaf]);
+
+  const handleToggleMaximize = useCallback(
+    (leafId: string) => {
+      const cur = rootNodeRef.current;
+      const found = cur ? findNode(cur, leafId) : null;
+      const focusCardId =
+        found && found.type === "leaf" ? ((found.activeTab ?? found.cardId) as CardId) : undefined;
+      captureCardRects(focusCardId);
+      toggleMaximizeLeaf(leafId);
+    },
+    [captureCardRects, toggleMaximizeLeaf]
+  );
+
+  const handleRestoreMaximize = useCallback(() => {
+    if (!maximizedLeaf) return;
+    captureCardRects((maximizedLeaf.activeTab ?? maximizedLeaf.cardId) as CardId);
+    restoreMaximizedLeaf();
+  }, [maximizedLeaf, captureCardRects, restoreMaximizedLeaf]);
+
+  // 誤關頁籤／卡片 6 秒一鍵復原機制（含 Ctrl+Z）
+  const clearUndoClose = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setUndoClose(null);
+  }, []);
+
+  const scheduleUndoClose = useCallback(
+    (prevTree: LayoutNode, cardId: CardId) => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      const label = CARD_TITLES[cardId]?.zh ?? cardId;
+      setUndoClose({ prevTree, cardId, label });
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        setUndoClose(null);
+      }, 6000);
+    },
+    []
+  );
+
+  const handleCloseTabWithUndo = useCallback(
+    (leafId: string, cardId: CardId) => {
+      const cur = rootNodeRef.current;
+      if (cur) {
+        scheduleUndoClose(cloneTree(cur), cardId);
+      }
+      captureCardRects();
+      removeTabFromLeafNode(leafId, cardId);
+    },
+    [scheduleUndoClose, captureCardRects, removeTabFromLeafNode]
+  );
+
+  const handleRemoveLeafWithUndo = useCallback(
+    (leafId: string) => {
+      const cur = rootNodeRef.current;
+      if (cur) {
+        const found = findNode(cur, leafId);
+        if (found && found.type === "leaf") {
+          scheduleUndoClose(cloneTree(cur), (found.activeTab ?? found.cardId) as CardId);
+        }
+      }
+      captureCardRects();
+      removeLeafNode(leafId);
+    },
+    [scheduleUndoClose, captureCardRects, removeLeafNode]
+  );
+
+  const handleUndoClose = useCallback(() => {
+    if (!undoClose) return;
+    captureCardRects(undoClose.cardId);
+    setRootNode(undoClose.prevTree, true);
+    clearUndoClose();
+  }, [undoClose, captureCardRects, setRootNode, clearUndoClose]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 全域快捷鍵：Esc 退出滿版專注（不搶對話框 Esc）；Ctrl+Z / Cmd+Z 復原剛關閉的頁籤或卡片
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (draggingInfoRef.current) return;
+
+      if (e.key === "Escape" && maximizedLeaf) {
+        if (document.querySelector('[role="dialog"]')) return;
+        e.preventDefault();
+        handleRestoreMaximize();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z" && undoClose) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleUndoClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [maximizedLeaf, handleRestoreMaximize, undoClose, handleUndoClose]);
 
   // 開始拖曳卡片或頁籤（由 6px 死區門檻通過後或卡片庫抽屜觸發）
   const handleStartDrag = useCallback(
@@ -1021,19 +1179,48 @@ export function WorkspaceGrid({
         draggingInfo ? "select-none" : "select-text"
       )}
     >
-      {/* 平鋪樹狀工作區：正常貼合 100% 視窗高度，拖曳進行中暫停底層卡片滑鼠事件避免觸發圖表十字線干擾 */}
+      {/* 平鋪樹狀工作區（滿版專注時只渲染目標單格並貼滿 100% 視窗） */}
       <div
         ref={containerRef}
+        data-focus-maximized={maximizedLeaf ? "true" : undefined}
         style={{
-          minHeight: requiredCanvasHeight > 0 ? `max(100%, ${requiredCanvasHeight}px)` : "100%",
-          height: requiredCanvasHeight > 0 ? `max(100%, ${requiredCanvasHeight}px)` : "100%",
+          minHeight:
+            !maximizedLeaf && requiredCanvasHeight > 0
+              ? `max(100%, ${requiredCanvasHeight}px)`
+              : "100%",
+          height:
+            !maximizedLeaf && requiredCanvasHeight > 0
+              ? `max(100%, ${requiredCanvasHeight}px)`
+              : "100%",
         }}
         className={cn(
           "relative flex flex-col min-w-0 w-full shrink-0",
           draggingInfo && "pointer-events-none"
         )}
       >
-        {displayTree ? (
+        {maximizedLeaf ? (
+          <TreeNodeRenderer
+            node={maximizedLeaf}
+            isResizing={false}
+            canRemove={false}
+            draggingLeafId={draggingInfo?.sourceLeafId ?? null}
+            tabReorderPreview={tabReorderPreview}
+            tabInsertPreview={tabInsertPreview}
+            seamOverride={seamOverride}
+            minColPixel={minColPixel}
+            enableTabStacking={enableTabStacking}
+            availableCardsToStack={availableCardsToStack}
+            onStartDrag={handleStartDrag}
+            onRatioChange={handleRatioChange}
+            onResetSplit={handleResetSplit}
+            onRemoveLeaf={handleRemoveLeafWithUndo}
+            onSwitchTab={switchLeafTabNode}
+            onCloseTab={handleCloseTabWithUndo}
+            onAddTab={addTabToLeafNode}
+            onToggleMaximize={handleToggleMaximize}
+            renderCard={renderCard}
+          />
+        ) : displayTree ? (
           <TreeNodeRenderer
             node={displayTree}
             isResizing={isResizing}
@@ -1048,16 +1235,81 @@ export function WorkspaceGrid({
             onStartDrag={handleStartDrag}
             onRatioChange={handleRatioChange}
             onResetSplit={handleResetSplit}
-            onRemoveLeaf={removeLeafNode}
+            onRemoveLeaf={handleRemoveLeafWithUndo}
             onSwitchTab={switchLeafTabNode}
-            onCloseTab={removeTabFromLeafNode}
+            onCloseTab={handleCloseTabWithUndo}
             onAddTab={addTabToLeafNode}
+            onToggleMaximize={handleToggleMaximize}
             renderCard={renderCard}
           />
         ) : (
           <EmptyWorkspacePrompt />
         )}
+
+        {/* 滿版專注頂部居中極簡透明灰還原膠囊（絕不遮擋卡片右上分段控制鈕） */}
+        {maximizedLeaf && (
+          <button
+            type="button"
+            data-testid="v2-focus-restore-pill"
+            onClick={handleRestoreMaximize}
+            className="pointer-events-auto absolute top-2 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-t1 font-medium text-foreground/90 transition-colors hover:text-foreground cursor-pointer"
+            style={{
+              background: "rgba(20, 22, 28, 0.84)",
+              WebkitBackdropFilter: "blur(16px)",
+              backdropFilter: "blur(16px)",
+              border: "1px solid rgba(255, 255, 255, 0.18)",
+              boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.55)",
+            }}
+            title="雙擊標題列或按 Esc 還原分割檢視"
+          >
+            <Minimize2 className="size-3 opacity-80" />
+            <span>滿版專注 · 雙擊或 Esc 還原</span>
+          </button>
+        )}
       </div>
+
+      {/* 誤關頁籤／卡片 6 秒一鍵復原浮動提示（高透透明灰玻璃＋Ctrl+Z） */}
+      {undoClose &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            data-testid="v2-undo-close-toast"
+            role="status"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 rounded-full px-3.5 py-2 text-t2 text-foreground select-none"
+            style={{
+              background: "rgba(18, 20, 26, 0.88)",
+              WebkitBackdropFilter: "blur(20px)",
+              backdropFilter: "blur(20px)",
+              border: "1px solid rgba(255, 255, 255, 0.18)",
+              boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 16px 40px rgba(0, 0, 0, 0.65)",
+            }}
+          >
+            <span className="text-foreground/85">已關閉「{undoClose.label}」</span>
+            <button
+              type="button"
+              data-testid="v2-undo-close-btn"
+              onClick={handleUndoClose}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-t1 font-semibold text-foreground transition-colors hover:bg-white/20 cursor-pointer"
+              style={{
+                background: "rgba(255, 255, 255, 0.12)",
+                border: "1px solid rgba(255, 255, 255, 0.22)",
+              }}
+            >
+              <RotateCcw className="size-3" />
+              <span>復原</span>
+              <span className="opacity-60 font-mono">Ctrl+Z</span>
+            </button>
+            <button
+              type="button"
+              aria-label="關閉提示"
+              onClick={clearUndoClose}
+              className="grid size-5 place-items-center rounded-full text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="size-3" />
+            </button>
+          </div>,
+          document.body
+        )}
 
       {/* Portal 1：全域單一高透透明灰水銀覆蓋層（同列頁籤排序或目標頁籤列插入時隱藏） */}
       {draggingInfo &&

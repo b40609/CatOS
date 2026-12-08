@@ -51,6 +51,7 @@ interface TreeNodeRendererProps {
   onSwitchTab?: (leafId: string, cardId: CardId) => void;
   onCloseTab?: (leafId: string, cardId: CardId) => void;
   onAddTab?: (leafId: string, cardId: CardId) => void;
+  onToggleMaximize?: (leafId: string) => void;
   renderCard: (cardId: CardId) => ReactNode;
 }
 
@@ -142,6 +143,7 @@ function LeafCardPane({
   onSwitchTab,
   onCloseTab,
   onAddTab,
+  onToggleMaximize,
   renderCard,
 }: LeafCardPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -267,6 +269,19 @@ function LeafCardPane({
     window.addEventListener("pointercancel", cleanup);
   };
 
+  // 雙擊單卡標題列一鍵切換滿版專注（排除按鈕／輸入框等互動元件）
+  const handleCardDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!onToggleMaximize) return;
+    if ((e.target as HTMLElement).closest("button, a, input, select, textarea, [role='button'], [data-no-drag]")) {
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.clientY - rect.top <= 44) {
+      e.preventDefault();
+      onToggleMaximize(leaf.id);
+    }
+  };
+
   const stackableChoices = (availableCardsToStack ?? []).filter(
     (id) => !(tabList ? tabList.includes(id) : id === cardId)
   );
@@ -281,6 +296,7 @@ function LeafCardPane({
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onPointerDown={handlePointerDown}
+      onDoubleClick={handleCardDoubleClick}
       className={cn(
         "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none",
         seamStyle === "seamless" && "rounded-none border-0 shadow-none",
@@ -291,13 +307,20 @@ function LeafCardPane({
         isResizing && "pointer-events-none select-none"
       )}
     >
-      {/* 3A 上層頁籤列判定區（支援點擊切換、同列滑位互換、跨格直接吸進成頁籤並推開鄰居、拉離拆窗） */}
+      {/* 3A 上層頁籤列判定區（支援點擊切換、雙擊滿版專注、中鍵關閉、同列滑位互換、跨格吸納與拉離拆窗） */}
       {enableTabStacking && tabList && (
         <div
           data-testid={`leaf-tabbar-${leaf.id}`}
           data-tabbar-leaf={leaf.id}
           data-tab-insert-active={isInsertingHere ? "true" : undefined}
           data-no-drag
+          onDoubleClick={(e) => {
+            if (!onToggleMaximize) return;
+            if ((e.target as HTMLElement).closest("button[data-tab-action]")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onToggleMaximize(leaf.id);
+          }}
           className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none transition-colors duration-150"
           style={{
             background: isInsertingHere
@@ -396,11 +419,21 @@ function LeafCardPane({
                       data-tab-card-id={tid}
                       data-tab-dragging={isDraggedTab ? "true" : undefined}
                       onPointerDown={(e) => handleTabPointerDown(tid, e)}
+                      onMouseDown={(e) => {
+                        if (e.button === 1) e.preventDefault();
+                      }}
+                      onAuxClick={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onCloseTab?.(leaf.id, tid);
+                        }
+                      }}
                       onClick={() => {
                         if (Date.now() < suppressTabClickUntilRef.current) return;
                         onSwitchTab?.(leaf.id, tid);
                       }}
-                      title="點擊切換 · 在頁籤列左右拖動可互換順序 · 往下拉離可拆為獨立窗格"
+                      title="點擊切換 · 雙擊滿版專注 · 中鍵關閉 · 左右拖互換 · 往下拉拆窗"
                       className={cn(
                         "group/tab relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium cursor-pointer shrink-0",
                         isDraggedTab ? "z-30 cursor-grabbing" : "z-10 transition-colors"

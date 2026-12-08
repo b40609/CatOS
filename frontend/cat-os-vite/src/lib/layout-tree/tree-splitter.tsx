@@ -27,6 +27,7 @@ export function TreeSplitter({
   const seamStyle: ExtendedSeamStyle = propSeamStyle || storeSeamStyle || "seamless";
 
   const [isDragging, setIsDragging] = useState(false);
+  const [isSnapped, setIsSnapped] = useState(false);
   const splitterRef = useRef<HTMLDivElement>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -65,8 +66,14 @@ export function TreeSplitter({
         const currentCoord = isRow ? moveEvt.clientX : moveEvt.clientY;
         const delta = currentCoord - startCoord;
         const deltaRatio = delta / containerSize;
-        const nextRatio = Math.min(maxRatio, Math.max(minRatio, Number((startRatio + deltaRatio).toFixed(4))));
+        const rawNext = startRatio + deltaRatio;
+        // 接近 50% 中線 (±1.5%) 時輕微磁吸，方便雙欄／上下精準均分
+        const snapped = Math.abs(rawNext - 0.5) <= 0.015 && minRatio <= 0.5 && maxRatio >= 0.5;
+        const nextRatio = snapped
+          ? 0.5
+          : Math.min(maxRatio, Math.max(minRatio, Number(rawNext.toFixed(4))));
         latestRatio = nextRatio;
+        setIsSnapped(snapped);
         onRatioChange(nextRatio, false); // 拖曳中 120 FPS rAF，不呼叫持久化，0 I/O 阻塞
       });
     };
@@ -74,6 +81,7 @@ export function TreeSplitter({
     const onPointerUp = () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       setIsDragging(false);
+      setIsSnapped(false);
       onRatioChange(latestRatio, true); // 放開滑鼠時持久化儲存
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
@@ -93,6 +101,8 @@ export function TreeSplitter({
     <div
       ref={splitterRef}
       data-tree-splitter={direction}
+      data-dragging={isDragging ? "true" : undefined}
+      data-snapped={isSnapped ? "true" : undefined}
       onPointerDown={handlePointerDown}
       onDoubleClick={onReset}
       className={cn(
@@ -108,7 +118,7 @@ export function TreeSplitter({
             ? "w-[6px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
             : "h-[6px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
         ),
-        /* 1C 曜石大圓角：精準 10px 透氣純黑溝槽，平時純淨無雜訊，hover 浮現居中微光導軌 */
+        /* 1C 曜石大圓角：精準 10px 透氣純黑溝槽，平時純淨無雜訊，hover 浮現居中冷銀導軌 */
         seamStyle === "obsidian" && (
           isRow
             ? "w-[10px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
@@ -126,41 +136,48 @@ export function TreeSplitter({
             : "h-2.5 cursor-row-resize w-full -my-[3px]"
         )
       )}
-      title="拖曳自由拉伸 · 雙擊還原預設比例"
+      title="拖曳自由拉伸（接近 50% 自動磁吸）· 雙擊還原預設比例"
     >
-      {/* 分割線本體：1A 平時 1px 低對比共享暗線，hover 延遲 80ms 淡入香檳金導軌 */}
+      {/* 分割線導軌：全面統一冷中性高透銀灰微光（零黃偏），拖至 50% 磁吸時微亮回饋 */}
       <div
+        data-testid="tree-splitter-rail"
         className={cn(
           "pointer-events-none transition-all",
           seamStyle === "seamless" ? "duration-150 delay-75 group-hover:delay-75" : "duration-150",
           isRow ? "h-full" : "w-full",
-          seamStyle === "compact" && (
+          (seamStyle === "micro" || seamStyle === "obsidian") && (
             isDragging
-              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
-              : cn("bg-transparent group-hover:bg-primary/85", isRow ? "w-[1px]" : "h-[1px]")
+              ? cn(
+                  "rounded-full",
+                  isSnapped
+                    ? "bg-white/80 shadow-[0_0_12px_rgba(255,255,255,0.38)]"
+                    : "bg-white/50 shadow-[0_0_8px_rgba(255,255,255,0.2)]",
+                  isRow ? "w-[2px] h-full" : "h-[2px] w-full"
+                )
+              : cn("bg-transparent rounded-full group-hover:bg-white/28", isRow ? "w-[2px] h-14" : "h-[2px] w-14")
           ),
-          seamStyle === "micro" && (
+          (seamStyle === "compact" || seamStyle === "floating") && (
             isDragging
-              ? cn("bg-primary rounded-full shadow-[0_0_8px_var(--primary)]", isRow ? "w-[2px] h-full" : "h-[2px] w-full")
-              : cn("bg-transparent rounded-full group-hover:bg-primary/75", isRow ? "w-[2px] h-16" : "h-[2px] w-16")
-          ),
-          seamStyle === "obsidian" && (
-            isDragging
-              ? cn("bg-primary rounded-full shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px] h-full" : "h-[2px] w-full")
-              : cn("bg-transparent rounded-full group-hover:bg-primary/75", isRow ? "w-[2px] h-16" : "h-[2px] w-16")
+              ? cn(
+                  isSnapped
+                    ? "bg-white/80 shadow-[0_0_12px_rgba(255,255,255,0.38)]"
+                    : "bg-white/50 shadow-[0_0_8px_rgba(255,255,255,0.2)]",
+                  isRow ? "w-[2px]" : "h-[2px]"
+                )
+              : cn("bg-transparent group-hover:bg-white/30", isRow ? "w-[1px]" : "h-[1px]")
           ),
           seamStyle === "seamless" && (
             isDragging
-              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
+              ? cn(
+                  isSnapped
+                    ? "bg-white/80 shadow-[0_0_12px_rgba(255,255,255,0.38)]"
+                    : "bg-white/50 shadow-[0_0_8px_rgba(255,255,255,0.2)]",
+                  isRow ? "w-[2px]" : "h-[2px]"
+                )
               : cn(
-                  "bg-[rgba(244,236,220,0.085)] group-hover:bg-primary group-hover:shadow-[0_0_8px_var(--primary)]",
+                  "bg-white/[0.08] group-hover:bg-white/35",
                   isRow ? "w-[1px] group-hover:w-[2px]" : "h-[1px] group-hover:h-[2px]"
                 )
-          ),
-          seamStyle === "floating" && (
-            isDragging
-              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
-              : cn("bg-transparent group-hover:bg-primary/80", isRow ? "w-[1px]" : "h-[1px]")
           )
         )}
       />

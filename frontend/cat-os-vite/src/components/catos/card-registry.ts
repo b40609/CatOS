@@ -48,8 +48,8 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "allocation",
-    nameZh: "資金配置總覽",
-    nameEn: "Capital Allocation",
+    nameZh: "曝險與配置",
+    nameEn: "Exposure & Allocation",
     category: "資產風控",
     desc: "按策略／幣種／多空／損益／保證金 5 視角監控曝險上限，點擊圓環切換 % / x / $",
     icon: PieChart,
