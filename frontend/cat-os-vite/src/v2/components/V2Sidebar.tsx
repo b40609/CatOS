@@ -1,6 +1,7 @@
 import React, { useState, useRef } from "react";
 import {
   Activity,
+  CalendarDays,
   CandlestickChart,
   Cat,
   ChevronDown,
@@ -56,6 +57,7 @@ export const V2_NAV_GROUPS: V2NavGroup[] = [
     titleZh: "交易執行",
     titleEn: "Execution",
     items: [
+      { to: "/performance", labelZh: "績效與損益", labelEn: "Performance", icon: CalendarDays },
       { to: "/demo-bot", labelZh: "OKX 模擬盤", labelEn: "OKX Demo", icon: Radio },
       { to: "/bots", labelZh: "本機模擬實例", labelEn: "Local Sim", icon: Cpu },
       { to: "/live", labelZh: "OKX 實盤閘門", labelEn: "OKX Live", icon: Wallet },

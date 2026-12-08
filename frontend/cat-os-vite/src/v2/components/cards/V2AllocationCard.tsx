@@ -15,8 +15,8 @@ import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 
-/** MECE 四維度（移除與上方資金結構比例尺重疊的「保證金」分頁） */
-type Dimension = "bot" | "coin" | "direction" | "pnl";
+/** 高純度即時風控三維度（損益歸因移交專屬 /performance 頁面，資金結構條歸位左卡總權益下方） */
+type Dimension = "bot" | "coin" | "direction";
 type HudUnit = "pct" | "leverage" | "money";
 
 interface SliceItem {
@@ -58,12 +58,10 @@ function calcDonutHudFontSize(text: string, innerPx: number, maxPx: number, minP
 }
 
 /**
- * 需求 3（3A + 使用者精修交互）：
- * - 上方比例尺專注 100% 帳戶資金結構（保證金占用 IMR + 現貨資產 Spot + 可用 USDT）
- * - 下方互動圓餅圖：
- *   1) 恢復經典中心 `% · x · $` 單位循環切換按鈕（點中心直接切換，也可點個別單位）
- *   2) 圓環弧段改為「僅點擊鎖定／取消」（移除 hover），避免滑鼠穿過弧線進中心圈時閃爍！
- *   3) 右側／下方水平長條清單維持原有 hover 即時觸發邏輯（鼠標移上去立即預覽對應弧段與數值）
+ * 需求 3（方案 A + 1A）：
+ * - 資金結構比例尺已歸位至左卡「帳戶權益」總權益正下方，本卡 100% 聚焦即時曝險與配置
+ * - 精簡為 3 個高純度即時風控維度（Bot 交易員 / 幣種 / 多空），損益歸因移交專屬 /performance 頁
+ * - 圓餅圖依卡片寬高自適應放大至 200~240px，維持「上小標 → 正圓心主數值 → 下 %·x·$」零撞環、圓環僅點擊不閃爍、右側長條維持 hover
  */
 export function V2AllocationCard() {
   const pf = usePortfolioDashboard();
@@ -85,20 +83,23 @@ export function V2AllocationCard() {
   const [barHoveredId, setBarHoveredId] = useState<string | null>(null);
   /** 僅由點擊圓環弧段或長條鎖定（再點一次解除） */
   const [pinnedSliceId, setPinnedSliceId] = useState<string | null>(null);
-  const [hoveredScale, setHoveredScale] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [bodyW, setBodyW] = useState(380);
+  const [bodySize, setBodySize] = useState({ w: 480, h: 320 });
 
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setBodyW(e.contentRect.width);
+      for (const e of entries) {
+        const w = Math.floor(e.contentRect.width);
+        const h = Math.floor(e.contentRect.height);
+        setBodySize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const sideBySide = bodyW >= 430;
+  const sideBySide = bodySize.w >= 410;
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -108,86 +109,7 @@ export function V2AllocationCard() {
     return m;
   }, [rosterBots]);
 
-  // 1. 帳戶資金結構比例尺（100% 總權益精確拆解：保證金占用 + 現貨非 USDT 資產 + 可用 USDT）
-  const structureSegments = useMemo(() => {
-    if (pf && pfData?.account && fig && fig.equity && fig.equity > 0) {
-      const equity = fig.equity;
-      const imr = Math.max(0, Math.min(equity, fig.imr ?? 0));
-      const spotNonUsdt = (pfData.account.spot ?? []).reduce((acc, s) => {
-        if (s.ccy === "USDT") return acc;
-        const usd = toPlotNumber(s.eq_usd);
-        return acc + (Number.isFinite(usd) && usd > 0 ? usd : 0);
-      }, 0);
-      const spotClamped = Math.max(0, Math.min(equity - imr, spotNonUsdt));
-      const availClamped = Math.max(0, Math.min(equity - imr - spotClamped, fig.availUsdt ?? 0));
-      const reserved = Math.max(0, equity - imr - spotClamped - availClamped);
-      const total = Math.max(1e-6, equity);
-
-      const segs: Array<{ id: string; label: string; value: number; pct: number; color: string }> = [];
-      if (imr > 0.01) {
-        segs.push({
-          id: "imr",
-          label: "保證金占用",
-          value: imr,
-          pct: (imr / total) * 100,
-          color: "#C8A96E",
-        });
-      }
-      if (spotClamped > 0.01) {
-        segs.push({
-          id: "spot",
-          label: "現貨資產",
-          value: spotClamped,
-          pct: (spotClamped / total) * 100,
-          color: "#6E9EC9",
-        });
-      }
-      if (reserved > 1) {
-        segs.push({
-          id: "reserved",
-          label: "全倉／凍結",
-          value: reserved,
-          pct: (reserved / total) * 100,
-          color: "#9E8CE8",
-        });
-      }
-      segs.push({
-        id: "avail",
-        label: "可用 USDT",
-        value: availClamped,
-        pct: (availClamped / total) * 100,
-        color: "rgba(244,236,220,0.22)",
-      });
-      return segs;
-    }
-
-    const eq = summary?.equity ? toPlotNumber(summary.equity) : 0;
-    const notionalUsed = positions.reduce(
-      (acc, p) => acc + Math.abs(toPlotNumber(p.notional ?? "0") || 0),
-      0
-    );
-    const used = Math.min(eq, Math.max(0, notionalUsed));
-    const avail = Math.max(0, eq - used);
-    const total = Math.max(1e-6, eq);
-    return [
-      {
-        id: "used",
-        label: "持倉占用",
-        value: used,
-        pct: eq > 0 ? (used / total) * 100 : 0,
-        color: "#C8A96E",
-      },
-      {
-        id: "avail",
-        label: "可用 USDT",
-        value: avail,
-        pct: eq > 0 ? (avail / total) * 100 : 100,
-        color: "rgba(244,236,220,0.22)",
-      },
-    ];
-  }, [pf, pfData, fig, summary, positions]);
-
-  // 2. 四維度圓餅切片與中心三單位（% / x / $）讀值計算
+  // 三維度圓餅切片與中心三單位（% / x / $）讀值計算
   const { slices, hudValue, hudSub, hudColor, canToggleUnit } = useMemo<{
     slices: SliceItem[];
     hudValue: string;
@@ -358,32 +280,6 @@ export function V2AllocationCard() {
           canToggleUnit: true,
         };
       }
-
-      // pnl（各 Bot 交易員損益貢獻）
-      const rows: SliceItem[] = pfData.instances
-        .map((inst) => {
-          const pnl = toPlotNumber(inst.pnl_usdt);
-          const bot = botByStrategy.get(inst.strategy_id);
-          return {
-            id: inst.strategy_id,
-            strategyId: inst.strategy_id,
-            label: bot?.name ?? STRATEGY_SHORT_NAME[inst.strategy_id] ?? inst.label,
-            sub: pnl >= 0 ? "正貢獻" : "回撤中",
-            value: Math.abs(pnl),
-            displayValue: fmtUsdt(pnl, { sign: true }) ?? "$0",
-            color: pnl >= 0 ? "var(--v2-up)" : "var(--v2-down)",
-            isLoss: pnl < 0,
-          };
-        })
-        .filter((x) => x.value > 0);
-      const totalPnl = pfData.instances.reduce((a, i) => a + (toPlotNumber(i.pnl_usdt) || 0), 0);
-      return {
-        slices: rows,
-        hudValue: fmtUsdt(totalPnl, { sign: true }) ?? "$0",
-        hudSub: "Bot 累計損益",
-        hudColor: totalPnl > 0 ? "var(--v2-up)" : totalPnl < 0 ? "var(--v2-down)" : "var(--v2-fg)",
-        canToggleUnit: false,
-      };
     }
 
     // 本機虛擬模擬 fallback
@@ -430,12 +326,14 @@ export function V2AllocationCard() {
 
   const totalSliceVal = useMemo(() => slices.reduce((a, s) => a + s.value, 0), [slices]);
 
-  // 圓餅幾何（修長錶盤比例，提供更充裕的圓心安全寬度）
+  // 圓餅幾何（解放上方比例尺後，自適應放大至 200~240px 錶盤比例，提供從容讀數與氣場）
   const R = 72;
   const C = 2 * Math.PI * R;
-  const donutPx = sideBySide ? 160 : 136;
+  const donutPx = sideBySide
+    ? Math.max(196, Math.min(240, Math.floor(Math.min(Math.max(210, bodySize.h - 24), bodySize.w * 0.44))))
+    : Math.max(156, Math.min(196, Math.floor(bodySize.w * 0.56)));
   const innerCirclePx = (130 / 180) * donutPx;
-  const hudValueFontPx = calcDonutHudFontSize(hudValue, innerCirclePx, sideBySide ? 22 : 18, 10);
+  const hudValueFontPx = calcDonutHudFontSize(hudValue, innerCirclePx, sideBySide ? 28 : 22, 12);
   const arcData = useMemo(() => {
     let acc = 0;
     return slices.map((s) => {
@@ -454,8 +352,6 @@ export function V2AllocationCard() {
     arcData.find((a) => a.strategyId && a.strategyId === focusedStrategyId) ??
     null;
 
-  const activeScaleSeg = structureSegments.find((s) => s.id === hoveredScale) ?? null;
-
   const handleSliceClick = (arc: (typeof arcData)[number]) => {
     setPinnedSliceId((prev) => (prev === arc.id ? null : arc.id));
     if (arc.strategyId) {
@@ -465,13 +361,13 @@ export function V2AllocationCard() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 標頭 + 四維度切換（拖曳空白標題列可即時換位／分裂） */}
+      {/* 標頭 + 純三維度切換（拖曳空白標題列可即時換位／分裂） */}
       <div
         className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
         <h3 className="text-t4 font-semibold text-foreground truncate">
-          {isZh ? "資金配置總覽" : "Capital Allocation"}
+          {isZh ? "曝險與配置" : "Exposure & Allocation"}
         </h3>
         <div className="flex items-center gap-0.5 shrink-0" role="tablist" data-no-drag>
           {(
@@ -479,7 +375,6 @@ export function V2AllocationCard() {
               { id: "bot", label: "Bot 交易員" },
               { id: "coin", label: "幣種" },
               { id: "direction", label: "多空" },
-              { id: "pnl", label: "損益" },
             ] as const
           ).map((t) => {
             const on = dim === t.id;
@@ -494,13 +389,13 @@ export function V2AllocationCard() {
                   setPinnedSliceId(null);
                   setBarHoveredId(null);
                 }}
-                className="relative px-1.5 py-1 text-t1 font-medium transition-colors cursor-pointer"
+                className="relative px-2 py-1 text-t1 font-medium transition-colors cursor-pointer"
                 style={{ color: on ? "var(--v2-fg)" : "var(--v2-muted)" }}
               >
                 {t.label}
                 {on && (
                   <span
-                    className="absolute right-1 bottom-0 left-1 h-[1.5px] rounded-full"
+                    className="absolute right-1.5 bottom-0 left-1.5 h-[1.5px] rounded-full"
                     style={{ background: "var(--v2-accent)" }}
                   />
                 )}
@@ -510,60 +405,14 @@ export function V2AllocationCard() {
         </div>
       </div>
 
-      {/* 內容 */}
+      {/* 內容：100% 空間專注大錶盤互動圓餅圖 + 右側水平排行長條 */}
       <div
         ref={bodyRef}
-        className="v2-scroll flex flex-1 min-h-0 flex-col justify-between overflow-y-auto px-4 py-3 gap-2.5"
+        className="v2-scroll flex flex-1 min-h-0 flex-col justify-center overflow-y-auto px-4 py-3"
       >
-        {/* 上方：100% 帳戶資金結構比例尺（保證金 + 現貨 + 可用 USDT） */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-t1">
-            <span className="text-muted-foreground">
-              {activeScaleSeg ? activeScaleSeg.label : "資金結構比例尺"}
-            </span>
-            <span className="v2-num text-foreground">
-              {activeScaleSeg
-                ? `${fmtUsdt(activeScaleSeg.value) ?? "—"} (${activeScaleSeg.pct.toFixed(1)}%)`
-                : fig?.marginUsagePct !== null && fig?.marginUsagePct !== undefined
-                ? `保證金率 ${fig.marginUsagePct.toFixed(1)}%`
-                : fmtUsdt(fig?.equity ?? null) ?? "—"}
-            </span>
-          </div>
-
-          <div className="flex h-2.5 w-full overflow-hidden rounded-full gap-[2px]">
-            {structureSegments.map((seg) => (
-              <div
-                key={seg.id}
-                onMouseEnter={() => setHoveredScale(seg.id)}
-                onMouseLeave={() => setHoveredScale(null)}
-                style={{
-                  width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
-                  background: seg.color,
-                  opacity: hoveredScale && hoveredScale !== seg.id ? 0.45 : 1,
-                }}
-                className="h-full transition-opacity cursor-pointer"
-                title={`${seg.label}: ${fmtUsdt(seg.value) ?? "—"} (${seg.pct.toFixed(1)}%)`}
-              />
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
-            {structureSegments.map((seg) => (
-              <span key={seg.id} className="inline-flex items-center gap-1.5 v2-num">
-                <span className="size-1.5 rounded-full" style={{ background: seg.color }} />
-                <span>{seg.label}</span>
-                <span className="text-foreground/80">
-                  {fmtUsdt(seg.value, { digits: 0 }) ?? "—"} ({seg.pct.toFixed(0)}%)
-                </span>
-              </span>
-            ))}
-          </div>
-        </div>
-
-        {/* 下方：互動式圓餅圖（圓環點選觸發、圓心 % · x · $ 穩穩切換） + 右側水平長條圖（維持 hover 即時觸發） */}
         <div
-          className={`flex flex-1 min-h-0 items-center gap-3 ${
-            sideBySide ? "flex-row" : "flex-col"
+          className={`flex w-full items-center gap-5 ${
+            sideBySide ? "flex-row" : "flex-col gap-3"
           }`}
           data-no-drag
         >
@@ -635,7 +484,7 @@ export function V2AllocationCard() {
                       fontSize: calcDonutHudFontSize(
                         `${Math.round(activeSlice.share * 100)}%`,
                         innerCirclePx,
-                        sideBySide ? 22 : 19,
+                        sideBySide ? 28 : 22,
                         12
                       ),
                     }}

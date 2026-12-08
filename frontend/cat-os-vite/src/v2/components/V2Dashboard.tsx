@@ -1,17 +1,11 @@
-import { useEffect, useMemo } from "react";
-import { ArrowUpRight, Lock } from "lucide-react";
-import {
-  PortfolioDashboardProvider,
-  StaticPortfolioDashboardProvider,
-} from "@/state/dashboardData";
-import { buildShowcaseInstances } from "@/adapters/showcase-instances";
+import { useEffect } from "react";
 import { WorkspaceGrid } from "@/components/catos/workspace-grid";
 import { WidgetGalleryDrawer } from "@/components/catos/widget-gallery-drawer";
 import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card";
 import { useLayoutStore, type CardId } from "@/state/layoutStore";
 import type { LayoutNode } from "@/lib/layout-tree/types";
-import { useRouter } from "@/lib/router";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { V2EnvDataScope } from "./V2EnvDataScope";
 import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
 import { V2StrategiesCard } from "./cards/V2StrategiesCard";
@@ -71,38 +65,6 @@ function renderV2Card(cardId: CardId) {
   }
 }
 
-function LiveShowcaseBanner() {
-  const { navigate } = useRouter();
-  return (
-    <div
-      className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md px-3.5 py-2 text-t2"
-      style={{
-        border: "1px solid rgba(217, 83, 96, 0.35)",
-        background: "rgba(217, 83, 96, 0.09)",
-      }}
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <Lock className="size-3.5 shrink-0" style={{ color: "var(--v2-down)" }} />
-        <span className="font-semibold" style={{ color: "var(--v2-down)" }}>
-          OKX 實盤 · 程式層硬鎖
-        </span>
-        <span className="text-muted-foreground truncate">
-          目前顯示示範假資料供預覽版面與互動，未連線實盤且絕不送出任何實盤委託
-        </span>
-      </div>
-      <button
-        type="button"
-        onClick={() => navigate("/live")}
-        className="inline-flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-t1 font-medium text-foreground hover:opacity-85 cursor-pointer"
-        style={{ border: "1px solid var(--v2-border-strong)", background: "var(--v2-surface)" }}
-      >
-        <span>實盤前置檢核</span>
-        <ArrowUpRight className="size-3" />
-      </button>
-    </div>
-  );
-}
-
 function DashboardWorkspace() {
   const layoutDrawerOpen = useV2WorkspaceStore((s) => s.editMode);
   const setLayoutDrawerOpen = useV2WorkspaceStore((s) => s.setEditMode);
@@ -149,29 +111,9 @@ function DashboardWorkspace() {
  * - OKX 實盤 (live)：程式層硬鎖，顯示明確標註之示範假資料 (StaticPortfolioDashboardProvider)
  */
 export function V2Dashboard() {
-  const envMode = useV2WorkspaceStore((s) => s.envMode);
-  const showcaseData = useMemo(() => buildShowcaseInstances(), []);
-
-  if (envMode === "live") {
-    return (
-      <StaticPortfolioDashboardProvider
-        data={showcaseData}
-        envLabel="OKX 實盤硬鎖 · 示範假資料"
-      >
-        <LiveShowcaseBanner />
-        <DashboardWorkspace />
-      </StaticPortfolioDashboardProvider>
-    );
-  }
-
-  if (envMode === "demo") {
-    return (
-      <PortfolioDashboardProvider pollMs={15000}>
-        <DashboardWorkspace />
-      </PortfolioDashboardProvider>
-    );
-  }
-
-  // envMode === "local"：本機虛擬模擬真資料（不掛 PortfolioDashboardProvider，全部卡片直連 catStore）
-  return <DashboardWorkspace />;
+  return (
+    <V2EnvDataScope>
+      <DashboardWorkspace />
+    </V2EnvDataScope>
+  );
 }

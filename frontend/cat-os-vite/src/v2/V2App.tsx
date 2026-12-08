@@ -6,6 +6,11 @@ import { applyV2ThemeToDom, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { V2Shell } from "@/v2/components/V2Shell";
 import { V2Dashboard } from "@/v2/components/V2Dashboard";
 
+// v2 原生專屬子頁（純黑瑞士私行風格）
+const V2PerformancePage = lazy(() =>
+  import("@/v2/pages/V2PerformancePage").then((m) => ({ default: m.V2PerformancePage }))
+);
+
 // 既有專業子頁：懶載入掛進 .v2-legacy-host，完全不動舊頁原碼，維持全功能可用
 const BotsPage = lazy(() => import("@/pages/bots").then((m) => ({ default: m.Route.component })));
 const DemoBotPage = lazy(() => import("@/pages/demo-bot").then((m) => ({ default: m.Route.component })));
@@ -83,14 +88,19 @@ function V2RouterView() {
     stateAdapter.init().catch(console.error);
   }, []);
 
+  const isPerformance = path === "/performance";
   const LegacyComp =
-    path === "/"
+    path === "/" || isPerformance
       ? null
       : LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
 
   return (
     <V2Shell>
-      {LegacyComp ? (
+      {isPerformance ? (
+        <Suspense fallback={<LoadingView />}>
+          <V2PerformancePage />
+        </Suspense>
+      ) : LegacyComp ? (
         <div className="v2-legacy-host">
           <Suspense fallback={<LoadingView />}>
             <LegacyComp />
