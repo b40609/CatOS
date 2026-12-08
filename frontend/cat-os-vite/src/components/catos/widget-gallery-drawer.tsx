@@ -519,11 +519,11 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
           )}
 
           {/* ================================================= */}
-          {/* TAB 3: 頂部狀態列微模組 (K線時鐘、8H資金費、自選行情總線) */}
+          {/* TAB 3: 頂部狀態列微模組 (K 線收盤倒數、資金費結算倒數、自選行情報價列) */}
           {/* ================================================= */}
           {activeTab === "header" && (
             <div className="space-y-2.5">
-              {/* 1. K 線收盤倒數時鐘 */}
+              {/* 1. K 線收盤倒數 */}
               <div
                 className={cn(
                   "p-3 rounded-xl border transition-all flex flex-col gap-2.5",
@@ -547,7 +547,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
                     <div>
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-semibold text-foreground">
-                          K 線收盤倒數時鐘
+                          K 線收盤倒數
                         </span>
                         <span className="text-t1 font-mono px-1 rounded bg-black/40 text-primary border border-primary/30">
                           閉合信號
@@ -604,7 +604,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
                 )}
               </div>
 
-              {/* 2. 8H 資金費結算時鐘 */}
+              {/* 2. 資金費結算倒數 */}
               <div
                 className={cn(
                   "p-3 rounded-xl border transition-all flex items-center justify-between gap-3",
@@ -627,7 +627,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
                   <div>
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-semibold text-foreground">
-                        8H 資金費結算時鐘
+                        資金費結算倒數
                       </span>
                       <span className="text-t1 font-mono px-1 rounded bg-black/40 text-muted-foreground border border-white/[0.06]">
                         UTC 切日
@@ -659,7 +659,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
                 </button>
               </div>
 
-              {/* 3. 自選標的行情總線 (支援自選標的池與自動跟隨) */}
+              {/* 3. 自選行情報價列 (支援自選標的池與自動跟隨) */}
               <div
                 className={cn(
                   "p-3 rounded-xl border transition-all flex flex-col gap-2.5",
@@ -683,14 +683,14 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
                     <div>
                       <div className="flex items-center gap-1.5">
                         <span className="text-xs font-semibold text-foreground">
-                          自選標的行情總線
+                          自選行情報價列
                         </span>
                         <span className="text-t1 font-mono px-1 rounded bg-black/40 text-primary border border-primary/30">
                           動態標的池
                         </span>
                       </div>
                       <p className="text-t2 text-muted-foreground leading-tight mt-0.5">
-                        頂部標記價格、跳動指示與 24H 漲跌總線
+                        頂部標記價格、跳動指示與 24H 漲跌報價列
                       </p>
                     </div>
                   </div>

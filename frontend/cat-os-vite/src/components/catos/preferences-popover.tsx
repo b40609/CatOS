@@ -52,13 +52,11 @@ export function PreferencesPopover() {
     accentColor,
     colorConvention,
     fontScale,
-    interfaceMode,
     overviewLayout,
     setSurfaceTone,
     setAccentColor,
     setColorConvention,
     setFontScale,
-    setInterfaceMode,
     setOverviewLayout,
   } = usePersonalOs();
 
@@ -340,38 +338,6 @@ export function PreferencesPopover() {
                     )}
                   >
                     {isZh ? ly.labelZh : ly.labelEn}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 5.5 側欄模組深度 */}
-          <div className="space-y-1.5">
-            <div className="text-t2 font-medium text-muted-foreground">
-              {isZh ? "側欄模組顯示" : "Sidebar Modules"}
-            </div>
-            <div className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-background/80 p-0.5">
-              {(
-                [
-                  { id: "pro", labelZh: "完整工作台", labelEn: "Full OS" },
-                  { id: "lite", labelZh: "自訂精簡", labelEn: "Custom Lite" },
-                ] as const
-              ).map((m) => {
-                const active = interfaceMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setInterfaceMode(m.id)}
-                    className={cn(
-                      "h-7 rounded border text-t2 font-medium transition-colors cursor-pointer",
-                      active
-                        ? "border-primary/50 bg-primary/15 text-primary font-semibold"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {isZh ? m.labelZh : m.labelEn}
                   </button>
                 );
               })}

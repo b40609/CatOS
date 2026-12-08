@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { ShieldCheck, Database, Terminal, Server, RefreshCw, Palette } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { SystemSubNav } from "@/components/catos/section-subnav";
 import { OsPersonalizationPanel } from "@/components/catos/os-personalization-panel";
 import { Button } from "@/components/ui/button";
 import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
@@ -14,8 +13,8 @@ import { backendSyncText } from "@/lib/status-truth";
 export const Route = createFileRoute("/settings")({
   head: () => ({
     meta: [
-      { title: "系統設定 (Settings) — catOS Quant Terminal" },
-      { name: "description", content: "catOS 系統設定：OKX KOL 專用子帳戶約束、本機執行底座與介面個人化。" },
+      { title: "系統設定 — catOS" },
+      { name: "description", content: "catOS 系統設定：本機服務連線、帳戶交易規則、預設風控門檻與外觀顯示。" },
     ],
   }),
   component: SettingsPage,
@@ -72,11 +71,10 @@ function SettingsPage() {
 
   return (
     <AppShell>
-      <SystemSubNav active="settings" />
       <PageHead
         code="SYSTEM // SETTINGS"
-        title="設定"
-        desc="OKX 專用子帳戶合約安全 · 本機 Localhost 執行邊界 · 介面偏好"
+        title="系統設定"
+        desc="本機服務連線與版本 · 帳戶交易規則 · 預設風控門檻 · 外觀顯示"
         right={
           <div className="flex items-center gap-2">
             <Button
@@ -148,87 +146,84 @@ function SettingsPage() {
             </div>
 
             <div className="rounded-lg border border-border/60 bg-background/40 p-2.5 space-y-1">
-              <span className="text-t2 text-muted-foreground block">工作區契約合約</span>
+              <span className="text-t2 text-muted-foreground block">工作區介面版本</span>
               <span className="text-xs font-bold text-foreground block">
                 {online && workspaceVer ? workspaceVer.contract : "未連線（不適用）"}
               </span>
-              <span className="text-t1 text-muted-foreground">Localhost Only</span>
+              <span className="text-t1 text-muted-foreground">僅限本機連線</span>
             </div>
           </div>
         </Panel>
 
-        {/* ==================== 1. OKX KOL 交易員專用約束 ==================== */}
+        {/* ==================== 2. 帳戶交易規則 ==================== */}
         <Panel
-          title="OKX 帳戶規則"
-          meta={<span className="rounded bg-primary/10 border border-primary/20 px-2 py-0.5 text-t2 font-mono text-primary">STRICT INVARIANTS</span>}
+          title="帳戶交易規則"
+          meta={<span className="rounded bg-primary/10 border border-primary/20 px-2 py-0.5 text-t2 font-mono text-primary">執行保護</span>}
         >
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="rounded-lg border border-border/60 bg-background/40 p-3.5 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">OKX 委託標籤注入契約</span>
+                <span className="text-xs font-semibold text-foreground">保證金與持倉模式</span>
                 <span className="rounded bg-secondary border border-border px-2 py-0.5 text-t2 font-mono text-muted-foreground">
-                  Supervisor 固定注入（契約）
+                  USDT 永續合約
                 </span>
               </div>
-              <p className="font-mono text-xs font-semibold text-muted-foreground tracking-wider">
-                [PROTECTED // INJECTED BY SUPERVISOR]
+              <p className="font-mono text-sm font-bold text-foreground">
+                全倉 (cross) · 單向淨持倉 (net_mode)
               </p>
               <p className="text-t3 text-muted-foreground leading-relaxed">
-                由 Supervisor 底層強制靜默注入所有 OKX SWAP 委託（含平倉與緊急通道），前端與策略層完全隔離保護。
+                所有金額、價格、部位與保證金一律採用高精度 Decimal 與 SQLite 帳本儲存，避免浮點數誤差。
               </p>
             </div>
 
             <div className="rounded-lg border border-border/60 bg-background/40 p-3.5 space-y-2">
-              <span className="text-xs font-semibold text-foreground">保證金與部位模式</span>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-foreground">憑證隔離與委託保護</span>
+                <span className="rounded bg-secondary border border-border px-2 py-0.5 text-t2 font-mono text-muted-foreground">
+                  後端層管控
+                </span>
+              </div>
               <p className="font-mono text-sm font-bold text-foreground">
-                cross (全倉) + net_mode (單向淨持倉)
+                前端零金鑰 · 實盤程式層硬鎖
               </p>
               <p className="text-t3 text-muted-foreground leading-relaxed">
-                金額、價格、部位與保證金全面採用 Python Decimal 與 SQLite TEXT，禁止使用 float 浮點運算。
+                OKX 委託標記與風控閘門由後端 Supervisor 統一管控，前端不接觸 API 金鑰，實盤下單維持關閉。
               </p>
             </div>
           </div>
         </Panel>
 
-        {/* ==================== 2. 本機底座架構約束 ==================== */}
+        {/* ==================== 3. 系統環境與預設風控 ==================== */}
         <Panel
-          title="系統資訊"
-          meta={<span className="text-t2 font-mono text-muted-foreground">Localhost Only</span>}
+          title="系統環境與預設風控"
+          meta={<span className="text-t2 font-mono text-muted-foreground">127.0.0.1:8770</span>}
         >
           <div className="space-y-3 text-xs">
             <div className="flex items-center justify-between border-b border-border/50 pb-2">
               <div className="flex items-center gap-2">
                 <Terminal className="size-4 text-primary" />
-                <span className="font-medium text-foreground">後端與儲存核心</span>
+                <span className="font-medium text-foreground">本機輕量架構</span>
               </div>
-              <span className="font-mono text-muted-foreground">Python 3.11+ · SQLite (WAL 模式)</span>
-            </div>
-
-            <div className="flex items-center justify-between border-b border-border/50 pb-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="size-4 text-up" />
-                <span className="font-medium text-foreground">嚴格禁止外部依賴</span>
-              </div>
-              <span className="font-mono text-muted-foreground">禁止 Docker · 禁止 PostgreSQL · 禁止 Redis</span>
+              <span className="font-mono text-muted-foreground">Python 3.11+ · SQLite (WAL) · 單機免外部資料庫</span>
             </div>
 
             <div className="flex items-center justify-between border-b border-border/50 pb-2">
               <div className="flex items-center gap-2">
                 <Database className="size-4 text-primary" />
-                <span className="font-medium text-foreground">FastAPI 監聽範圍</span>
+                <span className="font-medium text-foreground">本機服務位址</span>
               </div>
-              <span className="font-mono text-muted-foreground">僅綁定 127.0.0.1 本機回送位址</span>
+              <span className="font-mono text-muted-foreground">僅監聽 127.0.0.1（不對外網公開）</span>
             </div>
 
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="size-4 text-amber-400" />
-                <span className="font-medium text-foreground">風控權益基準</span>
+                <span className="font-medium text-foreground">預設風控門檻</span>
               </div>
               <span className="font-mono text-muted-foreground">
                 {defaultLimits
-                  ? `新 run 預設：有效槓桿上限 ${formatDecimal(defaultLimits.leverage, { digits: 1, suffix: "x" })} · 單幣占比 ${formatRatioPct(defaultLimits.symbol_share, { sign: false })} · Soft ${formatRatioPct(defaultLimits.soft_loss, { sign: false })} / Hard ${formatRatioPct(defaultLimits.hard_loss, { sign: false })}`
-                  : "未連線（讀取後端 risk.Limits() 預設）"}
+                  ? `有效槓桿上限 ${formatDecimal(defaultLimits.leverage, { digits: 1, suffix: "x" })} · 單幣占比 ${formatRatioPct(defaultLimits.symbol_share, { sign: false })} · Soft ${formatRatioPct(defaultLimits.soft_loss, { sign: false })} / Hard ${formatRatioPct(defaultLimits.hard_loss, { sign: false })}`
+                  : "未連線（連線後讀取預設風控設定）"}
               </span>
             </div>
           </div>

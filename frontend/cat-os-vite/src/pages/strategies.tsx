@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
-import { Play } from "lucide-react";
+import { Cpu, Layers, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
 import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
@@ -9,6 +9,8 @@ import { useInstances, useSingleBot } from "@/components/catos/instance-widgets"
 import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
+import { DemoBotContent } from "@/pages/demo-bot";
+import { BotsContent } from "@/pages/bots";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
@@ -104,7 +106,19 @@ function StrategyListItem({
   );
 }
 
-function StrategyCenter() {
+export type StrategyHubTab = "catalog" | "demo" | "local";
+
+const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof Layers }[] = [
+  { id: "catalog", label: "策略庫", icon: Layers },
+  { id: "demo", label: "OKX 模擬盤", icon: Radio },
+  { id: "local", label: "本機模擬盤", icon: Cpu },
+];
+
+export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab } = {}) {
+  const [tab, setTab] = useState<StrategyHubTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const instances = useInstances(15000);
   const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
@@ -211,6 +225,36 @@ function StrategyCenter() {
 
   return (
     <AppShell>
+      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤 */}
+      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
+        {STRATEGY_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(t.id)}
+              className={cn(
+                "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
+                active
+                  ? "border-primary/60 bg-primary/15 text-primary font-semibold"
+                  : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="size-3.5" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "demo" && <DemoBotContent />}
+      {tab === "local" && <BotsContent />}
+      {tab === "catalog" && (
+        <>
       <PageHead
         code="module / strategy-center"
         title="策略中心"
@@ -515,6 +559,8 @@ function StrategyCenter() {
         onClose={() => setDeployDrawerOpen(false)}
         onChanged={reloadDeployable}
       />
+        </>
+      )}
     </AppShell>
   );
 }

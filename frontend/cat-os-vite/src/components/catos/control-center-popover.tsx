@@ -74,7 +74,6 @@ export function ControlCenterPopover() {
     accentColor,
     colorConvention,
     fontScale,
-    interfaceMode,
     overviewLayout,
     showStatusBar,
     pinnedTopControls,
@@ -82,7 +81,6 @@ export function ControlCenterPopover() {
     setAccentColor,
     setColorConvention,
     setFontScale,
-    setInterfaceMode,
     setOverviewLayout,
     setShowStatusBar,
     togglePinnedTopControl,
@@ -356,31 +354,13 @@ export function ControlCenterPopover() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <div className={cn(tileRailCls, "grid-cols-2")}>
-                <button
-                  type="button"
-                  onClick={() => setInterfaceMode("pro")}
-                  className={tabBtnCls(interfaceMode === "pro")}
-                >
-                  全模組
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInterfaceMode("lite")}
-                  className={tabBtnCls(interfaceMode === "lite")}
-                >
-                  自訂側欄
-                </button>
-              </div>
-              <div className={cn(tileRailCls, "grid-cols-2")}>
-                <button type="button" onClick={() => setLanguage("zh-TW")} className={tabBtnCls(language === "zh-TW")}>
-                  繁中
-                </button>
-                <button type="button" onClick={() => setLanguage("en")} className={tabBtnCls(language === "en")}>
-                  EN
-                </button>
-              </div>
+            <div className={cn(tileRailCls, "grid-cols-2")}>
+              <button type="button" onClick={() => setLanguage("zh-TW")} className={tabBtnCls(language === "zh-TW")}>
+                繁中
+              </button>
+              <button type="button" onClick={() => setLanguage("en")} className={tabBtnCls(language === "en")}>
+                EN
+              </button>
             </div>
 
             {/* 仿 macOS Menu Bar：自訂釘選到頂列 */}

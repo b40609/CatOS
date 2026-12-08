@@ -86,7 +86,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
   );
 }
 
-function DemoBotPage() {
+export function DemoBotContent() {
   const { enabled: showcaseEnabled } = useShowcaseMode();
   const [activityTabPick, setActivityTab] = useState<ActivityTab | null>(null);
   const [overview, setOverview] = useState<DemoBotOverviewDTO | null>(null);
@@ -173,8 +173,7 @@ function DemoBotPage() {
   const isFlatPos = !run?.position || /^-?0+(\.0*)?$/.test(run.position);
 
   return (
-    <AppShell>
-      <div className="mx-auto w-full max-w-[1640px]">
+    <div className="mx-auto w-full max-w-[1640px]">
       <PageHead code="OKX DEMO" title="OKX 模擬盤 · 單幣 BTC Bot"
                 desc="舊版單幣 Bot：核准啟停、運行觀測、保底停損與成交（四大策略改在「策略中心」各自啟停）"
                 right={
@@ -416,7 +415,6 @@ function DemoBotPage() {
           </div>
         </>
       )}
-      </div>
 
       <DemoDeployDrawer
         open={deployOpen}
@@ -467,6 +465,14 @@ function DemoBotPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function DemoBotPage() {
+  return (
+    <AppShell>
+      <DemoBotContent />
     </AppShell>
   );
 }

@@ -11,23 +11,15 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import {
-  Activity,
   AlertOctagon,
-  ArrowLeftRight,
-  BarChart3,
   Bot,
-  BrainCircuit,
-  Building2,
+  CalendarDays,
   CandlestickChart,
-  ClipboardList,
   Cpu,
-  Globe,
   History,
   Layers,
   LayoutDashboard,
   LayoutGrid,
-  Microscope,
-  Newspaper,
   PanelBottom,
   Radar,
   Radio,
@@ -39,7 +31,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Telescope,
-  Users,
   Wallet,
   X,
   type LucideIcon,
@@ -65,62 +56,52 @@ interface PageEntry {
 /** 全站頁面目錄：手機搜尋頁的「全部功能」格狀入口與桌機指令面板共用同一份 */
 const PAGE_GROUPS: { title: string; items: PageEntry[] }[] = [
   {
-    title: "帳戶與執行",
+    title: "交易執行",
     items: [
-      { to: "/", label: "系統總覽", icon: LayoutDashboard, keywords: ["home", "首頁", "overview"] },
+      { to: "/", label: "帳戶總覽", icon: LayoutDashboard, keywords: ["home", "首頁", "overview"] },
+      { to: "/performance", label: "交易績效", hint: "損益日曆 · 月報 · 勝率", icon: CalendarDays, keywords: ["performance", "review", "績效", "覆盤", "日曆"] },
+      { to: "/risk", label: "帳戶風控系統", hint: "Kill-Switch · 鎖存", icon: ShieldCheck, keywords: ["kill-switch", "kill", "re-arm", "熔斷", "鎖存", "緊急停止", "風控"] },
+      { to: "/live", label: "實盤檢核", hint: "安全檢核與硬鎖", icon: ShieldCheck, keywords: ["live", "實盤", "檢核"] },
+      { to: "/logs", label: "事件日誌", hint: "系統事件流", icon: ScrollText, keywords: ["logs", "日誌", "事件"] },
       { to: "/account", label: "帳戶", hint: "權益 · 持倉 · 排程", icon: Wallet, keywords: ["account", "權益"] },
+    ],
+  },
+  {
+    title: "策略研發",
+    items: [
+      { to: "/strategies", label: "策略中心", hint: "策略庫 · 模擬盤", icon: Layers, keywords: ["strategies", "策略"] },
       { to: "/demo-bot", label: "OKX 模擬盤", hint: "OKX Demo", icon: Radio, keywords: ["demo", "bot", "模擬"] },
-      { to: "/bots", label: "本機實例", icon: Cpu, keywords: ["bots", "local", "實例監控"] },
-      { to: "/live", label: "OKX 實盤", hint: "閘門與硬鎖", icon: ShieldCheck, keywords: ["live", "實盤閘門"] },
-    ],
-  },
-  {
-    title: "行情與情報",
-    items: [
-      { to: "/pro-chart", label: "專業圖表", hint: "多幣分頁 K 線", icon: CandlestickChart, keywords: ["chart", "kline", "K線", "圖表"] },
-      { to: "/markets", label: "行情總覽", hint: "報價 · 漲跌 · 費率", icon: BarChart3, keywords: ["markets", "行情", "報價"] },
-      { to: "/radar", label: "行情雷達", hint: "異動與自訂選幣", icon: Radar, keywords: ["radar", "選幣", "異動"] },
-      { to: "/derivatives", label: "衍生品", hint: "期權 · 費率 · CME", icon: Activity, keywords: ["GEX", "Hyperliquid", "資金費率", "funding", "OI", "清算"] },
-      { to: "/flows", label: "資金流", hint: "ETF · 穩定幣", icon: ArrowLeftRight, keywords: ["ETF", "flows", "穩定幣", "淨流入"] },
-      { to: "/us-stocks", label: "美股", hint: "指數 · 板塊 · 概念股", icon: Building2, keywords: ["stocks", "RRG", "板塊"] },
-      { to: "/macro", label: "總經", hint: "淨流動性 · CFTC", icon: Globe, keywords: ["FRED", "CFTC", "macro"] },
-      { to: "/news", label: "資訊早報", hint: "早報 · 日曆 · 公告", icon: Newspaper, keywords: ["news", "日曆", "公告"] },
-      { to: "/intel-hub", label: "即時情報", icon: Telescope, keywords: ["intel", "情報"] },
-      { to: "/copy", label: "鏈上鏡像", hint: "聰明錢 · 地址鏡像", icon: Users, keywords: ["mirror", "跟單", "鏡像"] },
-    ],
-  },
-  {
-    title: "策略研究",
-    items: [
-      { to: "/strategies", label: "策略中心", icon: Layers, keywords: ["strategies", "策略"] },
+      { to: "/bots", label: "本機模擬盤", icon: Cpu, keywords: ["bots", "local", "本機"] },
       { to: "/backtest", label: "歷史回測", icon: History, keywords: ["backtest", "回測"] },
       { to: "/optimization", label: "參數優化", icon: Settings2, keywords: ["optimization", "優化"] },
       { to: "/validation", label: "滾動驗證", icon: Repeat2, keywords: ["walk-forward", "驗證"] },
-      { to: "/review", label: "策略覆盤", icon: ClipboardList, keywords: ["review", "覆盤"] },
-      { to: "/ai-lab", label: "AI 結構審查", icon: BrainCircuit, keywords: ["AI", "交易計畫"] },
-      { to: "/research-lab", label: "研究與計算機", hint: "槓桿存活 · 計算機", icon: Microscope, keywords: ["計算機", "research", "倉位"] },
-      { to: "/bot-studio", label: "機器人工作室", hint: "網格 · 定投 · 套利", icon: Bot, keywords: ["grid", "網格", "定投"] },
     ],
   },
   {
-    title: "風控與系統",
+    title: "行情看盤",
     items: [
-      { to: "/risk", label: "風控中心", hint: "Kill-Switch · 鎖存", icon: ShieldCheck, keywords: ["kill-switch", "kill", "re-arm", "熔斷", "鎖存", "緊急停止"] },
-      { to: "/logs", label: "系統日誌", icon: ScrollText, keywords: ["logs", "日誌"] },
+      { to: "/pro-chart", label: "專業圖表", hint: "多幣分頁 K 線", icon: CandlestickChart, keywords: ["chart", "kline", "K線", "圖表"] },
+      { to: "/radar", label: "行情雷達", hint: "異動與自訂選幣", icon: Radar, keywords: ["radar", "markets", "選幣", "異動", "行情"] },
+      { to: "/intel-hub", label: "即時市場情報", hint: "總經 · 期權 · 套利 · 美股", icon: Telescope, keywords: ["intel", "macro", "GEX", "Hyperliquid", "美股", "情報"] },
+    ],
+  },
+  {
+    title: "系統管理",
+    items: [
       { to: "/settings", label: "系統設定", icon: Settings2, keywords: ["settings", "設定"] },
     ],
   },
 ];
 
 const QUICK_LINKS: { label: string; to: string }[] = [
+  { label: "帳戶總覽", to: "/" },
+  { label: "交易績效", to: "/performance" },
+  { label: "帳戶風控系統", to: "/risk" },
+  { label: "策略中心", to: "/strategies" },
+  { label: "歷史回測", to: "/backtest" },
   { label: "專業圖表", to: "/pro-chart" },
   { label: "行情雷達", to: "/radar" },
-  { label: "模擬盤", to: "/demo-bot" },
-  { label: "資金費率", to: "/derivatives" },
-  { label: "歷史回測", to: "/backtest" },
-  { label: "策略中心", to: "/strategies" },
-  { label: "風控中心", to: "/risk" },
-  { label: "計算機", to: "/research-lab" },
+  { label: "即時市場情報", to: "/intel-hub" },
 ];
 
 const matches = (entry: PageEntry, q: string) =>
@@ -459,7 +440,7 @@ export function CommandPalette() {
           <CommandItem onSelect={() => handleNav("/risk")} keywords={["kill", "緊急停止"]} className="cursor-pointer">
             <AlertOctagon className="mr-2 size-4 text-bad" />
             <span>Kill-Switch 緊急停止</span>
-            <span className="ml-auto pl-3 text-t2 text-muted-foreground">前往風控中心</span>
+            <span className="ml-auto pl-3 text-t2 text-muted-foreground">前往帳戶風控系統</span>
           </CommandItem>
         </CommandGroup>
       </CommandList>

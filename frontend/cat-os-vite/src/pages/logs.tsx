@@ -2,7 +2,6 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Pause, Play, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { SystemSubNav } from "@/components/catos/section-subnav";
 import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
 import { MAX_STORED_EVENTS, useCatStore } from "@/state/catStore";
@@ -48,7 +47,7 @@ function matchesFilter(ev: EventDTO, filter: LogFilter): boolean {
   return ev.level === filter;
 }
 
-function LogsPage() {
+export function LogsContent() {
   const events = useCatStore((s) => s.events);
   const eventsOmitted = useCatStore((s) => s.eventsOmitted);
   const bots = useCatStore((s) => s.bots);
@@ -97,11 +96,10 @@ function LogsPage() {
     : "尚無事件 · 在實例監控頁啟動模擬 run 後顯示";
 
   return (
-    <AppShell>
-      <SystemSubNav active="logs" />
+    <div>
       <PageHead
         code="syslog // stream"
-        title="執行紀錄"
+        title="系統事件日誌"
         desc="本機模擬事件：run 狀態、訊號、成交與風控，依事件順序"
         right={
           <button
@@ -155,8 +153,8 @@ function LogsPage() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="search events..."
-              className="w-44 bg-transparent font-mono text-t3 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+              placeholder="搜尋事件…"
+              className="w-44 bg-transparent font-mono text-base sm:text-t3 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
             />
           </label>
         </div>
@@ -199,6 +197,14 @@ function LogsPage() {
           </div>
         </div>
       </Panel>
+    </div>
+  );
+}
+
+function LogsPage() {
+  return (
+    <AppShell>
+      <LogsContent />
     </AppShell>
   );
 }
