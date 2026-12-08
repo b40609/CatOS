@@ -14,6 +14,7 @@ import { toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 /** 高純度即時風控三維度（損益歸因移交專屬 /performance 頁面，資金結構條歸位左卡總權益下方） */
 type Dimension = "bot" | "coin" | "direction";
@@ -513,62 +514,63 @@ export function V2AllocationCard() {
             {/* 中心圓互動 HUD：遵循圓形幾何（上小標 → 正圓心最寬處放主數值 → 下單位切換／輔值），不撞環、不跳動 */}
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
               {activeSlice ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPinnedSliceId(null);
-                    if (activeSlice.strategyId && focusedStrategyId === activeSlice.strategyId) {
-                      setFocusedStrategyId(null);
-                    }
-                  }}
-                  title="點擊解除鎖定，返回總覽"
-                  style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
-                  className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
-                    isTinyDonut ? "gap-0.5 py-0" : "gap-1 py-1"
-                  }`}
-                >
-                  {!isTinyDonut && (
-                    <span
-                      className="text-t1 leading-none text-muted-foreground truncate"
-                      style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
-                    >
-                      {activeSlice.label}
-                    </span>
-                  )}
-                  <span
-                    className="v2-num font-bold text-foreground leading-none tracking-tight whitespace-nowrap"
-                    style={{
-                      fontSize: calcDonutHudFontSize(
-                        `${Math.round(activeSlice.share * 100)}%`,
-                        innerCirclePx,
-                        isTinyDonut ? 16 : isMidDonut ? 21 : sideBySide ? 28 : 22,
-                        10
-                      ),
+                <V2Tooltip label="點擊解除鎖定，返回總覽" side="top">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinnedSliceId(null);
+                      if (activeSlice.strategyId && focusedStrategyId === activeSlice.strategyId) {
+                        setFocusedStrategyId(null);
+                      }
                     }}
+                    style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
+                    className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                      isTinyDonut ? "gap-0.5 py-0" : "gap-1 py-1"
+                    }`}
                   >
-                    {(activeSlice.share * 100).toFixed(0)}%
-                  </span>
-                  <span
-                    className="v2-num text-t1 leading-none text-muted-foreground whitespace-nowrap truncate"
-                    style={{ maxWidth: Math.round(innerCirclePx * 0.78) }}
-                  >
-                    {isTinyDonut ? activeSlice.label : activeSlice.displayValue}
-                  </span>
-                </button>
+                    {!isTinyDonut && (
+                      <span
+                        className="text-t1 leading-none text-muted-foreground truncate"
+                        style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
+                      >
+                        {activeSlice.label}
+                      </span>
+                    )}
+                    <span
+                      className="v2-num font-bold text-foreground leading-none tracking-tight whitespace-nowrap"
+                      style={{
+                        fontSize: calcDonutHudFontSize(
+                          `${Math.round(activeSlice.share * 100)}%`,
+                          innerCirclePx,
+                          isTinyDonut ? 16 : isMidDonut ? 21 : sideBySide ? 28 : 22,
+                          10
+                        ),
+                      }}
+                    >
+                      {(activeSlice.share * 100).toFixed(0)}%
+                    </span>
+                    <span
+                      className="v2-num text-t1 leading-none text-muted-foreground whitespace-nowrap truncate"
+                      style={{ maxWidth: Math.round(innerCirclePx * 0.78) }}
+                    >
+                      {isTinyDonut ? activeSlice.label : activeSlice.displayValue}
+                    </span>
+                  </button>
+                </V2Tooltip>
               ) : (
                 <div
                   style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
                   className="pointer-events-auto flex flex-col items-center justify-center"
                 >
-                  <button
-                    type="button"
-                    disabled={!canToggleUnit}
-                    onClick={() => canToggleUnit && setHudUnit((u) => nextHudUnit(u))}
-                    title={canToggleUnit ? "點擊切換顯示單位（% → x → $）" : undefined}
-                    className={`flex flex-col items-center justify-center rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
-                      isTinyDonut ? "gap-0.5" : "gap-1"
-                    } ${canToggleUnit ? "cursor-pointer" : "cursor-default"}`}
-                  >
+                  <V2Tooltip label="切換單位（% → x → $）" disabled={!canToggleUnit} side="top">
+                    <button
+                      type="button"
+                      disabled={!canToggleUnit}
+                      onClick={() => canToggleUnit && setHudUnit((u) => nextHudUnit(u))}
+                      className={`flex flex-col items-center justify-center rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                        isTinyDonut ? "gap-0.5" : "gap-1"
+                      } ${canToggleUnit ? "cursor-pointer" : "cursor-default"}`}
+                    >
                     {!isTinyDonut && (
                       <span
                         className="text-t1 leading-none text-muted-foreground truncate"
@@ -584,6 +586,7 @@ export function V2AllocationCard() {
                       {hudValue}
                     </span>
                   </button>
+                  </V2Tooltip>
 
                   {canToggleUnit && !isTinyDonut && (
                     <div

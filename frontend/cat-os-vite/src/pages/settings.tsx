@@ -1,246 +1,190 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
-import { ShieldCheck, Database, Terminal, Server, RefreshCw, SlidersHorizontal } from "lucide-react";
-import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
-import { Button } from "@/components/ui/button";
-import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
-import { useCatStore } from "@/state/catStore";
-import { formatDecimal, formatRatioPct } from "@/lib/format";
-import { backendSyncText } from "@/lib/status-truth";
+import {
+  Eye,
+  Layers,
+  Palette,
+  RotateCcw,
+  Server,
+  Sparkles,
+  Type,
+} from "lucide-react";
+import { AppShell } from "@/components/catos/shell";
+import {
+  SWISS_NOIR_DEFAULT,
+  applyV2ThemeToDom,
+  useV2ThemeStore,
+} from "@/v2/store/v2ThemeStore";
+import {
+  useV2WorkspaceStore,
+  type V2AppearanceMode,
+  type V2SettingsTab,
+} from "@/v2/store/v2WorkspaceStore";
+import {
+  APPEARANCE_MODE_META,
+  AppearanceModeSwitcher,
+  FullAppearanceTabContent,
+} from "@/v2/components/AppearanceControls";
+import { SystemSettingsContent } from "@/v2/components/SystemSettingsContent";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export const Route = createFileRoute("/settings")({
   head: () => ({
     meta: [
       { title: "系統設定 — catOS" },
-      { name: "description", content: "catOS 系統設定：本機服務連線、帳戶交易規則、預設風控門檻與外觀顯示。" },
+      { name: "description", content: "catOS 統一設定中心：外觀個人化、本機服務連線與預設風控。" },
     ],
   }),
   component: SettingsPage,
 });
 
-interface WorkspaceVersion {
-  contract: string;
-  build_id: string;
-  current_build_id: string;
-  restart_required: boolean;
-  ui: string;
-  observed_at: string;
-}
+const NAV_ITEMS: ReadonlyArray<{
+  id: V2SettingsTab;
+  labelZh: string;
+  labelEn: string;
+  icon: typeof Palette;
+}> = [
+  { id: "profiles", labelZh: "外觀場景", labelEn: "Presets", icon: Sparkles },
+  { id: "color", labelZh: "色彩偏好", labelEn: "Color", icon: Palette },
+  { id: "surface", labelZh: "材質與背景", labelEn: "Surface", icon: Layers },
+  { id: "type", labelZh: "字體與動效", labelEn: "Display", icon: Type },
+  { id: "system", labelZh: "系統與風控", labelEn: "System & Risk", icon: Server },
+];
 
 function SettingsPage() {
-  const defaultLimits = useCatStore((s) => s.killSwitch?.default_limits ?? null);
+  const { config, update, resetDefault } = useV2ThemeStore();
+  const setAppearanceMode = useV2WorkspaceStore((s) => s.setAppearanceMode);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
-  const [researchVer, setResearchVer] = useState<ResearchVersion | null>(null);
-  const [workspaceVer, setWorkspaceVer] = useState<WorkspaceVersion | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [online, setOnline] = useState(false);
+  const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
+  const [tab, setTab] = useState<V2SettingsTab>("profiles");
+  const [comparing, setComparing] = useState(false);
 
-  // notify：使用者按「檢測」時用 toast 回報結果；進頁面的自動檢測不跳通知
-  const checkBackend = async (notify = false) => {
-    setChecking(true);
-    try {
-      const ver = await researchApi.getVersion();
-      setResearchVer(ver);
-      setOnline(true);
-      if (notify) toast.success("8770 連線正常");
-      try {
-        const wsRes = await fetch("/api/workspace/version");
-        if (wsRes.ok) {
-          const wsData = await wsRes.json();
-          setWorkspaceVer(wsData);
-        } else {
-          setWorkspaceVer(null);
-        }
-      } catch {
-        setWorkspaceVer(null);
-      }
-    } catch {
-      if (notify) toast.error("連不到 8770 後端");
-      setOnline(false);
-      setResearchVer(null);
-      setWorkspaceVer(null);
-    } finally {
-      setChecking(false);
+  const isZh = config.language !== "en";
+
+  const handleSelectMode = (next: V2AppearanceMode) => {
+    setAppearanceMode(next);
+    const meta = APPEARANCE_MODE_META[next];
+    if (next === "C") {
+      openSettingsModal(tab);
+    } else if (next === "A" || next === "B") {
+      setPersonalizationOpen(true);
     }
+    toast(`已切換至模式 ${next}：${meta.name}`, { duration: 1800 });
   };
-
-  useEffect(() => {
-    checkBackend();
-  }, []);
 
   return (
     <AppShell>
-      <PageHead
-        code="SYSTEM // SETTINGS"
-        title="系統設定"
-        desc="本機服務連線與版本 · 帳戶交易規則 · 預設風控門檻 · 外觀顯示"
-        right={
+      <div className="mx-auto max-w-[1040px] space-y-4">
+        {/* 頂部精簡標頭：含 4 模式切換＋對比／回復純 Icon */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 pb-3"
+          style={{ borderBottom: "1px solid var(--v2-border)" }}
+        >
+          <h1 className="text-base font-semibold text-foreground tracking-tight">
+            {isZh ? "系統與外觀設定" : "Settings"}
+          </h1>
+
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={checking}
-              onClick={() => checkBackend(true)}
-              className="h-6 text-t2 font-mono border-border bg-surface hover:bg-surface-raised"
-            >
-              <RefreshCw className={checking ? "size-3 mr-1 animate-spin" : "size-3 mr-1"} /> 檢測 8770 連線
-            </Button>
-          </div>
-        }
-      />
+            <span className="hidden sm:inline text-t1 text-muted-foreground">
+              呼叫模式
+            </span>
+            <AppearanceModeSwitcher onSelectMode={handleSelectMode} />
 
-      <div className="space-y-4">
-        {/* ==================== 0. 外觀個人化入口（與系統設定分工） ==================== */}
-        <Panel
-          title={
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="size-3.5 text-primary" />
-              <span>外觀個人化</span>
-            </div>
-          }
-          meta={<span className="text-t1 font-mono text-muted-foreground">右側即時預覽抽屜</span>}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              主題強調色、漲跌配色、卡片材質與圓角、介面語言、全域字級與外觀場景皆集中於右側「外觀個人化」抽屜，調整時可在左側即時預覽。
-            </p>
-            <button
-              type="button"
-              onClick={() => setPersonalizationOpen(true)}
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-primary/50 bg-primary/14 px-3.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/22 cursor-pointer"
-            >
-              <SlidersHorizontal className="size-3.5" />
-              <span>開啟外觀個人化</span>
-            </button>
-          </div>
-        </Panel>
+            <V2Tooltip label={isZh ? "按住對比預設外觀" : "Hold to compare"} side="bottom">
+              <button
+                type="button"
+                aria-label="按住對比預設外觀"
+                onPointerDown={() => {
+                  setComparing(true);
+                  applyV2ThemeToDom(SWISS_NOIR_DEFAULT);
+                }}
+                onPointerUp={() => {
+                  setComparing(false);
+                  applyV2ThemeToDom(config);
+                }}
+                onPointerLeave={() => {
+                  if (comparing) {
+                    setComparing(false);
+                    applyV2ThemeToDom(config);
+                  }
+                }}
+                className="grid size-8 place-items-center rounded-lg transition-colors cursor-pointer"
+                style={{
+                  border: comparing ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
+                  background: comparing ? "var(--v2-accent-soft)" : "transparent",
+                  color: comparing ? "var(--v2-accent)" : "var(--v2-muted)",
+                }}
+              >
+                <Eye className="size-4" />
+              </button>
+            </V2Tooltip>
 
-        {/* ==================== 1. 即時後端服務與契約連線狀態 ==================== */}
-        <Panel
-          title={
-            <div className="flex items-center gap-2">
-              <Server className="size-3.5 text-primary" />
-              <span>本機服務</span>
-            </div>
-          }
-          meta={
-            online ? (
-              <span className="flex items-center gap-1.5 text-t2 font-mono text-up bg-up/10 border border-up/25 px-2 py-0.5 rounded">
-                <span className="size-2 rounded-full bg-up" />
-                <span>已連線</span>
-              </span>
+            <V2IconButton
+              tooltip={isZh ? "回復原廠預設外觀" : "Reset Default"}
+              onClick={() => {
+                const prev = { ...config };
+                resetDefault();
+                toast(isZh ? "已回復原廠預設外觀" : "Restored default appearance", {
+                  action: {
+                    label: isZh ? "復原" : "Undo",
+                    onClick: () => update(prev),
+                  },
+                });
+              }}
+              className="v2-icon-hover"
+              style={{ border: "1px solid var(--v2-border)" }}
+            >
+              <RotateCcw className="size-3.5" />
+            </V2IconButton>
+          </div>
+        </div>
+
+        {/* 雙欄設定主體（模式 D 原生體驗，手機自動收成頂部橫向頁籤） */}
+        <div className="grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-5 items-start">
+          <nav
+            aria-label="設定分類"
+            className="flex md:flex-col gap-1 overflow-x-auto no-scrollbar pb-1 md:pb-0 md:sticky md:top-4"
+          >
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className="flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-t2 font-medium transition-colors cursor-pointer"
+                  style={{
+                    background: active ? "var(--v2-accent-soft)" : "transparent",
+                    color: active ? "var(--v2-fg)" : "var(--v2-muted)",
+                    border: active ? "1px solid var(--v2-accent-ring)" : "1px solid transparent",
+                  }}
+                >
+                  <Icon
+                    className="size-4 shrink-0"
+                    style={{ color: active ? "var(--v2-accent)" : undefined }}
+                  />
+                  <span className="whitespace-nowrap">{isZh ? item.labelZh : item.labelEn}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div
+            className="rounded-xl p-5"
+            style={{
+              background: "var(--v2-surface)",
+              border: "1px solid var(--v2-border)",
+            }}
+          >
+            {tab === "system" ? (
+              <SystemSettingsContent />
             ) : (
-              <span className="flex items-center gap-1.5 text-t2 font-mono text-down bg-down/10 border border-down/25 px-2 py-0.5 rounded">
-                <span className="size-2 rounded-full bg-down" />
-                <span>未連線</span>
-              </span>
-            )
-          }
-        >
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 font-mono text-xs">
-            <div className="rounded-lg border border-border/60 bg-background/40 p-2.5 space-y-1">
-              <span className="text-t2 text-muted-foreground block">研究核心模式</span>
-              <span className="text-xs font-bold text-foreground block">
-                {online && researchVer ? researchVer.mode : "未連線（不適用）"}
-              </span>
-              <span className="text-t1 text-muted-foreground">單合約 · Decimal 核心</span>
-            </div>
-
-            <div className="rounded-lg border border-border/60 bg-background/40 p-2.5 space-y-1">
-              <span className="text-t2 text-muted-foreground block">目前執行 Build ID</span>
-              <span className="text-xs font-bold text-primary block truncate" title={online ? researchVer?.build_id : undefined}>
-                {online && researchVer?.build_id ? `${researchVer.build_id.slice(0, 16)}...` : "不適用"}
-              </span>
-              <span className={researchVer?.restart_required || workspaceVer?.restart_required ? "text-t1 text-amber-400 font-semibold" : "text-t1 text-muted-foreground"}>
-                {backendSyncText(online, researchVer, workspaceVer)}
-              </span>
-            </div>
-
-            <div className="rounded-lg border border-border/60 bg-background/40 p-2.5 space-y-1">
-              <span className="text-t2 text-muted-foreground block">工作區介面版本</span>
-              <span className="text-xs font-bold text-foreground block">
-                {online && workspaceVer ? workspaceVer.contract : "未連線（不適用）"}
-              </span>
-              <span className="text-t1 text-muted-foreground">僅限本機連線</span>
-            </div>
+              <FullAppearanceTabContent tab={tab} />
+            )}
           </div>
-        </Panel>
-
-        {/* ==================== 2. 帳戶交易規則 ==================== */}
-        <Panel
-          title="帳戶交易規則"
-          meta={<span className="rounded bg-primary/10 border border-primary/20 px-2 py-0.5 text-t2 font-mono text-primary">執行保護</span>}
-        >
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="rounded-lg border border-border/60 bg-background/40 p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">保證金與持倉模式</span>
-                <span className="rounded bg-secondary border border-border px-2 py-0.5 text-t2 font-mono text-muted-foreground">
-                  USDT 永續合約
-                </span>
-              </div>
-              <p className="font-mono text-sm font-bold text-foreground">
-                全倉 (cross) · 單向淨持倉 (net_mode)
-              </p>
-              <p className="text-t3 text-muted-foreground leading-relaxed">
-                所有金額、價格、部位與保證金一律採用高精度 Decimal 與 SQLite 帳本儲存，避免浮點數誤差。
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-border/60 bg-background/40 p-3.5 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-foreground">憑證隔離與委託保護</span>
-                <span className="rounded bg-secondary border border-border px-2 py-0.5 text-t2 font-mono text-muted-foreground">
-                  後端層管控
-                </span>
-              </div>
-              <p className="font-mono text-sm font-bold text-foreground">
-                前端零金鑰 · 實盤程式層硬鎖
-              </p>
-              <p className="text-t3 text-muted-foreground leading-relaxed">
-                OKX 委託標記與風控閘門由後端 Supervisor 統一管控，前端不接觸 API 金鑰，實盤下單維持關閉。
-              </p>
-            </div>
-          </div>
-        </Panel>
-
-        {/* ==================== 3. 系統環境與預設風控 ==================== */}
-        <Panel
-          title="系統環境與預設風控"
-          meta={<span className="text-t2 font-mono text-muted-foreground">127.0.0.1:8770</span>}
-        >
-          <div className="space-y-3 text-xs">
-            <div className="flex items-center justify-between border-b border-border/50 pb-2">
-              <div className="flex items-center gap-2">
-                <Terminal className="size-4 text-primary" />
-                <span className="font-medium text-foreground">本機輕量架構</span>
-              </div>
-              <span className="font-mono text-muted-foreground">Python 3.11+ · SQLite (WAL) · 單機免外部資料庫</span>
-            </div>
-
-            <div className="flex items-center justify-between border-b border-border/50 pb-2">
-              <div className="flex items-center gap-2">
-                <Database className="size-4 text-primary" />
-                <span className="font-medium text-foreground">本機服務位址</span>
-              </div>
-              <span className="font-mono text-muted-foreground">僅監聽 127.0.0.1（不對外網公開）</span>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="size-4 text-amber-400" />
-                <span className="font-medium text-foreground">預設風控門檻</span>
-              </div>
-              <span className="font-mono text-muted-foreground">
-                {defaultLimits
-                  ? `有效槓桿上限 ${formatDecimal(defaultLimits.leverage, { digits: 1, suffix: "x" })} · 單幣占比 ${formatRatioPct(defaultLimits.symbol_share, { sign: false })} · Soft ${formatRatioPct(defaultLimits.soft_loss, { sign: false })} / Hard ${formatRatioPct(defaultLimits.hard_loss, { sign: false })}`
-                  : "未連線（連線後讀取預設風控設定）"}
-              </span>
-            </div>
-          </div>
-        </Panel>
+        </div>
       </div>
     </AppShell>
   );

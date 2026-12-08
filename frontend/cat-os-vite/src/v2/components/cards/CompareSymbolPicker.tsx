@@ -6,6 +6,8 @@ import {
   fetchLiveOkxMarket,
   type LiveOkxTickerRow,
 } from "@/adapters/pro-analytics-adapter";
+import { usePresence } from "@/v2/hooks/usePresence";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export interface OverlaySymbolItem {
   /** OKX instId，例如 BTC-USDT-SWAP 或 BTC-USDT */
@@ -89,6 +91,7 @@ export function CompareSymbolPicker({
   onClearAll,
 }: CompareSymbolPickerProps) {
   const [open, setOpen] = useState(false);
+  const { mounted, state: popState } = usePresence(open, 150);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<MarketCandidate[]>(FALLBACK_POPULAR);
   const [totalSwaps, setTotalSwaps] = useState<number | null>(null);
@@ -223,30 +226,30 @@ export function CompareSymbolPicker({
         const isLoading = loadingIds.has(item.instId);
         const err = errorByInst[item.instId];
         return (
-          <span
-            key={item.instId}
-            title={err ? `${item.instId} 載入失敗：${err}` : item.instId}
-            className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1"
-            style={{
-              border: `1px solid ${err ? "var(--v2-down)" : `${item.color}88`}`,
-              background: err ? "var(--v2-down-soft)" : `${item.color}18`,
-              color: err ? "var(--v2-down)" : item.color,
-            }}
-          >
+          <V2Tooltip key={item.instId} label={err ? `${item.instId} 載入失敗：${err}` : item.instId} side="top">
             <span
-              className={`size-1.5 rounded-full ${isLoading ? "animate-pulse" : ""}`}
-              style={{ background: err ? "var(--v2-down)" : item.color }}
-            />
-            <span>{item.base}</span>
-            <button
-              type="button"
-              onClick={() => onToggle(item.instId, item.base)}
-              aria-label={`移除疊加 ${item.base}`}
-              className="hover:opacity-75 cursor-pointer"
+              className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1"
+              style={{
+                border: `1px solid ${err ? "var(--v2-down)" : `${item.color}88`}`,
+                background: err ? "var(--v2-down-soft)" : `${item.color}18`,
+                color: err ? "var(--v2-down)" : item.color,
+              }}
             >
-              <X className="size-2.5" />
-            </button>
-          </span>
+              <span
+                className={`size-1.5 rounded-full ${isLoading ? "animate-pulse" : ""}`}
+                style={{ background: err ? "var(--v2-down)" : item.color }}
+              />
+              <span>{item.base}</span>
+              <button
+                type="button"
+                onClick={() => onToggle(item.instId, item.base)}
+                aria-label={`移除疊加 ${item.base}`}
+                className="hover:opacity-75 cursor-pointer"
+              >
+                <X className="size-2.5" />
+              </button>
+            </span>
+          </V2Tooltip>
         );
       })}
 
@@ -269,12 +272,13 @@ export function CompareSymbolPicker({
       </button>
 
       {/* Portal 浮層選單 */}
-      {open &&
+      {mounted &&
         createPortal(
           <div
             ref={popRef}
             data-no-drag
-            className="fixed z-[90] flex flex-col overflow-hidden rounded-lg"
+            data-state={popState}
+            className="v2-popover-surface fixed z-[90] flex flex-col overflow-hidden rounded-lg"
             style={{
               top: `${pos.top}px`,
               left: `${pos.left}px`,

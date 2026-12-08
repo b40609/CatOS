@@ -22,6 +22,7 @@ import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore, type V2TraderBot } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { BotEditorModal } from "@/v2/components/BotEditorModal";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 type SubTab = "bots" | "positions" | "orders";
 
@@ -173,20 +174,21 @@ export function V2StrategiesCard() {
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
-            aria-label="新增 Bot 交易員"
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-t1 font-semibold transition-all hover:brightness-110 cursor-pointer"
-            style={{
-              background: "var(--v2-accent)",
-              color: "var(--v2-accent-ink)",
-              boxShadow: "0 2px 10px rgba(212, 178, 114, 0.22)",
-            }}
-          >
-            <Plus className="size-3" strokeWidth={2.4} />
-            <span>新增 Bot</span>
-          </button>
+          <V2Tooltip label="新增 Bot 交易員" side="bottom">
+            <button
+              type="button"
+              onClick={() => openCreateModal()}
+              aria-label="新增 Bot 交易員"
+              className="grid size-[26px] place-items-center rounded-[9px] transition-colors hover:bg-white/[0.08] cursor-pointer"
+              style={{
+                background: "var(--v2-accent-soft)",
+                border: "1px solid var(--v2-accent-ring)",
+                color: "var(--v2-accent)",
+              }}
+            >
+              <Plus className="size-3.5" strokeWidth={2.2} />
+            </button>
+          </V2Tooltip>
         </div>
       </div>
 
@@ -349,41 +351,44 @@ export function V2StrategiesCard() {
                           )}
 
                           {sid && inst && (
-                            <button
-                              type="button"
-                              onClick={() => setFocusedStrategyId(focused ? null : sid)}
-                              title={focused ? "取消聚焦" : `於權益圖聚焦 ${bot.name}`}
-                              aria-label={`於權益圖聚焦 ${bot.name}`}
-                              className="grid size-7 place-items-center rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer"
-                              style={{
-                                background: focused ? `${bot.color}22` : "transparent",
-                                color: focused ? bot.color : "var(--v2-muted)",
-                              }}
-                            >
-                              <Crosshair className="size-3.5" />
-                            </button>
+                            <V2Tooltip label={focused ? "取消聚焦" : `聚焦 ${bot.name}`} side="top">
+                              <button
+                                type="button"
+                                onClick={() => setFocusedStrategyId(focused ? null : sid)}
+                                aria-label={`於權益圖聚焦 ${bot.name}`}
+                                className="grid size-7 place-items-center rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                style={{
+                                  background: focused ? `${bot.color}22` : "transparent",
+                                  color: focused ? bot.color : "var(--v2-muted)",
+                                }}
+                              >
+                                <Crosshair className="size-3.5" />
+                              </button>
+                            </V2Tooltip>
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() => setModalState({ open: true, editingBot: bot })}
-                            title={`編輯 ${bot.name}`}
-                            aria-label={`編輯 ${bot.name}`}
-                            className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
-                          >
-                            <Pencil className="size-3.5" />
-                          </button>
-
-                          {sid && inst && (
+                          <V2Tooltip label={`編輯 ${bot.name}`} side="top">
                             <button
                               type="button"
-                              onClick={() => navigate(`/strategy/${sid}`)}
-                              title="開啟策略詳情頁"
-                              aria-label={`開啟 ${bot.name} 策略詳情`}
+                              onClick={() => setModalState({ open: true, editingBot: bot })}
+                              aria-label={`編輯 ${bot.name}`}
                               className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
-                              <ArrowUpRight className="size-3.5" />
+                              <Pencil className="size-3.5" />
                             </button>
+                          </V2Tooltip>
+
+                          {sid && inst && (
+                            <V2Tooltip label="策略詳情頁" side="top">
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/strategy/${sid}`)}
+                                aria-label={`開啟 ${bot.name} 策略詳情`}
+                                className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
+                              >
+                                <ArrowUpRight className="size-3.5" />
+                              </button>
+                            </V2Tooltip>
                           )}
                         </div>
                       </div>

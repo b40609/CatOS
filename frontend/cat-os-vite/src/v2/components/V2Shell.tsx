@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Bell,
   CandlestickChart,
@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Menu,
+  Search,
   SlidersHorizontal,
   Telescope,
   X,
@@ -15,25 +16,47 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useCatStore } from "@/state/catStore";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Sidebar } from "./V2Sidebar";
 import { ModeCapsule } from "./ModeCapsule";
 import { PersonalizationDrawer } from "./PersonalizationDrawer";
 import { V2NotificationCenter } from "./V2NotificationCenter";
+import { V2CommandPalette } from "./V2CommandPalette";
+import { V2IconButton, V2Tooltip } from "./V2Tooltip";
+import { APPEARANCE_MODE_META } from "./AppearanceControls";
 
 interface V2ShellProps {
   children: ReactNode;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT" ||
+    target.isContentEditable
+  );
 }
 
 export function V2Shell({ children }: V2ShellProps) {
   const { path, navigate } = useRouter();
   const isMobile = useIsMobile();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuPresence = usePresence(mobileMenuOpen, 180);
 
+  const appearanceMode = useV2WorkspaceStore((s) => s.appearanceMode);
   const editMode = useV2WorkspaceStore((s) => s.editMode);
   const setEditMode = useV2WorkspaceStore((s) => s.setEditMode);
+  const personalizationOpen = useV2WorkspaceStore((s) => s.personalizationOpen);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
+  const settingsModalOpen = useV2WorkspaceStore((s) => s.settingsModalOpen);
+  const setSettingsModalOpen = useV2WorkspaceStore((s) => s.setSettingsModalOpen);
+  const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const notificationsOpen = useV2WorkspaceStore((s) => s.notificationsOpen);
   const setNotificationsOpen = useV2WorkspaceStore((s) => s.setNotificationsOpen);
+  const setCommandPaletteOpen = useV2WorkspaceStore((s) => s.setCommandPaletteOpen);
+  const toggleSidebarCollapsed = useV2WorkspaceStore((s) => s.toggleSidebarCollapsed);
 
   const killSwitch = useCatStore((s) => s.killSwitch);
   const themeCfg = useV2ThemeStore((s) => s.config);
@@ -41,13 +64,114 @@ export function V2Shell({ children }: V2ShellProps) {
   const isDashboard = path === "/";
   const isDesktopDashboard = isDashboard && !isMobile;
 
+  // 切換頁時自動關閉手機側選單
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [path]);
+
+  // 全域 OS 鍵盤快捷鍵：Ctrl+K / / 命令面板、Ctrl+, 設定、Ctrl+B 側欄、Esc 逐層關閉
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const curr = useV2WorkspaceStore.getState().commandPaletteOpen;
+        setCommandPaletteOpen(!curr);
+        return;
+      }
+
+      if (mod && e.key === ",") {
+        e.preventDefault();
+        const st = useV2WorkspaceStore.getState();
+        if (st.appearanceMode === "D") {
+          st.closeAllOverlays();
+          navigate("/settings");
+        } else if (st.settingsModalOpen) {
+          setSettingsModalOpen(false);
+        } else {
+          openSettingsModal("surface");
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === "b") {
+        if (isEditableTarget(e.target)) return;
+        e.preventDefault();
+        toggleSidebarCollapsed();
+        return;
+      }
+
+      if (!mod && !e.altKey && e.key === "/" && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        return;
+      }
+
+      if (e.key === "Escape") {
+        const st = useV2WorkspaceStore.getState();
+        if (st.commandPaletteOpen) {
+          e.preventDefault();
+          setCommandPaletteOpen(false);
+        } else if (st.settingsModalOpen) {
+          e.preventDefault();
+          setSettingsModalOpen(false);
+        } else if (st.personalizationOpen) {
+          e.preventDefault();
+          setPersonalizationOpen(false);
+        } else if (st.notificationsOpen) {
+          e.preventDefault();
+          setNotificationsOpen(false);
+        } else if (st.editMode) {
+          e.preventDefault();
+          setEditMode(false);
+        } else if (mobileMenuOpen) {
+          e.preventDefault();
+          setMobileMenuOpen(false);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    mobileMenuOpen,
+    navigate,
+    openSettingsModal,
+    setCommandPaletteOpen,
+    setEditMode,
+    setNotificationsOpen,
+    setPersonalizationOpen,
+    setSettingsModalOpen,
+    toggleSidebarCollapsed,
+  ]);
+
+  const handleAppearanceTrigger = () => {
+    if (appearanceMode === "D") {
+      useV2WorkspaceStore.getState().closeAllOverlays();
+      navigate("/settings");
+      return;
+    }
+    if (appearanceMode === "C") {
+      if (settingsModalOpen) setSettingsModalOpen(false);
+      else openSettingsModal("surface");
+      return;
+    }
+    setPersonalizationOpen(!personalizationOpen);
+  };
+
+  const appearanceActive =
+    (appearanceMode === "D" && path === "/settings") ||
+    (appearanceMode === "C" && settingsModalOpen) ||
+    ((appearanceMode === "A" || appearanceMode === "B") && personalizationOpen);
+
   return (
     <div
       data-surface-material={themeCfg.material}
       className="v2-shell-root fixed inset-0 flex overflow-hidden"
       style={{ background: "var(--v2-bg)", color: "var(--v2-fg)" }}
     >
-      {/* OS 環境桌布底層（與卡片材質完全解耦：預設純黑 none，可選冷銀無彩微光／深空極光／精密細格／自訂圖片） */}
+      {/* OS 環境桌布底層 */}
       {themeCfg.wallpaper === "silver-mist" && (
         <div
           aria-hidden="true"
@@ -97,13 +221,24 @@ export function V2Shell({ children }: V2ShellProps) {
       )}
 
       {/* 桌機左側邊欄 */}
-      {!isMobile && <div className="v2-sidebar-shell relative z-10 h-full shrink-0"><V2Sidebar /></div>}
+      {!isMobile && (
+        <div className="v2-sidebar-shell relative z-10 h-full shrink-0">
+          <V2Sidebar />
+        </div>
+      )}
 
-      {/* 手機側滑選單抽屜 */}
-      {isMobile && mobileMenuOpen && (
+      {/* 手機側滑選單抽屜（含平滑進出場動畫） */}
+      {isMobile && mobileMenuPresence.mounted && (
         <div className="fixed inset-0 z-50 flex">
-          <div className="absolute inset-0 bg-black/65" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative z-10 h-full">
+          <div
+            data-state={mobileMenuPresence.state}
+            className="v2-backdrop absolute inset-0 bg-black/65"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div
+            data-state={mobileMenuPresence.state}
+            className="v2-drawer-left-surface relative z-10 h-full"
+          >
             <V2Sidebar onNavigate={() => setMobileMenuOpen(false)} />
             <button
               type="button"
@@ -120,7 +255,7 @@ export function V2Shell({ children }: V2ShellProps) {
 
       {/* 右側主區 */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 正式極簡頂欄：左環境膠囊、右版面／通知／外觀，乾淨零雜訊 */}
+        {/* 極簡頂欄：左環境膠囊＋搜尋指令；右統一純 Icon 工具群 */}
         <header
           className="v2-topbar flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-5"
           style={{
@@ -130,7 +265,7 @@ export function V2Shell({ children }: V2ShellProps) {
             borderBottom: "1px solid var(--v2-border)",
           }}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             {isMobile && (
               <button
                 type="button"
@@ -142,42 +277,67 @@ export function V2Shell({ children }: V2ShellProps) {
               </button>
             )}
             <ModeCapsule />
+
+            {!isMobile && (
+              <V2Tooltip label="快速搜尋與指令" shortcut="Ctrl+K" side="bottom">
+                <button
+                  type="button"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  aria-label="快速搜尋與指令"
+                  className="hidden md:inline-flex h-8 w-48 lg:w-56 items-center gap-2 rounded-full px-3 text-t2 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+                  style={{
+                    background: "rgba(255,255,255,0.035)",
+                    border: "1px solid var(--v2-border)",
+                  }}
+                >
+                  <Search className="size-3.5 shrink-0" />
+                  <span className="flex-1 truncate text-left">
+                    {isZh ? "搜尋頁面或指令…" : "Search…"}
+                  </span>
+                  <kbd
+                    className="v2-num rounded px-1.5 py-0.5 text-t1 text-muted-foreground"
+                    style={{ background: "rgba(255,255,255,0.06)" }}
+                  >
+                    Ctrl+K
+                  </kbd>
+                </button>
+              </V2Tooltip>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* 總覽專屬：開啟 18770 卡片庫與自訂排版抽屜 (Alt+M)；平時可直接拖曳卡片頂部換位／拖曳分割線拉伸 */}
-            {isDashboard && (
-              <button
-                type="button"
-                onClick={() => setEditMode(!editMode)}
-                title={
-                  isZh
-                    ? "新增/隱藏卡片與自訂排版 (Alt+M) · 平時可直接拖曳卡片頂部換位或拉伸分割線"
-                    : "Cards & Saved Layouts (Alt+M)"
-                }
-                className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer"
-                style={{
-                  border: editMode ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
-                  background: editMode ? "var(--v2-accent-soft)" : "transparent",
-                  color: editMode ? "var(--v2-accent)" : "var(--v2-muted)",
-                }}
+          <div className="flex items-center gap-1 shrink-0">
+            {isMobile && (
+              <V2IconButton
+                tooltip={isZh ? "搜尋指令" : "Command"}
+                onClick={() => setCommandPaletteOpen(true)}
+                className="v2-icon-hover"
               >
-                <LayoutGrid className="size-3.5" />
-                <span className="hidden sm:inline">{isZh ? "版面與卡片" : "Layout"}</span>
-              </button>
+                <Search className="size-4" />
+              </V2IconButton>
             )}
 
-            {/* 情報與通知中心（與審計流水完全分工） */}
-            <button
-              type="button"
+            {/* 總覽專屬：桌機多窗版面與卡片（手機為直向單欄，避免頂欄擁擠） */}
+            {isDashboard && !isMobile && (
+              <V2IconButton
+                data-layout-trigger
+                active={editMode}
+                tooltip={isZh ? "版面與卡片" : "Layout & Cards"}
+                tooltipDesc={isZh ? "增減卡片、切換分頁疊合／展開捲動" : "Toggle cards and layout presets"}
+                shortcut="Alt+M"
+                onClick={() => setEditMode(!editMode)}
+                className="v2-icon-hover"
+              >
+                <LayoutGrid className="size-4" />
+              </V2IconButton>
+            )}
+
+            {/* 情報與通知 */}
+            <V2IconButton
+              data-notifications-trigger
+              active={notificationsOpen}
+              tooltip={isZh ? "情報與通知" : "Intelligence & Alerts"}
               onClick={() => setNotificationsOpen(!notificationsOpen)}
-              title={isZh ? "情報與通知中心" : "Intelligence & Alerts"}
-              aria-label={isZh ? "情報與通知中心" : "Intelligence & Alerts"}
-              className="relative grid size-8.5 place-items-center rounded-md text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-              style={{
-                border: notificationsOpen ? "1px solid var(--v2-accent-ring)" : "1px solid transparent",
-                background: notificationsOpen ? "var(--v2-accent-soft)" : "transparent",
-              }}
+              className="v2-icon-hover"
             >
               <Bell className="size-4" />
               {killSwitch?.engaged && (
@@ -186,22 +346,26 @@ export function V2Shell({ children }: V2ShellProps) {
                   style={{ background: "var(--v2-down)" }}
                 />
               )}
-            </button>
+            </V2IconButton>
 
-            {/* 外觀個人化入口 */}
-            <button
-              type="button"
-              onClick={() => setPersonalizationOpen(true)}
-              title={isZh ? "外觀個人化" : "Appearance"}
-              aria-label={isZh ? "外觀個人化" : "Appearance"}
-              className="grid size-8.5 place-items-center rounded-md text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-            >
-              <SlidersHorizontal className="size-4" />
-            </button>
+            {/* 外觀與設定（手機底欄已內建外觀入口，桌機置於頂欄） */}
+            {!isMobile && (
+              <V2IconButton
+                data-appearance-trigger
+                active={appearanceActive}
+                tooltip={isZh ? `外觀設定（模式 ${appearanceMode}）` : `Appearance (Mode ${appearanceMode})`}
+                tooltipDesc={APPEARANCE_MODE_META[appearanceMode].name}
+                shortcut="Ctrl+,"
+                onClick={handleAppearanceTrigger}
+                className="v2-icon-hover"
+              >
+                <SlidersHorizontal className="size-4" />
+              </V2IconButton>
+            )}
           </div>
         </header>
 
-        {/* 主內容捲動容器（桌機總覽定案 1B 6px 緊湊外框；行動端與子頁維持安全捲動） */}
+        {/* 主內容容器 */}
         <main
           data-seam-axis={isDesktopDashboard ? "1B" : undefined}
           className={
@@ -216,7 +380,7 @@ export function V2Shell({ children }: V2ShellProps) {
           {children}
         </main>
 
-        {/* 手機 5 區安全底欄 */}
+        {/* 手機 5 區底欄 */}
         {isMobile && (
           <nav
             aria-label="行動端主導覽"
@@ -258,9 +422,10 @@ export function V2Shell({ children }: V2ShellProps) {
         )}
       </div>
 
-      {/* 全域側滑抽屜 */}
+      {/* 全域浮層與命令面板（單一互斥管理） */}
       <PersonalizationDrawer />
       <V2NotificationCenter />
+      <V2CommandPalette />
     </div>
   );
 }

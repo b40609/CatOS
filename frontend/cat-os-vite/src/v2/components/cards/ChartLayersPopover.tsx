@@ -22,6 +22,8 @@ import { STRATEGY_SHORT_NAME } from "@/lib/portfolio-dashboard";
 import { STRATEGY_COLOR, type StrategyInstance } from "@/adapters/strategy-instances-adapter";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
+import { usePresence } from "@/v2/hooks/usePresence";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import type { OverlaySymbolItem } from "./CompareSymbolPicker";
 
 type LayerTab = "market" | "bots" | "risk" | "advanced";
@@ -102,6 +104,7 @@ export function ChartLayersPopover({
   const rosterBots = useV2BotRosterStore((s) => s.bots);
 
   const [open, setOpen] = useState(false);
+  const { mounted, state: popState } = usePresence(open, 150);
   const [tab, setTab] = useState<LayerTab>("market");
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<MarketCandidate[]>(FALLBACK_POPULAR);
@@ -377,77 +380,81 @@ export function ChartLayersPopover({
     const Icon = item.icon;
     const isOn = item.checked && !item.disabled;
     return (
-      <button
-        key={item.key}
-        type="button"
-        disabled={item.disabled}
-        onClick={() => onUpdateFlags({ [item.key]: !item.checked })}
-        className="group flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-white/[0.04] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-        style={{ background: isOn ? `${item.accent}10` : undefined }}
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <span
-            className="inline-grid size-6 shrink-0 place-items-center rounded-md transition-colors"
-            style={{
-              background: isOn ? `${item.accent}24` : `${item.accent}14`,
-              border: `1px solid ${isOn ? `${item.accent}68` : `${item.accent}38`}`,
-              color: item.accent,
-            }}
-          >
-            <Icon className="size-3.5" strokeWidth={1.9} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-t2 font-medium text-foreground truncate">{item.title}</div>
-            <p className="mt-0.5 text-t1 text-muted-foreground leading-snug">{item.desc}</p>
-          </div>
-        </div>
-        <span
-          role="switch"
-          aria-checked={item.checked}
-          className="v2-switch-sm pointer-events-none"
+      <V2Tooltip key={item.key} label={item.title} desc={item.desc} side="left">
+        <button
+          type="button"
+          disabled={item.disabled}
+          onClick={() => onUpdateFlags({ [item.key]: !item.checked })}
+          className="group flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-white/[0.04] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+          style={{ background: isOn ? `${item.accent}10` : undefined }}
         >
-          <span className="v2-switch-sm-knob" />
-        </span>
-      </button>
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              className="inline-grid size-6 shrink-0 place-items-center rounded-md transition-colors"
+              style={{
+                background: isOn ? `${item.accent}24` : `${item.accent}14`,
+                border: `1px solid ${isOn ? `${item.accent}68` : `${item.accent}38`}`,
+                color: item.accent,
+              }}
+            >
+              <Icon className="size-3.5" strokeWidth={1.9} />
+            </span>
+            <span className="text-t2 font-medium text-foreground truncate">{item.title}</span>
+          </div>
+          <span
+            role="switch"
+            aria-checked={item.checked}
+            className="v2-switch-sm pointer-events-none"
+          >
+            <span className="v2-switch-sm-knob" />
+          </span>
+        </button>
+      </V2Tooltip>
     );
   };
 
   return (
     <div className="inline-flex items-center" data-no-drag>
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label="開啟圖表圖層與疊加選單"
-        title={activeCount > 0 ? `圖層設定（已啟用 ${activeCount}）` : "圖層設定"}
-        className="grid size-[26px] shrink-0 place-items-center rounded-[9px] transition-colors hover:bg-white/[0.06] hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] cursor-pointer"
-        style={{
-          border: open
-            ? "1px solid var(--v2-accent-ring)"
-            : activeCount > 0
-            ? "1px solid rgba(255, 255, 255, 0.09)"
-            : "1px solid rgba(255, 255, 255, 0.055)",
-          background: open
-            ? "var(--v2-accent-soft)"
-            : activeCount > 0
-            ? "rgba(255, 255, 255, 0.035)"
-            : "rgba(255, 255, 255, 0.028)",
-          color: open || activeCount > 0 ? "var(--v2-accent)" : "var(--v2-muted)",
-        }}
+      <V2Tooltip
+        label={activeCount > 0 ? `圖層設定（已啟用 ${activeCount}）` : "圖層設定"}
+        desc="疊加市場幣種、Bot 曲線、風控線與回撤副圖"
+        side="bottom"
       >
-        <Layers className="size-3.5" />
-      </button>
+        <button
+          ref={btnRef}
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          aria-label="開啟圖表圖層與疊加選單"
+          className="grid size-[26px] shrink-0 place-items-center rounded-[9px] transition-colors hover:bg-white/[0.06] hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] cursor-pointer"
+          style={{
+            border: open
+              ? "1px solid var(--v2-accent-ring)"
+              : activeCount > 0
+              ? "1px solid rgba(255, 255, 255, 0.09)"
+              : "1px solid rgba(255, 255, 255, 0.055)",
+            background: open
+              ? "var(--v2-accent-soft)"
+              : activeCount > 0
+              ? "rgba(255, 255, 255, 0.035)"
+              : "rgba(255, 255, 255, 0.028)",
+            color: open || activeCount > 0 ? "var(--v2-accent)" : "var(--v2-muted)",
+          }}
+        >
+          <Layers className="size-3.5" />
+        </button>
+      </V2Tooltip>
 
-      {open &&
+      {mounted &&
         createPortal(
           <div
             ref={popRef}
             data-no-drag
+            data-state={popState}
             role="dialog"
             aria-label="圖表圖層設定"
-            className="fixed z-[92] flex flex-col overflow-hidden rounded-xl"
+            className="v2-popover-surface fixed z-[92] flex flex-col overflow-hidden rounded-xl"
             style={{
               top: `${pos.top}px`,
               left: `${pos.left}px`,
@@ -576,18 +583,20 @@ export function ChartLayersPopover({
                                 <div className="text-t1 text-muted-foreground truncate">{b.sub}</div>
                               </div>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onFocusStrategy(focused ? null : b.sid)}
-                              title={focused ? "取消聚焦" : "單獨聚焦"}
-                              className="grid size-6 place-items-center rounded cursor-pointer"
-                              style={{
-                                border: focused ? `1px solid ${b.color}` : "1px solid var(--v2-border)",
-                                color: focused ? b.color : "var(--v2-muted)",
-                              }}
-                            >
-                              <Crosshair className="size-3" />
-                            </button>
+                            <V2Tooltip label={focused ? "取消聚焦" : "單獨聚焦"} side="left">
+                              <button
+                                type="button"
+                                onClick={() => onFocusStrategy(focused ? null : b.sid)}
+                                aria-label={focused ? "取消聚焦" : "單獨聚焦"}
+                                className="grid size-6 place-items-center rounded cursor-pointer"
+                                style={{
+                                  border: focused ? `1px solid ${b.color}` : "1px solid var(--v2-border)",
+                                  color: focused ? b.color : "var(--v2-muted)",
+                                }}
+                              >
+                                <Crosshair className="size-3" />
+                              </button>
+                            </V2Tooltip>
                             <span
                               className="grid size-4 place-items-center rounded"
                               style={{
@@ -807,23 +816,23 @@ export function ChartLayersPopover({
                                 </div>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => onFocusStrategy(focused ? null : b.sid)}
-                                title={focused ? "取消單獨聚焦" : `單獨聚焦 ${b.name}`}
-                                aria-label={`聚焦 ${b.name}`}
-                                className="inline-flex items-center gap-1 rounded px-2 py-1 text-t1 transition-colors cursor-pointer"
-                                style={{
-                                  border: focused
-                                    ? `1px solid ${b.color}`
-                                    : "1px solid var(--v2-border)",
-                                  background: focused ? `${b.color}20` : "transparent",
-                                  color: focused ? b.color : "var(--v2-muted)",
-                                }}
-                              >
-                                <Crosshair className="size-3" />
-                                <span>{focused ? "聚焦中" : "聚焦"}</span>
-                              </button>
+                              <V2Tooltip label={focused ? "取消單獨聚焦" : `單獨聚焦 ${b.name}`} side="left">
+                                <button
+                                  type="button"
+                                  onClick={() => onFocusStrategy(focused ? null : b.sid)}
+                                  aria-label={`聚焦 ${b.name}`}
+                                  className="grid size-7 place-items-center rounded-md transition-colors cursor-pointer"
+                                  style={{
+                                    border: focused
+                                      ? `1px solid ${b.color}`
+                                      : "1px solid var(--v2-border)",
+                                    background: focused ? `${b.color}20` : "transparent",
+                                    color: focused ? b.color : "var(--v2-muted)",
+                                  }}
+                                >
+                                  <Crosshair className="size-3.5" />
+                                </button>
+                              </V2Tooltip>
                             </div>
                           );
                         })

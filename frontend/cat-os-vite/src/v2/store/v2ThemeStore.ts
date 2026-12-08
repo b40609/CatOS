@@ -5,6 +5,7 @@ export type V2ColorConvention = "intl" | "tw";
 export type V2Language = "zh-TW" | "en";
 export type V2SurfaceMaterial = "oled" | "mica" | "acrylic";
 export type V2WallpaperStyle = "none" | "silver-mist" | "ambient-aura" | "swiss-grid" | "custom-image";
+export type V2SidebarStyle = "seamless" | "floating";
 
 export interface V2ThemeConfig {
   // ---- 1. 材質與畫布（Win11 Mica / Acrylic + iOS Glass + 純黑預設）----
@@ -28,6 +29,8 @@ export interface V2ThemeConfig {
   wallpaperOpacity: number;
   /** 桌布柔和模糊 0..24 (px) */
   wallpaperBlur: number;
+  /** 側邊欄結構風格：A1 seamless（無縫純黑） / A2 floating（圓角浮島卡片，與總覽卡同源） */
+  sidebarStyle: V2SidebarStyle;
 
   // ---- 2. 專業輔色與色調微染（Win11 Accent + iOS 18 Tinted）----
   accentHue: number;
@@ -83,6 +86,7 @@ export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
   wallpaperUrl: "",
   wallpaperOpacity: 24,
   wallpaperBlur: 0,
+  sidebarStyle: "seamless",
   accentHue: 39,
   accentSat: 52,
   accentLight: 64,
@@ -276,11 +280,10 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   const baseSat = tintSat > 2 ? tintSat : 9;
 
   const bgHex = hslToHex(surfaceHue, Math.round(tintSat * 0.4), cfg.bgLightness);
-  const sidebarHex = hslToHex(
-    surfaceHue,
-    cfg.accentOnSidebar ? Math.min(20, tintSat + 4) : 10,
-    Math.min(14, cfg.bgLightness + 2.8)
-  );
+  // A1 無縫側邊欄預設直接融入純黑畫布，不再浮出灰藍厚柱；僅於開啟側欄微染時輕微抬升色調
+  const sidebarHex = cfg.accentOnSidebar
+    ? hslToHex(surfaceHue, Math.min(20, tintSat + 6), Math.min(14, cfg.bgLightness + 2.2))
+    : bgHex;
   const surfaceHex = hslToHex(surfaceHue, baseSat, Math.min(20, cfg.bgLightness + cfg.cardElevation));
   const raisedHex = hslToHex(surfaceHue, baseSat + 2, Math.min(24, cfg.bgLightness + cfg.cardElevation + 3.5));
   const popoverHex = hslToHex(surfaceHue, baseSat + 2, Math.min(22, cfg.bgLightness + cfg.cardElevation + 2));
@@ -464,6 +467,7 @@ interface V2ThemeStore {
     sidebarSnapshot?: { width: number; collapsed: boolean }
   ) => void;
   deleteProfile: (id: string) => void;
+  restoreProfile: (profile: V2WorkspaceProfile) => void;
   importProfileJson: (jsonText: string) => { ok: boolean; error?: string; profile?: V2WorkspaceProfile };
 }
 
@@ -560,6 +564,14 @@ export const useV2ThemeStore = create<V2ThemeStore>((set, get) => ({
       customProfiles: nextList,
       activeProfileId: s.activeProfileId === id ? null : s.activeProfileId,
     }));
+  },
+
+  restoreProfile: (profile) => {
+    const exists = get().customProfiles.some((p) => p.id === profile.id);
+    if (exists) return;
+    const nextList = [profile, ...get().customProfiles];
+    persistProfiles(nextList);
+    set({ customProfiles: nextList });
   },
 
   importProfileJson: (jsonText) => {

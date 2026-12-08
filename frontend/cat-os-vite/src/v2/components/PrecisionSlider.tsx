@@ -1,4 +1,5 @@
 import React, { useRef, useState, useCallback } from "react";
+import { V2Tooltip } from "./V2Tooltip";
 
 interface PrecisionSliderProps {
   label: string;
@@ -13,6 +14,8 @@ interface PrecisionSliderProps {
   /** 可選刻線位置（原始數值陣列） */
   ticks?: number[];
   onChange: (val: number) => void;
+  /** 拖曳狀態回呼（供置中設定視窗進入透視預覽） */
+  onDragStateChange?: (dragging: boolean) => void;
   hint?: string;
 }
 
@@ -27,6 +30,7 @@ export function PrecisionSlider({
   trackBackground,
   ticks,
   onChange,
+  onDragStateChange,
   hint,
 }: PrecisionSliderProps) {
   const railRef = useRef<HTMLDivElement>(null);
@@ -58,6 +62,7 @@ export function PrecisionSlider({
     if (e.button !== 0 && e.pointerType === "mouse") return;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
+    onDragStateChange?.(true);
     onChange(valueFromClientX(e.clientX));
   };
 
@@ -69,6 +74,7 @@ export function PrecisionSlider({
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging) return;
     setDragging(false);
+    onDragStateChange?.(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
@@ -102,20 +108,25 @@ export function PrecisionSlider({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-t3 font-medium text-foreground/90">{label}</span>
-        <button
-          type="button"
-          onDoubleClick={handleReset}
-          onClick={isModified ? handleReset : undefined}
-          title={defaultValue !== undefined ? "點擊或雙擊還原預設值" : undefined}
-          className="v2-num text-t2 px-1.5 py-0.5 rounded transition-colors cursor-pointer"
-          style={{
-            color: isModified ? "var(--v2-accent)" : "var(--v2-muted)",
-            background: isModified ? "var(--v2-accent-soft)" : "transparent",
-          }}
+        <span className="text-t2 font-medium text-foreground/90">{label}</span>
+        <V2Tooltip
+          label={isModified ? "點一下還原預設" : "雙擊滑桿可還原預設"}
+          disabled={defaultValue === undefined}
+          side="top"
         >
-          {display}
-        </button>
+          <button
+            type="button"
+            onDoubleClick={handleReset}
+            onClick={isModified ? handleReset : undefined}
+            className="v2-num text-t1 px-1.5 py-0.5 rounded transition-colors cursor-pointer"
+            style={{
+              color: isModified ? "var(--v2-accent)" : "var(--v2-muted)",
+              background: isModified ? "var(--v2-accent-soft)" : "transparent",
+            }}
+          >
+            {display}
+          </button>
+        </V2Tooltip>
       </div>
 
       <div

@@ -2,6 +2,17 @@ import { create } from "zustand";
 
 export type V2EnvMode = "local" | "demo" | "live";
 
+/**
+ * 外觀與設定的 4 種呼叫模式（使用者可即時切換試用比較）：
+ * - A: 右上無暗幕快調 Popover（控制中心）＋ 統一置中雙欄設定窗 (Ctrl+,)
+ * - B: 可拖曳無暗幕浮動工具窗（Figma / Blender 檢視器風格）
+ * - C: 統一置中雙欄設定視窗（拖動滑桿時自動透視預覽）
+ * - D: 整合進 /settings 獨立全頁設定（取消浮層）
+ */
+export type V2AppearanceMode = "A" | "B" | "C" | "D";
+
+export type V2SettingsTab = "color" | "surface" | "type" | "profiles" | "system";
+
 export type V2CardId =
   | "equity"
   | "allocation"
@@ -102,16 +113,24 @@ export const DEFAULT_LAYOUT_ITEMS: V2CardLayoutItem[] = [
   { id: "risk_guard", visible: false, colSpan: 6, height: 360 },
 ];
 
-export const V2_SIDEBAR_DEFAULT_WIDTH = 240;
-export const V2_SIDEBAR_MIN_WIDTH = 196;
-export const V2_SIDEBAR_MAX_WIDTH = 360;
-export const V2_SIDEBAR_FOLDED_WIDTH = 64;
-export const V2_SIDEBAR_COLLAPSE_THRESHOLD = 140;
+export const V2_SIDEBAR_DEFAULT_WIDTH = 216;
+export const V2_SIDEBAR_MIN_WIDTH = 184;
+export const V2_SIDEBAR_MAX_WIDTH = 340;
+export const V2_SIDEBAR_FOLDED_WIDTH = 58;
+export const V2_SIDEBAR_COLLAPSE_THRESHOLD = 136;
 
 const STORAGE_ENV = "catos_v2_env_mode_v1";
 const STORAGE_SIDEBAR = "catos_v2_sidebar_v1";
 const STORAGE_LAYOUT = "catos_v2_layout_v1";
 const STORAGE_SAVED_LAYOUTS = "catos_v2_saved_layouts_v1";
+const STORAGE_APPEARANCE_MODE = "catos_v2_appearance_mode_v1";
+
+function loadAppearanceMode(): V2AppearanceMode {
+  if (typeof window === "undefined") return "A";
+  const v = localStorage.getItem(STORAGE_APPEARANCE_MODE);
+  if (v === "A" || v === "B" || v === "C" || v === "D") return v;
+  return "A";
+}
 
 interface SidebarPersist {
   collapsed: boolean;
@@ -243,11 +262,21 @@ interface V2WorkspaceStore {
   exportLayoutSnapshot: () => string;
   importLayoutSnapshot: (snapshot: string) => void;
 
-  /** 個人化抽屜與通知中心開關 */
+  /** 浮層與設定呼叫模式（全站單一互斥管理） */
+  appearanceMode: V2AppearanceMode;
+  setAppearanceMode: (mode: V2AppearanceMode) => void;
   personalizationOpen: boolean;
   setPersonalizationOpen: (open: boolean) => void;
+  settingsModalOpen: boolean;
+  settingsTab: V2SettingsTab;
+  openSettingsModal: (tab?: V2SettingsTab) => void;
+  setSettingsModalOpen: (open: boolean) => void;
+  setSettingsTab: (tab: V2SettingsTab) => void;
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  closeAllOverlays: () => void;
 }
 
 const initSidebar = loadSidebar();
@@ -323,7 +352,14 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
   },
 
   editMode: false,
-  setEditMode: (editMode) => set({ editMode }),
+  setEditMode: (editMode) =>
+    set((s) => ({
+      editMode,
+      personalizationOpen: editMode ? false : s.personalizationOpen,
+      notificationsOpen: editMode ? false : s.notificationsOpen,
+      settingsModalOpen: editMode ? false : s.settingsModalOpen,
+      commandPaletteOpen: editMode ? false : s.commandPaletteOpen,
+    })),
   layoutItems: loadLayout(),
   savedLayouts: loadSavedLayouts(),
   activeLayoutId: null,
@@ -415,8 +451,73 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
     } catch {}
   },
 
+  appearanceMode: loadAppearanceMode(),
+  setAppearanceMode: (appearanceMode) => {
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem(STORAGE_APPEARANCE_MODE, appearanceMode);
+      } catch {}
+    }
+    set({ appearanceMode });
+  },
+
   personalizationOpen: false,
-  setPersonalizationOpen: (open) => set({ personalizationOpen: open, notificationsOpen: open ? false : get().notificationsOpen }),
+  setPersonalizationOpen: (open) =>
+    set((s) => ({
+      personalizationOpen: open,
+      notificationsOpen: open ? false : s.notificationsOpen,
+      editMode: open ? false : s.editMode,
+      settingsModalOpen: open ? false : s.settingsModalOpen,
+      commandPaletteOpen: open ? false : s.commandPaletteOpen,
+    })),
+
+  settingsModalOpen: false,
+  settingsTab: "surface",
+  openSettingsModal: (tab) =>
+    set((s) => ({
+      settingsModalOpen: true,
+      settingsTab: tab ?? s.settingsTab,
+      personalizationOpen: false,
+      notificationsOpen: false,
+      editMode: false,
+      commandPaletteOpen: false,
+    })),
+  setSettingsModalOpen: (open) =>
+    set((s) => ({
+      settingsModalOpen: open,
+      personalizationOpen: open ? false : s.personalizationOpen,
+      notificationsOpen: open ? false : s.notificationsOpen,
+      editMode: open ? false : s.editMode,
+      commandPaletteOpen: open ? false : s.commandPaletteOpen,
+    })),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+
   notificationsOpen: false,
-  setNotificationsOpen: (open) => set({ notificationsOpen: open, personalizationOpen: open ? false : get().personalizationOpen }),
+  setNotificationsOpen: (open) =>
+    set((s) => ({
+      notificationsOpen: open,
+      personalizationOpen: open ? false : s.personalizationOpen,
+      editMode: open ? false : s.editMode,
+      settingsModalOpen: open ? false : s.settingsModalOpen,
+      commandPaletteOpen: open ? false : s.commandPaletteOpen,
+    })),
+
+  commandPaletteOpen: false,
+  setCommandPaletteOpen: (open) =>
+    set((s) => ({
+      commandPaletteOpen: open,
+      personalizationOpen: open ? false : s.personalizationOpen,
+      notificationsOpen: open ? false : s.notificationsOpen,
+      editMode: open ? false : s.editMode,
+      settingsModalOpen: open ? false : s.settingsModalOpen,
+    })),
+
+  closeAllOverlays: () =>
+    set({
+      commandPaletteOpen: false,
+      personalizationOpen: false,
+      settingsModalOpen: false,
+      notificationsOpen: false,
+      editMode: false,
+    }),
 }));

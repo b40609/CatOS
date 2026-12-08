@@ -457,7 +457,7 @@ body.v2-body {
 .v2-workspace-host [data-leaf-id][data-drag-source="true"] {
   opacity: 0.34 !important;
   transform: scale(0.988);
-  border-color: rgba(212, 178, 114, 0.32) !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
   transition: opacity 140ms var(--v2-ease-out), transform 180ms var(--v2-ease-out), border-color 140ms ease;
 }
 
@@ -469,12 +469,17 @@ body.v2-body {
   z-index: 90;
   pointer-events: none;
   border-radius: var(--v2-radius, 12px);
-  background: linear-gradient(145deg, rgba(212, 178, 114, 0.12) 0%, rgba(212, 178, 114, 0.04) 100%);
-  border: 1.5px solid rgba(212, 178, 114, 0.78);
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.088) 0%,
+    rgba(226, 232, 240, 0.035) 55%,
+    rgba(255, 255, 255, 0.058) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow:
-    inset 0 1px 0 rgba(255, 240, 210, 0.28),
-    inset 0 0 28px rgba(212, 178, 114, 0.08),
-    0 10px 28px rgba(0, 0, 0, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 28px rgba(255, 255, 255, 0.045),
+    0 12px 32px rgba(0, 0, 0, 0.34);
   transition:
     transform 115ms var(--v2-ease-out),
     width 115ms var(--v2-ease-out),
@@ -491,14 +496,14 @@ body.v2-body {
   z-index: 100;
   pointer-events: none;
   border-radius: 12px;
-  background: rgba(14, 16, 22, 0.88);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
-  backdrop-filter: blur(22px) saturate(140%);
-  border: 1px solid rgba(212, 178, 114, 0.45);
+  background: rgba(16, 18, 24, 0.78);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  backdrop-filter: blur(24px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 22px 54px rgba(0, 0, 0, 0.68),
-    0 0 0 1px rgba(0, 0, 0, 0.5);
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 22px 54px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(0, 0, 0, 0.48);
   will-change: transform;
 }
 
@@ -665,5 +670,124 @@ body.v2-body {
   textarea,
   select {
     font-size: 16px !important;
+  }
+}
+
+/* ===== V2 統一浮層微動效、Tooltip 與折疊過渡（Apple / Linear 級阻尼曲線） ===== */
+@keyframes v2-tooltip-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.v2-tooltip-box {
+  animation: v2-tooltip-enter 120ms var(--v2-ease-out) both;
+}
+
+.v2-backdrop {
+  opacity: 0;
+  transition: opacity var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-backdrop[data-state="open"] {
+  opacity: 1;
+}
+
+.v2-popover-surface {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: top right;
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-popover-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-modal-surface {
+  opacity: 0;
+  transform: translateY(10px) scale(0.975);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-modal-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-floating-surface {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-floating-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-sheet-surface {
+  opacity: 0;
+  transform: translateY(24px);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform 210ms var(--v2-ease-out);
+}
+.v2-sheet-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.v2-drawer-left-surface {
+  opacity: 0;
+  transform: translateX(-20px);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform 200ms var(--v2-ease-out);
+}
+.v2-drawer-left-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* 平滑折疊手風琴（告別生硬條件渲染） */
+.v2-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 190ms var(--v2-ease-out);
+}
+.v2-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.v2-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Hover 微亮 icon 鈕共用 */
+.v2-icon-hover:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--v2-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v2-tooltip-box,
+  .v2-backdrop,
+  .v2-popover-surface,
+  .v2-modal-surface,
+  .v2-floating-surface,
+  .v2-sheet-surface,
+  .v2-drawer-left-surface,
+  .v2-accordion,
+  .v2-tab-indicator {
+    animation: none !important;
+    transition: none !important;
   }
 }

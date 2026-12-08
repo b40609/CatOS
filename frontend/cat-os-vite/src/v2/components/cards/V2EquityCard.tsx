@@ -19,6 +19,7 @@ import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 import { pickColorForOverlay, type OverlaySymbolItem } from "./CompareSymbolPicker";
 import { ChartLayersPopover, type ChartLayerFlags } from "./ChartLayersPopover";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 type RangeKey = "24H" | "7D" | "30D" | "ALL";
 
@@ -1232,14 +1233,16 @@ export function V2EquityCard() {
                   ? "模擬盤總權益（USDT）"
                   : "本機模擬權益（USDT）"}
               </span>
-              <button
-                type="button"
-                onClick={() => setMasked((v) => !v)}
-                aria-label="隱藏或顯示金額"
-                className="rounded-md p-0.5 -mr-1 text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
-              >
-                {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-              </button>
+              <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                <button
+                  type="button"
+                  onClick={() => setMasked((v) => !v)}
+                  aria-label="隱藏或顯示金額"
+                  className="rounded-md p-0.5 -mr-1 text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                >
+                  {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                </button>
+              </V2Tooltip>
             </div>
 
             {isMicroH ? (

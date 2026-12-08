@@ -110,6 +110,7 @@ interface V2BotRosterStore {
   updateBot: (id: string, patch: Partial<Omit<V2TraderBot, "id">>) => void;
   assignStrategy: (botId: string, strategyId: string | null) => void;
   deleteBot: (id: string) => void;
+  restoreBot: (bot: V2TraderBot) => void;
   resetDefaults: () => void;
   getBotByStrategy: (strategyId: string) => V2TraderBot | undefined;
 }
@@ -162,6 +163,14 @@ export const useV2BotRosterStore = create<V2BotRosterStore>((set, get) => ({
 
   deleteBot: (id) => {
     const next = get().bots.filter((b) => b.id !== id);
+    persistBots(next);
+    set({ bots: next });
+  },
+
+  restoreBot: (bot) => {
+    const exists = get().bots.some((b) => b.id === bot.id);
+    if (exists) return;
+    const next = [bot, ...get().bots];
     persistBots(next);
     set({ bots: next });
   },
