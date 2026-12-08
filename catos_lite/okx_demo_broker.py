@@ -2837,7 +2837,9 @@ def reconcile_unresolved_demo_orders(
                 )
                 continue
             if item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
-                min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
+                # Keep 0s min_age for empty-list SUBMITTING (FakeOkxDemoSender / R2-B2 dry-run probe contract),
+                # while enforcing FILLS_CONFIRM_MIN_AGE_S for UNKNOWN and LIVE.
+                min_age = 0.0 if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
                 nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
                 canceled_out_nf: list[OrderResult] = []
                 resolved_nf = _resolve_not_found_order(
