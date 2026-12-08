@@ -1,7 +1,5 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { WorkspaceGrid } from "@/components/catos/workspace-grid";
-import { WidgetGalleryDrawer } from "@/components/catos/widget-gallery-drawer";
-import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card";
 import { useLayoutStore, type CardId, type LayoutPresetId } from "@/state/layoutStore";
 import {
   collapseTreeToTabbed,
@@ -23,7 +21,32 @@ import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
 import { V2StrategiesCard } from "./cards/V2StrategiesCard";
 import { V2AuditCard } from "./cards/V2AuditCard";
-import { V2MarketPulseCard, V2RiskGuardCard } from "./cards/V2OptionalCards";
+
+// 預設隱藏之抽屜與選配卡片改為懶載入，縮減首屏 JS 傳輸與解析成本
+const LazyWidgetGalleryDrawer = lazy(() =>
+  import("@/components/catos/widget-gallery-drawer").then((m) => ({
+    default: m.WidgetGalleryDrawer,
+  }))
+);
+const LazyStrategyPipelineCard = lazy(() =>
+  import("@/components/catos/strategy-pipeline-card").then((m) => ({
+    default: m.StrategyPipelineCard,
+  }))
+);
+const LazyV2MarketPulseCard = lazy(() =>
+  import("./cards/V2OptionalCards").then((m) => ({ default: m.V2MarketPulseCard }))
+);
+const LazyV2RiskGuardCard = lazy(() =>
+  import("./cards/V2OptionalCards").then((m) => ({ default: m.V2RiskGuardCard }))
+);
+
+function CardFallback() {
+  return (
+    <div className="flex h-full min-h-[120px] items-center justify-center text-t2 text-muted-foreground">
+      載入卡片中…
+    </div>
+  );
+}
 
 const V2_INIT_FLAG_KEY = "catos_v2_binary_tree_init_v1";
 const LOCKED_SEAM_STYLE: ExtendedSeamStyle = "micro";
@@ -43,11 +66,23 @@ function renderV2Card(cardId: CardId) {
     case "fills":
       return <V2AuditCard />;
     case "market_watch":
-      return <V2MarketPulseCard />;
+      return (
+        <Suspense fallback={<CardFallback />}>
+          <LazyV2MarketPulseCard />
+        </Suspense>
+      );
     case "strategy_intents":
-      return <V2RiskGuardCard />;
+      return (
+        <Suspense fallback={<CardFallback />}>
+          <LazyV2RiskGuardCard />
+        </Suspense>
+      );
     case "pipeline":
-      return <StrategyPipelineCard className="border-0 bg-transparent shadow-none" />;
+      return (
+        <Suspense fallback={<CardFallback />}>
+          <LazyStrategyPipelineCard className="border-0 bg-transparent shadow-none" />
+        </Suspense>
+      );
     default:
       return <V2EquityCard />;
   }
@@ -68,6 +103,11 @@ function DashboardWorkspace() {
 
   const prevModeRef = useRef(multiCardMode);
   const prevSceneTickRef = useRef(0);
+  const [drawerEverOpened, setDrawerEverOpened] = useState(layoutDrawerOpen);
+
+  useEffect(() => {
+    if (layoutDrawerOpen && !drawerEverOpened) setDrawerEverOpened(true);
+  }, [layoutDrawerOpen, drawerEverOpened]);
 
   // 首次進入 v2 套用乾淨 4 卡二元分割樹
   useEffect(() => {
@@ -168,15 +208,19 @@ function DashboardWorkspace() {
         enableTabStacking={multiCardMode === "3A"}
       />
 
-      {/* 版面與卡片配置抽屜：含 3A 分頁疊合 / 3C 展開捲動切換、預設佈局、自訂工作區與卡片開關 */}
-      <WidgetGalleryDrawer
-        isOpen={layoutDrawerOpen}
-        onClose={() => setLayoutDrawerOpen(false)}
-        multiCardMode={multiCardMode}
-        onChangeMultiCardMode={setMultiCardMode}
-        onApplyPreset={handleApplyPreset}
-        onApplyQuickScene={(sc) => handleApplyPreset(sc === "7cards" ? "full9" : "tsplit")}
-      />
+      {/* 版面與卡片配置抽屜：含 3A 分頁疊合 / 3C 展開捲動切換、預設佈局、自訂工作區與卡片開關（首次開啟才載入 chunk） */}
+      {drawerEverOpened && (
+        <Suspense fallback={null}>
+          <LazyWidgetGalleryDrawer
+            isOpen={layoutDrawerOpen}
+            onClose={() => setLayoutDrawerOpen(false)}
+            multiCardMode={multiCardMode}
+            onChangeMultiCardMode={setMultiCardMode}
+            onApplyPreset={handleApplyPreset}
+            onApplyQuickScene={(sc) => handleApplyPreset(sc === "7cards" ? "full9" : "tsplit")}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

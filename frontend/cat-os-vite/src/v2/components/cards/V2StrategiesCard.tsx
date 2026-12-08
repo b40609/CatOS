@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronRight, Crosshair, Pencil, Plus } from "lucide-react";
 import { useRouter } from "@/lib/router";
+import { prefetchRoute } from "@/lib/route-prefetch";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
 import {
@@ -21,8 +23,11 @@ import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore, type V2TraderBot } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
-import { BotEditorModal } from "@/v2/components/BotEditorModal";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+
+const LazyBotEditorModal = lazy(() =>
+  import("@/v2/components/BotEditorModal").then((m) => ({ default: m.BotEditorModal }))
+);
 
 type SubTab = "bots" | "positions" | "orders";
 
@@ -32,7 +37,7 @@ type SubTab = "bots" | "positions" | "orders";
  * - 自動聯動後端真實 StrategyInstance 運行狀態、配比、名目曝險、累計損益與各腿明細
  * - 未指派給任何 Bot 的後端策略亦會在底部提示，確保真實倉位零遺漏
  */
-export function V2StrategiesCard() {
+export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const { navigate } = useRouter();
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
@@ -47,21 +52,13 @@ export function V2StrategiesCard() {
   const isZh = lang !== "en";
 
   const wrapRef = useRef<HTMLDivElement>(null);
+  const stableSize = useStableSize(wrapRef, { width: 520, height: 320 }, 2);
   const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const update = (h: number) => {
-      if (h <= 0) return;
-      setIsCompactH((prev) => (prev ? h < 246 : h < 230));
-    };
-    update(Math.floor(el.clientHeight));
-    const ro = new ResizeObserver(() => {
-      update(Math.floor(el.clientHeight));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    const h = stableSize.height;
+    if (h <= 0) return;
+    setIsCompactH((prev) => (prev ? h < 246 : h < 230));
+  }, [stableSize.height]);
 
   const [subTab, setSubTab] = useState<SubTab>("bots");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -383,6 +380,8 @@ export function V2StrategiesCard() {
                             <V2Tooltip label="策略詳情頁" side="top">
                               <button
                                 type="button"
+                                onMouseEnter={() => prefetchRoute(`/strategy/${sid}`)}
+                                onFocus={() => prefetchRoute(`/strategy/${sid}`)}
                                 onClick={() => navigate(`/strategy/${sid}`)}
                                 aria-label={`開啟 ${bot.name} 策略詳情`}
                                 className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
@@ -672,25 +671,27 @@ export function V2StrategiesCard() {
       </div>
 
       {modalState.open && (
-        <BotEditorModal
-          editingBot={
-            modalState.editingBot ??
-            (modalState.presetStrategyId
-              ? {
-                  id: "",
-                  name: "",
-                  role: "",
-                  icon: "cpu",
-                  color: "#C8A96E",
-                  strategyId: modalState.presetStrategyId,
-                  createdAt: "",
-                }
-              : null)
-          }
-          availableStrategies={availableStrategies}
-          onClose={() => setModalState({ open: false })}
-        />
+        <Suspense fallback={null}>
+          <LazyBotEditorModal
+            editingBot={
+              modalState.editingBot ??
+              (modalState.presetStrategyId
+                ? {
+                    id: "",
+                    name: "",
+                    role: "",
+                    icon: "cpu",
+                    color: "#C8A96E",
+                    strategyId: modalState.presetStrategyId,
+                    createdAt: "",
+                  }
+                : null)
+            }
+            availableStrategies={availableStrategies}
+            onClose={() => setModalState({ open: false })}
+          />
+        </Suspense>
       )}
     </div>
   );
-}
+});

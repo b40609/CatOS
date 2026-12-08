@@ -1,35 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
-import { fetchLiveOkxMarket, type LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
+import {
+  fetchLiveOkxMarket,
+  getCachedLiveOkxMarket,
+  type LiveOkxTickerRow,
+} from "@/adapters/pro-analytics-adapter";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 
 function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
   const ref = useRef<HTMLDivElement>(null);
+  const stableSize = useStableSize(ref, { width: 420, height: 280 }, 2);
   const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const update = (h: number) => {
-      if (h <= 0) return;
-      setIsCompactH((prev) => (prev ? h < leaveThreshold : h < enterThreshold));
-    };
-    update(Math.floor(el.clientHeight));
-    const ro = new ResizeObserver(() => {
-      update(Math.floor(el.clientHeight));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [enterThreshold, leaveThreshold]);
+    const h = stableSize.height;
+    if (h <= 0) return;
+    setIsCompactH((prev) => (prev ? h < leaveThreshold : h < enterThreshold));
+  }, [stableSize.height, enterThreshold, leaveThreshold]);
   return { ref, isCompactH };
 }
 
 /** 可選卡片：合約行情費率（預設隱藏，進「版面與卡片」即可新增） */
-export function V2MarketPulseCard() {
+export const V2MarketPulseCard = memo(function V2MarketPulseCard() {
   const { ref, isCompactH } = useCompactCardHeight(230, 246);
-  const [rows, setRows] = useState<LiveOkxTickerRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [rows, setRows] = useState<LiveOkxTickerRow[]>(() => {
+    const cached = getCachedLiveOkxMarket();
+    const list = cached?.core_rows?.length ? cached.core_rows : cached?.top_volume_rows ?? [];
+    return list.slice(0, 10);
+  });
+  const [loading, setLoading] = useState(() => !getCachedLiveOkxMarket());
 
   useEffect(() => {
     let alive = true;
@@ -103,10 +104,10 @@ export function V2MarketPulseCard() {
       </div>
     </div>
   );
-}
+});
 
 /** 可選卡片：帳戶風控系統（預設隱藏，進「版面與卡片」即可新增） */
-export function V2RiskGuardCard() {
+export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
   const { ref, isCompactH } = useCompactCardHeight(234, 250);
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
@@ -185,4 +186,4 @@ export function V2RiskGuardCard() {
       </div>
     </div>
   );
-}
+});

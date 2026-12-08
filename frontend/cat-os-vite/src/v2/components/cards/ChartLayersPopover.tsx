@@ -13,11 +13,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import {
-  fetchLiveHyperliquid,
-  fetchLiveOkxMarket,
-  type LiveOkxTickerRow,
-} from "@/adapters/pro-analytics-adapter";
+import type { LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { STRATEGY_SHORT_NAME } from "@/lib/portfolio-dashboard";
 import { STRATEGY_COLOR, type StrategyInstance } from "@/adapters/strategy-instances-adapter";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
@@ -123,7 +119,9 @@ export function ChartLayersPopover({
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    void Promise.allSettled([fetchLiveOkxMarket(false), fetchLiveHyperliquid(false)]).then(
+    void import("@/adapters/pro-analytics-adapter").then(({ fetchLiveOkxMarket, fetchLiveHyperliquid }) => {
+      if (!alive) return;
+      return Promise.allSettled([fetchLiveOkxMarket(false), fetchLiveHyperliquid(false)]).then(
       ([okxRes, hlRes]) => {
         if (!alive) return;
         const map = new Map<string, MarketCandidate>();
@@ -167,7 +165,8 @@ export function ChartLayersPopover({
         }
         setCandidates(Array.from(map.values()));
       }
-    );
+      );
+    });
     return () => {
       alive = false;
     };

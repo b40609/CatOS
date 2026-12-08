@@ -72,27 +72,17 @@ export class StateAdapter {
   public applyState(state: WorkspaceStateDTO): boolean {
     const store = useCatStore.getState();
     if (store.instanceId !== state.instance_id) store.resetInstance(state.instance_id);
-    let applied = false;
-    const versions = state.domains;
-    const current = useCatStore.getState();
-    const globalOk = state.version >= (current.versionMap.global ?? 0);
-    if (!globalOk) return false;
-    applied = current.applyAuthoritativeUpdate('service', versions.service, () => ({
-      service: state.service, strategies: state.strategies,
-    })) || applied;
-    applied = current.applyAuthoritativeUpdate('bots', versions.bots, () => ({ bots: state.bots })) || applied;
-    applied = current.applyAuthoritativeUpdate('risk', versions.risk, () => ({
-      risk: state.risk, killSwitch: state.kill_switch ?? null,
-    })) || applied;
-    applied = current.applyAuthoritativeUpdate('positions', versions.positions, () => ({ positions: state.positions })) || applied;
-    // summary derives from bots + risk: version with the newer of the two
-    current.applyAuthoritativeUpdate('summary', Math.max(versions.bots, versions.risk), () => ({ summary: state.summary }));
-    if (current.applyAuthoritativeUpdate('events', versions.events, () => ({}))) {
-      useCatStore.getState().mergeEvents(state.events.items, state.events.omitted);
-      applied = true;
-    }
-    current.applyAuthoritativeUpdate('global', state.version, () => ({}));
-    return applied;
+    return useCatStore.getState().applyStateBatch(state.version, state.domains, {
+      service: state.service,
+      strategies: state.strategies,
+      bots: state.bots,
+      risk: state.risk,
+      killSwitch: state.kill_switch ?? null,
+      positions: state.positions,
+      summary: state.summary,
+      eventsItems: state.events.items,
+      eventsOmitted: state.events.omitted,
+    });
   }
 
   private async refresh(generation: number, options: { full?: boolean; backfill?: boolean } = {}): Promise<void> {
@@ -131,7 +121,11 @@ export class StateAdapter {
           if (pending) useCatStore.getState().setPendingCommand(pending);
         }
       }
-      useCatStore.getState().setConnection({ status: 'ok', detail: null, http_status: 200, last_ok_ms: Date.now() });
+      // 當資料無變動且目前連線已是 ok，不重建新的 connection 物件參考，避免每 1~5 秒觸發全站空轉重繪
+      const conn = useCatStore.getState().connection;
+      if (!data.unchanged || conn.status !== 'ok' || conn.detail !== null || conn.http_status !== 200) {
+        useCatStore.getState().setConnection({ status: 'ok', detail: null, http_status: 200, last_ok_ms: Date.now() });
+      }
     } catch (err) {
       if (useCatStore.getState().modeGeneration !== generation) return;
       const error = err instanceof ResearchApiError ? err : new ResearchApiError(0, 'network_error');

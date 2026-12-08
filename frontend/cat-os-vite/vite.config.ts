@@ -32,7 +32,10 @@ export default defineConfig({
             id.includes('\\react\\') ||
             id.includes('react-dom') ||
             id.includes('scheduler') ||
-            id.includes('zustand')
+            id.includes('zustand') ||
+            id.includes('clsx') ||
+            id.includes('tailwind-merge') ||
+            id.includes('class-variance-authority')
           ) {
             return 'vendor-core';
           }

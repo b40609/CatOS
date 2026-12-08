@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff, X } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
@@ -12,7 +12,8 @@ import {
   portfolioFigures,
 } from "@/lib/portfolio-dashboard";
 import { STRATEGY_COLOR } from "@/adapters/strategy-instances-adapter";
-import { fetchLiveCandles, type ProCandleBar } from "@/adapters/pro-analytics-adapter";
+import type { ProCandleBar } from "@/adapters/pro-analytics-adapter";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { formatClock, formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
@@ -171,7 +172,7 @@ const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
 /**
  * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
-export function V2EquityCard() {
+export const V2EquityCard = memo(function V2EquityCard() {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
@@ -258,56 +259,36 @@ export function V2EquityCard() {
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
-  const [cardDims, setCardDims] = useState({ w: 720, h: 380 });
+  const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
+  const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
   const [heightTier, setHeightTier] = useState<"full" | "compact" | "micro">("compact");
-  const [chartSize, setChartSize] = useState({ w: 540, h: 250 });
 
   useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const update = (w: number, h: number) => {
-      if (w <= 0 || h <= 0) return;
-      setCardDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      // 遲滯區間防止 3C / 臨界高度反覆切檔，並確保 216–274px 矮卡切入精簡 micro 態、不腰斬安全墊與四格帳本
-      setHeightTier((prev) => {
-        if (prev === "micro") {
-          if (h >= 400) return "full";
-          if (h >= 290) return "compact";
-          return "micro";
-        }
-        if (prev === "compact") {
-          if (h < 274) return "micro";
-          if (h >= 400) return "full";
-          return "compact";
-        }
-        if (h < 274) return "micro";
-        if (h < 384) return "compact";
-        return "full";
-      });
-    };
-    update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
-    const ro = new ResizeObserver(() => {
-      update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const el = chartBoxRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const w = Math.max(200, Math.floor(e.contentRect.width));
-        const h = Math.max(72, Math.floor(e.contentRect.height));
-        setChartSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    const h = stableCardSize.height;
+    if (h <= 0) return;
+    // 遲滯區間防止 3C / 臨界高度反覆切檔，並確保 216–274px 矮卡切入精簡 micro 態、不腰斬安全墊與四格帳本
+    setHeightTier((prev) => {
+      if (prev === "micro") {
+        if (h >= 400) return "full";
+        if (h >= 290) return "compact";
+        return "micro";
       }
+      if (prev === "compact") {
+        if (h < 274) return "micro";
+        if (h >= 400) return "full";
+        return "compact";
+      }
+      if (h < 274) return "micro";
+      if (h < 384) return "compact";
+      return "full";
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  }, [stableCardSize.height]);
 
-  const cardW = cardDims.w;
+  const cardW = stableCardSize.width;
+  const chartSize = {
+    w: Math.max(200, stableChartSize.width),
+    h: Math.max(72, stableChartSize.height),
+  };
   const isMicroH = heightTier === "micro";
   const isCompactH = heightTier === "compact" || isMicroH;
 
@@ -373,41 +354,47 @@ export function V2EquityCard() {
       : 24 * 3600_000;
   const optimalInterval = pickOptimalInterval(actualSpanMs);
 
-  // 依曲線實際時間跨度自動抓取最高解析度 K 線
+  // 依曲線實際時間跨度自動抓取最高解析度 K 線（動態 import 避免首屏載入 pro-analytics-adapter）
   useEffect(() => {
+    if (overlays.length === 0) return;
     let alive = true;
-    for (const item of overlays) {
-      const cacheKey = `${item.instId}:${optimalInterval}`;
-      if (candleCache[cacheKey]) continue;
-      setLoadingIds((prev) => new Set(prev).add(item.instId));
-      void fetchLiveCandles(item.instId, optimalInterval, 300)
-        .then((res) => {
-          if (!alive) return;
-          if (res?.bars?.length >= 2) {
-            setCandleCache((prev) => ({ ...prev, [cacheKey]: res.bars }));
-            setErrorByInst((prev) => {
-              if (!prev[item.instId]) return prev;
-              const cp = { ...prev };
-              delete cp[item.instId];
-              return cp;
+    const missing = overlays.filter((item) => !candleCache[`${item.instId}:${optimalInterval}`]);
+    if (missing.length === 0) return;
+
+    void import("@/adapters/pro-analytics-adapter").then(({ fetchLiveCandles }) => {
+      if (!alive) return;
+      for (const item of missing) {
+        const cacheKey = `${item.instId}:${optimalInterval}`;
+        setLoadingIds((prev) => new Set(prev).add(item.instId));
+        void fetchLiveCandles(item.instId, optimalInterval, 300)
+          .then((res) => {
+            if (!alive) return;
+            if (res?.bars?.length >= 2) {
+              setCandleCache((prev) => ({ ...prev, [cacheKey]: res.bars }));
+              setErrorByInst((prev) => {
+                if (!prev[item.instId]) return prev;
+                const cp = { ...prev };
+                delete cp[item.instId];
+                return cp;
+              });
+            } else {
+              setErrorByInst((prev) => ({ ...prev, [item.instId]: "無此幣種 K 線資料" }));
+            }
+          })
+          .catch((err) => {
+            if (!alive) return;
+            setErrorByInst((prev) => ({ ...prev, [item.instId]: String(err?.message ?? "讀取失敗") }));
+          })
+          .finally(() => {
+            if (!alive) return;
+            setLoadingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(item.instId);
+              return next;
             });
-          } else {
-            setErrorByInst((prev) => ({ ...prev, [item.instId]: "無此幣種 K 線資料" }));
-          }
-        })
-        .catch((err) => {
-          if (!alive) return;
-          setErrorByInst((prev) => ({ ...prev, [item.instId]: String(err?.message ?? "讀取失敗") }));
-        })
-        .finally(() => {
-          if (!alive) return;
-          setLoadingIds((prev) => {
-            const next = new Set(prev);
-            next.delete(item.instId);
-            return next;
           });
-        });
-    }
+      }
+    });
     return () => {
       alive = false;
     };
@@ -2235,4 +2222,4 @@ export function V2EquityCard() {
       </div>
     </div>
   );
-}
+});

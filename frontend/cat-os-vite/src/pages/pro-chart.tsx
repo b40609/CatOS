@@ -23,6 +23,10 @@ import {
   fetchProCandles,
   fetchProCatalog,
   fetchProSmcAnalysis,
+  getCachedLiveCandles,
+  getCachedProCandles,
+  getCachedProCatalog,
+  getCachedProSmcAnalysis,
   type ProCandlesResponse,
   type ProSmcResponse,
   type ProSymbolMeta,
@@ -144,7 +148,7 @@ function ProChartPage() {
   const conv = COLOR_CONVENTIONS[colorConvention] || COLOR_CONVENTIONS["green-up"];
 
   const [dataSource, setDataSource] = useState<"live" | "archive">("live");
-  const [symbols, setSymbols] = useState<ProSymbolMeta[]>([]);
+  const [symbols, setSymbols] = useState<ProSymbolMeta[]>(() => getCachedProCatalog()?.symbols ?? []);
   const [tabs, setTabs] = useState<ChartTab[]>([
     { id: "t-btc", symbol: "BTC-USDT-SWAP", interval: "4H" },
     { id: "t-eth", symbol: "ETH-USDT-SWAP", interval: "4H" },
@@ -164,13 +168,20 @@ function ProChartPage() {
   const [mobileQuoteExpanded, setMobileQuoteExpanded] = useState(false);
   const isMobile = useIsMobile();
 
-  const [payload, setPayload] = useState<ProCandlesResponse | null>(null);
-  const [smc, setSmc] = useState<ProSmcResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [payload, setPayload] = useState<ProCandlesResponse | null>(
+    () => getCachedLiveCandles("BTC-USDT-SWAP", "4H", 300) ?? null
+  );
+  const [smc, setSmc] = useState<ProSmcResponse | null>(
+    () => getCachedProSmcAnalysis("BTC-USDT-SWAP", "4H") ?? null
+  );
+  const [loading, setLoading] = useState(
+    () => !getCachedLiveCandles("BTC-USDT-SWAP", "4H", 300)
+  );
   const [error, setError] = useState<string | null>(null);
 
   const chartHostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<Chart | null>(null);
+  const reqGenRef = useRef(0);
 
   useEffect(() => {
     fetchProCatalog()
@@ -186,27 +197,58 @@ function ProChartPage() {
   const availableIntervals = dataSource === "live" ? LIVE_INTERVALS : archiveIntervals;
 
   const reloadData = (forceRefresh = false) => {
-    setLoading(true);
-    setError(null);
+    const gen = ++reqGenRef.current;
     const smcInterval = archiveIntervals.includes(activeTab.interval)
       ? activeTab.interval
       : "4H";
+
+    // 先同步吃快取（切換已瀏覽過的幣種或週期 0ms 瞬切）
+    if (!forceRefresh) {
+      const cachedCandles =
+        dataSource === "live"
+          ? getCachedLiveCandles(activeTab.symbol, activeTab.interval, 300)
+          : getCachedProCandles(activeTab.symbol, activeTab.interval, 360);
+      const cachedSmc = getCachedProSmcAnalysis(activeTab.symbol, smcInterval);
+      if (cachedCandles) {
+        setPayload(cachedCandles);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+      if (cachedSmc) setSmc(cachedSmc);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+
+    // K 線與 SMC 分析徹底解耦：K 線回來瞬間就畫圖，不被慢速 SMC 拖住
     const candlesPromise =
       dataSource === "live"
         ? fetchLiveCandles(activeTab.symbol, activeTab.interval, 300, forceRefresh)
-        : fetchProCandles(activeTab.symbol, activeTab.interval, 360);
-    Promise.all([
-      candlesPromise,
-      fetchProSmcAnalysis(activeTab.symbol, smcInterval).catch(() => null),
-    ])
-      .then(([candlesData, smcData]) => {
+        : fetchProCandles(activeTab.symbol, activeTab.interval, 360, forceRefresh);
+
+    candlesPromise
+      .then((candlesData) => {
+        if (reqGenRef.current !== gen) return;
         setPayload(candlesData);
-        setSmc(smcData);
       })
       .catch((err: Error) => {
+        if (reqGenRef.current !== gen) return;
         setError(err.message || "無法載入 K 線資料");
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (reqGenRef.current === gen) setLoading(false);
+      });
+
+    fetchProSmcAnalysis(activeTab.symbol, smcInterval, forceRefresh)
+      .then((smcData) => {
+        if (reqGenRef.current !== gen) return;
+        setSmc(smcData);
+      })
+      .catch(() => {
+        if (reqGenRef.current !== gen) return;
+        setSmc(null);
+      });
   };
 
   useEffect(() => {
@@ -214,16 +256,24 @@ function ProChartPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab.symbol, activeTab.interval, dataSource]);
 
-  // Init KLineChart once
+  // Init KLineChart once (ResizeObserver 用 rAF 節流避免側欄動畫或縮放期間重複重繪 Canvas)
   useEffect(() => {
     const el = chartHostRef.current;
     if (!el) return;
     const chart = init(el, { timezone: "Asia/Taipei" });
     if (!chart) return;
     chartRef.current = chart;
-    const ro = new ResizeObserver(() => chart.resize());
+    let rafId: number | null = null;
+    const ro = new ResizeObserver(() => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        chart.resize();
+      });
+    });
     ro.observe(el);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       ro.disconnect();
       chartRef.current = null;
       dispose(el);
@@ -315,6 +365,7 @@ function ProChartPage() {
     });
   }, [candleStyle, conv, accent, surface, isMobile]);
 
+  // 1) K 線資料更新：只在 payload 變更時重建資料源（不再被切換指標或支撐壓力線牽連重算）
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !payload) return;
@@ -348,9 +399,13 @@ function ProChartPage() {
         callback(kdata, false);
       },
     });
+  }, [payload]);
 
-    // Reset ALL previous indicators and orphan sub-panes cleanly (klinecharts v10:
-    // removeIndicator() with no filter clears every pane and destroys empty sub-panes).
+  // 2) 技術指標套組更新：只重建指標窗格，不重新載入 K 線資料
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !payload) return;
+
     chart.removeIndicator();
 
     const bundle = INDICATOR_BUNDLES.find((b) => b.id === bundleId) || INDICATOR_BUNDLES[0];
@@ -366,11 +421,16 @@ function ProChartPage() {
     chart.setPaneOptions({ id: "candle_pane", minHeight: 240 });
     chart.overrideYAxis({ paneId: "candle_pane", gap: { top: 0.28, bottom: 0.1 } });
     chart.resize();
+  }, [payload, bundleId]);
 
-    // Key support & resistance overlays
+  // 3) 關鍵支撐／壓力位疊層：開關瞬間切換，不動 K 線與指標窗格
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !payload) return;
+
     chart.removeOverlay();
-    if (showKeyLevels && kdata.length > 0) {
-      const firstTs = kdata[0].timestamp;
+    if (showKeyLevels && payload.bars.length > 0) {
+      const firstTs = payload.bars[0].t;
       const levels = [
         ...payload.key_levels.resistances.slice(0, 2).map((p) => ({ price: p, color: conv.downHex })),
         ...payload.key_levels.supports.slice(0, 2).map((p) => ({ price: p, color: conv.upHex })),
@@ -387,7 +447,7 @@ function ProChartPage() {
         });
       }
     }
-  }, [payload, bundleId, showKeyLevels, conv]);
+  }, [payload, showKeyLevels, conv]);
 
   const updateActiveTab = (patch: Partial<ChartTab>) => {
     setTabs((prev) =>

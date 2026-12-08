@@ -1,41 +1,103 @@
 import React, { Suspense, lazy, useEffect } from "react";
 import { Toaster } from "sonner";
 import { RouterProvider, useRouter } from "@/lib/router";
+import {
+  routeChunkLoaders,
+  scheduleIdlePrefetch,
+  setRoutePrefetchMode,
+} from "@/lib/route-prefetch";
+import { AppShellBypassProvider } from "@/lib/app-shell-bypass";
 import { stateAdapter } from "@/state/stateAdapter";
 import { applyV2ThemeToDom, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { attachV2PerfBridge } from "@/v2/lib/v2PerfBridge";
 import { V2Shell } from "@/v2/components/V2Shell";
 import { V2Dashboard } from "@/v2/components/V2Dashboard";
-import { AppShellBypassProvider } from "@/components/catos/shell";
 
-// v2 原生專屬子頁（純黑瑞士私行風格）
+setRoutePrefetchMode("v2");
+
+// 首幀渲染後透過同源腳本啟用非阻塞 Google 字體（0 阻塞 FCP 且符合嚴格 CSP script-src 'self'）
+if (typeof document !== "undefined") {
+  const fontLink = document.getElementById("catos-v2-google-fonts") as HTMLLinkElement | null;
+  if (fontLink && fontLink.media === "print") {
+    requestAnimationFrame(() => {
+      fontLink.media = "all";
+    });
+  }
+}
+
+// v2 原生專屬子頁（與 routeChunkLoaders 共用同一份 Promise，Hover/Idle 預載 100% 命中）
 const V2PerformancePage = lazy(() =>
-  import("@/v2/pages/V2PerformancePage").then((m) => ({ default: m.V2PerformancePage }))
+  routeChunkLoaders.v2Performance().then((m) => ({ default: m.V2PerformancePage }))
 );
 
 // 既有專業子頁：懶載入掛進 .v2-legacy-host，維持全功能可用並支援整併分頁相容導向
-const RiskPage = lazy(() => import("@/pages/risk").then((m) => ({ default: m.RiskManagement })));
-const RiskLiveRoutePage = lazy(() => import("@/pages/risk").then((m) => ({ default: () => <m.RiskManagement initialTab="live" /> })));
-const RiskLogsRoutePage = lazy(() => import("@/pages/risk").then((m) => ({ default: () => <m.RiskManagement initialTab="logs" /> })));
-const StrategiesPage = lazy(() => import("@/pages/strategies").then((m) => ({ default: m.StrategyCenter })));
-const StrategiesDemoRoutePage = lazy(() => import("@/pages/strategies").then((m) => ({ default: () => <m.StrategyCenter initialTab="demo" /> })));
-const StrategiesLocalRoutePage = lazy(() => import("@/pages/strategies").then((m) => ({ default: () => <m.StrategyCenter initialTab="local" /> })));
-const SettingsPage = lazy(() => import("@/pages/settings").then((m) => ({ default: m.Route.component })));
-const BacktestPage = lazy(() => import("@/pages/backtest").then((m) => ({ default: m.Route.component })));
-const OptimizationPage = lazy(() => import("@/pages/optimization").then((m) => ({ default: m.Route.component })));
-const ValidationPage = lazy(() => import("@/pages/validation").then((m) => ({ default: m.Route.component })));
-const ProChartPage = lazy(() => import("@/pages/pro-chart").then((m) => ({ default: m.Route.component })));
-const RadarPage = lazy(() => import("@/pages/radar").then((m) => ({ default: m.Route.component })));
-const FlowsPage = lazy(() => import("@/pages/flows").then((m) => ({ default: m.Route.component })));
-const NewsPage = lazy(() => import("@/pages/news").then((m) => ({ default: m.Route.component })));
-const BotStudioPage = lazy(() => import("@/pages/bot-studio").then((m) => ({ default: m.Route.component })));
-const AiLabPage = lazy(() => import("@/pages/ai-lab").then((m) => ({ default: m.Route.component })));
-const ResearchLabPage = lazy(() => import("@/pages/research-lab").then((m) => ({ default: m.Route.component })));
-const AccountPage = lazy(() => import("@/pages/account").then((m) => ({ default: m.Route.component })));
-const StrategyDetailPage = lazy(() => import("@/pages/strategy-detail").then((m) => ({ default: m.Route.component })));
-const IntelHubPage = lazy(() => import("@/pages/intel-hub").then((m) => ({ default: m.IntelHubPage })));
-const IntelMacroRoutePage = lazy(() => import("@/pages/intel-hub").then((m) => ({ default: () => <m.IntelHubPage initialTab="macro" /> })));
-const IntelOptionsRoutePage = lazy(() => import("@/pages/intel-hub").then((m) => ({ default: () => <m.IntelHubPage initialTab="options" /> })));
-const IntelUsStocksRoutePage = lazy(() => import("@/pages/intel-hub").then((m) => ({ default: () => <m.IntelHubPage initialTab="us-stocks" /> })));
+const RiskPage = lazy(() => routeChunkLoaders.risk().then((m) => ({ default: m.RiskManagement })));
+const RiskLiveRoutePage = lazy(() =>
+  routeChunkLoaders.risk().then((m) => ({ default: () => <m.RiskManagement initialTab="live" /> }))
+);
+const RiskLogsRoutePage = lazy(() =>
+  routeChunkLoaders.risk().then((m) => ({ default: () => <m.RiskManagement initialTab="logs" /> }))
+);
+const StrategiesPage = lazy(() =>
+  routeChunkLoaders.strategies().then((m) => ({ default: m.StrategyCenter }))
+);
+const StrategiesDemoRoutePage = lazy(() =>
+  routeChunkLoaders.strategies().then((m) => ({ default: () => <m.StrategyCenter initialTab="demo" /> }))
+);
+const StrategiesLocalRoutePage = lazy(() =>
+  routeChunkLoaders.strategies().then((m) => ({ default: () => <m.StrategyCenter initialTab="local" /> }))
+);
+const SettingsPage = lazy(() =>
+  routeChunkLoaders.settings().then((m) => ({ default: m.Route.component }))
+);
+const BacktestPage = lazy(() =>
+  routeChunkLoaders.backtest().then((m) => ({ default: m.Route.component }))
+);
+const OptimizationPage = lazy(() =>
+  routeChunkLoaders.optimization().then((m) => ({ default: m.Route.component }))
+);
+const ValidationPage = lazy(() =>
+  routeChunkLoaders.validation().then((m) => ({ default: m.Route.component }))
+);
+const ProChartPage = lazy(() =>
+  routeChunkLoaders.proChart().then((m) => ({ default: m.Route.component }))
+);
+const RadarPage = lazy(() =>
+  routeChunkLoaders.radar().then((m) => ({ default: m.Route.component }))
+);
+const FlowsPage = lazy(() =>
+  routeChunkLoaders.flows().then((m) => ({ default: m.Route.component }))
+);
+const NewsPage = lazy(() =>
+  routeChunkLoaders.news().then((m) => ({ default: m.Route.component }))
+);
+const BotStudioPage = lazy(() =>
+  routeChunkLoaders.botStudio().then((m) => ({ default: m.Route.component }))
+);
+const AiLabPage = lazy(() =>
+  routeChunkLoaders.aiLab().then((m) => ({ default: m.Route.component }))
+);
+const ResearchLabPage = lazy(() =>
+  routeChunkLoaders.researchLab().then((m) => ({ default: m.Route.component }))
+);
+const AccountPage = lazy(() =>
+  routeChunkLoaders.account().then((m) => ({ default: m.Route.component }))
+);
+const StrategyDetailPage = lazy(() =>
+  routeChunkLoaders.strategyDetail().then((m) => ({ default: m.Route.component }))
+);
+const IntelHubPage = lazy(() =>
+  routeChunkLoaders.intelHub().then((m) => ({ default: m.IntelHubPage }))
+);
+const IntelMacroRoutePage = lazy(() =>
+  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="macro" /> }))
+);
+const IntelOptionsRoutePage = lazy(() =>
+  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="options" /> }))
+);
+const IntelUsStocksRoutePage = lazy(() =>
+  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="us-stocks" /> }))
+);
 
 const LEGACY_ROUTES: Record<string, React.ComponentType> = {
   "/bots": StrategiesLocalRoutePage,
@@ -75,7 +137,7 @@ function LoadingView() {
 }
 
 function V2RouterView() {
-  const { path } = useRouter();
+  const { path, isPending } = useRouter();
   const config = useV2ThemeStore((s) => s.config);
 
   useEffect(() => {
@@ -84,6 +146,8 @@ function V2RouterView() {
 
   useEffect(() => {
     stateAdapter.init().catch(console.error);
+    scheduleIdlePrefetch();
+    return attachV2PerfBridge();
   }, []);
 
   const isPerformance = path === "/performance" || path === "/review";
@@ -94,21 +158,31 @@ function V2RouterView() {
 
   return (
     <V2Shell>
-      {isPerformance ? (
-        <Suspense fallback={<LoadingView />}>
-          <V2PerformancePage />
-        </Suspense>
-      ) : LegacyComp ? (
-        <div className="v2-legacy-host">
-          <AppShellBypassProvider>
-            <Suspense fallback={<LoadingView />}>
-              <LegacyComp />
-            </Suspense>
-          </AppShellBypassProvider>
+      {isPending && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 z-[120] h-[2px] overflow-hidden"
+        >
+          <div
+            className="catos-route-bar h-full w-1/3 rounded-full"
+            style={{ background: "var(--v2-accent)" }}
+          />
         </div>
-      ) : (
-        <V2Dashboard />
       )}
+      {/* 單一持久化外層 Suspense：搭配 router.startTransition，切頁時不新建 boundary、不閃「載入模組中…」 */}
+      <Suspense fallback={<LoadingView />}>
+        {isPerformance ? (
+          <V2PerformancePage />
+        ) : LegacyComp ? (
+          <div className="v2-legacy-host">
+            <AppShellBypassProvider>
+              <LegacyComp />
+            </AppShellBypassProvider>
+          </div>
+        ) : (
+          <V2Dashboard />
+        )}
+      </Suspense>
     </V2Shell>
   );
 }

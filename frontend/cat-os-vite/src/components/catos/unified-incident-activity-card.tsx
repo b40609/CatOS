@@ -1,5 +1,6 @@
 import { positionSide } from "@/lib/format";
-import { useState, useMemo, useRef, useEffect } from 'react';
+import { memo, useState, useMemo, useRef, useEffect } from 'react';
+import { useStableSize } from '@/lib/sidebar-motion';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useCatStore } from '@/state/catStore';
 import type { EventDTO } from '@/contracts';
@@ -7,7 +8,7 @@ import { useOverviewSignals } from '@/lib/overview-signals';
 import { buildDemoBotActionItems } from '@/lib/status-truth';
 import { useRouter } from '@/lib/router';
 import { usePortfolioDashboard } from '@/state/dashboardData';
-import { portfolioActionItems, portfolioEvents } from '@/lib/portfolio-dashboard';
+import { PortfolioActivityCard } from './portfolio-activity-card';
 import { CardHeaderTitle } from './card-header-title';
 import { CardHeaderTabs } from './card-header-tabs';
 import { V2Tooltip } from '@/v2/components/V2Tooltip';
@@ -460,20 +461,18 @@ interface UnifiedIncidentActivityCardProps {
 }
 
 /**
- * 待處理與事件審計卡片（2026-11-25 定案架構 8：同軌手風琴一體流）
- * - 待處理與下方審計流水共用同一條光軌、同一種實心光珠與霧底等寬標籤
- * - 待處理預設展開最急的一筆；點選列展開或收合。光點是靜態實心點，不做動畫（2026-11-25 使用者定案）
- * - 「全部／異常／成交／風控」分頁沿用同一種列，點選展開欄位明細
+ * 系統事件日誌卡片入口：
+ * - 總覽（PortfolioDashboardProvider 內）：使用四大策略時間軸帳本 PortfolioActivityCard（1A + 2A + Swiss Noir 色譜）
+ * - 其他頁面（local-sim）：沿用 LocalSimIncidentActivityCard 同軌時間軸
  */
-export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivityCardProps) {
-  // 總覽：讀四大策略帳本的委託與事件；其他地方沿用 local-sim catStore
+export const UnifiedIncidentActivityCard = memo(function UnifiedIncidentActivityCard(props: UnifiedIncidentActivityCardProps) {
   const pf = usePortfolioDashboard();
-  const pfData = pf?.data ?? null;
-  const storeEvents = useCatStore((s) => s.events);
-  const pfEvents = useMemo(() => (pfData ? portfolioEvents(pfData) : []), [pfData]);
-  const events = pf ? pfEvents : storeEvents;
-  const storeEventsOmitted = useCatStore((s) => s.eventsOmitted);
-  const eventsOmitted = pf ? 0 : storeEventsOmitted;
+  return pf ? <PortfolioActivityCard pf={pf} className={props.className} /> : <LocalSimIncidentActivityCard {...props} />;
+});
+
+function LocalSimIncidentActivityCard({ className }: UnifiedIncidentActivityCardProps) {
+  const events = useCatStore((s) => s.events);
+  const eventsOmitted = useCatStore((s) => s.eventsOmitted);
   const bots = useCatStore((s) => s.bots);
   const risk = useCatStore((s) => s.risk);
   const killSwitch = useCatStore((s) => s.killSwitch);
@@ -487,21 +486,12 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   const [pickedActionId, setPickedActionId] = useState<string | null | undefined>(undefined);
   const [category, setCategory] = useState<string>('ACTION');
   const [showHeartbeats, setShowHeartbeats] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(24);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const userPickedTabRef = useRef(false);
 
   const cardRef = useRef<HTMLDivElement>(null);
-  const [cardW, setCardW] = useState(560);
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) setCardW(entry.contentRect.width);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+  const { width: cardW } = useStableSize(cardRef, { width: 560, height: 320 }, 2);
 
   const isNarrow = cardW < 440;
   const isSuperNarrow = cardW < 360;
@@ -526,25 +516,6 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   }, [rows]);
 
   const actionItems = useMemo<ActionQueueItem[]>(() => {
-    if (pf) {
-      if (!pfData) return [];
-      return portfolioActionItems(pfData).map((a) => ({
-        id: a.id,
-        sev: a.sev,
-        code: a.code,
-        tone: a.tone,
-        alert: a.alert,
-        time: clockFromIso(a.timeIso),
-        tag: a.tag,
-        title: a.title,
-        symbol: a.symbol,
-        brief: a.brief,
-        hero: a.hero,
-        fact: a.fact,
-        metrics: a.metrics,
-        primaryAction: a.route ? { label: a.routeLabel ?? '前往', route: a.route, tone: a.sev === 'p0' ? 'danger' : 'primary' } : undefined,
-      }));
-    }
     if (signals.previewPick) return PREVIEW_ACTIONS;
 
     const list: ActionQueueItem[] = [];
@@ -693,7 +664,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
     }
 
     return list.sort((a, b) => SEV_ORDER[a.sev] - SEV_ORDER[b.sev]);
-  }, [pf, pfData, signals, killSwitch, risk, rows, strategies]);
+  }, [signals, killSwitch, risk, rows, strategies]);
 
   useEffect(() => {
     if (userPickedTabRef.current) return;
@@ -763,7 +734,14 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
   const handleSelectTab = (tabId: string) => {
     userPickedTabRef.current = true;
     setCategory(tabId);
+    setVisibleLimit(24);
   };
+
+  const visibleRows = useMemo(
+    () => filteredRows.slice(0, visibleLimit),
+    [filteredRows, visibleLimit],
+  );
+  const hiddenRowsCount = Math.max(0, filteredRows.length - visibleRows.length);
 
   const handleCopyCommand = (id: string, command: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -976,6 +954,8 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       alert={row.isAlert}
                       onActivate={() => {
                         handleSelectTab('ALL');
+                        const idx = rows.findIndex((r) => r.key === row.key);
+                        if (idx >= 24) setVisibleLimit(idx + 12);
                         setExpandedKey(row.key);
                       }}
                     >
@@ -1035,7 +1015,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
               </div>
             ) : (
               <div className="tl-feed">
-                {filteredRows.map((row) => {
+                {visibleRows.map((row) => {
                   const ev = row.event;
                   const isExp = expandedKey === row.key;
                   const tag = eventTag(ev, row.side);
@@ -1083,6 +1063,17 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                     </FeedRow>
                   );
                 })}
+                {hiddenRowsCount > 0 && (
+                  <div className="pt-2 pb-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((n) => n + 40)}
+                      className="rounded-md border border-white/[0.08] bg-white/[0.03] px-3 py-1 text-t2 font-sans text-muted-foreground hover:border-primary/45 hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      顯示更多事件（尚餘 {hiddenRowsCount} 筆）
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

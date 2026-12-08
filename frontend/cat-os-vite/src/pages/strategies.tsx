@@ -1,21 +1,32 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
-import { Cpu, Layers, Play, Radio } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Cpu, Layers, Play, Radio, SlidersHorizontal } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
 import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
-import { useInstances, useSingleBot } from "@/components/catos/instance-widgets";
-import { DemoDeployDrawer } from "@/components/catos/demo-deploy-drawer";
+import { LightweightAreaChart } from "@/components/catos/lightweight-svg-charts";
+import { useInstances, useSingleBot } from "@/state/instancesStore";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
-import { DemoBotContent } from "@/pages/demo-bot";
-import { BotsContent } from "@/pages/bots";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
 import { useCatStore } from "@/state/catStore";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { StateAdapter } from "@/state/stateAdapter";
-import { fetchDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
+import { fetchDemoBotDeployable, getCachedDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
+
+const LazyCorePortfolioStrategySection = lazy(() =>
+  import("@/components/catos/core-portfolio-panels").then((m) => ({ default: m.CorePortfolioStrategySection })),
+);
+const LazyDemoDeployDrawer = lazy(() =>
+  import("@/components/catos/demo-deploy-drawer").then((m) => ({ default: m.DemoDeployDrawer })),
+);
+const LazyDemoBotContent = lazy(() =>
+  import("@/pages/demo-bot").then((m) => ({ default: m.DemoBotContent })),
+);
+const LazyBotsContent = lazy(() =>
+  import("@/pages/bots").then((m) => ({ default: m.BotsContent })),
+);
 import { researchApi, type ResearchStrategyMeta } from "@/adapters/research-api-adapter";
 import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
 import type { DemoBotDeployableDTO, RegisteredStrategyDTO } from "@/contracts";
@@ -109,19 +120,27 @@ function StrategyListItem({
   );
 }
 
-export type StrategyHubTab = "catalog" | "demo" | "local";
+export type StrategyHubTab = "catalog" | "portfolio" | "demo" | "local";
 
 const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof Layers }[] = [
   { id: "catalog", label: "策略庫", icon: Layers },
+  { id: "portfolio", label: "組合參數與核准", icon: SlidersHorizontal },
   { id: "demo", label: "OKX 模擬盤", icon: Radio },
   { id: "local", label: "本機模擬盤", icon: Cpu },
 ];
 
 export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab } = {}) {
-  const [tab, setTab] = useState<StrategyHubTab>(initialTab);
+  const pendingStrategyTab = useV2WorkspaceStore((s) => s.pendingStrategyTab);
+  const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
+  const [tab, setTab] = useState<StrategyHubTab>(() => pendingStrategyTab ?? initialTab);
   useEffect(() => {
+    if (pendingStrategyTab) {
+      setTab(pendingStrategyTab);
+      setPendingStrategyTab(null);
+      return;
+    }
     setTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, pendingStrategyTab, setPendingStrategyTab]);
   const instances = useInstances(15000);
   const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
@@ -130,11 +149,15 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
   const connection = useCatStore((s) => s.connection);
   const { enabled: showcaseEnabled } = useShowcaseMode();
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [researchStrategies, setResearchStrategies] = useState<ResearchStrategyMeta[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [researchStrategies, setResearchStrategies] = useState<ResearchStrategyMeta[]>(() =>
+    showcaseEnabled ? getShowcaseBacktestBundle().catalog.strategies : (researchApi.getCachedCatalog()?.strategies ?? []),
+  );
+  const [catalogLoading, setCatalogLoading] = useState(() => !showcaseEnabled && !researchApi.getCachedCatalog());
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [originFilter, setOriginFilter] = useState<ResearchOriginFilter>("all");
-  const [deployable, setDeployable] = useState<DemoBotDeployableDTO | null>(null);
+  const [deployable, setDeployable] = useState<DemoBotDeployableDTO | null>(() =>
+    showcaseEnabled ? null : (getCachedDemoBotDeployable() ?? null),
+  );
   const [deployDrawerStrategy, setDeployDrawerStrategy] = useState<string | null>(null);
   const [deployDrawerOpen, setDeployDrawerOpen] = useState(false);
 
@@ -174,7 +197,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
       return;
     }
     const controller = new AbortController();
-    setCatalogLoading(true);
+    if (!researchApi.getCachedCatalog()) setCatalogLoading(true);
     setCatalogError(null);
     researchApi.getCatalog(controller.signal)
       .then((cat) => {
@@ -228,7 +251,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
 
   return (
     <AppShell>
-      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤 */}
+      {/* 頁內四分頁：策略庫 · 組合參數與核准 · OKX 模擬盤 · 本機模擬盤 */}
       <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
         {STRATEGY_TABS.map((t) => {
           const Icon = t.icon;
@@ -254,8 +277,28 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
         })}
       </div>
 
-      {tab === "demo" && <DemoBotContent />}
-      {tab === "local" && <BotsContent />}
+      {tab === "portfolio" && (
+        <div className="space-y-3">
+          <PageHead
+            code="module / portfolio-config"
+            title="四大策略組合參數與資料夾核准"
+            desc="調整組合槓桿檔位（1.0x～4.0x）、全倉／逐倉參數預覽，以及 strategies/ 資料夾策略 AST 驗證與核准"
+          />
+          <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入組合參數中…</div>}>
+            <LazyCorePortfolioStrategySection showConfig />
+          </Suspense>
+        </div>
+      )}
+      {tab === "demo" && (
+        <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入 OKX 模擬盤中…</div>}>
+          <LazyDemoBotContent />
+        </Suspense>
+      )}
+      {tab === "local" && (
+        <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入本機模擬盤中…</div>}>
+          <LazyBotsContent />
+        </Suspense>
+      )}
       {tab === "catalog" && (
         <>
       <PageHead
@@ -347,41 +390,17 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
                 </span>
               }
             >
-              {(
-                <div className="h-[13rem]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={curve} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
-                      <defs>
-                        <linearGradient id="run-equity" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="var(--color-primary)" stopOpacity={0.35} />
-                          <stop offset="100%" stopColor="var(--color-primary)" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <YAxis hide domain={["dataMin", "dataMax"]} />
-                      <Tooltip
-                        cursor={{ stroke: "var(--color-border)" }}
-                        content={({ active: hovered, payload }) => {
-                          if (!hovered || !payload?.length) return null;
-                          const point = payload[0].payload as { i: number; equity: string };
-                          return (
-                            <div className="rounded border border-border bg-surface-raised px-2 py-1 font-mono text-t2">
-                              #{point.i + 1} · {formatDecimal(point.equity, { prefix: "$" })}
-                            </div>
-                          );
-                        }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="v"
-                        stroke="var(--color-primary)"
-                        strokeWidth={1.5}
-                        fill="url(#run-equity)"
-                        isAnimationActive={false}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
+              <LightweightAreaChart
+                data={curve.map((pt) => ({
+                  xLabel: `#${pt.i + 1}`,
+                  value: pt.v,
+                  displayValue: formatDecimal(pt.equity, { prefix: "$" }),
+                }))}
+                height={208}
+                color="var(--color-primary)"
+                valueLabel=""
+                showAxes={false}
+              />
             </Panel>
             )}
 
@@ -557,13 +576,17 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
         <ReplayPanel onRevoked={reloadDeployable} />
       </div>
 
-      <DemoDeployDrawer
-        open={deployDrawerOpen}
-        initialStrategyId={deployDrawerStrategy}
-        showcaseBlocked={showcaseEnabled}
-        onClose={() => setDeployDrawerOpen(false)}
-        onChanged={reloadDeployable}
-      />
+      {deployDrawerOpen && (
+        <Suspense fallback={null}>
+          <LazyDemoDeployDrawer
+            open={deployDrawerOpen}
+            initialStrategyId={deployDrawerStrategy}
+            showcaseBlocked={showcaseEnabled}
+            onClose={() => setDeployDrawerOpen(false)}
+            onChanged={reloadDeployable}
+          />
+        </Suspense>
+      )}
         </>
       )}
     </AppShell>

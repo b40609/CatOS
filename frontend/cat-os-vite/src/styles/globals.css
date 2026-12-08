@@ -204,28 +204,90 @@
 .text-\[12px\] { font-size: calc(0.75rem * var(--ui-content-scale, 1)) !important; }
 .text-\[13px\] { font-size: calc(0.8125rem * var(--ui-content-scale, 1)) !important; }
 
-/* 7777 精銳純黑終端卡片面板（6px 小圓角與 1px 髮絲線） */
+/* 7777 精銳純黑終端卡片面板（6px 小圓角與 1px 髮絲線，安全隔離 layout/style） */
 @utility panel {
   background-color: var(--surface);
   border: 1px solid var(--border);
   position: relative;
   border-radius: 6px;
-  transition: background-color 0.18s ease, border-color 0.18s ease;
+  contain: layout style;
+  transition: border-color 0.14s ease;
 }
 
 /* Sentrix 同款暖金／主輔色柔光漸層主行動按鈕 */
 .catos-cta-pill {
   background: linear-gradient(95deg, var(--cta-from), var(--cta-to));
   color: var(--primary-foreground);
-  box-shadow: 0 2px 14px color-mix(in srgb, var(--accent-hex) 28%, transparent);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent-hex) 26%, transparent);
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.12s ease;
 }
 .catos-cta-pill:hover {
-  filter: brightness(1.06);
-  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent-hex) 38%, transparent);
+  opacity: 0.94;
+}
+.catos-cta-pill:active {
+  transform: scale(0.97);
 }
 
-body, aside, nav, header {
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+/* GPU-only 路由切換進場動畫（僅 transform + opacity，零 Layout/Paint，130ms 俐落定格） */
+@keyframes catos-page-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.catos-page-enter {
+  animation: catos-page-enter 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* GPU-only 浮層彈出動畫（取代昂貴的多層 backdrop-blur + zoom） */
+@keyframes catos-pop-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.catos-pop-enter {
+  animation: catos-pop-enter 110ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* 頂部 2px 路由載入微流光（僅在慢載 chunk 時顯現） */
+@keyframes catos-route-bar {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(300%, 0, 0);
+  }
+}
+
+.catos-route-bar {
+  animation: catos-route-bar 0.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .catos-page-enter,
+  .catos-pop-enter {
+    animation-duration: 1ms;
+    transform: none;
+  }
+  .catos-route-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.7;
+  }
+  .catos-cta-pill:active {
+    transform: none;
+  }
 }
 
 @utility num {

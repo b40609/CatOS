@@ -62,6 +62,22 @@ export interface CatState {
 
   /** Apply an update only when `version` is not older than the domain's current version. */
   applyAuthoritativeUpdate: (domain: string, version: number, updateFn: (state: CatState) => Partial<CatState>) => boolean;
+  /** Atomic batch update for GET /state: enforces the exact per-domain monotonic version guard in a single Zustand set(). */
+  applyStateBatch: (
+    globalVersion: number,
+    domains: { service: number; bots: number; risk: number; positions: number; events: number },
+    payload: {
+      service: VersionDTO;
+      strategies: RegisteredStrategyDTO[];
+      bots: BotViewDTO[];
+      risk: RiskSnapshotDTO | null;
+      killSwitch: KillSwitchDTO | null;
+      positions: PositionDTO[];
+      summary: SummaryDTO | null;
+      eventsItems: EventDTO[];
+      eventsOmitted?: number;
+    },
+  ) => boolean;
   /** A new backend instance invalidates every version; projections are rebuilt from its first state. */
   resetInstance: (instanceId: string, sourceChanged?: boolean) => void;
   /** Merge an events page (dedup by seq, ascending, capped). */
@@ -127,6 +143,65 @@ export const useCatStore = create<CatState>((set, get) => ({
       versionMap: { ...state.versionMap, [domain]: version },
     }));
     return true;
+  },
+
+  applyStateBatch: (globalVersion, domains, payload) => {
+    const state = get();
+    if (!Number.isSafeInteger(globalVersion) || globalVersion < 0) return false;
+    if (globalVersion < (state.versionMap.global ?? 0)) return false;
+
+    const valid = (v: number) => Number.isSafeInteger(v) && v >= 0;
+    const nextVersions = { ...state.versionMap };
+    const patch: Partial<CatState> = {};
+    let applied = false;
+
+    if (valid(domains.service) && domains.service >= (nextVersions.service ?? 0)) {
+      patch.service = payload.service;
+      patch.strategies = payload.strategies;
+      nextVersions.service = domains.service;
+      applied = true;
+    }
+    if (valid(domains.bots) && domains.bots >= (nextVersions.bots ?? 0)) {
+      patch.bots = payload.bots;
+      nextVersions.bots = domains.bots;
+      applied = true;
+    }
+    if (valid(domains.risk) && domains.risk >= (nextVersions.risk ?? 0)) {
+      patch.risk = payload.risk;
+      patch.killSwitch = payload.killSwitch;
+      nextVersions.risk = domains.risk;
+      applied = true;
+    }
+    if (valid(domains.positions) && domains.positions >= (nextVersions.positions ?? 0)) {
+      patch.positions = payload.positions;
+      nextVersions.positions = domains.positions;
+      applied = true;
+    }
+    const summaryVer = Math.max(domains.bots, domains.risk);
+    if (valid(summaryVer) && summaryVer >= (nextVersions.summary ?? 0)) {
+      patch.summary = payload.summary;
+      nextVersions.summary = summaryVer;
+    }
+    if (valid(domains.events) && domains.events >= (nextVersions.events ?? 0)) {
+      nextVersions.events = domains.events;
+      applied = true;
+      if (payload.eventsItems.length > 0 || payload.eventsOmitted !== undefined) {
+        const bySeq = new Map<number, EventDTO>();
+        for (const ev of state.events) bySeq.set(ev.seq, ev);
+        for (const ev of payload.eventsItems) {
+          if (Number.isSafeInteger(ev.seq) && ev.seq > 0) bySeq.set(ev.seq, ev);
+        }
+        const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-MAX_STORED_EVENTS);
+        patch.events = merged;
+        patch.eventsNextSince = merged.length ? merged[merged.length - 1].seq : state.eventsNextSince;
+        patch.eventsOmitted = payload.eventsOmitted ?? state.eventsOmitted;
+      }
+    }
+    nextVersions.global = globalVersion;
+    patch.versionMap = nextVersions;
+
+    set(patch);
+    return applied;
   },
 
   resetInstance: (instanceId, sourceChanged = false) => set((state) => ({

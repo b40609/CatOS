@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TreeSplitter, type ExtendedSeamStyle } from "./tree-splitter";
@@ -56,7 +56,7 @@ interface TreeNodeRendererProps {
   renderCard: (cardId: CardId) => ReactNode;
 }
 
-export function TreeNodeRenderer(props: TreeNodeRendererProps) {
+export const TreeNodeRenderer = memo(function TreeNodeRenderer(props: TreeNodeRendererProps) {
   const { node } = props;
   const storeSeamStyle = useLayoutStore((s) => s.seamStyle);
   const effectiveSeam: ExtendedSeamStyle = props.seamOverride ?? storeSeamStyle;
@@ -81,7 +81,6 @@ export function TreeNodeRenderer(props: TreeNodeRendererProps) {
         className={cn(
           "flex min-w-0 min-h-0 flex-1",
           isRow ? "flex-row items-stretch" : "flex-col items-stretch",
-          !props.isResizing && "transition-all duration-200"
         )}
       >
         {/* 第一子分支 (First Child) */}
@@ -125,13 +124,13 @@ export function TreeNodeRenderer(props: TreeNodeRendererProps) {
 
   // 葉子卡片節點 (Leaf Node)
   return <LeafCardPane {...props} leaf={node} />;
-}
+});
 
 interface LeafCardPaneProps extends TreeNodeRendererProps {
   leaf: LeafNode;
 }
 
-function LeafCardPane({
+const LeafCardPane = memo(function LeafCardPane({
   leaf,
   isResizing,
   draggingLeafId,
@@ -533,16 +532,30 @@ function LeafCardPane({
       )}
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden [&_.panel]:border-0 [&_.panel]:rounded-none [&_.panel]:bg-transparent [&_.panel]:backdrop-blur-none [&_.panel]:shadow-none">
-        <CardSlotContext.Provider
-          value={{
-            leafId: leaf.id,
-            cardId,
-            replaceCard: (newCardId) => replaceLeafNode(leaf.id, newCardId),
-          }}
-        >
-          {renderCard(cardId)}
-        </CardSlotContext.Provider>
+        <LeafCardBody leafId={leaf.id} cardId={cardId} replaceLeafNode={replaceLeafNode} renderCard={renderCard} />
       </div>
     </div>
   );
-}
+});
+
+const LeafCardBody = memo(function LeafCardBody({
+  leafId,
+  cardId,
+  replaceLeafNode,
+  renderCard,
+}: {
+  leafId: string;
+  cardId: CardId;
+  replaceLeafNode: (leafId: string, newCardId: CardId) => void;
+  renderCard: (cardId: CardId) => ReactNode;
+}) {
+  const slotCtx = useMemo(
+    () => ({
+      leafId,
+      cardId,
+      replaceCard: (newCardId: CardId) => replaceLeafNode(leafId, newCardId),
+    }),
+    [leafId, cardId, replaceLeafNode],
+  );
+  return <CardSlotContext.Provider value={slotCtx}>{renderCard(cardId)}</CardSlotContext.Provider>;
+});

@@ -12,6 +12,7 @@ import type {
   DeploymentProfileDTO,
 } from '@/contracts/demo-bot';
 import { newRequestId } from '@/adapters/simulation-api-adapter';
+import { getCached, invalidateCache, swrFetch } from '@/lib/swr-cache';
 
 export interface DemoBotErrorMeta {
   status?: number;
@@ -120,8 +121,43 @@ async function postJson<T>(
   }
 }
 
-export function fetchDemoBotOverview(signal?: AbortSignal): Promise<DemoBotResult<DemoBotOverviewDTO>> {
-  return getJson<DemoBotOverviewDTO>('/api/workspace/demo-bot', signal);
+export function getCachedDemoBotOverview(): DemoBotOverviewDTO | undefined {
+  return getCached<DemoBotOverviewDTO>('demo-bot:overview');
+}
+
+export function getCachedDemoBotDeployable(): DemoBotDeployableDTO | undefined {
+  return getCached<DemoBotDeployableDTO>('demo-bot:deployable');
+}
+
+async function cachedDemoGet<T>(
+  key: string,
+  url: string,
+  ttlMs: number,
+  signal?: AbortSignal,
+  force = false,
+): Promise<DemoBotResult<T>> {
+  try {
+    const data = await swrFetch<T>(
+      key,
+      async () => {
+        const res = await getJson<T>(url);
+        if (!res.ok) throw res;
+        return res.data;
+      },
+      { ttlMs, force, signal },
+    );
+    return { ok: true, data };
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') return { ok: false, error: 'aborted' };
+    if (err && typeof err === 'object' && 'ok' in err && (err as { ok: unknown }).ok === false) {
+      return err as DemoBotResult<T>;
+    }
+    return { ok: false, error: 'network_error' };
+  }
+}
+
+export function fetchDemoBotOverview(signal?: AbortSignal, force = false): Promise<DemoBotResult<DemoBotOverviewDTO>> {
+  return cachedDemoGet<DemoBotOverviewDTO>('demo-bot:overview', '/api/workspace/demo-bot', 5_000, signal, force);
 }
 
 export async function fetchDemoBotRun(runId: string, signal?: AbortSignal): Promise<DemoBotResult<DemoBotRunDetailDTO>> {
@@ -132,8 +168,8 @@ export async function fetchDemoBotRun(runId: string, signal?: AbortSignal): Prom
   return result.ok ? { ok: true, data: result.data.run } : result;
 }
 
-export function fetchDemoBotDeployable(signal?: AbortSignal): Promise<DemoBotResult<DemoBotDeployableDTO>> {
-  return getJson<DemoBotDeployableDTO>('/api/workspace/demo-bot/deployable', signal);
+export function fetchDemoBotDeployable(signal?: AbortSignal, force = false): Promise<DemoBotResult<DemoBotDeployableDTO>> {
+  return cachedDemoGet<DemoBotDeployableDTO>('demo-bot:deployable', '/api/workspace/demo-bot/deployable', 30_000, signal, force);
 }
 
 export function runDemoBotPreflight(
@@ -148,11 +184,11 @@ export function runDemoBotPreflight(
   );
 }
 
-export function approveAndStartDemoBot(
+export async function approveAndStartDemoBot(
   params: { preflightToken: string; confirm: string; requestId?: string },
   signal?: AbortSignal,
 ): Promise<DemoBotResult<DemoBotStartResponseDTO>> {
-  return postJson<DemoBotStartResponseDTO>(
+  const res = await postJson<DemoBotStartResponseDTO>(
     '/api/workspace/demo-bot/approve-and-start',
     {
       request_id: params.requestId ?? newRequestId(),
@@ -161,29 +197,35 @@ export function approveAndStartDemoBot(
     },
     { bound: true, signal },
   );
+  if (res.ok) invalidateCache('demo-bot:');
+  return res;
 }
 
-export function stopDemoBotRun(
+export async function stopDemoBotRun(
   runId: string,
   requestId?: string,
   signal?: AbortSignal,
 ): Promise<DemoBotResult<DemoBotStopResponseDTO>> {
-  return postJson<DemoBotStopResponseDTO>(
+  const res = await postJson<DemoBotStopResponseDTO>(
     `/api/workspace/demo-bot/runs/${encodeURIComponent(runId)}/stop`,
     { request_id: requestId ?? newRequestId() },
     { bound: true, signal },
   );
+  if (res.ok) invalidateCache('demo-bot:');
+  return res;
 }
 
-export function revokeDemoBotApproval(
+export async function revokeDemoBotApproval(
   approvalId: string,
   confirm: string,
   requestId?: string,
   signal?: AbortSignal,
 ): Promise<DemoBotResult<DemoBotRevokeResponseDTO>> {
-  return postJson<DemoBotRevokeResponseDTO>(
+  const res = await postJson<DemoBotRevokeResponseDTO>(
     `/api/workspace/demo-bot/approvals/${encodeURIComponent(approvalId)}/revoke`,
     { request_id: requestId ?? newRequestId(), confirm },
     { bound: true, signal },
   );
+  if (res.ok) invalidateCache('demo-bot:');
+  return res;
 }

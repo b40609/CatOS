@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Plus, Search, X } from "lucide-react";
-import {
-  fetchLiveHyperliquid,
-  fetchLiveOkxMarket,
-  type LiveOkxTickerRow,
-} from "@/adapters/pro-analytics-adapter";
+import type { LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
@@ -105,7 +101,9 @@ export function CompareSymbolPicker({
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    void Promise.allSettled([fetchLiveOkxMarket(false), fetchLiveHyperliquid(false)]).then(([okxRes, hlRes]) => {
+    void import("@/adapters/pro-analytics-adapter").then(({ fetchLiveOkxMarket, fetchLiveHyperliquid }) => {
+      if (!alive) return;
+      return Promise.allSettled([fetchLiveOkxMarket(false), fetchLiveHyperliquid(false)]).then(([okxRes, hlRes]) => {
       if (!alive) return;
       const map = new Map<string, MarketCandidate>();
       if (okxRes.status === "fulfilled" && okxRes.value) {
@@ -147,6 +145,7 @@ export function CompareSymbolPicker({
         if (!map.has(fb.instId)) map.set(fb.instId, fb);
       }
       setCandidates(Array.from(map.values()));
+      });
     });
     return () => {
       alive = false;

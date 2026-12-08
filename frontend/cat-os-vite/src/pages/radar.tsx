@@ -16,6 +16,8 @@ import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import {
   fetchLiveOkxMarket,
   fetchProRadar,
+  getCachedLiveOkxMarket,
+  getCachedProRadar,
   type LiveOkxMarketResponse,
   type LiveOkxTickerRow,
   type ProRadarResponse,
@@ -72,24 +74,34 @@ function RadarPage() {
   const [sortDesc, setSortDesc] = useState(true);
   const [useLiveOverlay, setUseLiveOverlay] = useState(true);
 
-  const [data, setData] = useState<ProRadarResponse | null>(null);
-  const [liveMarket, setLiveMarket] = useState<LiveOkxMarketResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [liveLoading, setLiveLoading] = useState(true);
+  const [data, setData] = useState<ProRadarResponse | null>(() => getCachedProRadar("all") ?? null);
+  const [liveMarket, setLiveMarket] = useState<LiveOkxMarketResponse | null>(() => getCachedLiveOkxMarket() ?? null);
+  const [loading, setLoading] = useState(() => !getCachedProRadar("all"));
+  const [liveLoading, setLiveLoading] = useState(() => !getCachedLiveOkxMarket());
   const [error, setError] = useState<string | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
 
-  const loadRadar = (tpl = activeTemplate) => {
-    setLoading(true);
+  const loadRadar = (tpl = activeTemplate, force = false) => {
+    const cached = force ? undefined : getCachedProRadar(tpl);
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
-    fetchProRadar(tpl)
+    fetchProRadar(tpl, force)
       .then((res) => setData(res))
       .catch((err: Error) => setError(err.message || "載入雷達資料失敗"))
       .finally(() => setLoading(false));
   };
 
   const loadLive = (refresh = false) => {
-    setLiveLoading(true);
+    if (!refresh && getCachedLiveOkxMarket()) {
+      setLiveLoading(false);
+    } else {
+      setLiveLoading(true);
+    }
     setLiveError(null);
     fetchLiveOkxMarket(refresh)
       .then((res) => {

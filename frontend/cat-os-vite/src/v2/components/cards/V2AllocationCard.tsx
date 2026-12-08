@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
+import { useStableSize } from "@/lib/sidebar-motion";
 import {
   STRATEGY_SHORT_NAME,
   coinOf,
@@ -65,7 +66,7 @@ function calcDonutHudFontSize(text: string, innerPx: number, maxPx: number, minP
  * - 精簡為 3 個高純度即時風控維度（Bot 交易員 / 幣種 / 多空），損益歸因移交專屬 /performance 頁
  * - 圓餅圖依卡片寬高自適應放大至 200~240px，維持「上小標 → 正圓心主數值 → 下 %·x·$」零撞環、圓環僅點擊不閃爍、右側長條維持 hover
  */
-export function V2AllocationCard() {
+export const V2AllocationCard = memo(function V2AllocationCard() {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
@@ -86,47 +87,39 @@ export function V2AllocationCard() {
   /** 僅由點擊圓環弧段或長條鎖定（再點一次解除） */
   const [pinnedSliceId, setPinnedSliceId] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-  const [cardSize, setCardSize] = useState({ w: 520, h: 360 });
+  const stableSize = useStableSize(cardRef, { width: 520, height: 360 }, 2);
+  const cardSize = { w: stableSize.width, h: stableSize.height };
   const [heightTier, setHeightTier] = useState<"micro" | "compact" | "full">("full");
   const [sideBySide, setSideBySide] = useState(true);
 
   useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    const update = (w: number, h: number) => {
-      if (w <= 0 || h <= 0) return;
-      setCardSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      // 遲滯區間（Hysteresis ±14px）：防止卡片在臨界尺寸或自動撐高容器內反覆跨檻造成 60fps 閃爍
-      setHeightTier((prev) => {
-        if (prev === "micro") {
-          if (h >= 294) return "full";
-          if (h >= 210) return "compact";
-          return "micro";
-        }
-        if (prev === "compact") {
-          if (h < 196) return "micro";
-          if (h >= 294) return "full";
-          return "compact";
-        }
+    const w = stableSize.width;
+    const h = stableSize.height;
+    if (w <= 0 || h <= 0) return;
+    // 遲滯區間（Hysteresis ±14px）：防止卡片在臨界尺寸或自動撐高容器內反覆跨檻造成 60fps 閃爍
+    setHeightTier((prev) => {
+      if (prev === "micro") {
+        if (h >= 294) return "full";
+        if (h >= 210) return "compact";
+        return "micro";
+      }
+      if (prev === "compact") {
         if (h < 196) return "micro";
-        if (h < 278) return "compact";
-        return "full";
-      });
-      setSideBySide((prev) => {
-        const micro = h < 204;
-        const enterW = micro ? 316 : 404;
-        const leaveW = micro ? 298 : 386;
-        if (prev) return w >= leaveW;
-        return w >= enterW;
-      });
-    };
-    update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
-    const ro = new ResizeObserver(() => {
-      update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
+        if (h >= 294) return "full";
+        return "compact";
+      }
+      if (h < 196) return "micro";
+      if (h < 278) return "compact";
+      return "full";
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    setSideBySide((prev) => {
+      const micro = h < 204;
+      const enterW = micro ? 316 : 404;
+      const leaveW = micro ? 298 : 386;
+      if (prev) return w >= leaveW;
+      return w >= enterW;
+    });
+  }, [stableSize.width, stableSize.height]);
   const isMicroH = heightTier === "micro";
   const isCompactH = heightTier === "compact" || isMicroH;
 
@@ -728,4 +721,4 @@ export function V2AllocationCard() {
       </div>
     </div>
   );
-}
+});
