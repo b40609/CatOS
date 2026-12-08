@@ -163,7 +163,7 @@ export function V2Sidebar({
   };
 
   const handleOpenSettings = () => {
-    openSettingsModal("system");
+    openSettingsModal("connection");
     onNavigate?.();
   };
 
@@ -366,7 +366,7 @@ export function V2Sidebar({
         {renderNavRow({
           key: "__settings__",
           label: isZh ? "設定中心" : "Settings",
-          desc: isZh ? "外觀個人化 · 本機服務 · 預設風控" : "Appearance, backend & risk",
+          desc: isZh ? "連線環境 · 風控基準 · 守護排程 · MCP · 外觀" : "System, risk, watchdogs, MCP & look",
           shortcut: "Ctrl+,",
           icon: Settings,
           active: settingsActive,

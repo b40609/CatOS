@@ -2,16 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
+  Cpu,
   Eye,
   GripHorizontal,
   Layers,
   Maximize2,
   Palette,
   PictureInPicture2,
+  RefreshCw,
   RotateCcw,
   Server,
-  SlidersHorizontal,
+  Settings,
+  ShieldCheck,
   Sparkles,
+  Timer,
   Type,
   X,
 } from "lucide-react";
@@ -22,6 +26,7 @@ import {
 } from "@/v2/store/v2ThemeStore";
 import {
   useV2WorkspaceStore,
+  type V2AppearanceSubTab,
   type V2SettingsTab,
 } from "@/v2/store/v2WorkspaceStore";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -31,7 +36,10 @@ import {
   FullAppearanceTabContent,
   type AppearanceTab,
 } from "./AppearanceControls";
-import { SystemSettingsContent } from "./SystemSettingsContent";
+import {
+  SystemSettingsContent,
+  useSystemSettingsData,
+} from "./SystemSettingsContent";
 
 const APPEARANCE_TABS: ReadonlyArray<{
   id: AppearanceTab;
@@ -42,23 +50,24 @@ const APPEARANCE_TABS: ReadonlyArray<{
   { id: "color", labelZh: "色彩", labelEn: "Color", icon: Palette },
   { id: "surface", labelZh: "材質", labelEn: "Surface", icon: Layers },
   { id: "type", labelZh: "字體", labelEn: "Display", icon: Type },
-  { id: "profiles", labelZh: "場景", labelEn: "Presets", icon: Sparkles },
+  { id: "profiles", labelZh: "主題", labelEn: "Presets", icon: Sparkles },
 ];
 
-const SETTINGS_NAV: ReadonlyArray<{
+export const SETTINGS_CENTER_NAV: ReadonlyArray<{
   id: V2SettingsTab;
   labelZh: string;
+  shortZh: string;
   labelEn: string;
-  icon: typeof Palette;
+  icon: typeof Server;
 }> = [
-  { id: "profiles", labelZh: "外觀場景", labelEn: "Presets", icon: Sparkles },
-  { id: "color", labelZh: "色彩偏好", labelEn: "Color", icon: Palette },
-  { id: "surface", labelZh: "材質與背景", labelEn: "Surface", icon: Layers },
-  { id: "type", labelZh: "字體與動效", labelEn: "Display", icon: Type },
-  { id: "system", labelZh: "系統與風控", labelEn: "System & Risk", icon: Server },
+  { id: "connection", labelZh: "連線與環境", shortZh: "連線", labelEn: "Connection", icon: Server },
+  { id: "risk", labelZh: "風控基準", shortZh: "風控", labelEn: "Risk Rules", icon: ShieldCheck },
+  { id: "ops", labelZh: "排程與守護", shortZh: "守護", labelEn: "Watchdogs", icon: Timer },
+  { id: "mcp", labelZh: "AI Agent / MCP", shortZh: "MCP", labelEn: "Agent MCP", icon: Cpu },
+  { id: "appearance", labelZh: "外觀與顯示", shortZh: "外觀", labelEn: "Appearance", icon: Palette },
 ];
 
-function isSameAsDefault(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
+export function isSameAsDefaultTheme(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
   return (
     cfg.material === SWISS_NOIR_DEFAULT.material &&
     cfg.sidebarStyle === SWISS_NOIR_DEFAULT.sidebarStyle &&
@@ -90,19 +99,17 @@ function isSameAsDefault(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
   );
 }
 
-/** 判斷點擊目標是否屬於外觀面板觸發鈕或 Toast（避免誤關閉） */
+/** 判斷點擊目標是否屬於 Toast（避免誤關閉浮動外觀窗） */
 function isSafeExternalTarget(target: Node | null): boolean {
   if (!(target instanceof Element)) return false;
-  if (target.closest("[data-appearance-trigger]")) return true;
   if (target.closest("[data-sonner-toaster]")) return true;
   return false;
 }
 
 /**
- * 定案版 B + C 融合外觀與設定系統：
- * - 右上外觀 Icon → B（可拖曳無暗幕浮動工具窗，底層 100% 原亮度、點空白或 Esc 秒關）
- * - 左下設定中心 / Ctrl+, → C（置中雙欄設定視窗，含系統與風控，拖滑桿自動透明透視背景）
- * - 兩者右上角提供純 Icon 一鍵無縫互轉，並保持目前停駐分頁不跳動
+ * 統一設定中心（環境與系統總管為主，外觀個人化收斂為最後一頁並提供浮動小窗即時預覽）：
+ * - 左下設定中心 / Ctrl+, → 置中雙欄設定中心（桌機）或完整 5 分頁 Bottom Sheet（手機）
+ * - 外觀與顯示分頁內提供「浮動預覽窗」按鈕：縮成無暗幕可拖曳工具窗，即時透視底層畫面微調顏色與材質
  */
 export function PersonalizationDrawer() {
   const isMobile = useIsMobile();
@@ -114,18 +121,20 @@ export function PersonalizationDrawer() {
   const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const settingsTab = useV2WorkspaceStore((s) => s.settingsTab);
   const setSettingsTab = useV2WorkspaceStore((s) => s.setSettingsTab);
+  const appearanceSubTab = useV2WorkspaceStore((s) => s.appearanceSubTab);
+  const setAppearanceSubTab = useV2WorkspaceStore((s) => s.setAppearanceSubTab);
 
   const { config, update, resetDefault } = useV2ThemeStore();
   const isZh = config.language !== "en";
-  const isDefault = useMemo(() => isSameAsDefault(config), [config]);
-
-  const activeAppearanceTab: AppearanceTab =
-    settingsTab === "system" ? "surface" : settingsTab;
+  const isDefault = useMemo(() => isSameAsDefaultTheme(config), [config]);
 
   const [comparingDefault, setComparingDefault] = useState(false);
   const [sliderPeeking, setSliderPeeking] = useState(false);
 
-  // B 可拖曳浮動窗偏移量
+  const isAnySettingsOpen = settingsModalOpen || (isMobile && personalizationOpen);
+  const systemSnapshot = useSystemSettingsData(isAnySettingsOpen && settingsTab !== "appearance");
+
+  // 浮動外觀預覽窗偏移量（僅桌機由「外觀與顯示」縮放切入）
   const [floatOffset, setFloatOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const draggingFloatRef = useRef<{
     startX: number;
@@ -166,20 +175,16 @@ export function PersonalizationDrawer() {
     });
   };
 
-  // B → C：展開為置中雙欄設定中心（停留在目前外觀分頁）
   const morphToCenterModal = () => {
-    openSettingsModal(activeAppearanceTab);
+    openSettingsModal("appearance");
   };
 
-  // C → B：縮成可拖曳浮動工具窗（停留在目前外觀分頁）
   const morphToFloatingWindow = () => {
-    if (settingsTab === "system") {
-      setSettingsTab("surface");
-    }
+    setSettingsTab("appearance");
     setPersonalizationOpen(true);
   };
 
-  // B（無暗幕可拖曳浮動窗）點外部空白處秒關
+  // 浮動預覽窗點外部空白秒關
   useEffect(() => {
     if (!showFloatingWindow) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -193,7 +198,6 @@ export function PersonalizationDrawer() {
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [showFloatingWindow, setPersonalizationOpen]);
 
-  // 關閉浮動窗時重設位置，避免下次打開跑偏
   useEffect(() => {
     if (!showFloatingWindow) {
       setFloatOffset({ x: 0, y: 0 });
@@ -236,7 +240,43 @@ export function PersonalizationDrawer() {
     } catch {}
   };
 
-  const renderActionIcons = ({
+  const renderAppearanceSubTabs = (compact = false) => (
+    <div
+      className="grid grid-cols-4 rounded-[9px] p-[2px]"
+      style={{
+        background: "rgba(255, 255, 255, 0.03)",
+        border: "1px solid rgba(255, 255, 255, 0.065)",
+      }}
+      role="tablist"
+      aria-label={isZh ? "外觀分類" : "Appearance sections"}
+    >
+      {APPEARANCE_TABS.map((item) => {
+        const Icon = item.icon;
+        const active = appearanceSubTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setAppearanceSubTab(item.id as V2AppearanceSubTab)}
+            className={`flex items-center justify-center gap-1.5 rounded-[7px] font-medium transition-colors cursor-pointer ${
+              compact ? "py-1.5 text-t1" : "py-1.5 text-t2"
+            }`}
+            style={{
+              background: active ? "rgba(255, 255, 255, 0.095)" : "transparent",
+              color: active ? "var(--v2-fg)" : "var(--v2-muted)",
+            }}
+          >
+            <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
+            <span>{isZh ? item.labelZh : item.labelEn}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderAppearanceTools = ({
     onClose,
     showPeekHint = false,
     morphButton,
@@ -296,15 +336,16 @@ export function PersonalizationDrawer() {
   if (typeof document === "undefined") return null;
 
   const isPeekingModal = sliderPeeking || comparingDefault;
+  const activeNav = SETTINGS_CENTER_NAV.find((n) => n.id === settingsTab) ?? SETTINGS_CENTER_NAV[0];
 
   return createPortal(
     <>
-      {/* ==================== B：可拖曳無暗幕浮動工具窗 ==================== */}
+      {/* ==================== 浮動外觀即時預覽窗（由設定中心 → 外觀與顯示一鍵切入） ==================== */}
       {floatPresence.mounted && (
         <div
           ref={floatingRef}
           role="dialog"
-          aria-label={isZh ? "外觀個人化" : "Appearance"}
+          aria-label={isZh ? "外觀即時預覽" : "Appearance Preview"}
           data-state={floatPresence.state}
           data-testid="appearance-floating-B"
           className="v2-floating-surface fixed right-4 top-[60px] z-[92] flex w-[412px] max-w-[calc(100vw-24px)] h-[min(78dvh,640px)] flex-col overflow-hidden rounded-xl"
@@ -323,7 +364,6 @@ export function PersonalizationDrawer() {
             boxShadow: "0 24px 64px rgba(0, 0, 0, 0.78)",
           }}
         >
-          {/* 可拖曳標題列 */}
           <div
             onPointerDown={onFloatHeaderDown}
             onPointerMove={onFloatHeaderMove}
@@ -335,17 +375,17 @@ export function PersonalizationDrawer() {
             <div className="flex items-center gap-2 min-w-0">
               <GripHorizontal className="size-3.5 shrink-0 text-muted-foreground/70" />
               <span className="text-t3 font-semibold text-foreground truncate">
-                {isZh ? "外觀個人化" : "Appearance"}
+                {isZh ? "外觀即時預覽" : "Appearance"}
               </span>
             </div>
 
-            {renderActionIcons({
+            {renderAppearanceTools({
               onClose: () => setPersonalizationOpen(false),
               morphButton: (
                 <V2IconButton
                   size="sm"
                   data-testid="morph-to-center-modal"
-                  tooltip={isZh ? "展開為設定中心" : "Expand to Settings"}
+                  tooltip={isZh ? "回到設定中心" : "Back to Settings"}
                   shortcut="Ctrl+,"
                   onClick={morphToCenterModal}
                   className="v2-icon-hover"
@@ -356,45 +396,17 @@ export function PersonalizationDrawer() {
             })}
           </div>
 
-          {/* 4 分頁 */}
-          <div
-            className="grid shrink-0 grid-cols-4 px-3 pt-1"
-            style={{ borderBottom: "1px solid var(--v2-border)" }}
-            role="tablist"
-          >
-            {APPEARANCE_TABS.map((item) => {
-              const Icon = item.icon;
-              const active = activeAppearanceTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setSettingsTab(item.id)}
-                  className="relative flex items-center justify-center gap-1.5 py-2 text-t2 font-medium transition-colors cursor-pointer"
-                  style={{ color: active ? "var(--v2-fg)" : "var(--v2-muted)" }}
-                >
-                  <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
-                  <span>{isZh ? item.labelZh : item.labelEn}</span>
-                  {active && (
-                    <span
-                      className="absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
-                      style={{ background: "var(--v2-accent)" }}
-                    />
-                  )}
-                </button>
-              );
-            })}
+          <div className="shrink-0 px-3 pt-2.5 pb-2" style={{ borderBottom: "1px solid var(--v2-border)" }}>
+            {renderAppearanceSubTabs(true)}
           </div>
 
           <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-4 py-4">
-            <FullAppearanceTabContent tab={activeAppearanceTab} />
+            <FullAppearanceTabContent tab={appearanceSubTab} />
           </div>
         </div>
       )}
 
-      {/* ==================== C：統一置中雙欄設定視窗（拖滑桿自動透視背景） ==================== */}
+      {/* ==================== 桌機置中雙欄設定中心（環境與系統總管＋外觀收斂） ==================== */}
       {modalPresence.mounted && (
         <div
           className="fixed inset-0 z-[94] flex items-center justify-center p-4 sm:p-6"
@@ -416,7 +428,7 @@ export function PersonalizationDrawer() {
 
           <div
             data-state={modalPresence.state}
-            className="v2-modal-surface relative z-10 flex w-full max-w-[840px] h-[min(82dvh,660px)] overflow-hidden rounded-2xl"
+            className="v2-modal-surface relative z-10 flex w-full max-w-[880px] h-[min(84dvh,680px)] overflow-hidden rounded-2xl"
             style={{
               background: "color-mix(in srgb, var(--v2-popover) 96%, transparent)",
               backdropFilter: "blur(26px)",
@@ -428,33 +440,36 @@ export function PersonalizationDrawer() {
           >
             {/* 左欄分類導覽 */}
             <aside
-              className="flex w-[204px] shrink-0 flex-col p-3"
+              className="flex w-[212px] shrink-0 flex-col p-3"
               style={{
                 background: "rgba(0,0,0,0.22)",
                 borderRight: "1px solid var(--v2-border)",
               }}
             >
-              <div className="flex items-center gap-2 px-2 pb-3 mb-2" style={{ borderBottom: "1px solid var(--v2-border)" }}>
-                <SlidersHorizontal className="size-4" style={{ color: "var(--v2-accent)" }} />
+              <div
+                className="flex items-center gap-2 px-2 pb-3 mb-2"
+                style={{ borderBottom: "1px solid var(--v2-border)" }}
+              >
+                <Settings className="size-4" style={{ color: "var(--v2-accent)" }} />
                 <span className="text-sm font-semibold text-foreground">
                   {isZh ? "設定中心" : "Settings"}
                 </span>
               </div>
 
               <nav className="space-y-0.5 flex-1">
-                {SETTINGS_NAV.map((item) => {
+                {SETTINGS_CENTER_NAV.map((item) => {
                   const Icon = item.icon;
                   const active = settingsTab === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
+                      data-settings-nav={item.id}
                       onClick={() => setSettingsTab(item.id)}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-t2 font-medium transition-colors cursor-pointer"
+                      className="flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-t2 font-medium transition-colors cursor-pointer"
                       style={{
-                        background: active ? "var(--v2-accent-soft)" : "transparent",
+                        background: active ? "rgba(255, 255, 255, 0.085)" : "transparent",
                         color: active ? "var(--v2-fg)" : "var(--v2-muted)",
-                        border: active ? "1px solid var(--v2-accent-ring)" : "1px solid transparent",
                       }}
                     >
                       <Icon
@@ -467,8 +482,10 @@ export function PersonalizationDrawer() {
                 })}
               </nav>
 
-              <div className="pt-2 text-t1 text-muted-foreground/75 px-2">
-                拖動滑桿可透視底層畫面
+              <div className="pt-2 px-2 text-t1 text-muted-foreground/75">
+                {settingsTab === "appearance"
+                  ? "可切換浮動預覽窗即時看背景"
+                  : "僅本機讀取 · 前端零金鑰"}
               </div>
             </aside>
 
@@ -479,37 +496,73 @@ export function PersonalizationDrawer() {
                 style={{ borderBottom: "1px solid var(--v2-border)" }}
               >
                 <h2 className="text-sm font-semibold text-foreground truncate">
-                  {(() => {
-                    const found = SETTINGS_NAV.find((n) => n.id === settingsTab);
-                    return found ? (isZh ? found.labelZh : found.labelEn) : "設定";
-                  })()}
+                  {isZh ? activeNav.labelZh : activeNav.labelEn}
                 </h2>
 
-                {renderActionIcons({
-                  onClose: () => setSettingsModalOpen(false),
-                  showPeekHint: true,
-                  morphButton: (
+                {settingsTab === "appearance" ? (
+                  renderAppearanceTools({
+                    onClose: () => setSettingsModalOpen(false),
+                    showPeekHint: true,
+                    morphButton: (
+                      <V2Tooltip
+                        label={isZh ? "開啟浮動預覽窗" : "Floating Preview"}
+                        desc={isZh ? "無暗幕可拖曳，調滑桿時直接對照主畫面" : "Draggable live preview"}
+                        side="bottom"
+                      >
+                        <button
+                          type="button"
+                          data-testid="morph-to-floating-window"
+                          onClick={morphToFloatingWindow}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-t1 font-medium transition-colors hover:bg-white/[0.08] cursor-pointer"
+                          style={{
+                            border: "1px solid var(--v2-border-strong)",
+                            color: "var(--v2-accent)",
+                          }}
+                        >
+                          <PictureInPicture2 className="size-3.5" />
+                          <span>{isZh ? "浮動預覽" : "Float"}</span>
+                        </button>
+                      </V2Tooltip>
+                    ),
+                  })
+                ) : (
+                  <div className="flex items-center gap-1 shrink-0">
                     <V2IconButton
                       size="sm"
-                      data-testid="morph-to-floating-window"
-                      tooltip={isZh ? "縮成浮動工具窗" : "Switch to Floating Window"}
-                      tooltipDesc={isZh ? "無暗幕、可自由拖移位置" : "Draggable, no backdrop"}
-                      onClick={morphToFloatingWindow}
+                      tooltip={isZh ? "重新檢測本機服務與守護狀態" : "Refresh status"}
+                      disabled={systemSnapshot.checking}
+                      onClick={() => void systemSnapshot.refresh(true)}
                       className="v2-icon-hover"
                     >
-                      <PictureInPicture2 className="size-3.5" />
+                      <RefreshCw className={`size-3.5 ${systemSnapshot.checking ? "animate-spin" : ""}`} />
                     </V2IconButton>
-                  ),
-                })}
+                    <V2IconButton
+                      size="sm"
+                      tooltip={isZh ? "關閉" : "Close"}
+                      shortcut="Esc"
+                      onClick={() => setSettingsModalOpen(false)}
+                      className="v2-icon-hover"
+                    >
+                      <X className="size-4" />
+                    </V2IconButton>
+                  </div>
+                )}
               </div>
 
-              <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4">
-                {settingsTab === "system" ? (
-                  <SystemSettingsContent />
+              <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+                {settingsTab === "appearance" ? (
+                  <>
+                    {renderAppearanceSubTabs(false)}
+                    <FullAppearanceTabContent
+                      tab={appearanceSubTab}
+                      onDragStateChange={setSliderPeeking}
+                    />
+                  </>
                 ) : (
-                  <FullAppearanceTabContent
-                    tab={settingsTab}
-                    onDragStateChange={setSliderPeeking}
+                  <SystemSettingsContent
+                    section={settingsTab}
+                    snapshot={systemSnapshot}
+                    onNavigateAway={() => setSettingsModalOpen(false)}
                   />
                 )}
               </div>
@@ -518,13 +571,14 @@ export function PersonalizationDrawer() {
         </div>
       )}
 
-      {/* ==================== 手機端原生底部工作表 Bottom Sheet ==================== */}
+      {/* ==================== 手機端完整 Bottom Sheet（全部 5 大分頁皆可操作） ==================== */}
       {sheetPresence.mounted && (
         <div
           className="fixed inset-0 z-[94] flex flex-col justify-end"
           role="dialog"
           aria-modal="true"
-          aria-label={isZh ? "外觀個人化" : "Appearance"}
+          aria-label={isZh ? "設定中心" : "Settings"}
+          data-testid="mobile-settings-sheet"
         >
           <div
             data-state={sheetPresence.state}
@@ -537,7 +591,7 @@ export function PersonalizationDrawer() {
 
           <div
             data-state={sheetPresence.state}
-            className="v2-sheet-surface relative z-10 flex w-full max-h-[84dvh] flex-col overflow-hidden rounded-t-2xl"
+            className="v2-sheet-surface relative z-10 flex w-full max-h-[86dvh] flex-col overflow-hidden rounded-t-2xl"
             style={{
               background: "var(--v2-popover)",
               borderTop: "1px solid var(--v2-border-strong)",
@@ -549,25 +603,56 @@ export function PersonalizationDrawer() {
               className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5"
               style={{ borderBottom: "1px solid var(--v2-border)" }}
             >
-              <span className="text-sm font-semibold text-foreground">
-                {isZh ? "外觀個人化" : "Appearance"}
-              </span>
-              {renderActionIcons({
-                onClose: () => {
-                  setPersonalizationOpen(false);
-                  setSettingsModalOpen(false);
-                },
-              })}
+              <div className="flex items-center gap-2 min-w-0">
+                <Settings className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
+                <span className="text-sm font-semibold text-foreground truncate">
+                  {isZh ? "設定中心" : "Settings"}
+                </span>
+              </div>
+
+              {settingsTab === "appearance" ? (
+                renderAppearanceTools({
+                  onClose: () => {
+                    setPersonalizationOpen(false);
+                    setSettingsModalOpen(false);
+                  },
+                })
+              ) : (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <V2IconButton
+                    size="sm"
+                    tooltip={isZh ? "重新檢測" : "Refresh"}
+                    disabled={systemSnapshot.checking}
+                    onClick={() => void systemSnapshot.refresh(true)}
+                    className="v2-icon-hover"
+                  >
+                    <RefreshCw className={`size-3.5 ${systemSnapshot.checking ? "animate-spin" : ""}`} />
+                  </V2IconButton>
+                  <V2IconButton
+                    size="sm"
+                    tooltip={isZh ? "關閉" : "Close"}
+                    onClick={() => {
+                      setPersonalizationOpen(false);
+                      setSettingsModalOpen(false);
+                    }}
+                    className="v2-icon-hover"
+                  >
+                    <X className="size-4" />
+                  </V2IconButton>
+                </div>
+              )}
             </div>
 
+            {/* 完整 5 大系統＋外觀分頁（手機無須捨棄系統與風控設定） */}
             <div
-              className="grid shrink-0 grid-cols-4 px-2 pt-1"
+              className="grid shrink-0 grid-cols-5 px-1.5 pt-1"
               style={{ borderBottom: "1px solid var(--v2-border)" }}
               role="tablist"
+              aria-label={isZh ? "設定分類" : "Settings tabs"}
             >
-              {APPEARANCE_TABS.map((item) => {
+              {SETTINGS_CENTER_NAV.map((item) => {
                 const Icon = item.icon;
-                const active = activeAppearanceTab === item.id;
+                const active = settingsTab === item.id;
                 return (
                   <button
                     key={item.id}
@@ -575,11 +660,11 @@ export function PersonalizationDrawer() {
                     role="tab"
                     aria-selected={active}
                     onClick={() => setSettingsTab(item.id)}
-                    className="relative flex items-center justify-center gap-1 py-2 text-t2 font-medium"
+                    className="relative flex flex-col items-center justify-center gap-0.5 py-2 text-t1 font-medium cursor-pointer"
                     style={{ color: active ? "var(--v2-fg)" : "var(--v2-muted)" }}
                   >
                     <Icon className="size-3.5" style={{ color: active ? "var(--v2-accent)" : undefined }} />
-                    <span>{isZh ? item.labelZh : item.labelEn}</span>
+                    <span className="truncate">{isZh ? item.shortZh : item.labelEn}</span>
                     {active && (
                       <span
                         className="absolute left-2 right-2 bottom-0 h-[2px] rounded-full"
@@ -591,8 +676,22 @@ export function PersonalizationDrawer() {
               })}
             </div>
 
-            <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-4 py-4">
-              <FullAppearanceTabContent tab={activeAppearanceTab} />
+            <div className="v2-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 space-y-4">
+              {settingsTab === "appearance" ? (
+                <>
+                  {renderAppearanceSubTabs(true)}
+                  <FullAppearanceTabContent tab={appearanceSubTab} />
+                </>
+              ) : (
+                <SystemSettingsContent
+                  section={settingsTab}
+                  snapshot={systemSnapshot}
+                  onNavigateAway={() => {
+                    setPersonalizationOpen(false);
+                    setSettingsModalOpen(false);
+                  }}
+                />
+              )}
             </div>
           </div>
         </div>

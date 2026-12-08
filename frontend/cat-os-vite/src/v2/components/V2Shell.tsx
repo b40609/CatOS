@@ -7,20 +7,19 @@ import {
   LayoutGrid,
   Menu,
   Search,
-  SlidersHorizontal,
+  Settings,
   Telescope,
   X,
 } from "lucide-react";
 import { useRouter } from "@/lib/router";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useCatStore } from "@/state/catStore";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Sidebar } from "./V2Sidebar";
 import { ModeCapsule } from "./ModeCapsule";
 import { PersonalizationDrawer } from "./PersonalizationDrawer";
-import { V2NotificationCenter } from "./V2NotificationCenter";
+import { V2NotificationCenter, useNotificationAlertBadge } from "./V2NotificationCenter";
 import { V2CommandPalette } from "./V2CommandPalette";
 import { V2IconButton, V2Tooltip } from "./V2Tooltip";
 
@@ -46,8 +45,8 @@ export function V2Shell({ children }: V2ShellProps) {
 
   const editMode = useV2WorkspaceStore((s) => s.editMode);
   const setEditMode = useV2WorkspaceStore((s) => s.setEditMode);
-  const personalizationOpen = useV2WorkspaceStore((s) => s.personalizationOpen);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
+  const settingsModalOpen = useV2WorkspaceStore((s) => s.settingsModalOpen);
   const setSettingsModalOpen = useV2WorkspaceStore((s) => s.setSettingsModalOpen);
   const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const notificationsOpen = useV2WorkspaceStore((s) => s.notificationsOpen);
@@ -55,7 +54,7 @@ export function V2Shell({ children }: V2ShellProps) {
   const setCommandPaletteOpen = useV2WorkspaceStore((s) => s.setCommandPaletteOpen);
   const toggleSidebarCollapsed = useV2WorkspaceStore((s) => s.toggleSidebarCollapsed);
 
-  const killSwitch = useCatStore((s) => s.killSwitch);
+  const alertBadge = useNotificationAlertBadge();
   const themeCfg = useV2ThemeStore((s) => s.config);
   const isZh = themeCfg.language !== "en";
   const isDashboard = path === "/";
@@ -85,7 +84,7 @@ export function V2Shell({ children }: V2ShellProps) {
         if (st.settingsModalOpen) {
           setSettingsModalOpen(false);
         } else {
-          openSettingsModal("surface");
+          openSettingsModal("connection");
         }
         return;
       }
@@ -140,12 +139,6 @@ export function V2Shell({ children }: V2ShellProps) {
     setSettingsModalOpen,
     toggleSidebarCollapsed,
   ]);
-
-  const handleAppearanceTrigger = () => {
-    setPersonalizationOpen(!personalizationOpen);
-  };
-
-  const appearanceActive = personalizationOpen;
 
   return (
     <div
@@ -308,51 +301,58 @@ export function V2Shell({ children }: V2ShellProps) {
               </V2IconButton>
             )}
 
-            {/* 總覽專屬：桌機多窗版面與卡片（手機為直向單欄，避免頂欄擁擠） */}
+            {/* 總覽專屬：桌機多窗版面與卡片（加上明確文字標籤，避免與全域 App 選單或外觀設定混淆） */}
             {isDashboard && !isMobile && (
-              <V2IconButton
-                data-layout-trigger
-                active={editMode}
-                tooltip={isZh ? "版面與卡片" : "Layout & Cards"}
-                tooltipDesc={isZh ? "增減卡片、切換分頁疊合／展開捲動" : "Toggle cards and layout presets"}
+              <V2Tooltip
+                label={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
+                desc={isZh ? "增減總覽卡片、切換預設佈局（與外觀主題獨立）" : "Toggle cards and layout presets"}
                 shortcut="Alt+M"
-                onClick={() => setEditMode(!editMode)}
-                className="v2-icon-hover"
+                side="bottom"
               >
-                <LayoutGrid className="size-4" />
-              </V2IconButton>
+                <button
+                  type="button"
+                  data-layout-trigger
+                  aria-expanded={editMode}
+                  aria-label={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
+                  onClick={() => setEditMode(!editMode)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-t2 font-medium transition-colors cursor-pointer"
+                  style={{
+                    background: editMode ? "rgba(255, 255, 255, 0.095)" : "rgba(255, 255, 255, 0.03)",
+                    border: editMode ? "1px solid var(--v2-accent-ring)" : "1px solid rgba(255, 255, 255, 0.065)",
+                    color: editMode ? "var(--v2-accent)" : "var(--v2-muted)",
+                  }}
+                >
+                  <LayoutGrid className="size-3.5 shrink-0" />
+                  <span>{isZh ? "版面" : "Layout"}</span>
+                </button>
+              </V2Tooltip>
             )}
 
-            {/* 情報與通知 */}
+            {/* 系統告警與通知中心（聚合全系統真實紅點；外觀個人化已統一收斂至左下「設定中心」） */}
             <V2IconButton
               data-notifications-trigger
               active={notificationsOpen}
-              tooltip={isZh ? "情報與通知" : "Intelligence & Alerts"}
+              tooltip={
+                alertBadge.badgeCount > 0
+                  ? isZh
+                    ? `通知與告警（${alertBadge.badgeCount} 項待注意）`
+                    : `Alerts (${alertBadge.badgeCount})`
+                  : isZh
+                  ? "通知與告警"
+                  : "Notifications & Alerts"
+              }
               onClick={() => setNotificationsOpen(!notificationsOpen)}
               className="v2-icon-hover"
             >
               <Bell className="size-4" />
-              {killSwitch?.engaged && (
+              {alertBadge.badgeCount > 0 && (
                 <span
+                  data-testid="notif-alert-dot"
                   className="absolute top-1.5 right-1.5 size-2 rounded-full"
-                  style={{ background: "var(--v2-down)" }}
+                  style={{ background: alertBadge.hasCritical ? "var(--v2-down)" : "var(--v2-warn)" }}
                 />
               )}
             </V2IconButton>
-
-            {/* 外觀個人化（定案 B：無暗幕可拖曳浮動工具窗；Ctrl+, 開 C 置中設定中心） */}
-            {!isMobile && (
-              <V2IconButton
-                data-appearance-trigger
-                active={appearanceActive}
-                tooltip={isZh ? "外觀個人化" : "Appearance"}
-                tooltipDesc={isZh ? "可拖曳無暗幕工具窗 · 可一鍵展開為設定中心" : "Draggable floating window"}
-                onClick={handleAppearanceTrigger}
-                className="v2-icon-hover"
-              >
-                <SlidersHorizontal className="size-4" />
-              </V2IconButton>
-            )}
           </div>
         </header>
 
@@ -388,17 +388,18 @@ export function V2Shell({ children }: V2ShellProps) {
                 { to: "/strategies", label: isZh ? "策略" : "Bots", icon: Layers },
                 { to: "/pro-chart", label: isZh ? "圖表" : "Chart", icon: CandlestickChart },
                 { to: "/intel-hub", label: isZh ? "情報" : "Intel", icon: Telescope },
-                { to: "__personalize__", label: isZh ? "外觀" : "Look", icon: SlidersHorizontal },
+                { to: "__settings__", label: isZh ? "設定" : "Settings", icon: Settings },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
-              const active = item.to !== "__personalize__" && path === item.to;
+              const active =
+                item.to === "__settings__" ? settingsModalOpen || path === "/settings" : path === item.to;
               return (
                 <button
                   key={item.to}
                   type="button"
                   onClick={() => {
-                    if (item.to === "__personalize__") setPersonalizationOpen(true);
+                    if (item.to === "__settings__") openSettingsModal("connection");
                     else navigate(item.to);
                   }}
                   className="flex min-h-[52px] flex-col items-center justify-center gap-0.5 text-t1 transition-colors cursor-pointer"

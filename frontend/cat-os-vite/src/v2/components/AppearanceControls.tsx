@@ -23,10 +23,6 @@ import {
   type V2SurfaceMaterial,
   type V2WallpaperStyle,
 } from "@/v2/store/v2ThemeStore";
-import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
-import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
-import { useLayoutStore } from "@/state/layoutStore";
-import type { LayoutNode } from "@/lib/layout-tree/types";
 import { PrecisionSlider } from "./PrecisionSlider";
 import { V2Tooltip } from "./V2Tooltip";
 
@@ -202,22 +198,6 @@ export function FullAppearanceTabContent({
     importProfileJson,
   } = useV2ThemeStore();
 
-  const sidebarWidth = useV2WorkspaceStore((s) => s.sidebarWidth);
-  const sidebarCollapsed = useV2WorkspaceStore((s) => s.sidebarCollapsed);
-  const setSidebarWidth = useV2WorkspaceStore((s) => s.setSidebarWidth);
-  const setSidebarCollapsed = useV2WorkspaceStore((s) => s.setSidebarCollapsed);
-
-  const exportLayoutSnapshot = () => JSON.stringify(useLayoutStore.getState().rootNode);
-  const importLayoutSnapshot = (snapshot: string) => {
-    try {
-      const parsed = JSON.parse(snapshot) as LayoutNode | null;
-      if (parsed && (parsed.type === "split" || parsed.type === "leaf")) {
-        useV2LayoutLabStore.getState().clearActiveScene();
-        useLayoutStore.getState().setRootNode(parsed, true);
-      }
-    } catch {}
-  };
-
   const [advColorOpen, setAdvColorOpen] = useState(false);
   const [advSurfaceOpen, setAdvSurfaceOpen] = useState(false);
   const [advTypeOpen, setAdvTypeOpen] = useState(false);
@@ -258,13 +238,11 @@ export function FullAppearanceTabContent({
     reader.readAsDataURL(file);
   };
 
+  // 外觀場景與總覽卡片版面徹底解耦：外觀只保存／套用視覺主題，絕不覆蓋使用者的卡片佈局
   const handleSaveProfile = () => {
-    const created = saveProfile(profileName, exportLayoutSnapshot(), {
-      width: sidebarWidth,
-      collapsed: sidebarCollapsed,
-    });
+    const created = saveProfile(profileName);
     setProfileName("");
-    toast.success(isZh ? `已儲存「${created.name}」` : `Saved "${created.name}"`);
+    toast.success(isZh ? `已儲存外觀「${created.name}」` : `Saved theme "${created.name}"`);
   };
 
   const handleDeleteProfile = (prof: (typeof customProfiles)[number]) => {
@@ -280,40 +258,33 @@ export function FullAppearanceTabContent({
   const handleExportCurrent = async () => {
     const payload = JSON.stringify(
       {
-        name: "CatOS 外觀場景",
+        name: "CatOS 外觀主題",
         theme: config,
-        layoutSnapshot: exportLayoutSnapshot(),
-        sidebarSnapshot: { width: sidebarWidth, collapsed: sidebarCollapsed },
       },
       null,
       2
     );
     try {
       await navigator.clipboard.writeText(payload);
-      toast.success(isZh ? "已複製 JSON 至剪貼簿" : "Copied JSON to clipboard");
+      toast.success(isZh ? "已複製外觀 JSON 至剪貼簿" : "Copied theme JSON to clipboard");
     } catch {
       const blob = new Blob([payload], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "catos-appearance-profile.json";
+      a.download = "catos-theme-profile.json";
       a.click();
       URL.revokeObjectURL(url);
-      toast.success(isZh ? "已下載 JSON" : "Downloaded JSON");
+      toast.success(isZh ? "已下載外觀 JSON" : "Downloaded theme JSON");
     }
   };
 
   const handleImportCommit = () => {
     const res = importProfileJson(importText);
     if (res.ok) {
-      if (res.profile?.layoutSnapshot) importLayoutSnapshot(res.profile.layoutSnapshot);
-      if (res.profile?.sidebarSnapshot) {
-        setSidebarWidth(res.profile.sidebarSnapshot.width);
-        setSidebarCollapsed(res.profile.sidebarSnapshot.collapsed);
-      }
       setImportText("");
       setShowImport(false);
-      toast.success(isZh ? `已匯入「${res.profile?.name}」` : `Imported "${res.profile?.name}"`);
+      toast.success(isZh ? `已匯入外觀「${res.profile?.name}」` : `Imported "${res.profile?.name}"`);
     } else {
       toast.error(res.error ?? "匯入失敗");
     }
@@ -1064,7 +1035,7 @@ export function FullAppearanceTabContent({
               if (e.key === "Enter") handleSaveProfile();
             }}
           />
-          <V2Tooltip label={isZh ? "儲存目前外觀與版面" : "Save current profile"} side="top">
+          <V2Tooltip label={isZh ? "僅儲存目前視覺外觀（不影響總覽卡片版面）" : "Save visual theme only"} side="top">
             <button
               type="button"
               onClick={handleSaveProfile}
@@ -1121,13 +1092,8 @@ export function FullAppearanceTabContent({
                   <button
                     type="button"
                     onClick={() => {
-                      const applied = applyProfile(prof.id);
-                      if (applied?.layoutSnapshot) importLayoutSnapshot(applied.layoutSnapshot);
-                      if (applied?.sidebarSnapshot) {
-                        setSidebarWidth(applied.sidebarSnapshot.width);
-                        setSidebarCollapsed(applied.sidebarSnapshot.collapsed);
-                      }
-                      toast.success(isZh ? `已切換「${prof.name}」` : `Applied "${prof.name}"`);
+                      applyProfile(prof.id);
+                      toast.success(isZh ? `已切換外觀「${prof.name}」` : `Applied "${prof.name}"`);
                     }}
                     className="flex flex-1 min-w-0 items-center gap-2.5 text-left cursor-pointer"
                   >
@@ -1145,11 +1111,8 @@ export function FullAppearanceTabContent({
                       <button
                         type="button"
                         onClick={() => {
-                          overwriteProfile(prof.id, exportLayoutSnapshot(), {
-                            width: sidebarWidth,
-                            collapsed: sidebarCollapsed,
-                          });
-                          toast.success(isZh ? `已更新「${prof.name}」` : `Updated "${prof.name}"`);
+                          overwriteProfile(prof.id);
+                          toast.success(isZh ? `已更新外觀「${prof.name}」` : `Updated "${prof.name}"`);
                         }}
                         aria-label="更新此場景"
                         className="grid size-7 place-items-center rounded text-muted-foreground v2-icon-hover cursor-pointer"

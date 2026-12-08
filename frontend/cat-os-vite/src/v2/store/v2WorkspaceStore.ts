@@ -2,107 +2,33 @@ import { create } from "zustand";
 
 export type V2EnvMode = "local" | "demo" | "live";
 
-export type V2SettingsTab = "color" | "surface" | "type" | "profiles" | "system";
+/**
+ * 設定中心主分頁（環境與系統總管為主，外觀個人化收斂為單一分頁）：
+ * - connection：本機服務、資料源與 OKX 模擬盤環境就緒度
+ * - risk：四大策略組合 vs 單幣 Bot 風控基準對照（唯讀總覽＋導向調整頁）
+ * - ops：排程器、SoakGuard 日結守護、單幣 Guardian、情報掃描器與推播通道
+ * - mcp：AI Agent stdio MCP 設定片段、strategies/ 目錄與核准鏈狀態
+ * - appearance：外觀與顯示（內含色彩／材質／字體／外觀場景子頁籤＋浮動預覽窗）
+ */
+export type V2SettingsTab = "connection" | "risk" | "ops" | "mcp" | "appearance";
 
-export type V2CardId =
-  | "equity"
-  | "allocation"
-  | "strategies"
-  | "audit"
-  | "market_pulse"
-  | "risk_guard";
+export type V2AppearanceSubTab = "color" | "surface" | "type" | "profiles";
 
-export interface V2CardLayoutItem {
-  id: V2CardId;
-  visible: boolean;
-  /** 12 欄系統的寬度（4..12） */
-  colSpan: number;
-  /** 卡片高度（px, 300..760） */
-  height: number;
+/** 向下相容舊呼叫端傳入之分頁鍵值 */
+export type V2SettingsTabInput = V2SettingsTab | V2AppearanceSubTab | "system";
+
+export function resolveSettingsTarget(input?: V2SettingsTabInput): {
+  tab: V2SettingsTab;
+  appearanceSubTab?: V2AppearanceSubTab;
+} {
+  if (!input || input === "system" || input === "connection") {
+    return { tab: "connection" };
+  }
+  if (input === "risk" || input === "ops" || input === "mcp" || input === "appearance") {
+    return { tab: input };
+  }
+  return { tab: "appearance", appearanceSubTab: input };
 }
-
-export interface V2SavedLayout {
-  id: string;
-  name: string;
-  updatedAt: string;
-  items: V2CardLayoutItem[];
-}
-
-export interface V2CardMeta {
-  id: V2CardId;
-  titleZh: string;
-  titleEn: string;
-  descZh: string;
-  defaultColSpan: number;
-  defaultHeight: number;
-  minColSpan: number;
-}
-
-export const V2_CARD_REGISTRY: Record<V2CardId, V2CardMeta> = {
-  equity: {
-    id: "equity",
-    titleZh: "帳戶權益",
-    titleEn: "Account Equity",
-    descZh: "權益曲線、週期切換、商品走勢疊加、可視化風控線與多策略聚焦",
-    defaultColSpan: 8,
-    defaultHeight: 430,
-    minColSpan: 4,
-  },
-  allocation: {
-    id: "allocation",
-    titleZh: "曝險與配置",
-    titleEn: "Exposure & Allocation",
-    descZh: "資金配置比例尺與多維度互動式圓餅圖",
-    defaultColSpan: 4,
-    defaultHeight: 430,
-    minColSpan: 4,
-  },
-  strategies: {
-    id: "strategies",
-    titleZh: "Bot策略持倉",
-    titleEn: "Bot Strategies & Positions",
-    descZh: "多 Bot 交易員名冊、策略指派、跨 Bot 持倉拆帳與委託單明細",
-    defaultColSpan: 7,
-    defaultHeight: 430,
-    minColSpan: 4,
-  },
-  audit: {
-    id: "audit",
-    titleZh: "系統事件日誌",
-    titleEn: "System Event Log",
-    descZh: "待處理異常時間軸（DEV / GATE / IDEA）與近期成交流水",
-    defaultColSpan: 5,
-    defaultHeight: 430,
-    minColSpan: 4,
-  },
-  market_pulse: {
-    id: "market_pulse",
-    titleZh: "合約行情費率",
-    titleEn: "Perp Market & Funding",
-    descZh: "OKX 公開永續合約即時漲跌與資金費率一覽",
-    defaultColSpan: 6,
-    defaultHeight: 360,
-    minColSpan: 4,
-  },
-  risk_guard: {
-    id: "risk_guard",
-    titleZh: "帳戶風控系統",
-    titleEn: "Account Risk System",
-    descZh: "日損門檻、槓桿使用率、實盤硬鎖與緊急停止狀態",
-    defaultColSpan: 6,
-    defaultHeight: 360,
-    minColSpan: 4,
-  },
-};
-
-export const DEFAULT_LAYOUT_ITEMS: V2CardLayoutItem[] = [
-  { id: "equity", visible: true, colSpan: 8, height: 430 },
-  { id: "allocation", visible: true, colSpan: 4, height: 430 },
-  { id: "strategies", visible: true, colSpan: 7, height: 430 },
-  { id: "audit", visible: true, colSpan: 5, height: 430 },
-  { id: "market_pulse", visible: false, colSpan: 6, height: 360 },
-  { id: "risk_guard", visible: false, colSpan: 6, height: 360 },
-];
 
 export const V2_SIDEBAR_DEFAULT_WIDTH = 216;
 export const V2_SIDEBAR_MIN_WIDTH = 184;
@@ -112,8 +38,6 @@ export const V2_SIDEBAR_COLLAPSE_THRESHOLD = 136;
 
 const STORAGE_ENV = "catos_v2_env_mode_v1";
 const STORAGE_SIDEBAR = "catos_v2_sidebar_v1";
-const STORAGE_LAYOUT = "catos_v2_layout_v1";
-const STORAGE_SAVED_LAYOUTS = "catos_v2_saved_layouts_v1";
 
 interface SidebarPersist {
   collapsed: boolean;
@@ -160,57 +84,6 @@ function loadSidebar(): SidebarPersist {
   }
 }
 
-function normalizeItems(raw: unknown): V2CardLayoutItem[] {
-  if (!Array.isArray(raw)) return DEFAULT_LAYOUT_ITEMS.map((x) => ({ ...x }));
-  const seen = new Set<V2CardId>();
-  const out: V2CardLayoutItem[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Partial<V2CardLayoutItem>;
-    if (!rec.id || !(rec.id in V2_CARD_REGISTRY) || seen.has(rec.id)) continue;
-    seen.add(rec.id);
-    const meta = V2_CARD_REGISTRY[rec.id];
-    out.push({
-      id: rec.id,
-      visible: typeof rec.visible === "boolean" ? rec.visible : true,
-      colSpan: Math.max(meta.minColSpan, Math.min(12, Math.round(Number(rec.colSpan) || meta.defaultColSpan))),
-      height: Math.max(300, Math.min(760, Math.round(Number(rec.height) || meta.defaultHeight))),
-    });
-  }
-  for (const def of DEFAULT_LAYOUT_ITEMS) {
-    if (!seen.has(def.id)) out.push({ ...def, visible: false });
-  }
-  return out;
-}
-
-function loadLayout(): V2CardLayoutItem[] {
-  if (typeof window === "undefined") return DEFAULT_LAYOUT_ITEMS.map((x) => ({ ...x }));
-  try {
-    const raw = localStorage.getItem(STORAGE_LAYOUT);
-    return raw ? normalizeItems(JSON.parse(raw)) : DEFAULT_LAYOUT_ITEMS.map((x) => ({ ...x }));
-  } catch {
-    return DEFAULT_LAYOUT_ITEMS.map((x) => ({ ...x }));
-  }
-}
-
-function loadSavedLayouts(): V2SavedLayout[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_SAVED_LAYOUTS);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((x) => ({
-      id: String(x.id ?? `layout-${Date.now()}`),
-      name: String(x.name ?? "自訂排版"),
-      updatedAt: String(x.updatedAt ?? ""),
-      items: normalizeItems(x.items),
-    }));
-  } catch {
-    return [];
-  }
-}
-
 interface V2WorkspaceStore {
   envMode: V2EnvMode;
   setEnvMode: (mode: V2EnvMode) => void;
@@ -218,6 +91,10 @@ interface V2WorkspaceStore {
   /** 跨卡片策略焦點聯動（點擊策略卡或圓餅切片時高亮） */
   focusedStrategyId: string | null;
   setFocusedStrategyId: (id: string | null) => void;
+
+  /** 跨頁導航至策略中心時的指定分頁（消費後即清空） */
+  pendingStrategyTab: "catalog" | "portfolio" | "demo" | "local" | null;
+  setPendingStrategyTab: (tab: "catalog" | "portfolio" | "demo" | "local" | null) => void;
 
   /** 側邊欄 */
   sidebarCollapsed: boolean;
@@ -229,30 +106,20 @@ interface V2WorkspaceStore {
   resetSidebarWidth: () => void;
   toggleGroup: (key: string) => void;
 
-  /** Dashboard 自訂排版 */
+  /** 總覽版面編輯抽屜（卡片排版完全由 layoutStore 單一管理） */
   editMode: boolean;
   setEditMode: (v: boolean) => void;
-  layoutItems: V2CardLayoutItem[];
-  savedLayouts: V2SavedLayout[];
-  activeLayoutId: string | null;
-  toggleCardVisible: (id: V2CardId) => void;
-  updateCardSize: (id: V2CardId, patch: { colSpan?: number; height?: number }) => void;
-  swapOrMoveCards: (fromId: V2CardId, toId: V2CardId) => void;
-  resetLayoutDefault: () => void;
-  saveLayoutPreset: (name: string) => V2SavedLayout;
-  applySavedLayout: (id: string) => void;
-  deleteSavedLayout: (id: string) => void;
-  exportLayoutSnapshot: () => string;
-  importLayoutSnapshot: (snapshot: string) => void;
 
-  /** 浮層單一互斥管理（外觀浮動窗 B / 設定中心 C / 通知 / 版面 / 命令面板） */
+  /** 浮層單一互斥管理（外觀浮動預覽窗 / 統一設定中心 / 通知中心 / 版面 / 命令面板） */
   personalizationOpen: boolean;
   setPersonalizationOpen: (open: boolean) => void;
   settingsModalOpen: boolean;
   settingsTab: V2SettingsTab;
-  openSettingsModal: (tab?: V2SettingsTab) => void;
+  appearanceSubTab: V2AppearanceSubTab;
+  openSettingsModal: (tab?: V2SettingsTabInput) => void;
   setSettingsModalOpen: (open: boolean) => void;
   setSettingsTab: (tab: V2SettingsTab) => void;
+  setAppearanceSubTab: (sub: V2AppearanceSubTab) => void;
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
   commandPaletteOpen: boolean;
@@ -269,20 +136,6 @@ function saveSidebarState(s: SidebarPersist) {
   } catch {}
 }
 
-function saveLayoutItems(items: V2CardLayoutItem[]) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_LAYOUT, JSON.stringify(items));
-  } catch {}
-}
-
-function saveLayoutsList(list: V2SavedLayout[]) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_SAVED_LAYOUTS, JSON.stringify(list));
-  } catch {}
-}
-
 export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
   envMode: loadEnv(),
   setEnvMode: (mode) => {
@@ -296,6 +149,9 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
 
   focusedStrategyId: null,
   setFocusedStrategyId: (id) => set({ focusedStrategyId: id }),
+
+  pendingStrategyTab: null,
+  setPendingStrategyTab: (pendingStrategyTab) => set({ pendingStrategyTab }),
 
   sidebarCollapsed: initSidebar.collapsed,
   sidebarWidth: initSidebar.width,
@@ -341,96 +197,6 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
       settingsModalOpen: editMode ? false : s.settingsModalOpen,
       commandPaletteOpen: editMode ? false : s.commandPaletteOpen,
     })),
-  layoutItems: loadLayout(),
-  savedLayouts: loadSavedLayouts(),
-  activeLayoutId: null,
-
-  toggleCardVisible: (id) => {
-    const next = get().layoutItems.map((it) => (it.id === id ? { ...it, visible: !it.visible } : it));
-    saveLayoutItems(next);
-    set({ layoutItems: next, activeLayoutId: null });
-  },
-
-  updateCardSize: (id, patch) => {
-    const meta = V2_CARD_REGISTRY[id];
-    const next = get().layoutItems.map((it) => {
-      if (it.id !== id) return it;
-      return {
-        ...it,
-        colSpan:
-          patch.colSpan !== undefined
-            ? Math.max(meta.minColSpan, Math.min(12, Math.round(patch.colSpan)))
-            : it.colSpan,
-        height:
-          patch.height !== undefined
-            ? Math.max(300, Math.min(760, Math.round(patch.height)))
-            : it.height,
-      };
-    });
-    saveLayoutItems(next);
-    set({ layoutItems: next, activeLayoutId: null });
-  },
-
-  swapOrMoveCards: (fromId, toId) => {
-    if (fromId === toId) return;
-    const list = [...get().layoutItems];
-    const fromIdx = list.findIndex((x) => x.id === fromId);
-    const toIdx = list.findIndex((x) => x.id === toId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    // 互換位置（保留各自卡片設定或直覺互換格位）
-    const temp = list[fromIdx];
-    list[fromIdx] = list[toIdx];
-    list[toIdx] = temp;
-    saveLayoutItems(list);
-    set({ layoutItems: list, activeLayoutId: null });
-  },
-
-  resetLayoutDefault: () => {
-    const next = DEFAULT_LAYOUT_ITEMS.map((x) => ({ ...x }));
-    saveLayoutItems(next);
-    set({ layoutItems: next, activeLayoutId: null });
-  },
-
-  saveLayoutPreset: (name) => {
-    const trimmed = name.trim() || `自訂排版 ${get().savedLayouts.length + 1}`;
-    const item: V2SavedLayout = {
-      id: `layout-${Date.now()}`,
-      name: trimmed,
-      updatedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
-      items: get().layoutItems.map((x) => ({ ...x })),
-    };
-    const nextList = [item, ...get().savedLayouts];
-    saveLayoutsList(nextList);
-    set({ savedLayouts: nextList, activeLayoutId: item.id });
-    return item;
-  },
-
-  applySavedLayout: (id) => {
-    const found = get().savedLayouts.find((x) => x.id === id);
-    if (!found) return;
-    const next = found.items.map((x) => ({ ...x }));
-    saveLayoutItems(next);
-    set({ layoutItems: next, activeLayoutId: id });
-  },
-
-  deleteSavedLayout: (id) => {
-    const nextList = get().savedLayouts.filter((x) => x.id !== id);
-    saveLayoutsList(nextList);
-    set((s) => ({
-      savedLayouts: nextList,
-      activeLayoutId: s.activeLayoutId === id ? null : s.activeLayoutId,
-    }));
-  },
-
-  exportLayoutSnapshot: () => JSON.stringify(get().layoutItems),
-
-  importLayoutSnapshot: (snapshot) => {
-    try {
-      const next = normalizeItems(JSON.parse(snapshot));
-      saveLayoutItems(next);
-      set({ layoutItems: next, activeLayoutId: null });
-    } catch {}
-  },
 
   personalizationOpen: false,
   setPersonalizationOpen: (open) =>
@@ -443,16 +209,21 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
     })),
 
   settingsModalOpen: false,
-  settingsTab: "surface",
-  openSettingsModal: (tab) =>
-    set((s) => ({
-      settingsModalOpen: true,
-      settingsTab: tab ?? s.settingsTab,
-      personalizationOpen: false,
-      notificationsOpen: false,
-      editMode: false,
-      commandPaletteOpen: false,
-    })),
+  settingsTab: "connection",
+  appearanceSubTab: "surface",
+  openSettingsModal: (tabInput) =>
+    set((s) => {
+      const resolved = resolveSettingsTarget(tabInput);
+      return {
+        settingsModalOpen: true,
+        settingsTab: tabInput ? resolved.tab : s.settingsTab,
+        appearanceSubTab: resolved.appearanceSubTab ?? s.appearanceSubTab,
+        personalizationOpen: false,
+        notificationsOpen: false,
+        editMode: false,
+        commandPaletteOpen: false,
+      };
+    }),
   setSettingsModalOpen: (open) =>
     set((s) => ({
       settingsModalOpen: open,
@@ -462,6 +233,7 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
       commandPaletteOpen: open ? false : s.commandPaletteOpen,
     })),
   setSettingsTab: (settingsTab) => set({ settingsTab }),
+  setAppearanceSubTab: (appearanceSubTab) => set({ appearanceSubTab }),
 
   notificationsOpen: false,
   setNotificationsOpen: (open) =>

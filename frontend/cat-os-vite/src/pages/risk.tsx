@@ -6,6 +6,7 @@ import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { StatStrip, type StatItem } from "@/components/catos/stat-strip";
 import { CorePortfolioRiskActionsPanel } from "@/components/catos/core-portfolio-panels";
+import { OkxDemoPortfolioRiskPanel } from "@/components/catos/okx-demo-risk-panel";
 import { KillSwitchPanel } from "@/components/catos/kill-switch-panel";
 import { LiveGateContent } from "@/pages/live";
 import { LogsContent } from "@/pages/logs";
@@ -295,6 +296,8 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
       >
         <KillSwitchPanel />
       </Panel>
+
+      <OkxDemoPortfolioRiskPanel />
 
       <CorePortfolioRiskActionsPanel />
 

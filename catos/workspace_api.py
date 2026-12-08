@@ -148,7 +148,8 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                demo_bot_root=None, demo_bot_accounts_dir=None, demo_bot_client_factory=None,
                demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
                portfolio_demo_sender=None, portfolio_kill_switch_path=None,
-               portfolio_demo_credentials_path=None):
+               portfolio_demo_credentials_path=None, ops_soak_state_dir=None,
+               ops_owner_alert_path=None, ops_intel_db_path=None):
     import os
     from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
@@ -220,6 +221,32 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     # (data/intel_radar.sqlite3) written by a separate scanner process; never shares the portfolio lock.
     from catos.intel_v2_api import mount_intel_v2
     mount_intel_v2(app)
+    # Read-only operations & watchdog status (SoakGuard, attestations, owner-alert readiness, scanner).
+    from catos.ops_status import mount_ops_status
+    resolved_soak_state = (
+        Path(ops_soak_state_dir)
+        if ops_soak_state_dir is not None
+        else (Path(resolved_portfolio_root).parent / "portfolio-soak-guard" if is_isolated else ROOT / "outputs" / "portfolio-soak-guard")
+    )
+    resolved_demo_watch = (
+        Path(demo_bot_root).parent / "demo-bot-guardian"
+        if demo_bot_root is not None
+        else (Path(resolved_portfolio_root).parent / "demo-bot-guardian" if is_isolated else ROOT / "outputs" / "demo-bot-guardian")
+    )
+    resolved_intel_db = (
+        Path(ops_intel_db_path)
+        if ops_intel_db_path is not None
+        else (Path(resolved_portfolio_root).parent / "intel_radar.sqlite3" if is_isolated else ROOT / "data" / "intel_radar.sqlite3")
+    )
+    mount_ops_status(
+        app,
+        soak_state_dir=resolved_soak_state,
+        portfolio_dir=Path(resolved_portfolio_root),
+        demo_watch_dir=resolved_demo_watch,
+        owner_alert_path=Path(ops_owner_alert_path) if ops_owner_alert_path is not None else None,
+        intel_db_path=resolved_intel_db,
+        use_default_owner_alert=not is_isolated,
+    )
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 

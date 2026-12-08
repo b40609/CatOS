@@ -86,31 +86,64 @@ export function V2CommandPalette() {
       { id: "nav-chart", group: "頁面導覽", label: "專業圖表", keywords: "pro chart kline 圖表", icon: CandlestickChart, action: go("/pro-chart") },
       { id: "nav-radar", group: "頁面導覽", label: "行情雷達", keywords: "radar markets 行情 雷達", icon: Radar, action: go("/radar") },
       { id: "nav-intel", group: "頁面導覽", label: "即時市場情報", keywords: "intel macro options hyperliquid 情報 期權 總經", icon: Telescope, action: go("/intel-hub") },
-      { id: "nav-settings", group: "頁面導覽", label: "系統設定頁", keywords: "settings 設定 系統", icon: Settings, action: go("/settings") },
+      { id: "nav-settings", group: "頁面導覽", label: "設定中心（獨立頁）", keywords: "settings 設定 系統", icon: Settings, action: go("/settings") },
     ];
 
     const actionItems: CommandItem[] = [
       {
-        id: "act-appearance",
-        group: "系統操作",
-        label: "開啟外觀個人化（可拖曳浮動窗）",
-        keywords: "appearance theme floating 外觀 個人化 浮動窗 顏色 玻璃",
-        icon: SlidersHorizontal,
-        action: () => {
-          setOpen(false);
-          setPersonalizationOpen(true);
-        },
-      },
-      {
         id: "act-settings",
         group: "系統操作",
-        label: "開啟設定中心（置中雙欄）",
+        label: "開啟設定中心（連線 · 風控 · 守護 · MCP · 外觀）",
         shortcut: "Ctrl+,",
-        keywords: "settings appearance theme risk 設定 外觀 風控",
+        keywords: "settings system connection risk ops mcp 設定 系統 連線 風控 守護",
         icon: Settings,
         action: () => {
           setOpen(false);
-          openSettingsModal("surface");
+          openSettingsModal("connection");
+        },
+      },
+      {
+        id: "act-settings-ops",
+        group: "系統操作",
+        label: "檢視排程與看門狗守護（SoakGuard · 推播）",
+        keywords: "ops soak guard guardian watchdog omnikeep 排程 守護 看門狗 推播",
+        icon: ShieldCheck,
+        action: () => {
+          setOpen(false);
+          openSettingsModal("ops");
+        },
+      },
+      {
+        id: "act-settings-mcp",
+        group: "系統操作",
+        label: "複製 AI Agent MCP 設定與檢視資料夾策略",
+        keywords: "mcp agent claude codex strategies 代理 策略目錄",
+        icon: Layers,
+        action: () => {
+          setOpen(false);
+          openSettingsModal("mcp");
+        },
+      },
+      {
+        id: "act-appearance",
+        group: "系統操作",
+        label: "開啟外觀與顯示設定",
+        keywords: "appearance theme floating 外觀 個人化 顏色 玻璃 側欄",
+        icon: SlidersHorizontal,
+        action: () => {
+          setOpen(false);
+          openSettingsModal("appearance");
+        },
+      },
+      {
+        id: "act-appearance-float",
+        group: "系統操作",
+        label: "開啟外觀浮動預覽窗（即時對照底層畫面）",
+        keywords: "appearance floating preview 浮動窗 預覽 外觀",
+        icon: Sparkles,
+        action: () => {
+          setOpen(false);
+          setPersonalizationOpen(true);
         },
       },
       {
@@ -128,8 +161,8 @@ export function V2CommandPalette() {
       {
         id: "act-notif",
         group: "系統操作",
-        label: "開啟情報與通知",
-        keywords: "notifications alerts 通知 告警 情報",
+        label: "開啟通知與系統告警",
+        keywords: "notifications alerts intel cards 通知 告警 異動卡",
         icon: Bell,
         action: () => {
           setOpen(false);
