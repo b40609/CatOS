@@ -754,10 +754,10 @@ class _CoinFeeSpotSender(FakeOkxDemoSender):
 class CarrySpotFeeDefectTests(unittest.TestCase):
     """R4，已登記缺陷 CatOS-R4-carry-spot-fee（主控 2026-12-08 決定先不修正式程式）。
 
-    現貨買單手續費以幣計時，歸屬帳記的是成交量（catos_lite/okx_demo_broker.py:974 的 filled_base 沒扣
+    現貨買單手續費以幣計時，歸屬帳記的是成交量（catos_lite/okx_demo_broker.py:973 的 filled_base 沒扣
     幣計手續費），實拿的幣比帳上少。全平照實倉賣光後，歸屬帳留下一筆等於手續費的殘量
-    （flatten_demo_account 的 close_qty = min(實倉, 歸屬)），之後的歸屬稽核
-    （audit_demo_ownership 的現貨比對）每次都回報「實倉與本引擎歸屬帳不符」，自動調倉全部被擋。
+    （flatten_demo_account 的 close_qty = min(實倉, 歸屬)，:3585），之後的歸屬稽核
+    （audit_demo_ownership 的現貨比對，:2265-2267）每次都回報「實倉與本引擎歸屬帳不符」，自動調倉全部被擋。
 
     前置條件放在 setUp，壞了會是真的錯誤；expectedFailure 只包住缺陷本身的斷言。
     修好之後這支會變成 unexpected success，屆時把 expectedFailure 拿掉。
