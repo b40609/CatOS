@@ -469,8 +469,8 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
  * ------------------------------------------------------------------ */
 
 export type PortfolioActivityGroup = 'trade' | 'ops' | 'risk';
-export type ActivityBadgeTone = 'up' | 'down' | 'warn' | 'info' | 'pri' | 'muted';
-export type ActivityValueTone = 'default' | 'up' | 'down' | 'warn' | 'muted';
+export type ActivityBadgeTone = 'up' | 'down' | 'warn' | 'info' | 'pri' | 'violet' | 'teal' | 'slate' | 'muted';
+export type ActivityValueTone = 'default' | 'up' | 'down' | 'warn' | 'violet' | 'teal' | 'pri' | 'muted';
 
 export interface ActivityDetailField {
   label: string;
@@ -482,14 +482,22 @@ export interface PortfolioActivityRow {
   id: string;
   tsMs: number;
   dayKey: string;
+  /** 台北時分（HH:mm），用於暗秒時間碼主體與極窄手機模式 */
   timeShort: string;
+  /** 台北秒數（:ss），用於經典暗秒時間軸 */
+  timeSec: string;
   timeFull: string;
   group: PortfolioActivityGroup;
   isCanceledNoise: boolean;
   isAlert: boolean;
   isRecent24h: boolean;
+  /** 1A 等寬英文短碼：BUY / SELL / ADL / CXL / RUN / IDLE / CFG / ON / OFF / OPS / SYNC / HALT / RISK / ERR */
+  code: string;
+  /** 中文語意標籤（供篩選摘要或無障礙提示） */
   badge: string;
   badgeTone: ActivityBadgeTone;
+  /** 靜默／無成交列採空心環光點，一眼區分實與虛 */
+  hollowDot?: boolean;
   primary: string;
   secondary: string;
   chip?: string;
@@ -551,6 +559,7 @@ function taipeiStamp(ms: number) {
     md: `${m}/${d}`,
     weekday: wd,
     timeShort: `${hh}:${mm}`,
+    timeSec: `:${ss}`,
     timeFull: `${y}/${m}/${d} ${hh}:${mm}:${ss}`,
   };
 }
@@ -701,8 +710,10 @@ function buildOrderActivityRow(
   const notionalText = fmtUsdt(notional);
   const feeText = fmtFee(o.fee_usdt);
 
+  let code = isSell ? 'SELL' : 'BUY';
   let badge = isSell ? '賣出' : '買入';
   let badgeTone: ActivityBadgeTone = isSell ? 'down' : 'up';
+  let hollowDot = false;
   let group: PortfolioActivityGroup = 'trade';
   let isAlert = false;
   let primary = coin;
@@ -714,20 +725,24 @@ function buildOrderActivityRow(
   let metricTone: ActivityValueTone = 'default';
 
   if (isAdl) {
+    code = 'ADL';
     badge = 'ADL';
     badgeTone = 'warn';
     primary = coin;
     secondary = `${verb}平倉 ${qtyText}${pxText ? ` @ ${pxText}` : ''}`;
     chip = '強減';
   } else if (isCanceledNoise) {
+    code = 'CXL';
     badge = '撤單';
-    badgeTone = 'muted';
+    badgeTone = 'slate';
+    hollowDot = true;
     isQuiet = true;
     secondary = `${verb} ${qtyText} · Maker 未成`;
     metricValue = cancelPaired ? '已追市價' : '0 成交';
     metricSub = null;
     metricTone = 'muted';
   } else if (isFailed || isUnknown) {
+    code = isFailed ? 'ERR' : 'WARN';
     badge = isFailed ? (o.state === 'REJECTED' ? '被拒' : '失敗') : '未知';
     badgeTone = isFailed ? 'down' : 'warn';
     group = 'risk';
@@ -765,13 +780,16 @@ function buildOrderActivityRow(
     tsMs: ms,
     dayKey: stamp.dayKey,
     timeShort: stamp.timeShort,
+    timeSec: stamp.timeSec,
     timeFull: stamp.timeFull,
     group,
     isCanceledNoise,
     isAlert,
     isRecent24h: nowMs - ms <= 86_400_000,
+    code,
     badge,
     badgeTone,
+    hollowDot,
     primary,
     secondary,
     chip,
@@ -884,8 +902,10 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
     ? fmtUsdt(num(String(detail.equity_after)))
     : null;
 
+  let code = 'OPS';
   let badge = '系統';
-  let badgeTone: ActivityBadgeTone = 'muted';
+  let badgeTone: ActivityBadgeTone = 'slate';
+  let hollowDot = false;
   let group: PortfolioActivityGroup = isRisk ? 'risk' : 'ops';
   let primary = shortenStrategyName(title);
   let secondary = '';
@@ -901,6 +921,7 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
     const planned = Number(plannedStr);
     const sent = Number(sentStr);
     if (halted || isError) {
+      code = 'HALT';
       badge = '中止';
       badgeTone = 'down';
       group = 'risk';
@@ -908,13 +929,16 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
       secondary = haltReason ? formatHaltReasonShort(haltReason) : `規劃 ${planned} 筆 · 送單 ${sent} 筆`;
       metricTone = 'muted';
     } else if (planned === 0 && sent === 0) {
+      code = 'IDLE';
       badge = '調倉';
-      badgeTone = 'muted';
+      badgeTone = 'slate';
+      hollowDot = true;
       primary = kindLabel === '試算演練' ? '試算演練' : '每日調倉';
       secondary = '無需換倉';
       isQuiet = true;
       metricTone = 'muted';
     } else {
+      code = 'RUN';
       badge = '調倉';
       badgeTone = 'info';
       primary = kindLabel;
@@ -922,47 +946,55 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
     }
   } else if (title.startsWith('修改策略參數：')) {
     const body = title.replace(/^修改策略參數：/, '').replace(/（下次調倉生效）$/, '');
+    code = 'CFG';
     badge = '改參';
-    badgeTone = 'muted';
+    badgeTone = 'violet';
     primary = shortenStrategyName(body);
     secondary = '下次調倉生效';
     if (detail.alloc_pct !== undefined && detail.multiplier !== undefined) {
       metricValue = `${detail.alloc_pct}% · ${detail.multiplier}x`;
       metricSub = null;
+      metricTone = 'violet';
     }
   } else if (title.startsWith('啟用策略：')) {
+    code = 'ON';
     badge = '啟用';
-    badgeTone = 'up';
+    badgeTone = 'teal';
     primary = shortenStrategyName(title.replace(/^啟用策略：/, ''));
     secondary = '啟用策略';
     if (detail.alloc_pct !== undefined && detail.multiplier !== undefined) {
       metricValue = `${detail.alloc_pct}% · ${detail.multiplier}x`;
       metricSub = null;
+      metricTone = 'teal';
     }
   } else if (title.startsWith('停止策略：')) {
     const keepPos = title.includes('部位留著');
     const flattenPos = title.includes('停止並平倉');
     const body = title.replace(/^停止策略：/, '').replace(/（[^）]*）$/, '');
+    code = 'OFF';
     badge = '停止';
-    badgeTone = 'muted';
+    badgeTone = 'slate';
     group = 'ops';
     primary = shortenStrategyName(body);
     secondary = '停止策略';
     chip = keepPos ? '保留部位' : flattenPos ? '平倉' : undefined;
   } else if (title.startsWith('暫停策略：')) {
     const body = title.replace(/^暫停策略：/, '').replace(/（[^）]*）$/, '');
+    code = 'HOLD';
     badge = '暫停';
-    badgeTone = 'muted';
+    badgeTone = 'slate';
     group = 'ops';
     primary = shortenStrategyName(body);
     secondary = '暫停調倉';
     chip = '保留部位';
   } else if (title.startsWith('繼續策略：')) {
+    code = 'ON';
     badge = '恢復';
-    badgeTone = 'info';
+    badgeTone = 'teal';
     primary = shortenStrategyName(title.replace(/^繼續策略：/, ''));
     secondary = '恢復排程';
   } else if (title.includes('對帳')) {
+    code = 'SYNC';
     badge = '對帳';
     badgeTone = 'pri';
     primary = '授權對帳';
@@ -971,15 +1003,17 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
     if (pnl !== null) {
       metricValue = fmtUsdt(pnl, { sign: true });
       metricSub = '已實現';
-      metricTone = pnl > 0 ? 'up' : pnl < 0 ? 'down' : 'default';
+      metricTone = pnl > 0 ? 'up' : pnl < 0 ? 'down' : 'pri';
     }
   } else if (isRisk) {
+    code = isError ? 'ERR' : 'RISK';
     badge = isError ? '錯誤' : '風控';
     badgeTone = isError ? 'down' : 'warn';
     primary = shortenStrategyName(title);
   } else {
+    code = 'OPS';
     badge = '系統';
-    badgeTone = 'muted';
+    badgeTone = 'violet';
     primary = shortenStrategyName(title);
   }
 
@@ -988,13 +1022,16 @@ function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: nu
     tsMs: ms,
     dayKey: stamp.dayKey,
     timeShort: stamp.timeShort,
+    timeSec: stamp.timeSec,
     timeFull: stamp.timeFull,
     group,
     isCanceledNoise: false,
     isAlert: isRisk,
     isRecent24h: nowMs - ms <= 86_400_000,
+    code,
     badge,
     badgeTone,
+    hollowDot,
     primary,
     secondary,
     chip,

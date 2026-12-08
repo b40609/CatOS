@@ -1,10 +1,11 @@
 /**
- * 系統事件日誌（四大策略帳本版）：
- * - 與同頁「帳戶權益」「Bot策略持倉」維持同一套 Noir & Gold 髮絲線帳本語彙
- * - 按台北日期分組、等寬垂直對齊、右側對齊關鍵金額／權益、展開明細完整中文化
- * - 預設折疊 0 成交 Maker 撤單噪音（一鍵可展開），區分真實成交／調倉操作／異常與風控
+ * 系統事件日誌（四大策略時間軸帳本版 · 1A + 2A + Swiss Noir 寶石語意色譜）：
+ * - 保留經典同軌時間軸靈魂：暗秒時間碼 HH:MM:SS ＋ 3px 切口刻線光點 ＋ 46px 微框英文短碼 ＋ 沿軌展開面板
+ * - 每日獨立光軌段（2A）：Sticky 台北日期分隔帶清楚標出跨日斷層與當日摘要
+ * - Swiss Noir 寶石色譜：翡翠 BUY / 珊瑚 SELL / 冰川藍 RUN / 薰衣草紫 CFG / 青碧 ON / 香檳金 SYNC / 琥珀 ADL·RISK / 空心冷靛環 IDLE·CXL
+ * - 預設折疊 0 成交 Maker 撤單噪音（底欄一鍵切換），相容 main 與 v2 Swiss Noir 黑曜石卡片表面
  */
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Eye, EyeOff, Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useStableSize } from "@/lib/sidebar-motion";
@@ -19,7 +20,6 @@ import {
   portfolioActionItems,
   portfolioActivityFeed,
   portfolioFigures,
-  type ActivityBadgeTone,
   type ActivityValueTone,
   type PortfolioActionItem,
   type PortfolioActivityRow,
@@ -32,23 +32,6 @@ interface PortfolioActivityCardProps {
   className?: string;
 }
 
-function badgeToneClass(tone: ActivityBadgeTone): string {
-  switch (tone) {
-    case "up":
-      return "bg-up/12 text-up";
-    case "down":
-      return "bg-down/14 text-down";
-    case "warn":
-      return "bg-warn/14 text-warn";
-    case "info":
-      return "bg-info/12 text-info";
-    case "pri":
-      return "bg-primary/14 text-primary";
-    default:
-      return "bg-white/[0.06] text-muted-foreground";
-  }
-}
-
 function valueToneClass(tone?: ActivityValueTone | "blue" | "teal"): string {
   switch (tone) {
     case "up":
@@ -57,10 +40,13 @@ function valueToneClass(tone?: ActivityValueTone | "blue" | "teal"): string {
       return "text-down";
     case "warn":
       return "text-warn";
+    case "violet":
+      return "text-[#c4b5fd]";
+    case "teal":
+      return "text-[#5eead4]";
+    case "pri":
     case "blue":
       return "text-primary";
-    case "teal":
-      return "text-info";
     case "muted":
       return "text-muted-foreground";
     default:
@@ -87,10 +73,23 @@ function formatDaySummary(rows: PortfolioActivityRow[]): string {
   return parts.join(" · ");
 }
 
-function clockFromIso(value: string | null | undefined): string | null {
+function clockPartsFromIso(value: string | null | undefined): { hm: string; sec: string } | null {
   if (!value) return null;
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? formatClock(ms, false) : null;
+  if (!Number.isFinite(ms)) return null;
+  const full = formatClock(ms, true);
+  return /^\d{2}:\d{2}:\d{2}$/.test(full) ? { hm: full.slice(0, 5), sec: full.slice(5) } : null;
+}
+
+/** 刻線節點欄：1px 光軌拆成上下兩段，在 7px 光點上下各留 3px 精準切口 */
+function TimelineNode() {
+  return (
+    <span className="tl-node" aria-hidden="true">
+      <span className="tl-rail tl-rail-t" />
+      <span className="tl-rail tl-rail-b" />
+      <span className="tl-dot" />
+    </span>
+  );
 }
 
 export const PortfolioActivityCard = memo(function PortfolioActivityCard({
@@ -104,9 +103,10 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
 
   const isNarrow = cardW < 450;
   const isSuperNarrow = cardW < 360;
-  const isStacked = cardW < 400;
-  const showChip = cardW >= 430;
+  const isCompact = cardW < 420;
+  const showChip = cardW >= 480;
   const showMetric = cardW >= 320;
+  const showMetricSub = cardW >= 510;
 
   const [tab, setTab] = useState<TabId>("ALL");
   const [showCanceled, setShowCanceled] = useState(false);
@@ -228,46 +228,47 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
     feed && feed.canceledNoiseCount > 0 && (tab === "ALL" || tab === "TRADE"),
   );
 
-  const renderLedgerRow = (row: PortfolioActivityRow, opts?: { onClick?: () => void; expandable?: boolean }) => {
+  const renderTimelineRow = (row: PortfolioActivityRow, opts?: { onClick?: () => void; expandable?: boolean }) => {
     const expandable = opts?.expandable ?? true;
     const isOpen = expandable && expandedId === row.id;
     const isTrade = row.group === "trade" && !row.isCanceledNoise;
     const onClick = opts?.onClick ?? (() => toggleRow(row.id));
 
     return (
-      <Fragment key={row.id}>
-        <div className={cn("transition-colors", row.isAlert && !isOpen && "bg-down/[0.035]", isOpen && "bg-white/[0.03]")}>
-          <button
-            type="button"
-            onClick={onClick}
-            aria-expanded={expandable ? isOpen : undefined}
-            title={row.tooltip}
-            className={cn(
-              "group w-full text-left px-4 py-2 flex items-center gap-2.5 cursor-pointer transition-colors",
-              "hover:bg-white/[0.035] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/60",
-              row.isAlert && "hover:bg-down/[0.065]",
-            )}
-          >
-            {/* 1. 台北時分 */}
-            <span className="w-[36px] shrink-0 font-mono text-t2 tabular-nums text-muted-foreground/75">
-              {row.timeShort}
-            </span>
+      <div
+        key={row.id}
+        className={cn(
+          "tl-row",
+          `tl-tone-${row.badgeTone}`,
+          row.hollowDot && "is-hollow",
+          row.isAlert && "is-alert",
+          isOpen && "is-open",
+        )}
+      >
+        <button
+          type="button"
+          onClick={onClick}
+          aria-expanded={expandable ? isOpen : undefined}
+          aria-label={row.tooltip}
+          className="tl-head group"
+        >
+          {/* 1. 經典暗秒時間碼（極窄手機只印 HH:mm） */}
+          <span className="tl-time">
+            {row.timeShort}
+            {!isCompact && <span className="tl-time-sec">{row.timeSec}</span>}
+          </span>
 
-            {/* 2. 固定寬度中文狀態膠囊（保證所有列正文垂直對齊） */}
-            <span
-              className={cn(
-                "w-[40px] h-[20px] shrink-0 rounded-[4px] inline-flex items-center justify-center text-t1 font-sans font-medium leading-none tracking-tight",
-                badgeToneClass(row.badgeTone),
-              )}
-            >
-              {row.badge}
-            </span>
+          {/* 2. 3px 切口刻線光點 */}
+          <TimelineNode />
 
-            {/* 3. 主內容（不重複幣種與買賣詞；極窄手機自動雙行避免單價截斷） */}
+          {/* 3. 46px 微框英文短碼 + 對齊正文 + 右側關鍵數字 */}
+          <div className="tl-main">
+            <span className="tl-tag">{row.code}</span>
+
             <div
               className={cn(
                 "min-w-0 flex-1 overflow-hidden",
-                isStacked ? "flex flex-col gap-0.5" : "flex items-baseline gap-1.5",
+                isCompact ? "flex flex-col gap-0.5" : "flex items-baseline gap-1.5",
               )}
             >
               <span
@@ -275,7 +276,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                   "shrink-0 text-t3 leading-tight truncate",
                   isTrade ? "font-mono font-semibold text-foreground" : "font-sans font-medium",
                   !isTrade && (row.isQuiet ? "text-foreground/65" : "text-foreground/92"),
-                  row.isCanceledNoise && "font-mono font-medium text-foreground/65",
+                  row.isCanceledNoise && "font-mono font-medium text-foreground/62",
                 )}
               >
                 {row.primary}
@@ -284,7 +285,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                 <span
                   className={cn(
                     "min-w-0 truncate leading-tight",
-                    isStacked ? "text-t1" : "text-t2",
+                    isCompact ? "text-t1" : "text-t2",
                     isTrade || row.isCanceledNoise ? "font-mono tabular-nums" : "font-sans",
                     row.isQuiet ? "text-muted-foreground/70" : "text-muted-foreground",
                   )}
@@ -299,17 +300,16 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               )}
             </div>
 
-            {/* 4. 右對齊關鍵帳本數字 */}
             {showMetric && row.metricValue && (
               <div className="shrink-0 text-right font-mono tabular-nums flex items-baseline gap-1">
-                {row.metricSub && cardW >= 460 && row.metricSub !== "費" && !row.metricSub.startsWith("費 ") && (
+                {row.metricSub && showMetricSub && !row.metricSub.startsWith("費 ") && (
                   <span className="text-t1 font-sans text-muted-foreground/65">{row.metricSub}</span>
                 )}
                 <span
                   className={cn(
                     "text-t2 font-medium whitespace-nowrap",
                     valueToneClass(row.metricTone),
-                    row.isQuiet && "text-muted-foreground/80 font-normal",
+                    row.isQuiet && "text-muted-foreground/75 font-normal",
                   )}
                 >
                   {row.metricValue}
@@ -317,7 +317,6 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               </div>
             )}
 
-            {/* 5. 展開指示 */}
             {expandable && (
               <ChevronDown
                 className={cn(
@@ -327,10 +326,17 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                 aria-hidden="true"
               />
             )}
-          </button>
+          </div>
+        </button>
 
-          {isOpen && (
-            <div className="px-4 py-2.5 bg-white/[0.02] border-t border-white/[0.05] space-y-2.5">
+        {/* 沿同一條光軌展開的全中文帳本明細 */}
+        {isOpen && (
+          <div className="tl-body">
+            <span aria-hidden="true" />
+            <span className="tl-node" aria-hidden="true">
+              <span className="tl-rail" />
+            </span>
+            <div className="tl-panel">
               {row.details.length > 0 ? (
                 <div className={cn("grid gap-x-4 gap-y-2 text-t1", cardW >= 460 ? "grid-cols-3" : "grid-cols-2")}>
                   {row.details.map((field) => (
@@ -345,14 +351,14 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               ) : (
                 <p className="text-t2 font-sans text-muted-foreground leading-snug">{row.tooltip}</p>
               )}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05] text-t1 font-mono text-muted-foreground/75 flex-wrap">
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-t1 font-mono text-muted-foreground/75 flex-wrap">
                 <span className="tabular-nums">{row.timeFull}（台北）</span>
                 <span className="truncate">{row.sourceRef}</span>
               </div>
             </div>
-          )}
-        </div>
-      </Fragment>
+          </div>
+        )}
+      </div>
     );
   };
 
@@ -361,7 +367,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
       ref={cardRef}
       className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface font-sans relative", className)}
     >
-      {/* 1. Header：與左卡「Bot策略持倉」完全同高同規 */}
+      {/* 1. Header：維持卡片第一子節點以完整相容 v2 多頁籤窗格收緊規則 */}
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="activity_deck"
@@ -381,96 +387,100 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
       {/* 2. 主內容區 */}
       {tab === "ACTION" ? (
         <div className="flex-1 min-h-0 max-h-[420px] lg:max-h-none flex flex-col overflow-y-auto overscroll-contain custom-scrollbar">
-          {/* 待處理事項（髮絲線手風琴） */}
-          <div className="shrink-0 divide-y divide-white/[0.05] border-b border-white/[0.06]">
-            {actionItems.map((item) => {
-              const isOpen = openActionId === item.id;
-              const timeText = clockFromIso(item.timeIso);
-              return (
-                <div
-                  key={item.id}
-                  className={cn(
-                    "transition-colors",
-                    item.alert && !isOpen && "bg-warn/[0.04]",
-                    item.sev === "p0" && !isOpen && "bg-down/[0.05]",
-                    isOpen && "bg-white/[0.03]",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleAction(item.id)}
-                    aria-expanded={isOpen}
-                    className="group w-full text-left px-4 py-2.5 flex items-center gap-2.5 cursor-pointer hover:bg-white/[0.035] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/60"
+          {/* 待處理事項（沿用同軌時間軸） */}
+          <div className="tl-zone shrink-0 border-b border-white/[0.06] px-2 py-2">
+            <div className={cn("tl-feed", isCompact && "is-compact")}>
+              {actionItems.map((item) => {
+                const isOpen = openActionId === item.id;
+                const clk = clockPartsFromIso(item.timeIso);
+                return (
+                  <div
+                    key={item.id}
+                    className={cn("tl-row", `tl-tone-${item.tone}`, item.alert && "is-alert", isOpen && "is-open")}
                   >
-                    <span
-                      className={cn(
-                        "px-2 h-[20px] shrink-0 rounded-[4px] inline-flex items-center justify-center text-t1 font-sans font-medium leading-none",
-                        badgeToneClass(item.tone),
-                      )}
+                    <button
+                      type="button"
+                      onClick={() => toggleAction(item.id)}
+                      aria-expanded={isOpen}
+                      className="tl-head group"
                     >
-                      {item.tag}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-t3 font-medium text-foreground truncate">{item.title}</div>
-                      <div className="text-t2 text-muted-foreground truncate mt-0.5">{item.brief}</div>
-                    </div>
-                    {item.hero && (
-                      <span
-                        className={cn(
-                          "shrink-0 font-mono text-t2 font-semibold tabular-nums",
-                          valueToneClass(item.hero.tone),
-                        )}
-                      >
-                        {item.hero.value}
+                      <span className="tl-time">
+                        {clk ? (
+                          <>
+                            {clk.hm}
+                            {!isCompact && <span className="tl-time-sec">{clk.sec}</span>}
+                          </>
+                        ) : null}
                       </span>
-                    )}
-                    <ChevronDown
-                      className={cn(
-                        "size-3.5 shrink-0 text-muted-foreground/50 transition-transform duration-150",
-                        isOpen && "rotate-180 text-primary",
-                      )}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  {isOpen && (
-                    <div className="px-4 py-2.5 bg-white/[0.02] border-t border-white/[0.05] flex flex-col gap-2">
-                      <p className="text-t2 text-muted-foreground leading-relaxed">{item.fact}</p>
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-t1 font-mono">
-                          {timeText && (
-                            <span className="text-muted-foreground tabular-nums">時間 {timeText}</span>
-                          )}
-                          {item.metrics.map((m, idx) => (
-                            <span key={`${item.id}-m-${idx}`} className="inline-flex items-center gap-1.5">
-                              <span className="text-muted-foreground/80 font-sans">{m.label}</span>
-                              <span className={cn("font-semibold tabular-nums", valueToneClass(m.tone))}>
-                                {m.value}
-                              </span>
-                            </span>
-                          ))}
+                      <TimelineNode />
+                      <div className="tl-main">
+                        <span className="tl-tag">{item.code}</span>
+                        <div className="min-w-0 flex-1 overflow-hidden">
+                          <div className="text-t3 font-medium text-foreground truncate">{item.title}</div>
+                          <div className="text-t2 text-muted-foreground truncate">{item.brief}</div>
                         </div>
-                        {item.route && (
-                          <button
-                            type="button"
-                            onClick={() => navigate(item.route!)}
+                        {item.hero && (
+                          <span
                             className={cn(
-                              "shrink-0 px-2.5 py-1 rounded-[5px] text-t2 font-sans font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap",
-                              item.sev === "p0"
-                                ? "bg-down/15 text-down hover:bg-down/25"
-                                : "bg-white/[0.06] text-foreground hover:bg-primary hover:text-primary-foreground",
+                              "shrink-0 font-mono text-t2 font-semibold tabular-nums",
+                              valueToneClass(item.hero.tone),
                             )}
                           >
-                            <span>{item.routeLabel ?? "前往處理"}</span>
-                            <ArrowRight className="size-3" />
-                          </button>
+                            {item.hero.value}
+                          </span>
                         )}
+                        <ChevronDown
+                          className={cn(
+                            "size-3.5 shrink-0 text-muted-foreground/50 transition-transform duration-150",
+                            isOpen && "rotate-180 text-primary",
+                          )}
+                          aria-hidden="true"
+                        />
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    </button>
+
+                    {isOpen && (
+                      <div className="tl-body">
+                        <span aria-hidden="true" />
+                        <span className="tl-node" aria-hidden="true">
+                          <span className="tl-rail" />
+                        </span>
+                        <div className="tl-panel">
+                          <p className="text-t2 text-muted-foreground leading-relaxed">{item.fact}</p>
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center flex-wrap gap-x-4 gap-y-1 text-t1 font-mono">
+                              {item.metrics.map((m, idx) => (
+                                <span key={`${item.id}-m-${idx}`} className="inline-flex items-center gap-1.5">
+                                  <span className="text-muted-foreground/80 font-sans">{m.label}</span>
+                                  <span className={cn("font-semibold tabular-nums", valueToneClass(m.tone))}>
+                                    {m.value}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                            {item.route && (
+                              <button
+                                type="button"
+                                onClick={() => navigate(item.route!)}
+                                className={cn(
+                                  "shrink-0 px-2.5 py-1 rounded-[5px] text-t2 font-sans font-medium transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap",
+                                  item.sev === "p0"
+                                    ? "bg-down/15 text-down hover:bg-down/25"
+                                    : "bg-white/[0.06] text-foreground hover:bg-primary hover:text-primary-foreground",
+                                )}
+                              >
+                                <span>{item.routeLabel ?? "前往處理"}</span>
+                                <ArrowRight className="size-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* 近期重點流水 */}
@@ -494,9 +504,9 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                 <span className="text-t2">{emptyMessage}</span>
               </div>
             ) : (
-              <div className="divide-y divide-white/[0.045]">
+              <div className={cn("tl-feed px-2 py-1.5", isCompact && "is-compact")}>
                 {recentHighlights.map((row) =>
-                  renderLedgerRow(row, {
+                  renderTimelineRow(row, {
                     expandable: false,
                     onClick: () => {
                       handleSelectTab("ALL");
@@ -528,17 +538,20 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               <div>
                 {dayGroups.map((group) => (
                   <div key={group.dayKey}>
-                    {/* Sticky 台北日期分隔帶 */}
-                    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-1.5 bg-surface/95 backdrop-blur-xs border-b border-white/[0.06] border-t first:border-t-0">
-                      <span className="text-t1 font-mono font-medium text-muted-foreground tracking-wide tabular-nums">
-                        {formatTaipeiDayHeader(group.dayKey)}
+                    {/* 2A Sticky 台北日期分隔帶（背景自動對齊 v2 黑曜石或 main surface） */}
+                    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.055] bg-[color:var(--v2-leaf-bg,var(--surface))]/95 backdrop-blur-xs">
+                      <span className="inline-flex items-center gap-1.5 text-t1 font-mono font-medium text-foreground/80 tracking-wide tabular-nums">
+                        <span className="size-1.5 rounded-full bg-primary/80 shrink-0" aria-hidden="true" />
+                        <span>{formatTaipeiDayHeader(group.dayKey)}</span>
                       </span>
-                      <span className="text-t1 font-sans text-muted-foreground/65 tabular-nums truncate">
+                      <span className="text-t1 font-sans text-muted-foreground/68 tabular-nums truncate">
                         {group.summary}
                       </span>
                     </div>
-                    <div className="divide-y divide-white/[0.045]">
-                      {group.rows.map((row) => renderLedgerRow(row))}
+
+                    {/* 每日獨立光軌段：首筆無上軌、末筆無下軌 */}
+                    <div className={cn("tl-feed px-2 py-1.5", isCompact && "is-compact")}>
+                      {group.rows.map((row) => renderTimelineRow(row))}
                     </div>
                   </div>
                 ))}
@@ -557,13 +570,13 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
             )}
           </div>
 
-          {/* 底部漸層防截斷提示 */}
-          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-surface/90 to-transparent" />
+          {/* 底部漸層防截斷提示（背景色跟隨 v2 黑曜石或 main surface） */}
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-[color:var(--v2-leaf-bg,var(--surface))]/90 to-transparent" />
         </div>
       )}
 
-      {/* 3. 底欄：與左卡「Bot策略持倉」底欄視覺平行對齊 */}
-      <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-surface">
+      {/* 3. 底欄：統計摘要＋Maker 撤單切換 */}
+      <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-transparent">
         <div className="flex items-center gap-2 min-w-0">
           <span>
             成交{" "}

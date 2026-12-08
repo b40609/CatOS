@@ -139,17 +139,21 @@ test('方向 A 活動帳本：去噪 Maker 撤單、智慧精度、精準分類�
       { id: 25, ts_utc: '2026-12-04T06:32:17Z', level: 'warn', title: '停止策略：BTC 日線多尺度動能 (TSMOM)（只停止，部位留著）', detail: {} },
       { id: 10, ts_utc: '2026-12-03T14:25:58Z', level: 'error', title: 'OKX Demo 實機調倉完成（規劃 1 筆、送單 1 筆）', detail: { halted: true, halt_reason: 'unknown_market_order:LINK-USDT-SWAP:mkt123', equity_after: '67796.86', signal_source: 'okx_live_refreshed', signal_as_of_utc: '2026-12-03', run_key: 'dm_1' } },
       { id: 28, ts_utc: '2026-12-05T15:39:49Z', level: 'info', title: '使用者授權對帳：補記 OKX 模擬盤 BTC-USDT-SWAP ADL 買回平空', detail: { realized_pnl_usdt: '556.34287' } },
+      { id: 36, ts_utc: '2026-12-08T02:30:09Z', level: 'info', title: '修改策略參數：十幣 14D 七相位跨截面動能（下次調倉生效）', detail: { alloc_pct: '30', multiplier: '1.5' } },
+      { id: 33, ts_utc: '2026-12-08T00:05:42Z', level: 'info', title: 'OKX Demo 實機調倉完成（規劃 0 筆、送單 0 筆）', detail: { equity_after: '64681.60' } },
     ],
   });
 
   const feed = mod.portfolioActivityFeed(data, nowMs);
   assert.equal(feed.canceledNoiseCount, 1, '0 成交 Maker 撤單獨立計算為可折疊噪音');
   assert.equal(feed.tradeCount, 2, '成交數只計實際成交（含 ADL），不灌水撤單');
-  assert.equal(feed.opsCount, 2, '歷史 warn 級手動停止策略與對帳皆歸類為操作');
+  assert.equal(feed.opsCount, 4, '歷史 warn 級手動停止策略、對帳、改參與空調倉皆歸類為操作');
   assert.equal(feed.riskCount, 1, '只有真正 halted error 歸入異常與風控');
   assert.equal(feed.recentRiskCount, 0, '5 天前的歷史異常不應點亮今日 24h 警示燈');
 
   const bnbFill = feed.rows.find((r) => r.id === 'ord:chs1');
+  assert.equal(bnbFill.code, 'SELL');
+  assert.equal(bnbFill.timeSec, ':39');
   assert.equal(bnbFill.primary, 'BNB');
   assert.equal(bnbFill.secondary, '11.05 @ $415.32');
   assert.equal(bnbFill.chip, '追市價');
@@ -158,17 +162,30 @@ test('方向 A 活動帳本：去噪 Maker 撤單、智慧精度、精準分類�
 
   const bnbCancel = feed.rows.find((r) => r.id === 'ord:mkr1');
   assert.equal(bnbCancel.isCanceledNoise, true);
-  assert.equal(bnbCancel.badge, '撤單');
-  assert.equal(bnbCancel.badgeTone, 'muted');
+  assert.equal(bnbCancel.code, 'CXL');
+  assert.equal(bnbCancel.hollowDot, true);
+  assert.equal(bnbCancel.badgeTone, 'slate');
   assert.equal(bnbCancel.metricValue, '已追市價');
+
+  const cfgChange = feed.rows.find((r) => r.id === 'ev:36');
+  assert.equal(cfgChange.code, 'CFG');
+  assert.equal(cfgChange.badgeTone, 'violet');
+  assert.equal(cfgChange.metricValue, '30% · 1.5x');
+
+  const idleRebal = feed.rows.find((r) => r.id === 'ev:33');
+  assert.equal(idleRebal.code, 'IDLE');
+  assert.equal(idleRebal.hollowDot, true);
+  assert.equal(idleRebal.badgeTone, 'slate');
 
   const manualStop = feed.rows.find((r) => r.id === 'ev:25');
   assert.equal(manualStop.group, 'ops');
+  assert.equal(manualStop.code, 'OFF');
   assert.equal(manualStop.isAlert, false);
   assert.equal(manualStop.chip, '保留部位');
 
   const halted = feed.rows.find((r) => r.id === 'ev:10');
   assert.equal(halted.group, 'risk');
+  assert.equal(halted.code, 'HALT');
   assert.equal(halted.badge, '中止');
   assert.equal(halted.primary, '實機調倉中止');
   assert.equal(halted.secondary, 'LINK 市價單狀態未知');
