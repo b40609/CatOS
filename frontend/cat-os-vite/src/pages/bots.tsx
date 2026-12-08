@@ -11,6 +11,7 @@ import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES, type BotViewDTO } from "@/contracts";
 import { ACCOUNT_SOURCE_LABEL, BOT_STATE_LABEL, RISK_STATUS_META, useBotControls } from "@/components/catos/v0-bot-table";
 import { formatClock, formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId, toneOf } from "@/lib/format";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export const Route = createFileRoute("/bots")({
   head: () => ({
@@ -145,13 +146,19 @@ export function BotsContent() {
                     <td className="px-3 py-2.5">
                       <span className="flex items-center gap-1.5">
                         {kind === "running" ? <PulseBeacon size={4} variant="up" /> : <span className={cn("size-1.5 rounded-full", m.dot)} />}
-                        <span className={cn("text-t2 font-medium whitespace-nowrap", m.text)} title={b.state}>{BOT_STATE_LABEL[b.state] ?? b.state}</span>
+                        <V2Tooltip label={b.state} side="top">
+                          <span className={cn("text-t2 font-medium whitespace-nowrap", m.text)}>{BOT_STATE_LABEL[b.state] ?? b.state}</span>
+                        </V2Tooltip>
                       </span>
                     </td>
                     <td className="font-mono px-3 py-2.5 text-foreground font-semibold whitespace-nowrap">{b.bot_id}</td>
-                    <td className="px-3 py-2.5 text-muted-foreground text-t3 whitespace-nowrap" title={`${b.strategy_id}@${b.strategy_version}`}>
-                      <span className="block leading-tight text-foreground/90">{b.strategy_name}</span>
-                      <span className="block text-t1 font-mono leading-tight">{b.strategy_version}</span>
+                    <td className="px-3 py-2.5 text-muted-foreground text-t3 whitespace-nowrap">
+                      <V2Tooltip label={`${b.strategy_id}@${b.strategy_version}`} side="top">
+                        <div>
+                          <span className="block leading-tight text-foreground/90">{b.strategy_name}</span>
+                          <span className="block text-t1 font-mono leading-tight">{b.strategy_version}</span>
+                        </div>
+                      </V2Tooltip>
                     </td>
                     <td className="font-mono px-3 py-2.5 text-primary text-t3 font-semibold whitespace-nowrap">{b.inst_id ?? "不適用"} · {formatTimeframe(b.timeframe_ms)}</td>
                     <td className="font-mono px-3 py-2.5 text-foreground/90 text-t3 whitespace-nowrap">{positionText(b, positions.find((p) => p.bot_id === b.bot_id)?.notional)}</td>
@@ -161,18 +168,26 @@ export function BotsContent() {
                     <td className="font-mono px-3 py-2.5 text-foreground text-t3 whitespace-nowrap text-right tabular-nums">{formatDecimal(b.equity, { prefix: "$" }, "未啟動")}</td>
                     <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <span className="flex items-center justify-end gap-1.5">
-                        <button title={controls.canStart ? "啟動新 run" : "目前不可啟動"} aria-label="啟動新 run"
-                                disabled={!controls.canStart || kind === "running" || controls.busy !== null}
-                                onClick={() => void controls.start(b)}
-                                className="touch-hit inline-flex size-7 items-center justify-center rounded border border-border text-up hover:border-up/60 hover:bg-up/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed">
-                          <Play className="size-3" />
-                        </button>
-                        <button title={controls.canStop ? "完成當前事件後停止 run" : "目前不可停止"} aria-label="停止 run"
-                                disabled={!controls.canStop || kind !== "running" || controls.busy !== null}
-                                onClick={() => void controls.stop(b)}
-                                className="touch-hit inline-flex size-7 items-center justify-center rounded border border-border text-muted-foreground hover:border-primary/60 hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed">
-                          <Pause className="size-3" />
-                        </button>
+                        <V2Tooltip label={controls.canStart ? "啟動新 run" : "目前不可啟動"} side="top">
+                          <span className="inline-flex">
+                            <button aria-label="啟動新 run"
+                                    disabled={!controls.canStart || kind === "running" || controls.busy !== null}
+                                    onClick={() => void controls.start(b)}
+                                    className="touch-hit inline-flex size-7 items-center justify-center rounded border border-border text-up hover:border-up/60 hover:bg-up/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed">
+                              <Play className="size-3" />
+                            </button>
+                          </span>
+                        </V2Tooltip>
+                        <V2Tooltip label={controls.canStop ? "完成當前事件後停止 run" : "目前不可停止"} side="top">
+                          <span className="inline-flex">
+                            <button aria-label="停止 run"
+                                    disabled={!controls.canStop || kind !== "running" || controls.busy !== null}
+                                    onClick={() => void controls.stop(b)}
+                                    className="touch-hit inline-flex size-7 items-center justify-center rounded border border-border text-muted-foreground hover:border-primary/60 hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed">
+                              <Pause className="size-3" />
+                            </button>
+                          </span>
+                        </V2Tooltip>
                       </span>
                     </td>
                   </tr>
@@ -205,9 +220,11 @@ export function BotsContent() {
             <div className="flex-1 p-4 space-y-1.5 text-t2 text-muted-foreground font-mono">
               <div className="flex items-center justify-between font-sans text-t2 text-muted-foreground pb-1">
                 <span className="inline-flex items-center gap-1.5"><Layers className="size-3.5 text-primary" />本次 run</span>
-                <span className="font-mono text-t1 text-primary" title={selectedBot.current_run_id ?? undefined}>
-                  {selectedBot.current_run_id ? `run ${shortId(selectedBot.current_run_id)}` : "無 run"} · 共 {selectedBot.run_count} 次
-                </span>
+                <V2Tooltip label={selectedBot.current_run_id ?? ""} disabled={!selectedBot.current_run_id} side="top">
+                  <span className="font-mono text-t1 text-primary">
+                    {selectedBot.current_run_id ? `run ${shortId(selectedBot.current_run_id)}` : "無 run"} · 共 {selectedBot.run_count} 次
+                  </span>
+                </V2Tooltip>
               </div>
               <Row label="建立" value={formatDateTime(selectedBot.run_created_at_ms)} />
               <Row label="結束" value={formatDateTime(selectedBot.finished_at_ms)} />
@@ -289,13 +306,17 @@ export function BotsContent() {
               <div className="space-y-1.5 text-t2 text-muted-foreground">
                 <div className="flex items-center justify-between">
                   <span>交易所端停損（P6）</span>
-                  <span className="text-foreground/80 font-medium" title="v1 本機模擬未配置 P6 保護">未啟用</span>
+                  <V2Tooltip label="v1 本機模擬未配置 P6 保護" side="top">
+                    <span className="text-foreground/80 font-medium">未啟用</span>
+                  </V2Tooltip>
                 </div>
                 <div className="flex items-center justify-between">
                   <span>Kill-Switch 總開關</span>
-                  <Link to="/risk" className={cn("font-medium hover:underline", killSwitch?.engaged ? "text-down" : "text-ok")} title="在風控中心觸發或解除">
-                    {killSwitch === null ? "未連線" : killSwitch.engaged ? "已觸發 · 前往風控中心" : "未觸發 · 前往風控中心"}
-                  </Link>
+                  <V2Tooltip label="在風控中心觸發或解除" side="top">
+                    <Link to="/risk" className={cn("font-medium hover:underline", killSwitch?.engaged ? "text-down" : "text-ok")}>
+                      {killSwitch === null ? "未連線" : killSwitch.engaged ? "已觸發 · 前往風控中心" : "未觸發 · 前往風控中心"}
+                    </Link>
+                  </V2Tooltip>
                 </div>
               </div>
               <div className="mt-auto flex flex-col gap-2">

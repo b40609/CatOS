@@ -2,6 +2,7 @@ import { positionValueUsdt } from "@/lib/format";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { useCatStore } from "@/state/catStore";
 import type { BotControlState, PositionDTO } from "@/contracts";
 import { formatDecimal, signOf, toneOf } from "@/lib/format";
@@ -39,10 +40,12 @@ const NA_SUB_CLASS = "text-t1 text-muted-foreground/70 leading-tight mt-0.5";
 /** Explicit not-applicable cell: primary state text + reason line, tooltip explains why. */
 function NotApplicableCell({ label, reason, title }: { label: string; reason: string; title: string }) {
   return (
-    <div className="flex flex-col items-end" title={title}>
-      <span className={NA_CLASS}>{label}</span>
-      <span className={NA_SUB_CLASS}>{reason}</span>
-    </div>
+    <V2Tooltip label={title} side="top">
+      <div className="flex flex-col items-end">
+        <span className={NA_CLASS}>{label}</span>
+        <span className={NA_SUB_CLASS}>{reason}</span>
+      </div>
+    </V2Tooltip>
   );
 }
 
@@ -77,25 +80,25 @@ function PositionRowView({ p }: { p: PositionDTO }) {
             <span className="text-t4 font-bold text-foreground leading-tight whitespace-nowrap">
               {p.inst_id ?? "不適用"}
             </span>
-            <span
-              className={cn(
-                "px-1 py-0.2 rounded border text-t1 font-mono leading-tight whitespace-nowrap",
-                RUN_STATE_TONE[p.run_state]
-              )}
-              title={`run_state: ${p.run_state}`}
-            >
-              {RUN_STATE_LABEL[p.run_state]}
-            </span>
+            <V2Tooltip label={`run_state: ${p.run_state}`} side="top">
+              <span
+                className={cn(
+                  "px-1 py-0.2 rounded border text-t1 font-mono leading-tight whitespace-nowrap",
+                  RUN_STATE_TONE[p.run_state]
+                )}
+              >
+                {RUN_STATE_LABEL[p.run_state]}
+              </span>
+            </V2Tooltip>
           </div>
           <span className="text-t2 font-mono text-muted-foreground leading-tight pl-0.5 mt-0.5 whitespace-nowrap">
             持倉價值 {positionValueUsdt(p.notional)}
             <span className="mx-1 text-border">·</span>
-            <span
-              className={cn(p.verified ? "text-emerald-400/80" : "text-amber-400/80")}
-              title={p.verified ? "部位已對帳" : "部位尚未對帳或對帳狀態未知"}
-            >
-              {p.verified ? "已對帳" : "未對帳"}
-            </span>
+            <V2Tooltip label={p.verified ? "部位已對帳" : "部位尚未對帳或對帳狀態未知"} side="top">
+              <span className={cn(p.verified ? "text-emerald-400/80" : "text-amber-400/80")}>
+                {p.verified ? "已對帳" : "未對帳"}
+              </span>
+            </V2Tooltip>
           </span>
         </div>
       </td>
@@ -106,12 +109,13 @@ function PositionRowView({ p }: { p: PositionDTO }) {
           <span className="text-t3 font-medium text-foreground leading-tight">
             {formatDecimal(p.average_entry, { prefix: "$" })}
           </span>
-          <span
-            className={cn("text-t1 leading-tight mt-0.5", p.mark === null ? "text-muted-foreground/70" : "text-muted-foreground")}
-            title={p.mark === null ? "本輪尚無標記價觀測" : "最新標記價"}
-          >
-            {formatDecimal(p.mark, { prefix: "$" })}
-          </span>
+          <V2Tooltip label={p.mark === null ? "本輪尚無標記價觀測" : "最新標記價"} side="top">
+            <span
+              className={cn("text-t1 leading-tight mt-0.5", p.mark === null ? "text-muted-foreground/70" : "text-muted-foreground")}
+            >
+              {formatDecimal(p.mark, { prefix: "$" })}
+            </span>
+          </V2Tooltip>
         </div>
       </td>
 
@@ -121,9 +125,11 @@ function PositionRowView({ p }: { p: PositionDTO }) {
           <span className={cn("text-t4 font-bold leading-tight", toneOf(p.unrealized_pnl))}>
             {formatDecimal(p.unrealized_pnl, { sign: true, prefix: "$" })}
           </span>
-          <span className={NA_SUB_CLASS} title="local-sim 無保證金模型，無法計算 ROE">
-            ROE 不適用
-          </span>
+          <V2Tooltip label="local-sim 無保證金模型，無法計算 ROE" side="top">
+            <span className={NA_SUB_CLASS}>
+              ROE 不適用
+            </span>
+          </V2Tooltip>
         </div>
       </td>
 
@@ -157,15 +163,18 @@ function PositionRowView({ p }: { p: PositionDTO }) {
       {/* 7. 操作出口：v1 無平倉端點 */}
       <td className="py-2.5 pr-3 pl-2 text-right font-mono">
         <div className="flex flex-col items-end gap-0.5">
-          <button
-            type="button"
-            disabled
-            aria-disabled="true"
-            className="px-2.5 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/40 text-muted-foreground cursor-not-allowed opacity-60"
-            title="未接線：v1 local-sim 尚無平倉端點"
-          >
-            平倉
-          </button>
+          <V2Tooltip label="未接線：v1 local-sim 尚無平倉端點" side="top">
+            <span className="inline-flex">
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                className="px-2.5 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/40 text-muted-foreground cursor-not-allowed opacity-60"
+              >
+                平倉
+              </button>
+            </span>
+          </V2Tooltip>
           <span className="text-t1 text-muted-foreground/70 leading-tight">未接線</span>
         </div>
       </td>
@@ -276,16 +285,23 @@ export function ActivityPanel({ className, showHeader = true }: ActivityPanelPro
           <div className="flex items-center gap-3 whitespace-nowrap">
             <span>持倉筆數: <strong className="text-foreground">{positions.length}</strong></span>
             <span className="text-border">|</span>
-            <span title={summary ? `invariants.settlement = ${summary.invariants.settlement}` : "尚無 summary，無法得知保證金模式"}>
-              保證金模式:{" "}
-              <strong className={summary ? "text-emerald-400" : "text-muted-foreground"}>
-                {settlementLabel(summary?.invariants.settlement)}
-              </strong>
-            </span>
+            <V2Tooltip
+              label={summary ? `invariants.settlement = ${summary.invariants.settlement}` : "尚無 summary，無法得知保證金模式"}
+              side="top"
+            >
+              <span>
+                保證金模式:{" "}
+                <strong className={summary ? "text-emerald-400" : "text-muted-foreground"}>
+                  {settlementLabel(summary?.invariants.settlement)}
+                </strong>
+              </span>
+            </V2Tooltip>
             <span className="text-border">|</span>
-            <span title="v1 local-sim 無平倉端點">
-              緊急處置: <strong className="text-muted-foreground">平倉出口 v1 未接線</strong>
-            </span>
+            <V2Tooltip label="v1 local-sim 無平倉端點" side="top">
+              <span>
+                緊急處置: <strong className="text-muted-foreground">平倉出口 v1 未接線</strong>
+              </span>
+            </V2Tooltip>
           </div>
         </div>
       </div>

@@ -176,9 +176,11 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
       }
       meta={
         window.curve_sampling ? (
-          <span className="text-t2 font-mono text-muted-foreground" title="每段保留回撤最深的一點並保留起點；績效數字以全部 K 線計算">
-            圖表取樣 {window.curve_sampling.returned_points.toLocaleString()} / {window.curve_sampling.total_points.toLocaleString()} 點
-          </span>
+          <V2Tooltip label="每段保留回撤最深的一點並保留起點；績效數字以全部 K 線計算" side="bottom">
+            <span className="text-t2 font-mono text-muted-foreground">
+              圖表取樣 {window.curve_sampling.returned_points.toLocaleString()} / {window.curve_sampling.total_points.toLocaleString()} 點
+            </span>
+          </V2Tooltip>
         ) : undefined
       }
     >
@@ -225,14 +227,26 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
                           {paramsOf(trial.params)}
                         </span>
                         {chosen && <span className="ml-1 bg-primary text-primary-foreground text-t1 px-1 rounded">選定</span>}
-                        {trial.error && <span className="ml-1 text-t1 text-down" title={trial.error}>錯誤</span>}
+                        {trial.error && (
+                          <V2Tooltip label={trial.error} side="top">
+                            <span className="ml-1 text-t1 text-down">錯誤</span>
+                          </V2Tooltip>
+                        )}
                       </td>
-                      <td className="py-1.5 px-2 text-right" title={trial.score ?? undefined}>{pct(trial.score)}</td>
-                      <td className="py-1.5 px-2 text-right text-muted-foreground" title={neighborhood?.worst_score ?? undefined}>
-                        {pct(neighborhood?.worst_score)}
+                      <td className="py-1.5 px-2 text-right">
+                        <V2Tooltip label={trial.score ?? ""} disabled={!trial.score} side="top">
+                          <span>{pct(trial.score)}</span>
+                        </V2Tooltip>
                       </td>
-                      <td className="py-1.5 px-2 text-right text-muted-foreground" title={neighborhood?.mean_score ?? undefined}>
-                        {pct(neighborhood?.mean_score)}
+                      <td className="py-1.5 px-2 text-right text-muted-foreground">
+                        <V2Tooltip label={neighborhood?.worst_score ?? ""} disabled={!neighborhood?.worst_score} side="top">
+                          <span>{pct(neighborhood?.worst_score)}</span>
+                        </V2Tooltip>
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-muted-foreground">
+                        <V2Tooltip label={neighborhood?.mean_score ?? ""} disabled={!neighborhood?.mean_score} side="top">
+                          <span>{pct(neighborhood?.mean_score)}</span>
+                        </V2Tooltip>
                       </td>
                       <td className="py-1.5 px-2 text-right text-muted-foreground">{trial.performance?.trade_count ?? NA}</td>
                     </tr>
@@ -266,16 +280,26 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
                     return (
                       <tr key={total ? "ALL" : row.regime}
                           className={cn(total && "border-t border-border font-semibold", !total && row.bar_count === 0 && "text-muted-foreground/60")}>
-                        <td className="py-1.5 px-2" title={row.regime}>{total ? "合計" : REGIME_NAMES[row.regime] ?? row.regime}</td>
+                        <td className="py-1.5 px-2">
+                          <V2Tooltip label={row.regime} side="top">
+                            <span>{total ? "合計" : REGIME_NAMES[row.regime] ?? row.regime}</span>
+                          </V2Tooltip>
+                        </td>
                         <td className="py-1.5 px-2 text-right">{row.bar_count.toLocaleString()}</td>
                         <td className="py-1.5 px-2 text-right text-muted-foreground">
                           {row.positive_bars}／{row.negative_bars}／{row.zero_bars}
                         </td>
                         <td className="py-1.5 px-2 text-right text-muted-foreground">{row.fill_count}</td>
-                        <td className={cn("py-1.5 px-2 text-right", row.bar_count ? toneOf(row.net_pnl) : "")} title={row.net_pnl}>
-                          {usdt(row.net_pnl)}
+                        <td className={cn("py-1.5 px-2 text-right", row.bar_count ? toneOf(row.net_pnl) : "")}>
+                          <V2Tooltip label={row.net_pnl ?? ""} disabled={!row.net_pnl} side="top">
+                            <span>{usdt(row.net_pnl)}</span>
+                          </V2Tooltip>
                         </td>
-                        <td className="py-1.5 px-2 text-right text-muted-foreground" title={row.fees}>{plain(row.fees)}</td>
+                        <td className="py-1.5 px-2 text-right text-muted-foreground">
+                          <V2Tooltip label={row.fees ?? ""} disabled={!row.fees} side="top">
+                            <span>{plain(row.fees)}</span>
+                          </V2Tooltip>
+                        </td>
                       </tr>
                     );
                   })}
@@ -455,9 +479,11 @@ function ValidationPage() {
                           </span>
                         </div>
                         <p className="text-t2 text-muted-foreground mt-1">建立時間: {formatCreated(r.created_at)}</p>
-                        <p className="text-t2 text-muted-foreground truncate" title={runDataset?.name}>
-                          資料集: {runDataset?.name ?? (r.request as ValidationRequest | undefined)?.backtest?.dataset_id ?? NA}
-                        </p>
+                        <V2Tooltip label={runDataset?.name ?? ""} disabled={!runDataset?.name} side="top">
+                          <p className="text-t2 text-muted-foreground truncate">
+                            資料集: {runDataset?.name ?? (r.request as ValidationRequest | undefined)?.backtest?.dataset_id ?? NA}
+                          </p>
+                        </V2Tooltip>
                         <p className="text-t2 text-muted-foreground">{runSummary(r)}</p>
                       </div>
                     );
@@ -519,12 +545,17 @@ function ValidationPage() {
                   </div>
                   <div className="rounded-lg border border-border/80 bg-surface/90 p-3 shadow-xs">
                     <span className="text-t2 text-muted-foreground block">選定參數（各窗）</span>
-                    <span className="text-base font-bold text-primary mt-0.5 block truncate"
-                          title={Object.entries(chosenParams).map(([params, n]) => `${params} ×${n}`).join("\n")}>
-                      {Object.keys(chosenParams).length
-                        ? Object.entries(chosenParams).map(([params, n]) => `${params}×${n}`).join(" · ")
-                        : NA}
-                    </span>
+                    <V2Tooltip
+                      label={Object.entries(chosenParams).map(([params, n]) => `${params} ×${n}`).join(" · ")}
+                      disabled={Object.keys(chosenParams).length === 0}
+                      side="top"
+                    >
+                      <span className="text-base font-bold text-primary mt-0.5 block truncate">
+                        {Object.keys(chosenParams).length
+                          ? Object.entries(chosenParams).map(([params, n]) => `${params}×${n}`).join(" · ")
+                          : NA}
+                      </span>
+                    </V2Tooltip>
                     <span className="text-t1 text-muted-foreground block truncate">
                       {shortName(realResult.request.backtest.strategy_id)} · {formatRanges(realResult.request.search_space)}
                     </span>
@@ -555,9 +586,11 @@ function ValidationPage() {
                     </div>
                   }
                   meta={
-                    <span className="text-t2 font-mono text-muted-foreground truncate max-w-[320px]" title={resultDataset?.name}>
-                      {resultDataset?.name ?? realResult.request.backtest.dataset_id} · Run {realResult.run_id?.slice(0, 8)}
-                    </span>
+                    <V2Tooltip label={resultDataset?.name ?? ""} disabled={!resultDataset?.name} side="bottom">
+                      <span className="text-t2 font-mono text-muted-foreground truncate max-w-[320px]">
+                        {resultDataset?.name ?? realResult.request.backtest.dataset_id} · Run {realResult.run_id?.slice(0, 8)}
+                      </span>
+                    </V2Tooltip>
                   }
                 >
                   <div className="overflow-x-auto">
@@ -570,9 +603,17 @@ function ValidationPage() {
                           <th className="py-2 px-2 text-right font-normal">選定參數</th>
                           <th className="py-2 px-2 text-right font-normal">訓練分數</th>
                           <th className="py-2 px-2 text-right font-normal">OOS 報酬</th>
-                          <th className="py-2 px-2 text-right font-normal" title="成本前，以成交 K 線開盤價計">價格損益</th>
+                          <th className="py-2 px-2 text-right font-normal">
+                            <V2Tooltip label="成本前，以成交 K 線開盤價計" side="top">
+                              <span className="underline decoration-dotted decoration-white/20 underline-offset-4">價格損益</span>
+                            </V2Tooltip>
+                          </th>
                           <th className="py-2 px-2 text-right font-normal">淨損益 (USDT)</th>
-                          <th className="py-2 px-2 text-right font-normal" title="同期間、同合約數量做多不動；成本前">買進持有</th>
+                          <th className="py-2 px-2 text-right font-normal">
+                            <V2Tooltip label="同期間、同合約數量做多不動；成本前" side="top">
+                              <span className="underline decoration-dotted decoration-white/20 underline-offset-4">買進持有</span>
+                            </V2Tooltip>
+                          </th>
                           <th className="py-2 px-2 text-right font-normal">最大回撤</th>
                           <th className="py-2 px-2 text-right font-normal">手續費</th>
                           <th className="py-2 px-2 text-right font-normal">資金費</th>
@@ -593,22 +634,54 @@ function ValidationPage() {
                             >
                               <td className="py-2 px-2 font-bold text-foreground">#{w.number}</td>
                               <td className="py-2 px-2">
-                                <span className={cn("text-t1 px-1.5 py-0.2 rounded font-semibold", statusTone(w.status))} title={w.error ?? undefined}>
-                                  {w.status}
-                                </span>
+                                <V2Tooltip label={w.error ?? ""} disabled={!w.error} side="top">
+                                  <span className={cn("text-t1 px-1.5 py-0.2 rounded font-semibold", statusTone(w.status))}>
+                                    {w.status}
+                                  </span>
+                                </V2Tooltip>
                               </td>
                               <td className="py-2 px-2 text-muted-foreground whitespace-nowrap">{formatUtcRange(w.test_start_ms, w.test_end_ms)}</td>
                               <td className="py-2 px-2 text-right font-semibold text-primary">{trial ? paramsOf(trial.params) : NA}</td>
-                              <td className="py-2 px-2 text-right text-muted-foreground" title={trial?.score ?? undefined}>{pct(trial?.score)}</td>
-                              <td className={cn("py-2 px-2 text-right", toneOf(perf?.return_pct))} title={perf?.return_pct}>{pct(perf?.return_pct)}</td>
-                              <td className={cn("py-2 px-2 text-right", toneOf(costs?.price_pnl))} title={costs?.price_pnl}>{usdt(costs?.price_pnl)}</td>
-                              <td className="py-2 px-2 text-right text-foreground" title={perf?.net_pnl}>{usdt(perf?.net_pnl)}</td>
-                              <td className="py-2 px-2 text-right text-muted-foreground" title={costs?.buy_hold.pnl}>{usdt(costs?.buy_hold.pnl)}</td>
-                              <td className="py-2 px-2 text-right text-muted-foreground" title={perf?.max_drawdown_pct}>
-                                {perf ? formatDrawdownPct(perf.max_drawdown_pct, NA) : NA}
+                              <td className="py-2 px-2 text-right text-muted-foreground">
+                                <V2Tooltip label={trial?.score ?? ""} disabled={!trial?.score} side="top">
+                                  <span>{pct(trial?.score)}</span>
+                                </V2Tooltip>
                               </td>
-                              <td className="py-2 px-2 text-right text-muted-foreground" title={perf?.fees}>{plain(perf?.fees)}</td>
-                              <td className="py-2 px-2 text-right text-muted-foreground" title={perf?.funding_paid}>{plain(perf?.funding_paid)}</td>
+                              <td className={cn("py-2 px-2 text-right", toneOf(perf?.return_pct))}>
+                                <V2Tooltip label={perf?.return_pct ?? ""} disabled={!perf?.return_pct} side="top">
+                                  <span>{pct(perf?.return_pct)}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className={cn("py-2 px-2 text-right", toneOf(costs?.price_pnl))}>
+                                <V2Tooltip label={costs?.price_pnl ?? ""} disabled={!costs?.price_pnl} side="top">
+                                  <span>{usdt(costs?.price_pnl)}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className="py-2 px-2 text-right text-foreground">
+                                <V2Tooltip label={perf?.net_pnl ?? ""} disabled={!perf?.net_pnl} side="top">
+                                  <span>{usdt(perf?.net_pnl)}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className="py-2 px-2 text-right text-muted-foreground">
+                                <V2Tooltip label={costs?.buy_hold.pnl ?? ""} disabled={!costs?.buy_hold.pnl} side="top">
+                                  <span>{usdt(costs?.buy_hold.pnl)}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className="py-2 px-2 text-right text-muted-foreground">
+                                <V2Tooltip label={perf?.max_drawdown_pct ?? ""} disabled={!perf?.max_drawdown_pct} side="top">
+                                  <span>{perf ? formatDrawdownPct(perf.max_drawdown_pct, NA) : NA}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className="py-2 px-2 text-right text-muted-foreground">
+                                <V2Tooltip label={perf?.fees ?? ""} disabled={!perf?.fees} side="top">
+                                  <span>{plain(perf?.fees)}</span>
+                                </V2Tooltip>
+                              </td>
+                              <td className="py-2 px-2 text-right text-muted-foreground">
+                                <V2Tooltip label={perf?.funding_paid ?? ""} disabled={!perf?.funding_paid} side="top">
+                                  <span>{plain(perf?.funding_paid)}</span>
+                                </V2Tooltip>
+                              </td>
                               <td className="py-2 px-2 text-right text-muted-foreground">{perf ? perf.trade_count : NA}</td>
                             </tr>
                           );

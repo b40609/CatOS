@@ -12,6 +12,7 @@ import {
 import { Bot, Layers, Play, Scale, ShieldAlert, TrendingUp } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
+import { V2Select } from "@/v2/components/V2Select";
 import {
   fetchProCatalog,
   postProBotSimulate,
@@ -305,17 +306,19 @@ function BotStudioPage() {
                       className="w-full rounded-lg border border-white/[0.12] bg-background/70 px-2.5 py-1.5 text-t3 text-foreground num outline-none focus:border-primary"
                     />
                   </label>
-                  <label className="space-y-1 text-t2">
-                    <span className="text-muted-foreground">間距模式</span>
-                    <select
+                  <div className="space-y-1 text-t2">
+                    <span className="block text-muted-foreground">間距模式</span>
+                    <V2Select
+                      aria-label="間距模式"
                       value={spacing}
-                      onChange={(e) => setSpacing(e.target.value as "GEO" | "ARITH")}
-                      className="w-full rounded-lg border border-white/[0.12] bg-background/70 px-2 py-1.5 text-t3 text-foreground outline-none focus:border-primary"
-                    >
-                      <option value="GEO" className="bg-[#121216]">等比 (GEO)</option>
-                      <option value="ARITH" className="bg-[#121216]">等差 (ARITH)</option>
-                    </select>
-                  </label>
+                      onChange={(v) => setSpacing(v as "GEO" | "ARITH")}
+                      className="w-full"
+                      options={[
+                        { value: "GEO", label: "等比 (GEO)" },
+                        { value: "ARITH", label: "等差 (ARITH)" },
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
             )}

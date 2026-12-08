@@ -17,6 +17,7 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppShell } from "@/components/catos/shell";
 import { V2IconButton } from "@/v2/components/V2Tooltip";
+import { V2Select } from "@/v2/components/V2Select";
 import {
   fetchLiveCandles,
   fetchProCandles,
@@ -552,11 +553,10 @@ function ProChartPage() {
           <div className="flex flex-col gap-2.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-4">
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
               <div className="flex items-center justify-between gap-2">
-                <select
+                <V2Select
                   aria-label="選擇交易對"
                   value={activeTab.symbol}
-                  onChange={(e) => {
-                    const nextSym = e.target.value;
+                  onChange={(nextSym) => {
                     const meta = symbols.find((s) => s.symbol === nextSym);
                     const nextIv =
                       dataSource === "live"
@@ -566,21 +566,21 @@ function ProChartPage() {
                         : "4H";
                     updateActiveTab({ symbol: nextSym, interval: nextIv });
                   }}
-                  className="h-9 min-w-0 flex-1 md:flex-initial rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
-                >
-                  {(symbols.length > 0
+                  mono
+                  menuMinWidth={190}
+                  className="min-w-0 flex-1 md:flex-initial md:min-w-[178px] font-semibold"
+                  options={(symbols.length > 0
                     ? symbols
                     : [
                         { symbol: "BTC-USDT-SWAP" },
                         { symbol: "ETH-USDT-SWAP" },
                         { symbol: "SOL-USDT-SWAP" },
                       ]
-                  ).map((s) => (
-                    <option key={s.symbol} value={s.symbol} className="bg-[#121216] text-foreground">
-                      {s.symbol}
-                    </option>
-                  ))}
-                </select>
+                  ).map((s) => ({
+                    value: s.symbol,
+                    label: s.symbol,
+                  }))}
+                />
 
                 <button
                   type="button"

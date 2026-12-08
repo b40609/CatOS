@@ -10,6 +10,7 @@ import { usePortfolioDashboard } from '@/state/dashboardData';
 import { portfolioActionItems, portfolioEvents } from '@/lib/portfolio-dashboard';
 import { CardHeaderTitle } from './card-header-title';
 import { CardHeaderTabs } from './card-header-tabs';
+import { V2Tooltip } from '@/v2/components/V2Tooltip';
 import { ArrowRight, Check, ChevronDown, Copy, Inbox } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatClock, formatDateTime, formatDecimal, shortId } from '@/lib/format';
@@ -919,14 +920,17 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       panel={renderActionPanel(item)}
                     >
                       <span className="tl-tag">{item.code}</span>
-                      <span
-                        className="min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans text-foreground/78"
-                        title={`${item.tag} · ${item.title}${item.symbol ? ' · ' + item.symbol : ''} · ${item.brief}`}
+                      <V2Tooltip
+                        label={`${item.tag} · ${item.title}${item.symbol ? ' · ' + item.symbol : ''}`}
+                        desc={item.brief}
+                        side="top"
                       >
-                        <strong className="font-semibold text-foreground">{item.title}</strong>
-                        {item.symbol ? ` · ${item.symbol}` : ''}
-                        {item.brief ? ` · ${item.brief}` : ''}
-                      </span>
+                        <span className="min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans text-foreground/78">
+                          <strong className="font-semibold text-foreground">{item.title}</strong>
+                          {item.symbol ? ` · ${item.symbol}` : ''}
+                          {item.brief ? ` · ${item.brief}` : ''}
+                        </span>
+                      </V2Tooltip>
                       {item.hero && (
                         <span className={cn('shrink-0 font-mono text-t3 font-semibold tabular-nums', metricToneClass(item.hero.tone))}>
                           {item.hero.value}
@@ -976,19 +980,22 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                       }}
                     >
                       <span className="tl-tag">{tag.code}</span>
-                      <span
-                        className={cn(
-                          'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
-                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
-                        )}
-                        title={row.title}
-                      >
-                        {row.title}
-                      </span>
-                      {row.equity && showEquity && (
-                        <span className="shrink-0 text-t2 font-mono text-muted-foreground tabular-nums" title="權益">
-                          {row.equity}
+                      <V2Tooltip label={row.title} side="top">
+                        <span
+                          className={cn(
+                            'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
+                            row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
+                          )}
+                        >
+                          {row.title}
                         </span>
+                      </V2Tooltip>
+                      {row.equity && showEquity && (
+                        <V2Tooltip label="當下帳戶權益" side="top">
+                          <span className="shrink-0 text-t2 font-mono text-muted-foreground tabular-nums">
+                            {row.equity}
+                          </span>
+                        </V2Tooltip>
                       )}
                     </FeedRow>
                   );
@@ -1049,19 +1056,22 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
                           {ev.bot_id}
                         </span>
                       )}
-                      <span
-                        className={cn(
-                          'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
-                          row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
-                        )}
-                        title={row.title}
-                      >
-                        {row.title}
-                      </span>
-                      {row.equity && cardW >= 460 && (
-                        <span className="shrink-0 text-t2 font-mono text-muted-foreground tabular-nums" title="權益">
-                          {row.equity}
+                      <V2Tooltip label={row.title} side="top">
+                        <span
+                          className={cn(
+                            'min-w-0 flex-1 line-clamp-2 break-words text-t3 font-sans',
+                            row.isAlert ? 'text-foreground font-medium' : 'text-foreground/82'
+                          )}
+                        >
+                          {row.title}
                         </span>
+                      </V2Tooltip>
+                      {row.equity && cardW >= 460 && (
+                        <V2Tooltip label="當下帳戶權益" side="top">
+                          <span className="shrink-0 text-t2 font-mono text-muted-foreground tabular-nums">
+                            {row.equity}
+                          </span>
+                        </V2Tooltip>
                       )}
                       <ChevronDown
                         className={cn(

@@ -9,6 +9,7 @@ import {
 } from "@/state/layoutStore";
 import type { LayoutNode, LeafNode } from "./types";
 import { CardSlotContext } from "./card-slot-context";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 /** 上層頁籤列同列即時滑位排序預覽（Chrome / VS Code 級磁吸讓位） */
 export interface TabReorderPreview {
@@ -463,19 +464,20 @@ function LeafCardPane({
 
                       {/* 關閉單頁籤 */}
                       {onCloseTab && (
-                        <button
-                          type="button"
-                          data-tab-action="close"
-                          aria-label={`關閉 ${label} 頁籤`}
-                          title="關閉此頁籤"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onCloseTab(leaf.id, tid);
-                          }}
-                          className="grid size-4 place-items-center rounded opacity-45 group-hover/tab:opacity-90 hover:!opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
-                        >
-                          <X className="size-2.5" />
-                        </button>
+                        <V2Tooltip label="關閉此頁籤" side="bottom">
+                          <button
+                            type="button"
+                            data-tab-action="close"
+                            aria-label={`關閉 ${label} 頁籤`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseTab(leaf.id, tid);
+                            }}
+                            className="grid size-4 place-items-center rounded opacity-45 group-hover/tab:opacity-90 hover:!opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
+                          >
+                            <X className="size-2.5" />
+                          </button>
+                        </V2Tooltip>
                       )}
                     </div>
                   );
@@ -487,16 +489,17 @@ function LeafCardPane({
           {/* 窗格右側「+ 疊入卡片」按鈕 */}
           {onAddTab && stackableChoices.length > 0 && (
             <div ref={menuRef} className="relative flex items-center px-1.5 shrink-0">
-              <button
-                type="button"
-                data-tab-action="add"
-                aria-label="疊入其他卡片到此窗格"
-                title="疊入卡片作為同格頁籤"
-                onClick={() => setAddMenuOpen((v) => !v)}
-                className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors cursor-pointer"
-              >
-                <Plus className="size-3.5" />
-              </button>
+              <V2Tooltip label="疊入卡片作為同格頁籤" disabled={addMenuOpen} side="bottom">
+                <button
+                  type="button"
+                  data-tab-action="add"
+                  aria-label="疊入其他卡片到此窗格"
+                  onClick={() => setAddMenuOpen((v) => !v)}
+                  className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <Plus className="size-3.5" />
+                </button>
+              </V2Tooltip>
               {addMenuOpen && (
                 <div
                   className="absolute top-full right-1 mt-1 z-40 min-w-[156px] rounded-md py-1 text-t1"

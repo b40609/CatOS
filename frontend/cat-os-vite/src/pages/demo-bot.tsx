@@ -14,6 +14,7 @@ import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from 
 import { formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId } from "@/lib/format";
 import { guardianSilent, isOperatorStop, stopReasonLabel, unprotectedText } from "@/lib/status-truth";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export const Route = createFileRoute("/demo-bot")({
   head: () => ({ meta: [{ title: "模擬盤 Bot — catOS" }] }),
@@ -366,9 +367,11 @@ export function DemoBotContent() {
                         <span className="w-24 shrink-0 font-mono text-t2 text-muted-foreground tabular-nums">{formatDateTime(e.time_ms)}</span>
                         <span className={cn("w-24 shrink-0 font-sans font-medium", EVENT_ALERT.has(e.kind) ? "text-warn" : "text-foreground")}>
                           {EVENT_LABEL[e.kind] ?? e.kind}</span>
-                        <span className="min-w-0 truncate font-mono text-t2 text-muted-foreground" title={eventDetail(e)}>
-                          {e.kind === "stopped" && e.reason ? `${stopReasonLabel(String(e.reason))}（${String(e.reason)}）` : eventDetail(e)}
-                        </span>
+                        <V2Tooltip label={eventDetail(e)} side="top">
+                          <span className="min-w-0 truncate font-mono text-t2 text-muted-foreground">
+                            {e.kind === "stopped" && e.reason ? `${stopReasonLabel(String(e.reason))}（${String(e.reason)}）` : eventDetail(e)}
+                          </span>
+                        </V2Tooltip>
                       </div>
                     ))}
                   </div>

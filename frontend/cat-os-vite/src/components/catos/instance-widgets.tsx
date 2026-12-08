@@ -27,6 +27,7 @@ import { buildShowcaseInstances } from "@/adapters/showcase-instances";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 // ------------------------------------------------------------------ data hooks
 
@@ -954,67 +955,71 @@ export function InstanceActions({
   return (
     <div className="flex shrink-0 flex-nowrap items-center gap-1.5 [@media(pointer:coarse)]:gap-4" onClick={(e) => e.stopPropagation()}>
       {instance.state === "stopped" && (
-        <button
-          type="button"
-          title="啟用並開始每日自動調倉"
-          aria-label="啟用策略"
-          onClick={() => setEnableOpen(true)}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 transition-colors",
-            btn,
-          )}
-        >
-          <Play className="size-3.5" />
-          {!iconOnly && <span>啟用</span>}
-        </button>
+        <V2Tooltip label="啟用並開始每日自動調倉" side="top">
+          <button
+            type="button"
+            aria-label="啟用策略"
+            onClick={() => setEnableOpen(true)}
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 transition-colors",
+              btn,
+            )}
+          >
+            <Play className="size-3.5" />
+            {!iconOnly && <span>啟用</span>}
+          </button>
+        </V2Tooltip>
       )}
       {instance.state === "running" && (
-        <button
-          type="button"
-          disabled={!!busy}
-          title="暫停自動調倉（部位留著不動）"
-          aria-label="暫停策略"
-          onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-background/80 font-medium text-foreground/90 hover:border-warn/60 hover:text-warn disabled:opacity-50 transition-colors",
-            btn,
-          )}
-        >
-          {busy === "pause" ? <Loader2 className="size-3.5 animate-spin" /> : <Pause className="size-3.5" />}
-          {!iconOnly && <span>暫停</span>}
-        </button>
+        <V2Tooltip label="暫停自動調倉" desc="部位留著不動" side="top">
+          <button
+            type="button"
+            disabled={!!busy}
+            aria-label="暫停策略"
+            onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")}
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-background/80 font-medium text-foreground/90 hover:border-warn/60 hover:text-warn disabled:opacity-50 transition-colors",
+              btn,
+            )}
+          >
+            {busy === "pause" ? <Loader2 className="size-3.5 animate-spin" /> : <Pause className="size-3.5" />}
+            {!iconOnly && <span>暫停</span>}
+          </button>
+        </V2Tooltip>
       )}
       {instance.state === "paused" && (
-        <button
-          type="button"
-          disabled={!!busy}
-          title="繼續每日自動調倉"
-          aria-label="繼續策略"
-          onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 transition-colors",
-            btn,
-          )}
-        >
-          {busy === "resume" ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />}
-          {!iconOnly && <span>繼續</span>}
-        </button>
+        <V2Tooltip label="繼續每日自動調倉" side="top">
+          <button
+            type="button"
+            disabled={!!busy}
+            aria-label="繼續策略"
+            onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")}
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 disabled:opacity-50 transition-colors",
+              btn,
+            )}
+          >
+            {busy === "resume" ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />}
+            {!iconOnly && <span>繼續</span>}
+          </button>
+        </V2Tooltip>
       )}
       {(instance.state !== "stopped" || keepHeld) && (
-        <button
-          type="button"
-          disabled={!!busy}
-          title={keepHeld ? "平掉留著的部位" : "停止策略（可選平倉或保留部位）"}
-          aria-label={keepHeld ? "平掉留著的部位" : "停止策略"}
-          onClick={() => setStopOpen(true)}
-          className={cn(
-            "inline-flex cursor-pointer items-center gap-1 rounded border border-bad/40 bg-bad/10 font-medium text-bad hover:bg-bad/20 disabled:opacity-50 transition-colors",
-            btn,
-          )}
-        >
-          <Square className="size-3" />
-          {!iconOnly && <span>{keepHeld ? "平掉留著的部位" : "停止"}</span>}
-        </button>
+        <V2Tooltip label={keepHeld ? "平掉留著的部位" : "停止策略"} desc={keepHeld ? undefined : "可選平倉或保留部位"} side="top">
+          <button
+            type="button"
+            disabled={!!busy}
+            aria-label={keepHeld ? "平掉留著的部位" : "停止策略"}
+            onClick={() => setStopOpen(true)}
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-bad/40 bg-bad/10 font-medium text-bad hover:bg-bad/20 disabled:opacity-50 transition-colors",
+              btn,
+            )}
+          >
+            <Square className="size-3" />
+            {!iconOnly && <span>{keepHeld ? "平掉留著的部位" : "停止"}</span>}
+          </button>
+        </V2Tooltip>
       )}
       <StopDialog instance={instance} open={stopOpen} onOpenChange={setStopOpen} onDone={onChanged} />
       <EnableDialog instance={instance} open={enableOpen} onOpenChange={setEnableOpen} onDone={onChanged} usedPct={usedPct} />
@@ -1373,31 +1378,32 @@ function rank(i: StrategyInstance): number {
 export function RefreshAccountButton({ onDone, iconOnly = false }: { onDone: () => void; iconOnly?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
-    <button
-      type="button"
-      disabled={busy}
-      title="更新 OKX 模擬盤帳戶快照"
-      aria-label="更新帳戶快照"
-      onClick={async () => {
-        setBusy(true);
-        try {
-          await instancesApi.refreshAccount();
-          toast.success("已更新帳戶快照");
-        } catch (e) {
-          toast.error((e as Error).message);
-        } finally {
-          setBusy(false);
-          onDone();
-        }
-      }}
-      className={cn(
-        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded border border-border bg-background/80 text-t2 font-medium text-foreground/90 hover:border-primary/45 hover:text-primary disabled:opacity-60 transition-colors",
-        iconOnly ? "size-7" : "h-7 px-2.5",
-      )}
-    >
-      <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
-      {!iconOnly && <span>更新帳戶</span>}
-    </button>
+    <V2Tooltip label="更新 OKX 模擬盤帳戶快照" side="bottom">
+      <button
+        type="button"
+        disabled={busy}
+        aria-label="更新帳戶快照"
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await instancesApi.refreshAccount();
+            toast.success("已更新帳戶快照");
+          } catch (e) {
+            toast.error((e as Error).message);
+          } finally {
+            setBusy(false);
+            onDone();
+          }
+        }}
+        className={cn(
+          "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded border border-border bg-background/80 text-t2 font-medium text-foreground/90 hover:border-primary/45 hover:text-primary disabled:opacity-60 transition-colors",
+          iconOnly ? "size-7" : "h-7 px-2.5",
+        )}
+      >
+        <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
+        {!iconOnly && <span>更新帳戶</span>}
+      </button>
+    </V2Tooltip>
   );
 }
 

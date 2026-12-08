@@ -14,6 +14,7 @@ import { formatDateTime, formatDecimal, formatDrawdownPct } from "@/lib/format";
 import { computeMonthlyReturns } from "@/lib/analytics-math";
 import { StrategyKlineChart } from "@/components/catos/strategy-kline-chart";
 import type { TradeItem } from "@/adapters/research-api-adapter";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 // Real curve interfaces and empty state support
 
@@ -218,9 +219,11 @@ export function BacktestUnderwaterChart({
                   </span>
                 )}
                 {sampling && (
-                  <span className="text-t2 font-normal" title="每段保留回撤最深的一點；績效數字以全部 K 線計算">
-                    · 圖表取樣 {sampling.returned_points.toLocaleString()} / {sampling.total_points.toLocaleString()} 點
-                  </span>
+                  <V2Tooltip label="每段保留回撤最深的一點；績效數字以全部 K 線計算" side="bottom">
+                    <span className="text-t2 font-normal">
+                      · 圖表取樣 {sampling.returned_points.toLocaleString()} / {sampling.total_points.toLocaleString()} 點
+                    </span>
+                  </V2Tooltip>
                 )}
               </span>
               <span className="text-up font-bold">當前 {displayEquity} ({displayReturn})</span>

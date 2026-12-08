@@ -375,18 +375,26 @@ function OptimizationPage() {
                                 <td className="py-2.5 px-3 text-right font-semibold text-foreground">
                                   {formatTrialParams(t.params)}
                                 </td>
-                                {/* 顯示取兩位小數；title 保留完整 Decimal 字串供核對 */}
-                                <td className="py-2.5 px-3 text-right font-bold text-primary" title={t.score_decimal ?? undefined}>
-                                  {formatDecimal(t.score_decimal, { digits: 2, sign: true, suffix: "%" }, "--")}
+                                {/* 顯示取兩位小數；V2Tooltip 保留完整 Decimal 字串供核對 */}
+                                <td className="py-2.5 px-3 text-right font-bold text-primary">
+                                  <V2Tooltip label={t.score_decimal ?? ""} disabled={!t.score_decimal} side="top">
+                                    <span>{formatDecimal(t.score_decimal, { digits: 2, sign: true, suffix: "%" }, "--")}</span>
+                                  </V2Tooltip>
                                 </td>
-                                <td className="py-2.5 px-3 text-right font-semibold text-foreground" title={t.performance?.net_pnl}>
-                                  {t.performance ? formatDecimal(t.performance.net_pnl, { digits: 2, sign: true, suffix: " USDT" }) : "--"}
+                                <td className="py-2.5 px-3 text-right font-semibold text-foreground">
+                                  <V2Tooltip label={t.performance?.net_pnl ?? ""} disabled={!t.performance?.net_pnl} side="top">
+                                    <span>{t.performance ? formatDecimal(t.performance.net_pnl, { digits: 2, sign: true, suffix: " USDT" }) : "--"}</span>
+                                  </V2Tooltip>
                                 </td>
-                                <td className="py-2.5 px-3 text-right text-muted-foreground" title={t.performance?.fees}>
-                                  {t.performance ? formatDecimal(t.performance.fees, { digits: 2 }) : "--"}
+                                <td className="py-2.5 px-3 text-right text-muted-foreground">
+                                  <V2Tooltip label={t.performance?.fees ?? ""} disabled={!t.performance?.fees} side="top">
+                                    <span>{t.performance ? formatDecimal(t.performance.fees, { digits: 2 }) : "--"}</span>
+                                  </V2Tooltip>
                                 </td>
-                                <td className="py-2.5 px-3 text-right text-muted-foreground" title={t.performance?.max_drawdown_pct}>
-                                  {t.performance ? formatDecimal(t.performance.max_drawdown_pct, { digits: 2, suffix: "%" }) : "--"}
+                                <td className="py-2.5 px-3 text-right text-muted-foreground">
+                                  <V2Tooltip label={t.performance?.max_drawdown_pct ?? ""} disabled={!t.performance?.max_drawdown_pct} side="top">
+                                    <span>{t.performance ? formatDecimal(t.performance.max_drawdown_pct, { digits: 2, suffix: "%" }) : "--"}</span>
+                                  </V2Tooltip>
                                 </td>
                                 <td className="py-2.5 px-3 text-right text-muted-foreground">
                                   {t.performance ? t.performance.trade_count : "--"}

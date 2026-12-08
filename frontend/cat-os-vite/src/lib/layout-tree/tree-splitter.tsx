@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { SplitDirection } from "./types";
 import { useLayoutStore, type SeamStyle } from "@/state/layoutStore";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export type ExtendedSeamStyle = SeamStyle | "micro" | "obsidian";
 
@@ -98,46 +99,52 @@ export function TreeSplitter({
   const isRow = direction === "row";
 
   return (
-    <div
-      ref={splitterRef}
-      data-tree-splitter={direction}
-      data-dragging={isDragging ? "true" : undefined}
-      data-snapped={isSnapped ? "true" : undefined}
-      onPointerDown={handlePointerDown}
-      onDoubleClick={onReset}
-      className={cn(
-        "relative flex items-center justify-center select-none group touch-none shrink-0 z-20",
-        seamStyle === "compact" && (
-          isRow
-            ? "w-[8px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
-            : "h-[8px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
-        ),
-        /* 1B 精工中隙：精準 6px 純黑溝槽＋透明拖曳熱區 */
-        seamStyle === "micro" && (
-          isRow
-            ? "w-[6px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
-            : "h-[6px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
-        ),
-        /* 1C 曜石大圓角：精準 10px 透氣純黑溝槽，平時純淨無雜訊，hover 浮現居中冷銀導軌 */
-        seamStyle === "obsidian" && (
-          isRow
-            ? "w-[10px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
-            : "h-[10px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
-        ),
-        /* 1A VS Code / Allotment 貼邊共享 1px 暗線＋4px 透明浮動 Sash（零版面推擠） */
-        seamStyle === "seamless" && (
-          isRow
-            ? "w-[1px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10"
-            : "h-[1px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[3px] before:z-10"
-        ),
-        seamStyle === "floating" && (
-          isRow
-            ? "w-2.5 cursor-col-resize self-stretch -mx-[3px]"
-            : "h-2.5 cursor-row-resize w-full -my-[3px]"
-        )
-      )}
-      title="拖曳自由拉伸（接近 50% 自動磁吸）· 雙擊還原預設比例"
+    <V2Tooltip
+      label="拖曳調整比例（接近 50% 自動磁吸）"
+      desc="雙擊還原預設比例"
+      disabled={isDragging}
+      delayMs={450}
+      side={isRow ? "right" : "bottom"}
     >
+      <div
+        ref={splitterRef}
+        data-tree-splitter={direction}
+        data-dragging={isDragging ? "true" : undefined}
+        data-snapped={isSnapped ? "true" : undefined}
+        onPointerDown={handlePointerDown}
+        onDoubleClick={onReset}
+        className={cn(
+          "relative flex items-center justify-center select-none group touch-none shrink-0 z-20",
+          seamStyle === "compact" && (
+            isRow
+              ? "w-[8px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
+              : "h-[8px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
+          ),
+          /* 1B 精工中隙：精準 6px 純黑溝槽＋透明拖曳熱區 */
+          seamStyle === "micro" && (
+            isRow
+              ? "w-[6px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
+              : "h-[6px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
+          ),
+          /* 1C 曜石大圓角：精準 10px 透氣純黑溝槽，平時純淨無雜訊，hover 浮現居中冷銀導軌 */
+          seamStyle === "obsidian" && (
+            isRow
+              ? "w-[10px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
+              : "h-[10px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
+          ),
+          /* 1A VS Code / Allotment 貼邊共享 1px 暗線＋4px 透明浮動 Sash（零版面推擠） */
+          seamStyle === "seamless" && (
+            isRow
+              ? "w-[1px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10"
+              : "h-[1px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[3px] before:z-10"
+          ),
+          seamStyle === "floating" && (
+            isRow
+              ? "w-2.5 cursor-col-resize self-stretch -mx-[3px]"
+              : "h-2.5 cursor-row-resize w-full -my-[3px]"
+          )
+        )}
+      >
       {/* 分割線導軌：全面統一冷中性高透銀灰微光（零黃偏），拖至 50% 磁吸時微亮回饋 */}
       <div
         data-testid="tree-splitter-rail"
@@ -181,6 +188,7 @@ export function TreeSplitter({
           )
         )}
       />
-    </div>
+      </div>
+    </V2Tooltip>
   );
 }

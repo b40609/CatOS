@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export interface CatSubTabItem<T extends string = string> {
   id: T;
@@ -41,9 +42,13 @@ export function CatSubTabs<T extends string>({
         const text = item.count !== undefined ? `${item.label}(${item.count})` : item.label;
         const statusDot =
           item.status === "live" || item.status === "local" ? (
-            <span className="size-1.5 shrink-0 rounded-xs bg-ok" title={item.status === "live" ? "即時連線" : "本機真實數據"} />
+            <V2Tooltip label={item.status === "live" ? "即時連線" : "本機真實數據"} side="bottom">
+              <span className="size-1.5 shrink-0 rounded-xs bg-ok" />
+            </V2Tooltip>
           ) : item.status === "planned" ? (
-            <span className="size-1.5 shrink-0 rounded-xs border border-muted-foreground/60" title="二期資料源規劃" />
+            <V2Tooltip label="二期資料源規劃" side="bottom">
+              <span className="size-1.5 shrink-0 rounded-xs border border-muted-foreground/60" />
+            </V2Tooltip>
           ) : null;
 
         const cls = cn(

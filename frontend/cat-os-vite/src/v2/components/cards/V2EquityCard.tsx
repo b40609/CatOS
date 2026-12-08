@@ -268,19 +268,19 @@ export function V2EquityCard() {
     const update = (w: number, h: number) => {
       if (w <= 0 || h <= 0) return;
       setCardDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      // 遲滯區間防止 3C / 臨界高度反覆切檔，同時在 365px 筆電高度保持 compact 不裁底
+      // 遲滯區間防止 3C / 臨界高度反覆切檔，並確保 216–274px 矮卡切入精簡 micro 態、不腰斬安全墊與四格帳本
       setHeightTier((prev) => {
         if (prev === "micro") {
           if (h >= 400) return "full";
-          if (h >= 230) return "compact";
+          if (h >= 290) return "compact";
           return "micro";
         }
         if (prev === "compact") {
-          if (h < 216) return "micro";
+          if (h < 274) return "micro";
           if (h >= 400) return "full";
           return "compact";
         }
-        if (h < 216) return "micro";
+        if (h < 274) return "micro";
         if (h < 384) return "compact";
         return "full";
       });
@@ -713,7 +713,7 @@ export function V2EquityCard() {
   const H = chartSize.h;
   const padL = 6;
   const padR = compareMode ? 78 : 64;
-  const padT = H < 140 ? 6 : 10;
+  const padT = H < 140 ? 11 : 14;
   const padB = H < 140 ? 16 : 20;
   const plotW = Math.max(80, W - padL - padR);
   const availH = Math.max(42, H - padT - padB);
@@ -1102,6 +1102,7 @@ export function V2EquityCard() {
     masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
 
   const isWide = cardW >= 520;
+  const isNarrowLeftCol = isWide && cardW < 760;
   const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
     dayPct !== null && dayPct < 0 ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100) : 0;
@@ -1393,13 +1394,17 @@ export function V2EquityCard() {
               {/* 日損風控安全墊（純淨無盒，僅保留細進度條與極淡上分隔線） */}
               <div
                 className={`border-t border-white/[0.06] ${
-                  isCompactH ? "pt-2 space-y-1" : "pt-3 space-y-1.5"
+                  isCompactH ? "pt-1.5 space-y-1" : "pt-3 space-y-1.5"
                 }`}
               >
-                <div className="flex items-center justify-between text-t1">
-                  <span className="text-muted-foreground font-medium">日損風控安全墊</span>
-                  <span className="v2-num text-muted-foreground">
-                    Soft -{softLimitPct}% · Hard -{hardLimitPct}%
+                <div className="flex items-center justify-between gap-1.5 text-t1 min-w-0">
+                  <span className="text-muted-foreground font-medium whitespace-nowrap truncate">
+                    {isNarrowLeftCol ? "日損安全墊" : "日損風控安全墊"}
+                  </span>
+                  <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
+                    {isNarrowLeftCol
+                      ? `-${softLimitPct}% / -${hardLimitPct}%`
+                      : `Soft -${softLimitPct}% · Hard -${hardLimitPct}%`}
                   </span>
                 </div>
                 <div
@@ -1423,13 +1428,18 @@ export function V2EquityCard() {
                     }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-t1 text-muted-foreground v2-num">
-                  <span style={{ color: dayPct !== null && dayPct >= 0 ? "var(--v2-up)" : undefined }}>
+                <div className="flex items-center justify-between gap-1.5 text-t1 text-muted-foreground v2-num min-w-0">
+                  <span
+                    className="whitespace-nowrap truncate"
+                    style={{ color: dayPct !== null && dayPct >= 0 ? "var(--v2-up)" : undefined }}
+                  >
                     {dayPct !== null && dayPct >= 0
-                      ? "今日正收益 · 安全"
+                      ? isNarrowLeftCol
+                        ? "正收益 · 安全"
+                        : "今日正收益 · 安全"
                       : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
                   </span>
-                  <span>基準 {maskMoney(dayBaseline)}</span>
+                  <span className="whitespace-nowrap shrink-0">基準 {maskMoney(dayBaseline)}</span>
                 </div>
               </div>
 
@@ -1481,53 +1491,58 @@ export function V2EquityCard() {
                   <div className="text-t1 text-muted-foreground truncate">
                     {pf ? "委託 / 保護單" : "有效槓桿"}
                   </div>
-                  <div
-                    className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap"
-                    title={
+                  <V2Tooltip
+                    label={
                       pf
                         ? `委託 ${fig?.ordersCount ?? 0} 筆 · 保護單 ${fig?.algoOrderCount ?? 0} 筆`
-                        : undefined
+                        : ""
                     }
+                    disabled={!pf}
+                    side="top"
                   >
-                    {pf ? (
-                      <>
-                        <span>{fig?.ordersCount ?? 0}</span>
-                        <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
-                        <span>{fig?.algoOrderCount ?? 0}</span>
-                      </>
-                    ) : summary?.effective_leverage ? (
-                      `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
-                    ) : (
-                      "—"
-                    )}
-                  </div>
+                    <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap">
+                      {pf ? (
+                        <>
+                          <span>{fig?.ordersCount ?? 0}</span>
+                          <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
+                          <span>{fig?.algoOrderCount ?? 0}</span>
+                        </>
+                      ) : summary?.effective_leverage ? (
+                        `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                      ) : (
+                        "—"
+                      )}
+                    </div>
+                  </V2Tooltip>
                 </div>
 
                 <div className="min-w-0">
                   <div className="text-t1 text-muted-foreground truncate">累計費 / 資費</div>
-                  <div
-                    className="v2-num mt-0.5 flex flex-wrap items-baseline gap-x-1 text-t2 font-medium text-foreground/85 leading-snug"
-                    title={`累計手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
+                  <V2Tooltip
+                    label={`手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
                       fig?.funding ?? null,
                       true
                     )}`}
+                    side="top"
                   >
-                    <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
-                    <span className="text-muted-foreground/50">/</span>
-                    <span
-                      className="whitespace-nowrap"
-                      style={{
-                        color:
-                          (fig?.funding ?? 0) > 0
-                            ? "var(--v2-up)"
-                            : (fig?.funding ?? 0) < 0
-                            ? "var(--v2-down)"
-                            : "var(--v2-muted)",
-                      }}
-                    >
-                      {maskMoney(fig?.funding ?? null, true)}
-                    </span>
-                  </div>
+                    <div className="v2-num mt-0.5 flex flex-wrap items-baseline gap-x-1 text-t2 font-medium text-foreground/85 leading-snug">
+                      <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
+                      <span className="text-muted-foreground/50">/</span>
+                      <span
+                        className="whitespace-nowrap"
+                        style={{
+                          color:
+                            (fig?.funding ?? 0) > 0
+                              ? "var(--v2-up)"
+                              : (fig?.funding ?? 0) < 0
+                              ? "var(--v2-down)"
+                              : "var(--v2-muted)",
+                        }}
+                      >
+                        {maskMoney(fig?.funding ?? null, true)}
+                      </span>
+                    </div>
+                  </V2Tooltip>
                 </div>
               </div>
             </>

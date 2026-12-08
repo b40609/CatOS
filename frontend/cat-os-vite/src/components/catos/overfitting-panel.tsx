@@ -2,6 +2,7 @@ import { Panel } from "@/components/catos/shell";
 import type { OverfittingReport, SelectionEdges } from "@/adapters/research-api-adapter";
 import { cn } from "@/lib/utils";
 import { compareDecimal } from "@/lib/format";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 function paramsText(params: [string, number | string][]) {
   return params.map(([name, value]) => `${name}=${value}`).join(", ");
@@ -25,7 +26,11 @@ function pboTone(value: string | undefined) {
 function Row({ label, value, tone, hint }: { label: string; value: string; tone?: string; hint?: string }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b border-border/50 py-1.5 last:border-b-0">
-      <span className="text-muted-foreground" title={hint}>{label}</span>
+      <V2Tooltip label={hint ?? ""} disabled={!hint} side="top">
+        <span className={cn("text-muted-foreground", hint && "underline decoration-dotted decoration-white/20 underline-offset-4")}>
+          {label}
+        </span>
+      </V2Tooltip>
       <span className={cn("font-mono text-foreground", tone)}>{value}</span>
     </div>
   );

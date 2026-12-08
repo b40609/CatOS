@@ -4,6 +4,7 @@ import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import {
   ACCOUNT_SOURCE_LABEL,
   BOT_STATE_LABEL,
@@ -442,9 +443,15 @@ function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositio
                                 <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-t1 font-sans text-muted-foreground leading-none w-fit">
                                   {posSign === "zero" ? "空手" : "尚無持倉資料"}
                                 </span>
-                                <span className="text-t1 text-muted-foreground/75 mt-1 truncate max-w-[170px] font-sans" title={bot.last_reason ?? undefined}>
-                                  {bot.last_reason ?? "等待訊號"}
-                                </span>
+                                <V2Tooltip
+                                  label={bot.last_reason ?? ""}
+                                  disabled={!bot.last_reason}
+                                  side="top"
+                                >
+                                  <span className="text-t1 text-muted-foreground/75 mt-1 truncate max-w-[170px] font-sans">
+                                    {bot.last_reason ?? "等待訊號"}
+                                  </span>
+                                </V2Tooltip>
                               </div>
                             )}
                           </td>

@@ -7,6 +7,7 @@ import type { ReplayApprovalDTO, ReplayOverviewDTO, ReplayRunDTO } from "@/contr
 import { describeDemoControlError } from "@/lib/demo-bot-schedule";
 import { formatDateTimeWithYear, formatDecimal, formatTimeframe, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 const POLL_MS = 2000;
 
@@ -103,9 +104,11 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                 {data.approvals.map((a) => (
                   <div key={a.approval_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="num truncate font-semibold text-foreground" title={a.approval_id}>
-                        {a.strategy_id} · {params(a.parameters)} · 合約數量 {a.quantity}
-                      </span>
+                      <V2Tooltip label={a.approval_id} side="top">
+                        <span className="num truncate font-semibold text-foreground">
+                          {a.strategy_id} · {params(a.parameters)} · 合約數量 {a.quantity}
+                        </span>
+                      </V2Tooltip>
                       <div className="flex shrink-0 items-center gap-2">
                         <span
                           className={cn(
@@ -133,7 +136,9 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                     <div className="num mt-0.5 flex flex-wrap gap-x-3 text-t2 text-muted-foreground">
                       <span>{a.inst_id} · {formatTimeframe(a.timeframe_ms)} · 預熱 {a.warmup_bars}</span>
                       <span>本金 {formatDecimal(a.initial_balance, { prefix: "$", digits: 0 })}</span>
-                      <span title={a.source_sha256}>sha256 {shortId(a.source_sha256, 12)}</span>
+                      <V2Tooltip label={a.source_sha256} side="top">
+                        <span>sha256 {shortId(a.source_sha256, 12)}</span>
+                      </V2Tooltip>
                       <span>id {shortId(a.approval_id, 12)}</span>
                     </div>
                   </div>
@@ -163,15 +168,23 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                   <tbody>
                     {data.runs.map((r) => (
                       <tr key={r.run_id} className="num border-t border-border/60">
-                        <td className="py-1 pr-3" title={`${r.strategy_id} ${params(r.parameters)} · ${r.dataset_id ?? ""}`}>
-                          {shortId(r.run_id)}
+                        <td className="py-1 pr-3">
+                          <V2Tooltip label={`${r.strategy_id} ${params(r.parameters)} · ${r.dataset_id ?? ""}`} side="top">
+                            <span>{shortId(r.run_id)}</span>
+                          </V2Tooltip>
                           {!r.formal_approval && (
-                            <span className="ml-1 text-down" title={`核准檔：${r.approvals_path}`}>測試核准</span>
+                            <V2Tooltip label={`核准檔：${r.approvals_path}`} side="top">
+                              <span className="ml-1 text-down">測試核准</span>
+                            </V2Tooltip>
                           )}
                         </td>
-                        <td className="py-1 pr-3" title={r.stop_reason ?? undefined}>
-                          {RUN_STATE[r.state] ?? r.state}
-                          {r.stop_reason ? ` · ${r.stop_reason}` : ""}
+                        <td className="py-1 pr-3">
+                          <V2Tooltip label={r.stop_reason ?? ""} disabled={!r.stop_reason} side="top">
+                            <span>
+                              {RUN_STATE[r.state] ?? r.state}
+                              {r.stop_reason ? ` · ${r.stop_reason}` : ""}
+                            </span>
+                          </V2Tooltip>
                         </td>
                         <td className="py-1 pr-3">{progress(r)}</td>
                         <td className="py-1 pr-3">{r.fills ?? "不適用"}</td>
@@ -192,7 +205,9 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
               </div>
             )}
           </div>
-          <p className="text-t2 text-muted-foreground" title={`核准檔：${data.approvals_path}`}>{data.notice}</p>
+          <V2Tooltip label={`核准檔：${data.approvals_path}`} side="top">
+            <p className="text-t2 text-muted-foreground">{data.notice}</p>
+          </V2Tooltip>
           {data.issues.length > 0 && <p className="text-t2 text-down">{data.issues.join("、")}</p>}
         </div>
       )}

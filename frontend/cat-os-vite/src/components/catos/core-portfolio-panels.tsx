@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Panel } from "@/components/catos/shell";
+import { V2Select } from "@/v2/components/V2Select";
 import {
   Dialog,
   DialogContent,
@@ -600,17 +601,20 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
         {/* 分離式槓桿／倍率控制 ＋ 儲存前即時「現貨賣不掉」硬壓測 */}
         <div className="mt-2 grid grid-cols-1 lg:grid-cols-12 gap-4 border-t border-border/60 pt-3">
           <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="space-y-1">
-              <span className="text-t2 text-muted-foreground">保證金模式</span>
-              <select
+            <div className="space-y-1">
+              <span className="block text-t2 text-muted-foreground">保證金模式</span>
+              <V2Select
+                aria-label="保證金模式"
                 value={tdMode}
-                onChange={(e) => setTdMode(e.target.value === "isolated" ? "isolated" : "cross")}
-                className="w-full h-9 rounded-xl border border-border bg-background px-3 text-base md:text-xs font-mono text-foreground"
-              >
-                <option value="cross">全倉疊加 cross（推薦活水池）</option>
-                <option value="isolated">逐倉隔離 isolated</option>
-              </select>
-            </label>
+                onChange={(v) => setTdMode(v === "isolated" ? "isolated" : "cross")}
+                mono
+                className="w-full"
+                options={[
+                  { value: "cross", label: "全倉疊加 cross（推薦活水池）" },
+                  { value: "isolated", label: "逐倉隔離 isolated" },
+                ]}
+              />
+            </div>
 
             <label className="space-y-1">
               <span className="text-t2 text-muted-foreground">套利現貨占比 (%)</span>
@@ -1985,20 +1989,19 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
         }
       >
         <div className="flex flex-wrap items-end gap-2.5">
-          <label className="space-y-1 min-w-[14rem] flex-1">
-            <span className="text-t2 text-muted-foreground">選擇開箱預設策略</span>
-            <select
+          <div className="space-y-1 min-w-[14rem] flex-1">
+            <span className="block text-t2 text-muted-foreground">選擇開箱預設策略</span>
+            <V2Select
+              aria-label="選擇開箱預設策略"
               value={strategyId}
-              onChange={(e) => setStrategyId(e.target.value)}
-              className="w-full h-9 rounded-xl border border-border bg-background px-3 text-base md:text-xs font-sans text-foreground"
-            >
-              {CORE_STRATEGY_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={(v) => setStrategyId(v)}
+              className="w-full"
+              options={CORE_STRATEGY_OPTIONS.map((opt) => ({
+                value: opt.id,
+                label: opt.label,
+              }))}
+            />
+          </div>
 
           <label className="space-y-1 w-28">
             <span className="text-t2 text-muted-foreground">起始本金 (U)</span>
@@ -2027,19 +2030,22 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
             </label>
           )}
 
-          <label className="space-y-1 w-28">
-            <span className="text-t2 text-muted-foreground">回溯天數</span>
-            <select
+          <div className="space-y-1 w-28">
+            <span className="block text-t2 text-muted-foreground">回溯天數</span>
+            <V2Select
+              aria-label="回溯天數"
               value={lookbackDays}
-              onChange={(e) => setLookbackDays(Number(e.target.value))}
-              className="w-full h-9 rounded-xl border border-border bg-background px-2.5 text-base md:text-xs font-mono"
-            >
-              <option value={180}>180 天</option>
-              <option value={365}>365 天</option>
-              <option value={730}>730 天</option>
-              {mode === "backtest" && <option value={1460}>1,460 天</option>}
-            </select>
-          </label>
+              onChange={(v) => setLookbackDays(v)}
+              mono
+              className="w-full"
+              options={[
+                { value: 180, label: "180 天" },
+                { value: 365, label: "365 天" },
+                { value: 730, label: "730 天" },
+                ...(mode === "backtest" ? [{ value: 1460, label: "1,460 天" }] : []),
+              ]}
+            />
+          </div>
 
           <button
             type="button"

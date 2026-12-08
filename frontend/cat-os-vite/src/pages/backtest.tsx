@@ -618,15 +618,17 @@ function BacktestPage() {
               <span className="text-t1 font-sans text-muted-foreground">往返勝率</span>
               <div className="mt-0.5 leading-tight">
                 {result?.trade_stats?.win_rate != null ? (
-                  <strong className="font-mono font-semibold text-sm text-foreground tabular-nums" title={result.trade_stats.notice} data-testid="backtest-header-win-rate">
-                    {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
-                    <span className="text-t1 font-normal text-muted-foreground ml-1.5">
-                      ({result.trade_stats.wins}/{result.trade_stats.closed_trips}) · 賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 期望{" "}
-                      <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
-                        {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+                  <V2Tooltip label={result.trade_stats.notice ?? ""} disabled={!result.trade_stats.notice} side="top">
+                    <strong className="font-mono font-semibold text-sm text-foreground tabular-nums" data-testid="backtest-header-win-rate">
+                      {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
+                      <span className="text-t1 font-normal text-muted-foreground ml-1.5">
+                        ({result.trade_stats.wins}/{result.trade_stats.closed_trips}) · 賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 期望{" "}
+                        <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
+                          {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+                        </span>
                       </span>
-                    </span>
-                  </strong>
+                    </strong>
+                  </V2Tooltip>
                 ) : !result ? (
                   <span className="font-mono text-sm text-muted-foreground">--</span>
                 ) : (
@@ -799,18 +801,19 @@ function BacktestPage() {
                 </div>
                 <div className="flex items-center justify-between border-t border-border/50 pt-2" data-testid="backtest-margin-model">
                   <span className="text-muted-foreground">保證金與強平</span>
-                  <span className="font-mono text-foreground font-medium text-right"
-                        title={result?.margin_model?.tiers_sha256 ?? undefined}>
-                    {!result
-                      ? "--"
-                      : !result.margin_model
-                        ? "舊結果：未啟用保證金模型"
-                        : result.margin_model.enabled
-                          ? `全倉檔位模型 · 檔位 ${result.margin_model.tiers_sha256?.slice(0, 12)}…${
-                              liquidation ? " · 已強平" : ""}${
-                              result.result.margin_rejection_count ? ` · 保證金不足拒單 ${result.result.margin_rejection_count} 次` : ""}`
-                          : `未啟用：${result.margin_model.reason_text ?? result.margin_model.reason}`}
-                  </span>
+                  <V2Tooltip label={result?.margin_model?.tiers_sha256 ?? ""} disabled={!result?.margin_model?.tiers_sha256} side="top">
+                    <span className="font-mono text-foreground font-medium text-right">
+                      {!result
+                        ? "--"
+                        : !result.margin_model
+                          ? "舊結果：未啟用保證金模型"
+                          : result.margin_model.enabled
+                            ? `全倉檔位模型 · 檔位 ${result.margin_model.tiers_sha256?.slice(0, 12)}…${
+                                liquidation ? " · 已強平" : ""}${
+                                result.result.margin_rejection_count ? ` · 保證金不足拒單 ${result.result.margin_rejection_count} 次` : ""}`
+                            : `未啟用：${result.margin_model.reason_text ?? result.margin_model.reason}`}
+                    </span>
+                  </V2Tooltip>
                 </div>
               </div>
             </Panel>

@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import { useCatStore } from "@/state/catStore";
 import { stateAdapter } from "@/state/stateAdapter";
 import { shortId } from "@/lib/format";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 /**
  * 頂部關鍵異常提示條：正常運行時零雜訊（環境與槽位已整合進右上環境膠囊），
@@ -46,12 +47,11 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
       )}
 
       {service?.restart_required && (
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-amber-300 font-medium"
-          title={`loaded ${shortId(service.build_id)} ≠ current ${shortId(service.current_build_id)}`}
-        >
-          來源已變更 · 需重啟服務
-        </span>
+        <V2Tooltip label={`loaded ${shortId(service.build_id)} ≠ current ${shortId(service.current_build_id)}`} side="bottom">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-amber-300 font-medium">
+            來源已變更 · 需重啟服務
+          </span>
+        </V2Tooltip>
       )}
 
       {service?.unavailable_reason && (
@@ -61,27 +61,26 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
       )}
 
       {pending && (
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-amber-200"
-          title={`request_id ${pending.body.request_id} 已送出但未收到回應；重送使用同一 request_id`}
-        >
-          <span>命令結果未知 ({pending.command_type})</span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void retry()}
-            className="underline underline-offset-2 hover:text-white disabled:opacity-50 cursor-pointer"
-          >
-            重送
-          </button>
-          <button
-            type="button"
-            onClick={() => stateAdapter.discardPendingCommand()}
-            className="underline underline-offset-2 hover:text-white cursor-pointer"
-          >
-            捨棄
-          </button>
-        </span>
+        <V2Tooltip label={`request_id ${pending.body.request_id} 已送出但未收到回應；重送使用同一 request_id`} side="bottom">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1 text-amber-200">
+            <span>命令結果未知 ({pending.command_type})</span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void retry()}
+              className="underline underline-offset-2 hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              重送
+            </button>
+            <button
+              type="button"
+              onClick={() => stateAdapter.discardPendingCommand()}
+              className="underline underline-offset-2 hover:text-white cursor-pointer"
+            >
+              捨棄
+            </button>
+          </span>
+        </V2Tooltip>
       )}
     </div>
   );

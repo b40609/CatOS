@@ -43,6 +43,7 @@ import { paramLabel } from "@/lib/research-strategies";
 import { cn } from "@/lib/utils";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
+import { V2Select } from "@/v2/components/V2Select";
 
 const DISASTER_STOP_OPTIONS = [
   { pct: "5", label: "5%" },
@@ -533,21 +534,22 @@ export function DemoDeployDrawer({
                   <label htmlFor="demo-strategy-select" className="block text-xs font-medium text-muted-foreground">
                     選擇策略
                   </label>
-                  <select
+                  <V2Select
                     id="demo-strategy-select"
+                    aria-label="選擇策略"
+                    size="lg"
                     value={selectedStrategy.strategy_id}
-                    onChange={(e) => {
-                      const next = catalog.strategies.find((s) => s.strategy_id === e.target.value);
+                    onChange={(nextId) => {
+                      const next = catalog.strategies.find((s) => s.strategy_id === nextId);
                       if (next) applyStrategy(next);
                     }}
-                    className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#141418] px-3 text-base text-foreground focus:border-primary focus:outline-none sm:text-sm"
-                  >
-                    {catalog.strategies.map((s) => (
-                      <option key={s.strategy_id} value={s.strategy_id}>
-                        {s.name}（{s.strategy_id}）{s.active_approvals.length > 0 ? " · 已核准" : ""}
-                      </option>
-                    ))}
-                  </select>
+                    className="w-full text-base sm:text-sm"
+                    options={catalog.strategies.map((s) => ({
+                      value: s.strategy_id,
+                      label: `${s.name}（${s.strategy_id}）`,
+                      badge: s.active_approvals.length > 0 ? "已核准" : undefined,
+                    }))}
+                  />
                 </section>
               )}
 
@@ -614,20 +616,20 @@ export function DemoDeployDrawer({
                 )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="space-y-1 text-xs">
+                  <div className="space-y-1 text-xs">
                     <span className="block text-muted-foreground">執行週期</span>
-                    <select
+                    <V2Select
+                      aria-label="執行週期"
+                      size="lg"
                       value={profile.timeframe_ms}
-                      onChange={(e) => updateTimeframe(Number(e.target.value))}
-                      className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#141418] px-3 text-base text-foreground focus:border-primary focus:outline-none sm:text-sm"
-                    >
-                      {catalog.allowed_timeframes_ms.map((tf) => (
-                        <option key={tf} value={tf}>
-                          {formatTimeframeZh(tf)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={(tf) => updateTimeframe(tf)}
+                      className="w-full text-base sm:text-sm"
+                      options={catalog.allowed_timeframes_ms.map((tf) => ({
+                        value: tf,
+                        label: formatTimeframeZh(tf),
+                      }))}
+                    />
+                  </div>
 
                   <label className="space-y-1 text-xs">
                     <span className="block text-muted-foreground">最大合約數量（BTC-USDT-SWAP）</span>

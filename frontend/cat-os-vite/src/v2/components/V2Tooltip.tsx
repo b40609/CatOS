@@ -190,7 +190,7 @@ export function V2Tooltip({
             ref={tipRef}
             role="tooltip"
             data-side={coords.actualSide}
-            className="v2-tooltip-box pointer-events-none fixed z-[160] max-w-[240px] rounded-lg px-2.5 py-1.5 select-none"
+            className="v2-tooltip-box pointer-events-none fixed z-[160] w-max max-w-[280px] rounded-lg px-2.5 py-1.5 select-none"
             style={{
               top: `${coords.top}px`,
               left: `${coords.left}px`,
@@ -202,7 +202,7 @@ export function V2Tooltip({
             }}
           >
             <div className="flex items-center gap-2">
-              <span className="text-t1 font-medium text-foreground whitespace-nowrap">
+              <span className="text-t1 font-medium leading-snug text-foreground break-words">
                 {label}
               </span>
               {shortcut && (
