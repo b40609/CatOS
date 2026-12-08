@@ -57,6 +57,7 @@ from .okx_demo_broker import (
     preflight_demo_account,
     resolve_credentials_path,
     run_demo_min_roundtrip_test,
+    taipei_day_start_utc,
 )
 from .optimizer import run_plateau_optimization
 from .portfolio_runtime import (
@@ -743,6 +744,8 @@ def mount_portfolio_routes(
         demo_store = _ctx()["demo_store"]
         hist = demo_store.get_history(limit=20)
         hist["owned_positions"] = {k: str(v) for k, v in demo_store.get_owned_positions_qty().items() if v}
+        # Obs-R2-1 (2026-12-08): the whole current Taipei day of orders for the soak guard's daily statistics.
+        hist["today_orders"] = demo_store.get_orders_since(taipei_day_start_utc())
         return hist
 
     @router.get("/demo/status")
@@ -861,12 +864,15 @@ def mount_portfolio_routes(
                 broker, _ = _connect_demo_from_config()
                 cfg = c["engine"].get_config()
                 snap = broker.get_snapshot()
+                # R2-B1: the re-arm commits with an account_state_rev bump, so a refresh that read the account
+                # lock-free before it is dropped as stale instead of rolling the re-arm back.
                 rearm_res = demo_store.clear_disaster_latch(
                     snap.equity_usdt,
                     disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 )
                 return {
                     "ok": True,
+                    "account_rev": rearm_res.get("account_rev"),
                     "taipei_day": rearm_res["taipei_day"],
                     "day_baseline_usdt": rearm_res["day_baseline_usdt"],
                     "new_day_baseline_usdt": rearm_res["day_baseline_usdt"],
@@ -903,6 +909,9 @@ def mount_portfolio_routes(
             "equity_curve": (store.kv_get(EQUITY_CURVE_KV, []) or [])[-600:],
             "attribution": attribute_positions(account, instances),
             "recent_orders": hist["orders"],
+            # Obs-R2-1 (2026-12-08): every order of the current Taipei day (the 40-row window above is for
+            # display; segmented BBO chases can exceed it, and the guard's daily statistics need all rows).
+            "today_orders": store.get_orders_since(taipei_day_start_utc()),
             "events": hist["events"],
             "funding_total_usdt": hist["total_funding_reconciled_usdt"],
             "spot_permission_missing": spot_permission_missing(store),

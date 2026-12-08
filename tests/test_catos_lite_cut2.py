@@ -328,6 +328,15 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             store.record_order(
                 OrderResult("owned_eth_init_1", "ETH-USDT-SWAP", "buy", "market", D("1"), D("1"), D("3200"), ZERO, "FILLED")
             )
+            # 2026-12-08 R2-B2 fixture correction (input only, no assertion changed): a dry run is now strictly
+            # read-only and no longer persists the Taipei-day baseline, so the baseline is fixed the way production
+            # fixes it, by a persisting account observation (the 5-minute monitor), before the two dry runs.
+            store.get_or_update_risk_state(
+                D("4961.14"),
+                disaster_daily_loss_pct=LitePortfolioConfig().disaster_daily_loss_pct,
+                hard_daily_loss_pct=LitePortfolioConfig().hard_daily_loss_pct,
+                now_utc=now,
+            )
             r1 = execute_demo_rebalance(broker, store, config=LitePortfolioConfig(), market_snap=snap, dry_run=True, now_utc=now)
             self.assertFalse(r1["disaster_latched"])
             self.assertEqual(r1["taipei_day"], "2026-12-02")

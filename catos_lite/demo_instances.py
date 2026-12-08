@@ -1202,6 +1202,40 @@ def rebalance_instances(
     xsmom_out: dict[str, Any] = {}
     applied_ids: list[str] = []
     adl_preview: dict[str, Any] = {}
+    # Bill ids already split into ``instances`` by THIS call: every catch-up below may run more than once
+    # (before the run, in the builder, on failure, after a flatten) without ever splitting a bill twice.
+    split_ids: set[str] = set()
+
+    def _apply_pending(rows: list[dict[str, Any]], *, track: bool) -> None:
+        rows = [r for r in rows if str(r.get("bill_id") or "") not in split_ids]
+        if not rows:
+            return
+        lots: dict[str, Decimal] = {}
+        for inst in {str(a["inst_id"]) for a in rows}:
+            try:
+                spec = broker.get_spec(inst)
+                lots[inst] = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+            except (DemoBrokerError, OSError, AttributeError):
+                continue
+        done = apply_position_adjustments(instances, rows, lots)
+        split_ids.update(done)
+        if track:
+            applied_ids.extend(done)
+
+    def _catch_up_recorded_adl() -> None:
+        """2026-12-08 R2-B3: split every recorded-but-unsplit ADL bill into the shares (a real run tracks it so
+        ``_save`` marks it ``shares_applied`` in the same write as the instances; a dry run only projects it)."""
+        _apply_pending(store.get_external_adjustments(pending_shares_only=True), track=not dry_run)
+
+    def _save() -> None:
+        if applied_ids:
+            store.kv_set_marking_adjustments(INSTANCE_KV, instances, list(applied_ids))
+        else:
+            save_instances(store, instances)
+
+    # R2-B3: a recorded ADL that an earlier run left unsplit (any failure path) is split first, so every exit
+    # below (stale gate, preflight blocker, success, flatten) saves shares that match the owned ledger.
+    _catch_up_recorded_adl()
 
     # R1 B6 (2026-12-08): never trade a snapshot older than the bar the XSMOM book already traded on. The
     # Kill-Switch / hard-latch flatten paths do not use targets and still run (inside execute_demo_rebalance).
@@ -1214,30 +1248,16 @@ def rebalance_instances(
         if not dry_run:
             store.log_event("error", "Demo 調倉遭過時行情門禁擋下（XSMOM 訊號倒退）", {"reason": stale, "detail": msg})
             record_failure(instances, f"{stale}：{msg}", trigger=trigger)
-            save_instances(store, instances)
+            _save()
         return {
             "ok": False, "dry_run": dry_run, "halted": True, "halt_reason": stale, "stale_market_snapshot": True,
             "signal_as_of_utc": market_snap.get("as_of_utc"), "planned_orders": [], "executed_orders": [],
             "skipped": [], "strategy_virtual_targets": {}, "mark_prices": {}, "quant_notes": [msg],
         }
 
-    def _apply_pending(rows: list[dict[str, Any]], *, track: bool) -> None:
-        if not rows:
-            return
-        lots: dict[str, Decimal] = {}
-        for inst in {str(a["inst_id"]) for a in rows}:
-            try:
-                spec = broker.get_spec(inst)
-                lots[inst] = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
-            except (DemoBrokerError, OSError, AttributeError):
-                continue
-        done = apply_position_adjustments(instances, rows, lots)
-        if track:
-            applied_ids.extend(done)
-
     def _builder(equity: Decimal, marks: dict[str, Decimal]):
-        # Recorded ADL not yet split into the shares (idempotent catch-up of any half-finished earlier run).
-        _apply_pending(store.get_external_adjustments(pending_shares_only=True), track=not dry_run)
+        # ADL recorded by this run's preflight (plus any catch-up) not yet split into the shares.
+        _catch_up_recorded_adl()
         if dry_run:
             # R1 B7: a dry run projects the would-be ADL rows in memory only (nothing was recorded).
             _apply_pending(list(adl_preview.get("rows") or []), track=False)
@@ -1247,12 +1267,6 @@ def rebalance_instances(
             xsmom_state=xsmom_state, xsmom_out=xsmom_out, cap_out=cap_out,
         )
         return virtual, modes, notes, cap_out
-
-    def _save() -> None:
-        if applied_ids:
-            store.kv_set_marking_adjustments(INSTANCE_KV, instances, list(applied_ids))
-        else:
-            save_instances(store, instances)
 
     try:
         res = execute_demo_rebalance(
@@ -1270,14 +1284,25 @@ def rebalance_instances(
         )
     except DemoBrokerError as exc:
         if not dry_run:
+            # R2-B3: the preflight may have recorded a verified ADL bill before another blocker raised; split it
+            # into the shares in the SAME write that saves this failure, so the ledger never stays half-committed
+            # (OKX == owned != sum of shares) while the blocker keeps every retry away from the builder.
+            _catch_up_recorded_adl()
             record_failure(instances, str(exc), trigger=trigger)
             _save()
+        raise
+    except Exception:
+        if not dry_run:
+            # Any other abort: commit only the ADL split (shares + shares_applied in one write), nothing else.
+            _catch_up_recorded_adl()
+            if applied_ids:
+                _save()
         raise
     if dry_run:
         return res
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
-        _apply_pending(store.get_external_adjustments(pending_shares_only=True), track=True)
+        _catch_up_recorded_adl()
         clear_flattened_shares(instances, store.get_owned_positions_qty())
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         _save()
