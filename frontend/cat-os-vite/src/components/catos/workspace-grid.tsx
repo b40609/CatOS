@@ -140,6 +140,15 @@ function computeOverlayBox(
   }
 }
 
+function estimateTabSpanPx(cardId: CardId): number {
+  const label = CARD_TITLES[cardId]?.zh ?? cardId;
+  let textW = 0;
+  for (const ch of label) {
+    textW += ch.charCodeAt(0) > 127 ? 11.5 : 6.8;
+  }
+  return Math.round(Math.min(140, textW) + 20 + 22 + 4);
+}
+
 function dropActionMeta(
   pos: DropPosition,
   enableTabStacking: boolean,
@@ -534,6 +543,22 @@ export function WorkspaceGrid({
     return () => window.removeEventListener("catos-start-gallery-drag", handleGalleryDrag);
   }, [handleStartDrag]);
 
+  // 跨格頁籤吸進目標頁籤列時，繪製前同步將預覽頁籤定位到當前游標 X 座標，避免首幀閃在左端 0px
+  useLayoutEffect(() => {
+    if (!tabInsertPreview) return;
+    const hitBar = tabBarSnapshotsRef.current.find(
+      (b) => b.leafId === tabInsertPreview.targetLeafId
+    );
+    const ghostTab = document.querySelector<HTMLElement>(
+      `[data-tab-inserting-ghost="${tabInsertPreview.targetLeafId}"]`
+    );
+    if (!hitBar || !ghostTab) return;
+    const w = ghostTab.getBoundingClientRect().width || tabInsertPreview.estimatedSpanPx - 4;
+    const rawLeft = pointerPosRef.current.x - hitBar.trackLeft - w / 2;
+    const clampedLeft = Math.max(0, Math.min(Math.max(0, hitBar.trackWidth + 4), rawLeft));
+    ghostTab.style.transform = `translate3d(${Math.round(clampedLeft)}px, 0, 0)`;
+  }, [tabInsertPreview?.targetLeafId, tabInsertPreview?.cardId]);
+
   // 全域監聽 Pointer Events：TRACK 階段直接 GPU 寫入浮動跟手卡，零 React 重繪、零分割樹抖動
   useEffect(() => {
     if (!draggingInfo) return;
@@ -541,12 +566,10 @@ export function WorkspaceGrid({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "grabbing";
 
-    // 首幀立即定位浮動跟手卡片（含視口邊界夾限；命中目標上層頁籤列時浮卡微下移，絕不遮擋頁籤文字與垂直插入線）
-    const clampGhostCoords = (cx: number, cy: number, offsetBelowTabBar = false) => ({
+    // 首幀立即定位浮動跟手卡片（含視口邊界夾限）
+    const clampGhostCoords = (cx: number, cy: number) => ({
       gx: Math.round(Math.max(8, Math.min(window.innerWidth - 232, cx - 112))),
-      gy: Math.round(
-        Math.max(8, Math.min(window.innerHeight - 60, offsetBelowTabBar ? cy + 18 : cy - 22))
-      ),
+      gy: Math.round(Math.max(8, Math.min(window.innerHeight - 60, cy - 22))),
     });
     if (ghostRef.current) {
       const { gx, gy } = clampGhostCoords(draggingInfo.initialX, draggingInfo.initialY);
@@ -567,7 +590,7 @@ export function WorkspaceGrid({
       pointerPosRef.current.rafId = null;
       const st = pointerPosRef.current;
 
-      // 模式 A：上層頁籤列同列即時排序 → 1:1 橫向滑動頁籤本體（夾限在頁籤軌道內）
+      // 模式 A1：上層頁籤列同列即時排序 → 1:1 橫向滑動頁籤本體（夾限在頁籤軌道內）
       if (tabReorderRef.current && srcBarSnapshot && draggingInfo.sourceTabRect) {
         const tabEl = draggedTabElRef.current;
         if (tabEl) {
@@ -581,9 +604,33 @@ export function WorkspaceGrid({
           const clampedDx = Math.max(minDx, Math.min(maxDx, rawDx));
           tabEl.style.transform = `translate3d(${Math.round(clampedDx)}px, 0, 0)`;
         }
-        // 同步靜默更新隱藏中的大浮卡位置，確保一拉離頁籤列就地無縫接手不瞬移
         if (ghostRef.current) {
-          const { gx, gy } = clampGhostCoords(st.x, st.y, tabInsertRef.current !== null);
+          const { gx, gy } = clampGhostCoords(st.x, st.y);
+          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
+        }
+        st.lastX = st.x;
+        st.tilt = 0;
+        return;
+      }
+
+      // 模式 A2：跨格拖入目標上層頁籤列 → 直接化成真實透明灰頁籤 1:1 橫向跟手滑動（無白線、無大浮卡）
+      if (tabInsertRef.current) {
+        const hitBar = tabBarSnapshotsRef.current.find(
+          (b) => b.leafId === tabInsertRef.current?.targetLeafId
+        );
+        const insertingEl = document.querySelector<HTMLElement>(
+          `[data-tab-inserting-ghost="${tabInsertRef.current.targetLeafId}"]`
+        );
+        if (hitBar && insertingEl) {
+          const w =
+            insertingEl.getBoundingClientRect().width ||
+            tabInsertRef.current.estimatedSpanPx - 4;
+          const rawLeft = st.x - hitBar.trackLeft - w / 2;
+          const clampedLeft = Math.max(0, Math.min(Math.max(0, hitBar.trackWidth + 4), rawLeft));
+          insertingEl.style.transform = `translate3d(${Math.round(clampedLeft)}px, 0, 0)`;
+        }
+        if (ghostRef.current) {
+          const { gx, gy } = clampGhostCoords(st.x, st.y);
           ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
         }
         st.lastX = st.x;
@@ -599,7 +646,7 @@ export function WorkspaceGrid({
       const targetTilt = Math.max(-2.2, Math.min(2.2, vx * 0.14));
       st.tilt = Math.abs(vx) > 0.25 ? st.tilt * 0.5 + targetTilt * 0.5 : st.tilt * 0.72;
       if (Math.abs(st.tilt) < 0.05) st.tilt = 0;
-      const { gx, gy } = clampGhostCoords(st.x, st.y, tabInsertRef.current !== null);
+      const { gx, gy } = clampGhostCoords(st.x, st.y);
       el.style.transform = `translate3d(${gx}px, ${gy}px, 0) rotate(${st.tilt.toFixed(2)}deg) scale(1.02)`;
       if (st.tilt !== 0) {
         st.rafId = requestAnimationFrame(updateVisualPosition);
@@ -683,7 +730,7 @@ export function WorkspaceGrid({
         }
       }
 
-      // 優先判定 2：跨窗格「目標上層頁籤列指定位置插入區」（顯示冷銀垂直插入線）
+      // 優先判定 2：跨窗格「目標上層頁籤列即時吸納區」（Chrome 級直接化成頁籤吸進軌道並推開鄰居，零白線）
       if (enableTabStacking) {
         let hitBar: TabBarSnapshot | null = null;
         for (const bar of tabBarSnapshotsRef.current) {
@@ -691,8 +738,8 @@ export function WorkspaceGrid({
           if (
             clientX >= bar.barRect.left &&
             clientX <= bar.barRect.right &&
-            clientY >= bar.barRect.top - 8 &&
-            clientY <= bar.barRect.bottom + 8
+            clientY >= bar.barRect.top - 10 &&
+            clientY <= bar.barRect.bottom + 14
           ) {
             hitBar = bar;
             break;
@@ -706,21 +753,17 @@ export function WorkspaceGrid({
           }
 
           let insertIndex = hitBar.tabs.length;
-          let indicatorX =
-            hitBar.tabs.length > 0
-              ? hitBar.tabs[hitBar.tabs.length - 1].rect.right - hitBar.trackLeft + 2
-              : 0;
           for (let i = 0; i < hitBar.tabs.length; i++) {
             if (clientX < hitBar.tabs[i].midX) {
               insertIndex = i;
-              indicatorX =
-                i === 0
-                  ? Math.max(0, hitBar.tabs[0].rect.left - hitBar.trackLeft - 2)
-                  : (hitBar.tabs[i - 1].rect.right + hitBar.tabs[i].rect.left) / 2 -
-                    hitBar.trackLeft;
               break;
             }
           }
+
+          const estimatedSpanPx =
+            currentDrag.sourceTabSpanPx > 32
+              ? currentDrag.sourceTabSpanPx
+              : estimateTabSpanPx(currentDrag.sourceCardId);
 
           if (
             tabInsertRef.current?.targetLeafId !== hitBar.leafId ||
@@ -728,8 +771,9 @@ export function WorkspaceGrid({
           ) {
             const nextInsert: TabInsertPreview = {
               targetLeafId: hitBar.leafId,
+              cardId: currentDrag.sourceCardId,
               insertIndex,
-              indicatorX,
+              estimatedSpanPx,
             };
             tabInsertRef.current = nextInsert;
             setTabInsertPreview(nextInsert);
@@ -1034,14 +1078,14 @@ export function WorkspaceGrid({
               }}
             />
 
-            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（純淨透明灰質感；同列頁籤排序時靜默隱藏） */}
+            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（同列頁籤排序或已吸進目標頁籤列時靜默隱藏） */}
             <div
               ref={ghostRef}
               data-testid="v2-drag-ghost"
               className="v2-drag-ghost flex w-[224px] items-center justify-between gap-2 px-3.5 py-2.5 select-none"
               style={{
-                opacity: tabReorderPreview ? 0 : 1,
-                transition: "opacity 110ms ease-out",
+                opacity: tabReorderPreview || tabInsertPreview ? 0 : 1,
+                transition: "opacity 100ms ease-out",
               }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1056,20 +1100,12 @@ export function WorkspaceGrid({
                   <div
                     className="flex items-center gap-1 text-t1 truncate"
                     style={{
-                      color:
-                        tabInsertPreview || dropTarget
-                          ? "rgba(241, 245, 249, 0.88)"
-                          : "rgba(148, 163, 184, 0.72)",
+                      color: dropTarget
+                        ? "rgba(241, 245, 249, 0.88)"
+                        : "rgba(148, 163, 184, 0.72)",
                     }}
                   >
-                    {tabInsertPreview ? (
-                      <>
-                        <Layers className="size-3 shrink-0" />
-                        <span className="truncate">
-                          插入頁籤列 · 第 {tabInsertPreview.insertIndex + 1} 位
-                        </span>
-                      </>
-                    ) : dropTarget ? (
+                    {dropTarget ? (
                       (() => {
                         const { label, Icon } = dropActionMeta(
                           dropTarget.pos,
@@ -1087,7 +1123,7 @@ export function WorkspaceGrid({
                       <span className="truncate">
                         {draggingInfo.fromTabBar
                           ? "拖至邊緣拆出 · 拖回頁籤列互換"
-                          : "拖移至其他卡片邊緣或中央"}
+                          : "拖移至其他卡片邊緣或頁籤列"}
                       </span>
                     )}
                   </div>
@@ -1096,14 +1132,10 @@ export function WorkspaceGrid({
               <span
                 className="size-2 rounded-full shrink-0"
                 style={{
-                  background:
-                    tabInsertPreview || dropTarget
-                      ? "rgba(255, 255, 255, 0.86)"
-                      : "rgba(255, 255, 255, 0.24)",
-                  boxShadow:
-                    tabInsertPreview || dropTarget
-                      ? "0 0 8px rgba(255, 255, 255, 0.35)"
-                      : "none",
+                  background: dropTarget
+                    ? "rgba(255, 255, 255, 0.86)"
+                    : "rgba(255, 255, 255, 0.24)",
+                  boxShadow: dropTarget ? "0 0 8px rgba(255, 255, 255, 0.35)" : "none",
                 }}
               />
             </div>
