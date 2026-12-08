@@ -50,6 +50,7 @@ export function V2MarketPulseCard() {
   return (
     <div ref={ref} className="flex h-full min-h-0 flex-col">
       <div
+        data-card-header-solo="true"
         className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
           isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
@@ -118,6 +119,7 @@ export function V2RiskGuardCard() {
   return (
     <div ref={ref} className="flex h-full min-h-0 flex-col">
       <div
+        data-card-header-solo="true"
         className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
           isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}

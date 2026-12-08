@@ -255,7 +255,7 @@ export const V2IconButton = React.forwardRef<HTMLButtonElement, V2IconButtonProp
     },
     ref
   ) {
-    const dimCls = size === "sm" ? "size-7 rounded-md" : "size-8 rounded-lg";
+    const dimCls = size === "sm" ? "size-7 rounded-[7px]" : "size-8 rounded-[9px]";
     return (
       <V2Tooltip
         label={tooltip}
@@ -270,8 +270,9 @@ export const V2IconButton = React.forwardRef<HTMLButtonElement, V2IconButtonProp
           aria-label={rest["aria-label"] ?? tooltip}
           className={`relative grid place-items-center transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${dimCls} ${className}`}
           style={{
-            border: active ? "1px solid var(--v2-accent-ring)" : "1px solid transparent",
-            background: active ? "var(--v2-accent-soft)" : "transparent",
+            border: "1px solid transparent",
+            background: active ? "rgba(255, 255, 255, 0.095)" : "transparent",
+            boxShadow: active ? "inset 0 1px 0 rgba(255, 255, 255, 0.08)" : undefined,
             color: active ? "var(--v2-accent)" : "var(--v2-muted)",
             ...style,
           }}

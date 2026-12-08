@@ -515,7 +515,11 @@ export const useV2ThemeStore = create<V2ThemeStore>((set, get) => ({
     const all = [...BUILTIN_PROFILES, ...get().customProfiles];
     const found = all.find((p) => p.id === profileId);
     if (!found) return null;
-    const next = { ...SWISS_NOIR_DEFAULT, ...found.theme };
+    const next = {
+      ...SWISS_NOIR_DEFAULT,
+      ...found.theme,
+      ...(found.isBuiltin ? { sidebarStyle: get().config.sidebarStyle } : {}),
+    };
     applyV2ThemeToDom(next);
     persistConfig(next, found.id);
     set({ config: next, activeProfileId: found.id });

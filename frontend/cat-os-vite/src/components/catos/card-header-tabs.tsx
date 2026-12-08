@@ -27,7 +27,7 @@ export function CardHeaderTabs<T extends string>({
   return (
     <div
       className={cn(
-        "flex items-center gap-0.5 rounded-[6px] bg-white/[0.04] p-0.5 shrink-0 whitespace-nowrap select-none",
+        "flex items-center gap-[2px] rounded-[9px] border border-white/[0.055] bg-white/[0.028] p-[2px] shrink-0 whitespace-nowrap select-none",
         className
       )}
     >
@@ -41,9 +41,9 @@ export function CardHeaderTabs<T extends string>({
             type="button"
             onClick={() => onChange(item.id)}
             className={cn(
-              "px-2.5 py-1 rounded-[4px] text-t2 leading-none transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
+              "px-2.5 py-1 rounded-[7px] text-t1 leading-none transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
               isActive
-                ? "bg-white/[0.13] text-foreground font-semibold shadow-2xs"
+                ? "bg-white/[0.095] text-foreground font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
                 : item.tone === "critical"
                 ? "text-rose-400 hover:text-rose-300 hover:bg-white/[0.05] font-semibold"
                 : item.tone === "alert"

@@ -125,12 +125,13 @@ export function V2StrategiesCard() {
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
       {/* 卡片標頭：去硬底線，標題帶即時狀態點＋膠囊分段＋溫潤實色主按鈕 */}
       <div
+        data-card-subbar="true"
         className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
           isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-2"
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <h3 className="text-sm font-semibold text-foreground tracking-tight truncate">
+          <h3 data-card-title-text="true" className="text-sm font-semibold text-foreground tracking-tight truncate">
             {isZh ? "Bot策略持倉" : "Bot Strategies & Positions"}
           </h3>
           <span

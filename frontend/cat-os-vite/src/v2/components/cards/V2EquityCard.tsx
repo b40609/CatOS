@@ -1142,12 +1142,16 @@ export function V2EquityCard() {
     >
       {/* 卡片標頭：去硬底線，乾淨留白＋現代膠囊分段控制 */}
       <div
+        data-card-subbar="true"
         className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
           isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <h3 className="text-sm font-semibold text-foreground tracking-tight truncate">
+          <h3
+            data-card-title-text={focusedInstance ? undefined : "true"}
+            className="text-sm font-semibold text-foreground tracking-tight truncate"
+          >
             {focusedInstance
               ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
               : isZh

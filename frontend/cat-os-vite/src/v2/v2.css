@@ -431,11 +431,25 @@ body.v2-body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
-/* 側邊欄同步跟隨個人化玻璃／純黑變數 */
-.v2-shell-root .v2-sidebar-shell aside {
-  background: var(--v2-shell-sidebar-bg, var(--v2-sidebar)) !important;
+/* A1 無縫側邊欄同步跟隨個人化外框變數；A2 浮島卡片由內聯 --v2-leaf-* 與卡片同步材質 */
+.v2-shell-root .v2-sidebar-shell aside[data-sidebar-style="seamless"] {
+  background: var(--v2-shell-sidebar-bg, var(--v2-bg)) !important;
   -webkit-backdrop-filter: var(--v2-shell-chrome-blur, none);
   backdrop-filter: var(--v2-shell-chrome-blur, none);
+}
+
+/* 3A 多頁籤窗格：頁籤列已呈現卡片名稱，隱藏卡內重複主標題、收緊工具副列留白 */
+.v2-workspace-host [data-has-tabs="true"] [data-card-header-solo="true"],
+.v2-workspace-host [data-has-tabs="true"] [data-card-title-text="true"] {
+  display: none;
+}
+.v2-workspace-host [data-has-tabs="true"] [data-card-subbar="true"] {
+  padding-top: 6px;
+  padding-bottom: 4px;
+}
+.v2-workspace-host [data-has-tabs="true"] .v2-audit-preserve > div > div:first-child {
+  height: 34px;
+  border-bottom-color: rgba(255, 255, 255, 0.045);
 }
 
 /* ===== 統一由「外觀個人化」滑桿驅動之總覽卡片表面（黑細線↔霧黑 / 透感玻璃 / 無框懸浮，1B 6px 縫隙） ===== */

@@ -414,14 +414,15 @@ export function V2AllocationCard() {
     <div ref={cardRef} className="flex h-full min-h-0 flex-col">
       {/* 標頭：去硬橫線，改用乾淨留白＋現代膠囊分段控制 */}
       <div
+        data-card-subbar="true"
         className={`flex shrink-0 items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
           isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
       >
-        <h3 className="text-sm font-semibold text-foreground tracking-tight truncate">
+        <h3 data-card-title-text="true" className="text-sm font-semibold text-foreground tracking-tight truncate">
           {isZh ? "曝險與配置" : "Exposure & Allocation"}
         </h3>
-        <div className="v2-seg shrink-0" role="tablist" data-no-drag>
+        <div className="v2-seg ml-auto shrink-0" role="tablist" data-no-drag>
           {(
             [
               { id: "bot", label: "Bot 交易員" },
