@@ -480,6 +480,22 @@ def install_scheduled_task(
     }
 
 
+def merge_order_rows(*sources: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Obs-R2-1: union of order-row lists, first occurrence per ``cl_ord_id`` wins (an id-less row is keyed by
+    its whole content, so the same row seen in two windows still counts once)."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for rows in sources:
+        for o in rows or []:
+            cid = str(o.get("cl_ord_id") or "")
+            key = cid or "row:" + json.dumps(o, sort_keys=True, ensure_ascii=False, default=str)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(o)
+    return out
+
+
 def compute_implementation_shortfall(
     recent_orders: list[dict[str, Any]],
     marks: dict[str, Any],
@@ -599,7 +615,13 @@ def evaluate_invariants(
     sched = inst_payload.get("scheduler") or {}
     acct = inst_payload.get("account") or {}
     instances = inst_payload.get("instances") or []
-    recent_orders = inst_payload.get("recent_orders") or hist_payload.get("orders") or []
+    # Obs-R2-1 (2026-12-08): the daily statistics read the whole Taipei day (``today_orders``) merged with the
+    # display windows, one row per client order id, so a busy day never drops its early fills or maker legs.
+    recent_orders = merge_order_rows(
+        inst_payload.get("today_orders"),
+        hist_payload.get("today_orders"),
+        inst_payload.get("recent_orders") or hist_payload.get("orders"),
+    )
 
     # 1. Daily run status + honest catch-up delay + retry window awareness
     last_day = str(sched.get("last_auto_run_day") or "")
