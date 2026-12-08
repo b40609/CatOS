@@ -9,6 +9,7 @@ outputs/core-portfolio, port 8770, a real OKX account or any credential.
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -25,8 +26,9 @@ from catos_lite import okx_demo_broker as odb
 from catos_lite import portfolio_runtime as pr
 from catos_lite.api import mount_portfolio_routes
 from catos_lite.config import LitePortfolioConfig
-from catos_lite.ledger import DAY_MS
+from catos_lite.ledger import DAY_MS, MarketSeriesStore
 from catos_lite.okx_demo_broker import DemoBrokerError, DemoExecutionStore, OrderResult
+from catos_lite.strategy_approval import verify_folder_strategy
 from tests import test_catos_lite_phase_a as phase_a
 from tests import test_catos_lite_phase_b as phase_b
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
@@ -577,6 +579,123 @@ class ObsR22HardLatchBeforeFreshnessTests(unittest.TestCase):
             self.assertEqual(sender.positions_contracts[ETH], ZERO)
             self.assertTrue(ks.status(root / "ks.jsonl")["engaged"], "the pending shared switch was written")
             self.assertEqual(di.load_instances(store, cfg)["core_tsmom_1d"]["last_qty"], {})
+
+
+# ---------------------------------------------------------------- R3 follow-ups
+
+
+class R3ProjectionAndBytecodeTests(unittest.TestCase):
+    def test_dry_run_hard_breach_with_resolved_unresolved_sell_matches_real_flatten(self):
+        """R3 cross-case 1: hard daily loss triggered in the same run that resolves an unresolved filled sell."""
+        now = datetime(2026, 12, 8, 3, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sender = FakeOkxDemoSender(equity_usdt="10000")
+            broker, store = _broker(sender), DemoExecutionStore(root)
+            cfg = LitePortfolioConfig()
+            di.save_instances(store, _instances(core_tsmom_1d={"state": "running", "alloc_pct": "30"}))
+            store.get_or_update_risk_state(
+                D("10000"),
+                disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+                hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+                now_utc=now,
+            )
+            # Ledger starts flat, with one unresolved sell intent that OKX actually filled (-2 contracts = -0.02 BTC)
+            store.register_order_intent("mkr_hard_fill_1", BTC, "sell", "post_only", D("0.02"))
+            sender.orders_by_cl["mkr_hard_fill_1"] = {
+                "instId": BTC, "clOrdId": "mkr_hard_fill_1", "side": "sell", "state": "filled",
+                "accFillSz": "2", "avgPx": "60000", "fee": "-0.05", "feeCcy": "USDT",
+            }
+            sender.positions_contracts[BTC] = D("-2")
+            sender.equity_usdt = "6500"
+
+            before, rev0, ks_before = _db_dump(store), store.account_rev(), _file_state(root / "ks.jsonl")
+            dry = _run(root, broker, store, cfg, _market(now - timedelta(days=1), False), dry=True, now=now, trigger="manual")
+            self.assertTrue(dry["dry_run"])
+            self.assertTrue(dry["hard_latched"])
+            self.assertEqual(dry["halt_reason"], "hard_daily_loss_latched")
+            dry_plan = [(p["inst_id"], p["side"], p["qty"]) for p in dry["planned_orders"]]
+            self.assertEqual(dry_plan, [(BTC, "buy", "0.02")], "dry-run hard flatten MUST include the resolved fill")
+            self.assertEqual(store.account_rev(), rev0)
+            self.assertEqual(_db_dump(store), before, "dry run wrote lite_demo.sqlite3")
+            self.assertEqual(_file_state(root / "ks.jsonl"), ks_before, "dry run touched shared Kill-Switch")
+            self.assertEqual(_posted(sender), [])
+
+            real = _run(root, broker, store, cfg, _market(now - timedelta(days=1), False), dry=False, now=now, trigger="manual")
+            self.assertTrue(real["hard_latched"])
+            self.assertEqual(real["halt_reason"], "hard_daily_loss_latched")
+            real_exec = [(o["inst_id"], o["side"], str(D(o["filled_qty"]).normalize())) for o in real["executed_orders"]]
+            self.assertEqual(real_exec, [(BTC, "buy", "0.02")])
+            self.assertEqual(dry_plan, real_exec, "dry-run plan must equal real emergency flatten execution")
+            self.assertEqual(sender.positions_contracts[BTC], ZERO)
+            self.assertEqual(store.get_owned_positions_qty(), {})
+            self.assertTrue(ks.status(root / "ks.jsonl")["engaged"])
+
+    def test_dry_run_first_resolved_fill_ignores_earlier_adl_bill_like_real_run(self):
+        """R3 cross-case 2: first fill comes from an unresolved order, while an older same-SWAP ADL bill exists."""
+        now = datetime.now(UTC)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # ADL bill occurred 10 minutes BEFORE our first opening order was ever submitted.
+            early_bill = dict(
+                phase_a.AdlReconciliationTests.ADL,
+                billId="early-pre-open-adl",
+                subType="126",
+                sz="1",
+                ts=_ms(now - timedelta(minutes=10)),
+            )
+            sender = phase_a._AdlSender([early_bill], equity_usdt="10000")
+            broker, store = _broker(sender), DemoExecutionStore(root)
+            cfg = LitePortfolioConfig(rebalance_buffer_pct=D(0), single_coin_dir_cap_pct=D(50))
+            store.register_order_intent("mkr_first_open_1", BTC, "sell", "post_only", D("0.02"))
+            sender.orders_by_cl["mkr_first_open_1"] = {
+                "instId": BTC, "clOrdId": "mkr_first_open_1", "side": "sell", "state": "filled",
+                "accFillSz": "2", "avgPx": "60000", "fee": "-0.05", "feeCcy": "USDT",
+            }
+            # Real exchange shows -1 contract (unexplained 1-contract gap); the older ADL bill MUST NOT explain it!
+            sender.positions_contracts[BTC] = D("-1")
+            di.save_instances(store, _instances(core_tsmom_1d={"state": "running", "alloc_pct": "20", "multiplier": "1"}))
+            before, rev0, ks_before = _db_dump(store), store.account_rev(), _file_state(root / "ks.jsonl")
+
+            with mock.patch.object(di, "single_strategy_targets", return_value=({BTC: D("-2400")}, {BTC: "TAKER"})):
+                pf_dry = odb.preflight_demo_account(
+                    broker, cfg, store=store, main_bot_accounts_dir=root / "no-main",
+                    sync_adjustments=False, dry_run=True,
+                )
+                self.assertEqual(pf_dry["position_adjustments"]["ignored_pre_position"], ["early-pre-open-adl"])
+                self.assertEqual(pf_dry["position_adjustments"]["applied"], [])
+                self.assertEqual(pf_dry["foreign_swaps"], [BTC])
+                dry = _run(root, broker, store, cfg, _market(now, False), dry=True, now=now)
+                self.assertEqual(_db_dump(store), before, "dry run wrote lite_demo.sqlite3")
+                self.assertEqual(store.account_rev(), rev0)
+                self.assertEqual(_file_state(root / "ks.jsonl"), ks_before)
+                self.assertEqual(dry["isolated_insts"], [BTC], "dry run must isolate BTC instead of misapplying pre-open ADL")
+
+                real = _run(root, broker, store, cfg, _market(now, False), dry=False, now=now)
+            self.assertEqual(real["isolated_insts"], [BTC])
+            dry_plan = [(p["inst_id"], p["side"], p["qty"]) for p in dry["planned_orders"]]
+            real_plan = [(p["inst_id"], p["side"], p["qty"]) for p in real["planned_orders"]]
+            self.assertEqual(dry_plan, real_plan)
+            self.assertEqual(dry_plan, [], "isolated BTC must not receive new orders")
+            self.assertEqual(store.get_external_adjustments(), [], "pre-position ADL bill must never be recorded")
+
+    def test_verify_folder_strategy_writes_zero_pyc_in_fresh_dir(self):
+        """R3 fs_guard fix: isolated subprocess verification must pass -B and create no __pycache__/.pyc."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp_root = Path(td)
+            dst_strat = tmp_root / "strategies" / "core-tsmom-1d"
+            shutil.copytree(
+                REPO / "strategies" / "core-tsmom-1d",
+                dst_strat,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            self.assertFalse((dst_strat / "__pycache__").exists())
+            ver = verify_folder_strategy(tmp_root, "core-tsmom-1d", MarketSeriesStore(tmp_root / "no-data"))
+            self.assertTrue(ver["static_ok"], str(ver))
+            self.assertTrue(ver["restart_consistent"], str(ver))
+            self.assertEqual(ver["mismatch_count"], 0)
+            self.assertEqual(list(dst_strat.rglob("*.pyc")), [])
+            self.assertFalse((dst_strat / "__pycache__").exists())
 
 
 if __name__ == "__main__":

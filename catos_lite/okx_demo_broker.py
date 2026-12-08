@@ -1943,23 +1943,51 @@ class DemoExecutionStore:
                 net[iid] = net.get(iid, ZERO) + (q if str(r["side"]).lower() == "buy" else -q)
             return {k: v for k, v in net.items() if abs(v) > D("1e-12")}
 
-    def position_starts_ms(self) -> dict[str, int]:
+    def position_starts_ms(self, projected_orders: list[OrderResult] | None = None) -> dict[str, int]:
         """2026-12-08 R1 B5: per instrument, when the CURRENT continuous holding of this engine began (ms).
 
         Replays our own fills (write-ahead time, always <= the fill) and applied ADL adjustments in time
-        order; the start resets whenever the net crosses or touches zero. Instruments held now only."""
+        order; the start resets whenever the net crosses or touches zero. Instruments held now only.
+
+        ``projected_orders`` (dry runs) overlays would-be ``record_order`` updates in memory (preserving each
+        existing row's original ``rowid`` and write-ahead ``ts_utc``, matching ``record_order``'s upsert) so
+        dry-run ADL pre-position filtering matches a real run after recording those fills."""
         with localcontext(ACCOUNTING_CTX):
             events: list[tuple[int, int, str, Decimal]] = []
+            now_ms = int(datetime.now(UTC).timestamp() * 1000)
             with self._connect() as conn:
-                for r in conn.execute("SELECT rowid, ts_utc, inst_id, side, filled_qty FROM demo_orders").fetchall():
-                    fq = D(str(r["filled_qty"] or "0"))
-                    if fq <= ZERO:
-                        continue
+                order_rows: dict[str, tuple[int, int, str, str, Decimal]] = {}
+                max_rowid = 0
+                for r in conn.execute(
+                    "SELECT cl_ord_id, rowid, ts_utc, inst_id, side, filled_qty FROM demo_orders"
+                ).fetchall():
+                    rid = int(r["rowid"])
+                    max_rowid = max(max_rowid, rid)
                     try:
                         ms = int(datetime.strptime(str(r["ts_utc"]), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() * 1000)
                     except ValueError:
                         ms = 0
-                    events.append((ms, int(r["rowid"]), str(r["inst_id"]), fq if str(r["side"]).lower() == "buy" else -fq))
+                    order_rows[str(r["cl_ord_id"])] = (
+                        ms,
+                        rid,
+                        str(r["inst_id"]),
+                        str(r["side"]),
+                        D(str(r["filled_qty"] or "0")),
+                    )
+                if projected_orders:
+                    for res in projected_orders:
+                        cid = res.cl_ord_id
+                        if cid in order_rows:
+                            ms, rid, iid, side, prev_fq = order_rows[cid]
+                            eff_fq = max(prev_fq, res.filled_qty)
+                            order_rows[cid] = (ms, rid, iid or res.inst_id, side or res.side, eff_fq)
+                        else:
+                            max_rowid += 1
+                            order_rows[cid] = (now_ms, max_rowid, res.inst_id, res.side, res.filled_qty)
+                for ms, rid, iid, side, fq in order_rows.values():
+                    if fq <= ZERO:
+                        continue
+                    events.append((ms, rid, iid, fq if side.lower() == "buy" else -fq))
                 for r in conn.execute(
                     "SELECT ts_ms, inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
                 ).fetchall():
@@ -2290,6 +2318,7 @@ def sync_position_adjustments(
     specs: dict[str, InstrumentSpec],
     record: bool,
     owned_base_extra: dict[str, Decimal] | None = None,
+    position_starts_override: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """P1-3 (2026-12-07): reconcile OKX ADL bills (type=9) into the engine ledger, idempotently by billId.
 
@@ -2327,7 +2356,7 @@ def sync_position_adjustments(
     oldest_read = getattr(bills, "oldest_ts_ms", None)
     out["truncated"] = truncated
     known = store.known_adjustment_bill_ids()
-    starts = store.position_starts_ms()
+    starts = position_starts_override if position_starts_override is not None else store.position_starts_ms()
     fresh: list[dict[str, Any]] = []
     for b in bills:
         if b["bill_id"] in known or not b["inst_id"].endswith("-SWAP"):
@@ -2612,9 +2641,15 @@ def preflight_demo_account(
         raw_pos = broker.get_raw_positions()
         specs = broker.load_instruments(list(ALL_10_SWAPS) + [f"{c}-USDT" for c in CARRY_3_COINS])
         bills = broker.get_funding_bills(limit=100, max_pages=3)
+        projected_starts = (
+            store.position_starts_ms(projected_orders=projected_orders)
+            if dry_run and store is not None and projected_orders
+            else None
+        )
         adl = sync_position_adjustments(
             broker, store, snap=snap, specs=specs, record=sync_adjustments and not dry_run,
             owned_base_extra=order_extra or None,
+            position_starts_override=projected_starts,
         )
 
         blockers: list[str] = []
@@ -3044,9 +3079,16 @@ def execute_demo_rebalance(
         )
     if risk_persist["hard_latched"]:
         # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
+        dry_owned = (
+            _project_dry_owned(store, adl_rows_preview, order_extra_preview)
+            if dry_run
+            else None
+        )
         return _emergency_rebalance_result(
             broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
             engage_kill_switch=bool(risk_persist.get("newly_hard_latched")), dry_run=dry_run,
+            owned_override=dry_owned,
+            snap_positions=snap.positions_qty if dry_run else None,
             extra={
                 "dd_pct": str(round(risk_persist["dd_pct"], 4)),
                 "taipei_day": risk_persist["taipei_day"],
@@ -3164,18 +3206,11 @@ def execute_demo_rebalance(
     block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only or bool(isolated)
     short_cap = dict(builder_extra.get("short_cap") or {})
     cap_insts = frozenset(builder_extra.get("no_buffer_insts") or ())
-    owned_for_rec = store.get_owned_positions_qty()
-    if dry_run:
-        with localcontext(ACCOUNTING_CTX):
-            for row in adl_rows_preview:
-                q = _dec(row.get("base_qty"), ZERO)
-                iid = str(row.get("inst_id") or "")
-                if q > ZERO and iid:
-                    owned_for_rec[iid] = owned_for_rec.get(iid, ZERO) + (q if str(row.get("side")) == "buy" else -q)
-            # R2-B2: our unresolved orders' fills a real run would have recorded in its preflight.
-            for iid, q in order_extra_preview.items():
-                owned_for_rec[iid] = owned_for_rec.get(iid, ZERO) + q
-            owned_for_rec = {k: v for k, v in owned_for_rec.items() if v != ZERO}
+    owned_for_rec = (
+        _project_dry_owned(store, adl_rows_preview, order_extra_preview)
+        if dry_run
+        else store.get_owned_positions_qty()
+    )
 
     # 2026-12-08 R2-B4: the 35% directional short cap is checked on what the engine HOLDS, not only on
     # today's targets. When price drift already pushed the held directional short book over the cap, every
@@ -3491,6 +3526,24 @@ def emergency_flatten_and_lock(
     return res
 
 
+def _project_dry_owned(
+    store: DemoExecutionStore,
+    adl_rows_preview: list[dict[str, Any]],
+    order_extra_preview: dict[str, Decimal],
+) -> dict[str, Decimal]:
+    """Read-only ownership projection for dry runs: persisted owned + previewed ADL + resolved order fills."""
+    owned = store.get_owned_positions_qty()
+    with localcontext(ACCOUNTING_CTX):
+        for row in adl_rows_preview:
+            q = _dec(row.get("base_qty"), ZERO)
+            iid = str(row.get("inst_id") or "")
+            if q > ZERO and iid:
+                owned[iid] = owned.get(iid, ZERO) + (q if str(row.get("side")) == "buy" else -q)
+        for iid, q in order_extra_preview.items():
+            owned[iid] = owned.get(iid, ZERO) + q
+        return {k: v for k, v in owned.items() if v != ZERO}
+
+
 def _emergency_rebalance_result(
     broker: OkxDemoBroker,
     store: DemoExecutionStore,
@@ -3499,23 +3552,38 @@ def _emergency_rebalance_result(
     kill_switch_path: Path | None,
     engage_kill_switch: bool,
     dry_run: bool,
+    owned_override: dict[str, Decimal] | None = None,
+    snap_positions: dict[str, Decimal] | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Rebalance-shaped result for a Kill-Switch / hard-line run (``ok`` False: no target was traded)."""
-    owned = store.get_owned_positions_qty()
-    planned = [
-        {
-            "inst_id": iid,
-            "side": "sell" if q > ZERO else "buy",
-            "qty": _fmt_dec(abs(q)),
-            "delta_usdt": "0",
-            "exec_mode": "TAKER",
-            "is_reduce": True,
-            "strategy_id": "emergency_flatten",
-            "note": reason,
-        }
-        for iid, q in sorted(owned.items())
-    ]
+    owned = owned_override if owned_override is not None else store.get_owned_positions_qty()
+    planned: list[dict[str, Any]] = []
+    for iid, own_q in sorted(owned.items()):
+        if snap_positions is not None:
+            cur_q = snap_positions.get(iid, ZERO)
+            same_sign = (cur_q > ZERO and own_q > ZERO) or (cur_q < ZERO and own_q < ZERO)
+            if cur_q == ZERO or not same_sign:
+                continue
+            close_qty = min(abs(cur_q), abs(own_q))
+            side = "sell" if cur_q > ZERO else "buy"
+        else:
+            close_qty = abs(own_q)
+            side = "sell" if own_q > ZERO else "buy"
+        if close_qty <= ZERO:
+            continue
+        planned.append(
+            {
+                "inst_id": iid,
+                "side": side,
+                "qty": _fmt_dec(close_qty),
+                "delta_usdt": "0",
+                "exec_mode": "TAKER",
+                "is_reduce": True,
+                "strategy_id": "emergency_flatten",
+                "note": reason,
+            }
+        )
     base: dict[str, Any] = {
         "ok": False,
         "dry_run": dry_run,

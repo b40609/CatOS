@@ -339,10 +339,11 @@ def verify_folder_strategy(
         if k.upper() in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "PYTHONUTF8", "COMSPEC")
     }
     safe_env["PYTHONUTF8"] = "1"
+    safe_env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", "-c", _SUBPROCESS_RUNNER],
+            [sys.executable, "-I", "-B", "-c", _SUBPROCESS_RUNNER],
             input=wire_in,
             text=True,
             capture_output=True,

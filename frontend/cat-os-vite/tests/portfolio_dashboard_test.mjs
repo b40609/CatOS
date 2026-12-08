@@ -140,3 +140,34 @@ test('預覽模式擋下所有非 GET 的 /api 請求，GET 與非 API 照常', 
     delete globalThis.window;
   }
 });
+
+test('external 排程 queued_for_daemon 回應正確區分已排入與排程無心跳警告，embedded 行為不變', async () => {
+  const mod = await server.ssrLoadModule('/src/adapters/strategy-instances-adapter.ts');
+  assert.deepEqual(
+    mod.instanceActionFeedback({ ok: true }, '已啟用，完成調倉', '失敗'),
+    { kind: 'success', text: '已啟用，完成調倉' },
+  );
+  assert.deepEqual(
+    mod.instanceActionFeedback({ ok: false, error: 'boom' }, '已啟用', '調倉失敗：boom'),
+    { kind: 'error', text: '調倉失敗：boom' },
+  );
+  assert.deepEqual(
+    mod.instanceActionFeedback({ ok: true, queued_for_daemon: true, daemon_alive: true }, '已啟用', '失敗'),
+    { kind: 'success', text: '已排入佇列；背景排程數秒內執行，結果請看執行紀錄' },
+  );
+  assert.deepEqual(
+    mod.instanceActionFeedback(
+      { ok: true, queued_for_daemon: true, daemon_alive: false, warning: '獨立排程行程目前沒有心跳' },
+      '已啟用',
+      '失敗',
+    ),
+    { kind: 'warning', text: '獨立排程行程目前沒有心跳' },
+  );
+  const fallbackWarn = mod.instanceActionFeedback(
+    { ok: true, queued_for_daemon: true, daemon_alive: false },
+    '已啟用',
+    '失敗',
+  );
+  assert.equal(fallbackWarn.kind, 'warning');
+  assert.match(fallbackWarn.text, /背景排程目前沒有心跳/);
+});

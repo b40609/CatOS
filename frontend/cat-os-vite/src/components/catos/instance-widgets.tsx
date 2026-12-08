@@ -13,9 +13,11 @@ import {
   STATE_LABEL,
   STRATEGY_COLOR,
   STRATEGY_SHORT,
+  instanceActionFeedback,
   instanceStatus,
   instancesApi,
   isoMs,
+  type InstanceActionResult,
   type InstancePreview,
   type InstancesResponse,
   type StopMode,
@@ -913,6 +915,13 @@ export function ActivityCard({ data, limit = 12, className }: { data: InstancesR
 
 // ------------------------------------------------------------------ actions & dialogs
 
+function showActionToast(res: InstanceActionResult, okText: string, failText: string) {
+  const fb = instanceActionFeedback(res, okText, failText);
+  if (fb.kind === "warning") toast.warning(fb.text);
+  else if (fb.kind === "success") toast.success(fb.text);
+  else toast.error(fb.text);
+}
+
 export function InstanceActions({
   instance,
   onChanged,
@@ -929,12 +938,15 @@ export function InstanceActions({
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [enableOpen, setEnableOpen] = useState(false);
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; error?: string }>, okText: string) => {
+  const run = async (key: string, fn: () => Promise<InstanceActionResult>, okText: string) => {
     setBusy(key);
     try {
       const res = await fn();
-      if (res.ok) toast.success(okText);
-      else toast.error(res.error ? `已改狀態，但這次調倉沒成功：${res.error}` : "已改狀態，但這次調倉沒成功");
+      showActionToast(
+        res,
+        okText,
+        res.error ? `已改狀態，但這次調倉沒成功：${res.error}` : "已改狀態，但這次調倉沒成功",
+      );
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -1030,8 +1042,11 @@ export function StopDialog({ instance, open, onOpenChange, onDone }: { instance:
     setBusy(true);
     try {
       const res = await instancesApi.stop(instance.strategy_id, keepHeld ? "flatten" : mode);
-      if (res.ok) toast.success(mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止並平掉這個策略的部位");
-      else toast.error(`已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`);
+      showActionToast(
+        res,
+        mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止並平掉這個策略的部位",
+        `已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
+      );
       onOpenChange(false);
     } catch (e) {
       toast.error((e as Error).message);
@@ -1119,8 +1134,11 @@ export function EnableDialog({ instance, open, onOpenChange, onDone, usedPct }: 
     setBusy(true);
     try {
       const res = await instancesApi.start(instance.strategy_id, alloc, isCarry ? "1" : mult);
-      if (res.ok) toast.success("已啟用，第一次調倉完成；之後每天 08:05 自動調倉，直到你按停止");
-      else toast.error(`已啟用，但第一次調倉沒成功：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`);
+      showActionToast(
+        res,
+        "已啟用，第一次調倉完成；之後每天 08:05 自動調倉，直到你按停止",
+        `已啟用，但第一次調倉沒成功：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
+      );
       onOpenChange(false);
     } catch (e) {
       toast.error((e as Error).message);
@@ -1406,7 +1424,13 @@ export function SchedulerLine({ data }: { data: InstancesResponse }) {
   const s = data.scheduler;
   const running = data.instances.filter((i) => i.state === "running").length;
   if (!s.enabled) {
-    return <Pill tone="bad">自動排程沒在跑（服務要用 start.bat 啟動）</Pill>;
+    return (
+      <Pill tone="bad">
+        {s.mode === "external"
+          ? "獨立排程行程沒在跑（未收到心跳）"
+          : "自動排程沒在跑（服務要用 start.bat 啟動）"}
+      </Pill>
+    );
   }
   if (s.error) {
     return (
