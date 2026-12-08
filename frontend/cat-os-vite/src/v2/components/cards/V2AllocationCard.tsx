@@ -25,6 +25,7 @@ interface SliceItem {
   sub: string;
   value: number;
   displayValue: string;
+  exactValue?: string;
   color: string;
   strategyId?: string;
   isLoss?: boolean;
@@ -175,7 +176,10 @@ export function V2AllocationCard() {
             label: bot?.name ?? STRATEGY_SHORT_NAME[inst.strategy_id] ?? inst.label,
             sub: `配比 ${alloc.toFixed(0)}% · ${inst.multiplier}x`,
             value: anyNotional ? notional : alloc,
-            displayValue: anyNotional ? fmtUsdt(notional) ?? "$0.00" : `${alloc.toFixed(0)}%`,
+            displayValue: anyNotional
+              ? fmtUsdt(notional, { digits: 0 }) ?? "$0"
+              : `${alloc.toFixed(0)}%`,
+            exactValue: anyNotional ? fmtUsdt(notional) ?? "$0.00" : `${alloc.toFixed(0)}%`,
             color:
               bot?.color ??
               STRATEGY_COLOR[inst.strategy_id] ??
@@ -221,7 +225,8 @@ export function V2AllocationCard() {
               label: c,
               sub: toPlotNumber(r.qty) >= 0 ? "多頭永續" : "空頭永續",
               value: v,
-              displayValue: fmtUsdt(v) ?? "—",
+              displayValue: fmtUsdt(v, { digits: 0 }) ?? "—",
+              exactValue: fmtUsdt(v) ?? "—",
               color: SWISS_PALETTE[idx % SWISS_PALETTE.length],
               nearLimit: shareOfCap >= 80,
             };
@@ -267,7 +272,8 @@ export function V2AllocationCard() {
             label: "多頭敞口",
             sub: "Long Notional",
             value: longV,
-            displayValue: fmtUsdt(longV) ?? "$0",
+            displayValue: fmtUsdt(longV, { digits: 0 }) ?? "$0",
+            exactValue: fmtUsdt(longV) ?? "$0.00",
             color: "var(--v2-up)",
           },
           {
@@ -275,7 +281,8 @@ export function V2AllocationCard() {
             label: "空頭敞口",
             sub: "Short Notional",
             value: shortV,
-            displayValue: fmtUsdt(shortV) ?? "$0",
+            displayValue: fmtUsdt(shortV, { digits: 0 }) ?? "$0",
+            exactValue: fmtUsdt(shortV) ?? "$0.00",
             color: "var(--v2-down)",
             isLoss: true,
           },
@@ -320,7 +327,8 @@ export function V2AllocationCard() {
           label: p.symbol ?? p.inst_id ?? p.bot_id,
           sub: toPlotNumber(p.position) >= 0 ? "多頭模擬" : "空頭模擬",
           value: Number.isFinite(notional) ? notional : 0,
-          displayValue: fmtUsdt(notional) ?? "$0",
+          displayValue: fmtUsdt(notional, { digits: 0 }) ?? "$0",
+          exactValue: fmtUsdt(notional) ?? "$0.00",
           color: SWISS_PALETTE[idx % SWISS_PALETTE.length],
         };
       })
@@ -361,7 +369,7 @@ export function V2AllocationCard() {
   const donutPx = sideBySide
     ? Math.max(
         76,
-        Math.min(240, Math.floor(Math.min(estBodyH, estBodyW * 0.42)))
+        Math.min(240, Math.floor(Math.min(estBodyH, estBodyW * 0.37)))
       )
     : Math.max(
         84,
@@ -453,10 +461,10 @@ export function V2AllocationCard() {
           className={`my-auto flex w-full items-center ${
             sideBySide
               ? isMicroH
-                ? "flex-row gap-3.5"
+                ? "flex-row gap-3"
                 : isCompactH
-                ? "flex-row gap-4"
-                : "flex-row gap-6"
+                ? "flex-row gap-3.5"
+                : "flex-row gap-4"
               : "flex-col gap-3"
           }`}
           data-no-drag
@@ -642,15 +650,18 @@ export function V2AllocationCard() {
                     onMouseEnter={() => setBarHoveredId(arc.id)}
                     onMouseLeave={() => setBarHoveredId(null)}
                     onClick={() => handleSliceClick(arc)}
+                    title={`${arc.label} · ${arc.exactValue ?? arc.displayValue} (${Math.round(
+                      barPct
+                    )}%)`}
                     className={`flex w-full flex-col gap-1 rounded-lg text-left transition-colors cursor-pointer ${
-                      isMicroH ? "px-2 py-1" : isCompactH ? "px-2 py-1.5" : "px-2.5 py-2"
+                      isMicroH ? "px-1.5 py-1" : isCompactH ? "px-2 py-1.5" : "px-2 py-2"
                     }`}
                     style={{
                       background: isActive ? "rgba(255,255,255,0.055)" : "transparent",
                     }}
                   >
                     <div className="flex w-full items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className="size-2 rounded-full shrink-0"
                           style={{
@@ -666,7 +677,7 @@ export function V2AllocationCard() {
                           {arc.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 v2-num">
+                      <div className="flex items-center gap-1.5 shrink-0 v2-num">
                         {!isMicroH && (
                           <span
                             className="text-t2 font-medium"
@@ -678,7 +689,7 @@ export function V2AllocationCard() {
                           </span>
                         )}
                         <span
-                          className={`${isMicroH ? "w-8" : "w-9"} text-right text-t1 font-semibold`}
+                          className={`${isMicroH ? "min-w-[26px]" : "min-w-[28px]"} text-right text-t1 font-semibold`}
                           style={{
                             color: arc.nearLimit ? "var(--v2-warn)" : "var(--v2-muted)",
                           }}

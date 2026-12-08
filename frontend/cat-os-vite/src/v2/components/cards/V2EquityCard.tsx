@@ -1426,10 +1426,10 @@ export function V2EquityCard() {
                 </div>
               </div>
 
-              {/* 2×2 無盒純文字統計網格（零灰方塊、直接對齊卡面，輕盈耐看） */}
+              {/* 2×2 無盒純文字統計網格（零灰方塊、右欄微加寬讓累計費/資費不截斷） */}
               <div
-                className={`grid grid-cols-2 border-t border-white/[0.06] ${
-                  isCompactH ? "pt-2 gap-x-3 gap-y-1.5" : "pt-3 gap-x-4 gap-y-2.5"
+                className={`grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] border-t border-white/[0.06] ${
+                  isCompactH ? "pt-2 gap-x-2.5 gap-y-1.5" : "pt-3 gap-x-3 gap-y-2.5"
                 }`}
               >
                 <div className="min-w-0">
@@ -1474,19 +1474,52 @@ export function V2EquityCard() {
                   <div className="text-t1 text-muted-foreground truncate">
                     {pf ? "委託 / 保護單" : "有效槓桿"}
                   </div>
-                  <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground truncate">
-                    {pf
-                      ? `${fig?.ordersCount ?? 0} 筆 · ${fig?.algoOrderCount ?? 0} 保護`
-                      : summary?.effective_leverage
-                      ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
-                      : "—"}
+                  <div
+                    className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap"
+                    title={
+                      pf
+                        ? `委託 ${fig?.ordersCount ?? 0} 筆 · 保護單 ${fig?.algoOrderCount ?? 0} 筆`
+                        : undefined
+                    }
+                  >
+                    {pf ? (
+                      <>
+                        <span>{fig?.ordersCount ?? 0}</span>
+                        <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
+                        <span>{fig?.algoOrderCount ?? 0}</span>
+                      </>
+                    ) : summary?.effective_leverage ? (
+                      `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                    ) : (
+                      "—"
+                    )}
                   </div>
                 </div>
 
                 <div className="min-w-0">
                   <div className="text-t1 text-muted-foreground truncate">累計費 / 資費</div>
-                  <div className="v2-num mt-0.5 text-t2 font-medium text-muted-foreground truncate">
-                    {maskMoney(fig?.fees ?? null)} / {maskMoney(fig?.funding ?? null, true)}
+                  <div
+                    className="v2-num mt-0.5 flex flex-wrap items-baseline gap-x-1 text-t2 font-medium text-foreground/85 leading-snug"
+                    title={`累計手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
+                      fig?.funding ?? null,
+                      true
+                    )}`}
+                  >
+                    <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
+                    <span className="text-muted-foreground/50">/</span>
+                    <span
+                      className="whitespace-nowrap"
+                      style={{
+                        color:
+                          (fig?.funding ?? 0) > 0
+                            ? "var(--v2-up)"
+                            : (fig?.funding ?? 0) < 0
+                            ? "var(--v2-down)"
+                            : "var(--v2-muted)",
+                      }}
+                    >
+                      {maskMoney(fig?.funding ?? null, true)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1690,31 +1723,21 @@ export function V2EquityCard() {
                     </g>
                   ))}
 
-                  {/* 風控與 0% 基準參考線 */}
+                  {/* 風控與 0% 基準參考線（底層只畫線條，標籤移至主曲線之上加暗底墊防壓線） */}
                   {riskLines.map((rl) => {
                     if (rl.yVal < yMin || rl.yVal > yMax) return null;
                     const y = Math.round(toY(rl.yVal)) + 0.5;
                     return (
-                      <g key={rl.label}>
-                        <line
-                          x1={padL}
-                          x2={padL + plotW}
-                          y1={y}
-                          y2={y}
-                          stroke={rl.color}
-                          strokeWidth="1"
-                          strokeDasharray={rl.dashed ? "4 4" : undefined}
-                        />
-                        <text
-                          x={padL + 6}
-                          y={y - 4}
-                          fill={rl.color}
-                          fontSize="10"
-                          fontFamily="var(--v2-font-mono)"
-                        >
-                          {rl.label}
-                        </text>
-                      </g>
+                      <line
+                        key={rl.label}
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={y}
+                        y2={y}
+                        stroke={rl.color}
+                        strokeWidth="1"
+                        strokeDasharray={rl.dashed ? "4 4" : undefined}
+                      />
                     );
                   })}
 
@@ -1811,6 +1834,48 @@ export function V2EquityCard() {
                         strokeWidth="1"
                         opacity={seriesOpacity("layer:fills", 0.95)}
                       />
+                    );
+                  })}
+
+                  {/* 風控與基準線標籤膠囊（置於主曲線之上並加半透明深黑底墊，避免曲線壓字） */}
+                  {riskLines.map((rl) => {
+                    if (rl.yVal < yMin || rl.yVal > yMax) return null;
+                    const y = Math.round(toY(rl.yVal)) + 0.5;
+                    const pillH = 15;
+                    const pillW =
+                      Math.ceil(
+                        Array.from(rl.label).reduce(
+                          (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 10 : 6.2),
+                          0
+                        )
+                      ) + 10;
+                    const pillY = y - pillH - 2 < padT ? y + 3 : y - pillH - 2;
+                    const textFill = rl.color.startsWith("rgba(")
+                      ? "rgba(244,236,220,0.78)"
+                      : rl.color;
+                    return (
+                      <g key={`lbl-${rl.label}`}>
+                        <rect
+                          x={padL + 4}
+                          y={pillY}
+                          width={pillW}
+                          height={pillH}
+                          rx="3.5"
+                          fill="rgba(7, 9, 13, 0.86)"
+                          stroke={rl.color}
+                          strokeOpacity="0.28"
+                          strokeWidth="0.75"
+                        />
+                        <text
+                          x={padL + 9}
+                          y={pillY + 10.5}
+                          fill={textFill}
+                          fontSize="9.5"
+                          fontFamily="var(--v2-font-mono)"
+                        >
+                          {rl.label}
+                        </text>
+                      </g>
                     );
                   })}
 
