@@ -187,7 +187,7 @@ function OptimizationPage() {
                     目前尚無優化任務紀錄，點擊右上角發起新任務。
                   </p>
                 ) : (
-                  <div className="space-y-1.5 max-h-[480px] overflow-y-auto pr-1">
+                  <div className="space-y-1.5 lg:max-h-[480px] lg:overflow-y-auto lg:pr-1">
                     {optRuns.map((r) => {
                       const isSelected = selectedRun?.run_id === r.run_id;
                       return (

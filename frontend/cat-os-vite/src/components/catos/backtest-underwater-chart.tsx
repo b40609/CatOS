@@ -127,6 +127,14 @@ export function BacktestUnderwaterChart({
   const displayReturn = formatDecimal(returnPct, { digits: 2, sign: true, suffix: "%" }, "--");
   const displayMaxDd = formatDrawdownPct(maxDrawdownPct);
 
+  const minDd = chartData.reduce((m, p) => Math.min(m, p.dd), 0);
+  const ddDigits = Math.abs(minDd) > 0 && Math.abs(minDd) < 1 ? 2 : 1;
+  const formatDdTick = (v: number): string => {
+    const eps = ddDigits >= 2 ? 0.005 : 0.05;
+    const clean = Math.abs(v) < eps ? 0 : v;
+    return `${clean.toFixed(ddDigits)}%`;
+  };
+
   return (
     <div className="rounded-xl border border-border/80 bg-surface/90 overflow-hidden shadow-xs backdrop-blur-md">
       {/* 標頭與模式切換 */}
@@ -252,7 +260,7 @@ export function BacktestUnderwaterChart({
             </div>
             <div className="h-[92px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 2, right: 10, left: -20, bottom: 0 }}>
+                <AreaChart data={chartData} margin={{ top: 2, right: 10, left: -12, bottom: 0 }}>
                   <defs>
                     <linearGradient id="underwaterGrad" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="var(--color-down)" stopOpacity={0.0} />
@@ -261,10 +269,13 @@ export function BacktestUnderwaterChart({
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" opacity={0.25} />
                   <XAxis dataKey="date" tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }} />
-                  <YAxis domain={["dataMin", 0]} tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }} tickFormatter={(v: number) => `${v.toFixed(1)}%`} />
+                  <YAxis domain={["dataMin", 0]} tick={{ fontSize: 9, fill: "var(--color-muted-foreground)" }} tickFormatter={formatDdTick} />
                   <Tooltip
                     contentStyle={{ backgroundColor: "var(--color-surface)", borderColor: "var(--color-border)", fontSize: "11px", fontFamily: "var(--font-mono)" }}
-                    formatter={(v: number) => [`${v.toFixed(2)}%`, "距峰頂回撤"]}
+                    formatter={(v: number) => {
+                      const clean = Math.abs(v) < 0.005 ? 0 : v;
+                      return [`${clean.toFixed(2)}%`, "距峰頂回撤"];
+                    }}
                   />
                   <Area type="monotone" dataKey="dd" stroke="var(--color-down)" strokeWidth={1.5} fill="url(#underwaterGrad)" isAnimationActive={false} />
                 </AreaChart>

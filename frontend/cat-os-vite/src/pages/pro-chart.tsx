@@ -233,6 +233,8 @@ function ProChartPage() {
     const chart = chartRef.current;
     if (!chart) return;
 
+    const chartFontFamily = '"JetBrains Mono", "SF Mono", "Menlo", "Consolas", ui-monospace, monospace';
+
     chart.setStyles({
       grid: {
         show: true,
@@ -262,6 +264,14 @@ function ProChartPage() {
         },
         priceMark: {
           show: true,
+          high: {
+            textSize: 10,
+            textFamily: chartFontFamily,
+          },
+          low: {
+            textSize: 10,
+            textFamily: chartFontFamily,
+          },
           last: {
             show: true,
             upColor: conv.upHex,
@@ -283,11 +293,11 @@ function ProChartPage() {
       },
       xAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11 },
+        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
       },
       yAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11 },
+        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
       },
       separator: { color: "rgba(255,255,255,0.08)" },
       crosshair: {
@@ -352,6 +362,7 @@ function ProChartPage() {
       chart.setPaneOptions({ id: subPaneId, height: subHeight, minHeight: 72 });
     });
     chart.setPaneOptions({ id: "candle_pane", minHeight: 240 });
+    chart.overrideYAxis({ paneId: "candle_pane", gap: { top: 0.28, bottom: 0.1 } });
     chart.resize();
 
     // Key support & resistance overlays
@@ -774,7 +785,7 @@ function ProChartPage() {
             )}
 
             {/* KLineChart v10 容器 */}
-            <div className="relative h-[460px] sm:h-[520px] w-full bg-background/40">
+            <div className="relative h-[460px] sm:h-[520px] xl:h-auto xl:min-h-[520px] xl:flex-1 w-full bg-background/40">
               <div ref={chartHostRef} className="size-full" />
               {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">

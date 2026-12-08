@@ -243,14 +243,22 @@ function PerformanceInner() {
             <button
               type="button"
               onClick={() => navigate("/")}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-t2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-t2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
               style={{
                 background: "var(--v2-surface)",
                 border: "1px solid var(--v2-border)",
               }}
             >
-              <ArrowLeft className="size-3.5" />
-              <span>{isZh ? "返回帳戶總覽" : "Overview"}</span>
+              <ArrowLeft className="size-3.5 shrink-0" />
+              <span>
+                {isZh ? (
+                  <>
+                    <span className="hidden sm:inline">返回帳戶</span>總覽
+                  </>
+                ) : (
+                  "Overview"
+                )}
+              </span>
             </button>
             <div className="min-w-0">
               <h1 className="text-t6 font-semibold tracking-tight text-foreground truncate">
@@ -367,9 +375,13 @@ function PerformanceInner() {
             >
               {fmtUsdt(metrics.expectancyUsdt, { sign: true }) ?? "—"}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground truncate">
-              最佳 {fmtUsdt(metrics.bestDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"} / 最差{" "}
-              {fmtUsdt(metrics.worstDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"}
+            <div className="v2-num mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-t1 text-muted-foreground leading-snug">
+              <span className="whitespace-nowrap">
+                最佳 {fmtUsdt(metrics.bestDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"}
+              </span>
+              <span className="whitespace-nowrap">
+                最差 {fmtUsdt(metrics.worstDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"}
+              </span>
             </div>
           </div>
 
