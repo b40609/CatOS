@@ -45,6 +45,18 @@ function nextHudUnit(u: HudUnit): HudUnit {
   return u === "pct" ? "leverage" : u === "leverage" ? "money" : "pct";
 }
 
+/** 依圓心內圈可用寬度動態計算字級（考量等寬字體與負數／小數），確保長數值（如 -$2,285.81、+$123,456）永不撞擊圓環 */
+function calcDonutHudFontSize(text: string, innerPx: number, maxPx: number, minPx = 10): number {
+  let units = 0;
+  for (const ch of text) {
+    if (/[\u3000-\u9fff\uff00-\uffef]/.test(ch)) units += 1.05;
+    else units += 0.65;
+  }
+  if (units <= 0) return maxPx;
+  const safeW = innerPx * 0.76;
+  return Math.max(minPx, Math.min(maxPx, Math.floor(safeW / units)));
+}
+
 /**
  * 需求 3（3A + 使用者精修交互）：
  * - 上方比例尺專注 100% 帳戶資金結構（保證金占用 IMR + 現貨資產 Spot + 可用 USDT）
@@ -418,9 +430,12 @@ export function V2AllocationCard() {
 
   const totalSliceVal = useMemo(() => slices.reduce((a, s) => a + s.value, 0), [slices]);
 
-  // 圓餅幾何
-  const R = 68;
+  // 圓餅幾何（修長錶盤比例，提供更充裕的圓心安全寬度）
+  const R = 72;
   const C = 2 * Math.PI * R;
+  const donutPx = sideBySide ? 160 : 136;
+  const innerCirclePx = (130 / 180) * donutPx;
+  const hudValueFontPx = calcDonutHudFontSize(hudValue, innerCirclePx, sideBySide ? 22 : 18, 10);
   const arcData = useMemo(() => {
     let acc = 0;
     return slices.map((s) => {
@@ -456,7 +471,7 @@ export function V2AllocationCard() {
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
         <h3 className="text-t4 font-semibold text-foreground truncate">
-          {isZh ? "資產結構與持倉額度" : "Structure & Exposure"}
+          {isZh ? "資金配置總覽" : "Capital Allocation"}
         </h3>
         <div className="flex items-center gap-0.5 shrink-0" role="tablist" data-no-drag>
           {(
@@ -553,7 +568,9 @@ export function V2AllocationCard() {
           data-no-drag
         >
           <div
-            className={`relative shrink-0 ${sideBySide ? "size-[156px]" : "size-[128px]"}`}
+            data-testid="v2-allocation-donut"
+            className="relative shrink-0"
+            style={{ width: donutPx, height: donutPx }}
           >
             <svg viewBox="0 0 180 180" className="size-full -rotate-90">
               <circle
@@ -562,7 +579,7 @@ export function V2AllocationCard() {
                 r={R}
                 fill="none"
                 stroke="rgba(244,236,220,0.07)"
-                strokeWidth="13"
+                strokeWidth="11"
               />
               {arcData.map((arc) => {
                 const isActive = activeSlice?.id === arc.id;
@@ -575,7 +592,7 @@ export function V2AllocationCard() {
                     r={R}
                     fill="none"
                     stroke={arc.color}
-                    strokeWidth={isActive ? 16 : 13}
+                    strokeWidth={isActive ? 14 : 11}
                     strokeDasharray={`${arc.len} ${C}`}
                     strokeDashoffset={arc.offset}
                     strokeLinecap="butt"
@@ -591,8 +608,8 @@ export function V2AllocationCard() {
               })}
             </svg>
 
-            {/* 中心圓互動 HUD（獨立按鈕區：點數字循環切單位，或直接點 % · x · $ 任一項） */}
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center">
+            {/* 中心圓互動 HUD：遵循圓形幾何（上小標 → 正圓心最寬處放主數值 → 下單位切換／輔值），不撞環、不跳動 */}
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
               {activeSlice ? (
                 <button
                   type="button"
@@ -603,43 +620,66 @@ export function V2AllocationCard() {
                     }
                   }}
                   title="點擊解除鎖定，返回總覽"
-                  className="pointer-events-auto flex flex-col items-center justify-center max-w-full cursor-pointer"
+                  style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
+                  className="pointer-events-auto flex flex-col items-center justify-center gap-1 rounded-full px-1 py-1 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)]"
                 >
-                  <span className="text-t1 text-muted-foreground truncate max-w-[104px]">
+                  <span
+                    className="text-t1 leading-none text-muted-foreground truncate"
+                    style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
+                  >
                     {activeSlice.label}
                   </span>
-                  <span className="v2-num mt-0.5 text-lg font-bold text-foreground leading-tight">
+                  <span
+                    className="v2-num font-bold text-foreground leading-none tracking-tight whitespace-nowrap"
+                    style={{
+                      fontSize: calcDonutHudFontSize(
+                        `${Math.round(activeSlice.share * 100)}%`,
+                        innerCirclePx,
+                        sideBySide ? 22 : 19,
+                        12
+                      ),
+                    }}
+                  >
                     {(activeSlice.share * 100).toFixed(0)}%
                   </span>
-                  <span className="v2-num text-t1 text-muted-foreground">
+                  <span
+                    className="v2-num text-t1 leading-none text-muted-foreground whitespace-nowrap truncate"
+                    style={{ maxWidth: Math.round(innerCirclePx * 0.74) }}
+                  >
                     {activeSlice.displayValue}
                   </span>
                 </button>
               ) : (
-                <div className="pointer-events-auto flex flex-col items-center justify-center max-w-full">
+                <div
+                  style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
+                  className="pointer-events-auto flex flex-col items-center justify-center"
+                >
                   <button
                     type="button"
                     disabled={!canToggleUnit}
                     onClick={() => canToggleUnit && setHudUnit((u) => nextHudUnit(u))}
                     title={canToggleUnit ? "點擊切換顯示單位（% → x → $）" : undefined}
-                    className={`flex flex-col items-center justify-center max-w-full ${
+                    className={`flex flex-col items-center justify-center gap-1 rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
                       canToggleUnit ? "cursor-pointer" : "cursor-default"
                     }`}
                   >
                     <span
-                      className="v2-num text-xl font-bold leading-tight tracking-tight"
-                      style={{ color: hudColor }}
+                      className="text-t1 leading-none text-muted-foreground truncate"
+                      style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
+                    >
+                      {hudSub}
+                    </span>
+                    <span
+                      className="v2-num font-bold leading-none whitespace-nowrap"
+                      style={{ color: hudColor, fontSize: hudValueFontPx, letterSpacing: "-0.02em" }}
                     >
                       {hudValue}
-                    </span>
-                    <span className="mt-0.5 text-t1 text-muted-foreground truncate max-w-[112px]">
-                      {hudSub}
                     </span>
                   </button>
 
                   {canToggleUnit && (
                     <div
-                      className="v2-num mt-1.5 inline-flex items-center gap-1.5 text-t1"
+                      className="v2-num mt-1.5 inline-flex items-center gap-1 text-t1 leading-none"
                       role="group"
                       aria-label="切換圓餅中心單位"
                     >
@@ -652,13 +692,13 @@ export function V2AllocationCard() {
                       ).map((u, i) => {
                         const on = hudUnit === u.id;
                         return (
-                          <span key={u.id} className="inline-flex items-center gap-1.5">
-                            {i > 0 && <span className="text-muted-foreground/40">·</span>}
+                          <span key={u.id} className="inline-flex items-center gap-1">
+                            {i > 0 && <span className="text-muted-foreground/35 select-none">·</span>}
                             <button
                               type="button"
                               onClick={() => setHudUnit(u.id)}
                               aria-pressed={on}
-                              className="px-0.5 transition-colors cursor-pointer"
+                              className="rounded-sm px-0.5 py-0.5 leading-none transition-colors cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)]"
                               style={{
                                 color: on ? "var(--v2-accent)" : "var(--v2-dim)",
                                 fontWeight: on ? 700 : 500,
