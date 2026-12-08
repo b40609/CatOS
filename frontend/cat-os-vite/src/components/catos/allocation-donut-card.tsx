@@ -3,6 +3,7 @@ import { memo, useMemo, useRef, useState } from "react";
 import { useStableSize } from "@/lib/sidebar-motion";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { cn } from "@/lib/utils";
 import { useCatStore } from "@/state/catStore";
 import type { BotControlState, DecimalString, PositionDTO, RiskStatus } from "@/contracts";
@@ -1135,15 +1136,16 @@ export const AllocationDonutCard = memo(function AllocationDonutCard({ className
           title="資金配置總覽"
           subtext={
             !isSuperNarrow ? (
-              <span
-                className={cn(
-                  "px-2 py-0.5 rounded-[4px] text-t1 font-medium leading-none shrink-0 whitespace-nowrap border-0",
-                  statusChip.className
-                )}
-                title={statusTooltip}
-              >
-                {statusChip.label}
-              </span>
+              <V2Tooltip label={statusTooltip} disabled={!statusTooltip} side="bottom">
+                <span
+                  className={cn(
+                    "px-2 py-0.5 rounded-[4px] text-t1 font-medium leading-none shrink-0 whitespace-nowrap border-0",
+                    statusChip.className
+                  )}
+                >
+                  {statusChip.label}
+                </span>
+              </V2Tooltip>
             ) : undefined
           }
         />
@@ -1177,12 +1179,11 @@ export const AllocationDonutCard = memo(function AllocationDonutCard({ className
           <div className="flex flex-col items-center justify-center gap-1.5 shrink-0">
             {renderDonut()}
             {!isFlat && (
-              <span
-                className="text-t1 font-sans text-muted-foreground text-center leading-tight max-w-[230px] truncate"
-                title={`${VIEW_CAPTION[viewMode]} · ${donutFootCaption}`}
-              >
-                {donutFootCaption}
-              </span>
+              <V2Tooltip label={`${VIEW_CAPTION[viewMode]} · ${donutFootCaption}`} side="top">
+                <span className="text-t1 font-sans text-muted-foreground text-center leading-tight max-w-[230px] truncate">
+                  {donutFootCaption}
+                </span>
+              </V2Tooltip>
             )}
           </div>
 

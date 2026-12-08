@@ -10,6 +10,7 @@
 import { useState } from "react";
 import { OctagonX, ShieldCheck, Unlock } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { ResearchApiError } from "@/adapters/research-api-adapter";
 import { stateAdapter } from "@/state/stateAdapter";
 import { useCatStore } from "@/state/catStore";
@@ -144,7 +145,9 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
                 {record.action === "engage" ? "觸發" : "解除"}
               </span>
               <span className="w-12 shrink-0">{actorLabel(record.actor)}</span>
-              <span className="truncate" title={record.reason}>{record.reason}</span>
+              <V2Tooltip label={record.reason} disabled={!record.reason} side="top">
+                <span className="truncate">{record.reason}</span>
+              </V2Tooltip>
             </div>
           ))}
         </div>

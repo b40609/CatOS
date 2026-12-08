@@ -2,15 +2,18 @@ import { Panel } from "@/components/catos/shell";
 import type { TradeStats } from "@/adapters/research-api-adapter";
 import { cn } from "@/lib/utils";
 import { formatDecimal, formatRatioPct, toneOf } from "@/lib/format";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 const USDT = { digits: 2, sign: true, suffix: " USDT" } as const;
 
 function Cell({ label, value, tone, hint }: { label: string; value: string; tone?: string; hint?: string }) {
   return (
-    <div className="min-w-0 bg-surface px-3 py-2.5" title={hint}>
-      <span className="block font-sans text-t1 text-muted-foreground">{label}</span>
-      <span className={cn("mt-0.5 block font-mono text-sm font-semibold tabular-nums text-foreground", tone)}>{value}</span>
-    </div>
+    <V2Tooltip label={hint ?? ""} disabled={!hint} side="top">
+      <div className="min-w-0 bg-surface px-3 py-2.5">
+        <span className="block font-sans text-t1 text-muted-foreground">{label}</span>
+        <span className={cn("mt-0.5 block font-mono text-sm font-semibold tabular-nums text-foreground", tone)}>{value}</span>
+      </div>
+    </V2Tooltip>
   );
 }
 

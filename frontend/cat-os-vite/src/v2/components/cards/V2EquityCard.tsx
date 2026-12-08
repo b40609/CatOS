@@ -1,0 +1,2225 @@
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Eye, EyeOff, X } from "lucide-react";
+import { useCatStore } from "@/state/catStore";
+import { StateAdapter } from "@/state/stateAdapter";
+import { usePortfolioDashboard } from "@/state/dashboardData";
+import {
+  STRATEGY_SHORT_NAME,
+  coinOf,
+  fmtPct,
+  fmtUsdt,
+  portfolioEquityCurve,
+  portfolioFigures,
+} from "@/lib/portfolio-dashboard";
+import { STRATEGY_COLOR } from "@/adapters/strategy-instances-adapter";
+import type { ProCandleBar } from "@/adapters/pro-analytics-adapter";
+import { useStableSize } from "@/lib/sidebar-motion";
+import { formatClock, formatDateTime, toPlotNumber } from "@/lib/format";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { pickColorForOverlay, type OverlaySymbolItem } from "./CompareSymbolPicker";
+import { ChartLayersPopover, type ChartLayerFlags } from "./ChartLayersPopover";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
+
+type RangeKey = "24H" | "7D" | "30D" | "ALL";
+
+const RANGE_MS: Record<RangeKey, number | null> = {
+  "24H": 24 * 3600 * 1000,
+  "7D": 7 * 24 * 3600 * 1000,
+  "30D": 30 * 24 * 3600 * 1000,
+  ALL: null,
+};
+
+interface PlotPoint {
+  t: number;
+  v: number;
+}
+
+interface FillDot {
+  id: string;
+  idx: number;
+  t: number;
+  side: "buy" | "sell";
+  label: string;
+  priceText: string;
+}
+
+/** 依主曲線實際涵蓋時間跨度選擇 OKX 最高解析度 K 線週期 */
+function pickOptimalInterval(spanMs: number): "5m" | "15m" | "1H" | "4H" | "1D" {
+  const hours = spanMs / 3600_000;
+  if (hours <= 24) return "5m";
+  if (hours <= 74) return "15m";
+  if (hours <= 295) return "1H";
+  if (hours <= 1180) return "4H";
+  return "1D";
+}
+
+/** 精準時間軸內插並以主曲線起點 t[0] 處插值價作為 0.00% 基準 */
+function interpolateSeriesPct(baseTimes: number[], raw: PlotPoint[]): Array<number | null> {
+  if (raw.length < 2 || baseTimes.length === 0) return baseTimes.map(() => null);
+  const sorted = [...raw].sort((a, b) => a.t - b.t);
+  const minT = sorted[0].t;
+  const maxT = sorted[sorted.length - 1].t;
+
+  const valueAt = (t: number): number | null => {
+    if (t <= minT) return sorted[0].v;
+    if (t >= maxT) return sorted[sorted.length - 1].v;
+    let lo = 0;
+    let hi = sorted.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid].t <= t) lo = mid;
+      else hi = mid;
+    }
+    const a = sorted[lo];
+    const b = sorted[hi];
+    if (b.t <= a.t) return a.v;
+    const ratio = (t - a.t) / (b.t - a.t);
+    return a.v + (b.v - a.v) * ratio;
+  };
+
+  const baseVal = valueAt(baseTimes[0]);
+  if (baseVal === null || Math.abs(baseVal) < 1e-12) return baseTimes.map(() => null);
+
+  return baseTimes.map((t) => {
+    const v = valueAt(t);
+    if (v === null) return null;
+    return ((v - baseVal) / Math.abs(baseVal)) * 100;
+  });
+}
+
+/** 對過密點列做保峰谷抽稀 */
+function downsamplePreservingExtrema<T extends { t: number; v: number }>(
+  pts: T[],
+  maxPts: number
+): T[] {
+  if (pts.length <= maxPts) return pts;
+  const step = pts.length / (maxPts / 2);
+  const out: T[] = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i += step) {
+    const start = Math.floor(i);
+    const end = Math.min(pts.length - 1, Math.floor(i + step));
+    let minPt = pts[start];
+    let maxPt = pts[start];
+    for (let k = start; k < end; k++) {
+      if (pts[k].v < minPt.v) minPt = pts[k];
+      if (pts[k].v > maxPt.v) maxPt = pts[k];
+    }
+    if (minPt.t <= maxPt.t) {
+      out.push(minPt);
+      if (maxPt !== minPt) out.push(maxPt);
+    } else {
+      out.push(maxPt);
+      if (minPt !== maxPt) out.push(minPt);
+    }
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** 右側末端標籤防碰撞避讓演算法 */
+function resolveTagCollisions(
+  tags: Array<{ id: string; label: string; valueText: string; y: number; color: string }>,
+  minY: number,
+  maxY: number,
+  gap = 18
+) {
+  const sorted = [...tags]
+    .sort((a, b) => a.y - b.y)
+    .map((t) => ({ ...t, py: Math.max(minY, Math.min(maxY, t.y)) }));
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].py - sorted[i - 1].py < gap) {
+      sorted[i].py = sorted[i - 1].py + gap;
+    }
+  }
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    if (sorted[i].py > maxY) {
+      sorted[i].py = maxY;
+      for (let j = i - 1; j >= 0; j--) {
+        if (sorted[j + 1].py - sorted[j].py < gap) {
+          sorted[j].py = Math.max(minY, sorted[j + 1].py - gap);
+        }
+      }
+    }
+  }
+  return sorted;
+}
+
+function findNearestIndex(times: number[], targetT: number): number {
+  let lo = 0;
+  let hi = times.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] < targetT) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(times[lo - 1] - targetT) < Math.abs(times[lo] - targetT)) {
+    return lo - 1;
+  }
+  return lo;
+}
+
+const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
+  showRiskLines: true,
+  showDrawdown: false,
+  showHwm: false,
+  showFills: false,
+  showAlpha: false,
+  logScale: false,
+};
+
+/**
+ * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
+ */
+export const V2EquityCard = memo(function V2EquityCard() {
+  const pf = usePortfolioDashboard();
+  const pfData = pf?.data ?? null;
+  const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
+
+  const summary = useCatStore((s) => s.summary);
+  const risk = useCatStore((s) => s.risk);
+  const bots = useCatStore((s) => s.bots);
+  const positions = useCatStore((s) => s.positions);
+  const events = useCatStore((s) => s.events);
+  const rosterBots = useV2BotRosterStore((s) => s.bots);
+
+  const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
+  const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
+  const lang = useV2ThemeStore((s) => s.config.language);
+  const isZh = lang !== "en";
+
+  const [range, setRange] = useState<RangeKey>("ALL");
+  const [overlays, setOverlays] = useState<OverlaySymbolItem[]>([]);
+  const [strategyOverlays, setStrategyOverlays] = useState<string[]>([]);
+  const [flags, setFlags] = useState<ChartLayerFlags>(DEFAULT_LAYER_FLAGS);
+  const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
+  const [isolatedLayerId, setIsolatedLayerId] = useState<string | null>(null);
+  const [masked, setMasked] = useState(false);
+  const [hoveredScale, setHoveredScale] = useState<string | null>(null);
+
+  // 帳戶資金結構細條（100% 總權益拆解：歸位至總權益正下方，與右卡曝險圓餅徹底分工）
+  const structureSegments = useMemo(() => {
+    if (pf && pfData?.account && fig && fig.equity && fig.equity > 0) {
+      const equity = fig.equity;
+      const imr = Math.max(0, Math.min(equity, fig.imr ?? 0));
+      const spotNonUsdt = (pfData.account.spot ?? []).reduce((acc, s) => {
+        if (s.ccy === "USDT") return acc;
+        const usd = toPlotNumber(s.eq_usd);
+        return acc + (Number.isFinite(usd) && usd > 0 ? usd : 0);
+      }, 0);
+      const spotClamped = Math.max(0, Math.min(equity - imr, spotNonUsdt));
+      const availClamped = Math.max(0, Math.min(equity - imr - spotClamped, fig.availUsdt ?? 0));
+      const reserved = Math.max(0, equity - imr - spotClamped - availClamped);
+      const total = Math.max(1e-6, equity);
+
+      const segs: Array<{ id: string; label: string; value: number; pct: number; color: string }> = [];
+      if (imr > 0.01) {
+        segs.push({ id: "imr", label: "保證金", value: imr, pct: (imr / total) * 100, color: "#C8A96E" });
+      }
+      if (spotClamped > 0.01) {
+        segs.push({ id: "spot", label: "現貨", value: spotClamped, pct: (spotClamped / total) * 100, color: "#6E9EC9" });
+      }
+      if (reserved > 1) {
+        segs.push({ id: "reserved", label: "凍結", value: reserved, pct: (reserved / total) * 100, color: "#9E8CE8" });
+      }
+      segs.push({
+        id: "avail",
+        label: "可用",
+        value: availClamped,
+        pct: (availClamped / total) * 100,
+        color: "rgba(244,236,220,0.22)",
+      });
+      return segs;
+    }
+
+    const eq = summary?.equity ? toPlotNumber(summary.equity) : 0;
+    const notionalUsed = positions.reduce(
+      (acc, p) => acc + Math.abs(toPlotNumber(p.notional ?? "0") || 0),
+      0
+    );
+    const used = Math.min(eq, Math.max(0, notionalUsed));
+    const avail = Math.max(0, eq - used);
+    const total = Math.max(1e-6, eq);
+    return [
+      { id: "used", label: "占用", value: used, pct: eq > 0 ? (used / total) * 100 : 0, color: "#C8A96E" },
+      { id: "avail", label: "可用", value: avail, pct: eq > 0 ? (avail / total) * 100 : 100, color: "rgba(244,236,220,0.22)" },
+    ];
+  }, [pf, pfData, fig, summary, positions]);
+  const activeScaleSeg = structureSegments.find((s) => s.id === hoveredScale) ?? null;
+
+  // 高精度滑鼠十字準星狀態
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoverClient, setHoverClient] = useState<{ x: number; y: number } | null>(null);
+
+  // K 線快取（key = `${instId}:${interval}`）
+  const [candleCache, setCandleCache] = useState<Record<string, ProCandleBar[]>>({});
+  const [loadingIds, setLoadingIds] = useState<Set<string>>(new Set());
+  const [errorByInst, setErrorByInst] = useState<Record<string, string>>({});
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const chartBoxRef = useRef<HTMLDivElement>(null);
+  const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
+  const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
+  const [heightTier, setHeightTier] = useState<"full" | "compact" | "micro">("compact");
+
+  useEffect(() => {
+    const h = stableCardSize.height;
+    if (h <= 0) return;
+    // 遲滯區間防止 3C / 臨界高度反覆切檔，並確保 216–274px 矮卡切入精簡 micro 態、不腰斬安全墊與四格帳本
+    setHeightTier((prev) => {
+      if (prev === "micro") {
+        if (h >= 400) return "full";
+        if (h >= 290) return "compact";
+        return "micro";
+      }
+      if (prev === "compact") {
+        if (h < 274) return "micro";
+        if (h >= 400) return "full";
+        return "compact";
+      }
+      if (h < 274) return "micro";
+      if (h < 384) return "compact";
+      return "full";
+    });
+  }, [stableCardSize.height]);
+
+  const cardW = stableCardSize.width;
+  const chartSize = {
+    w: Math.max(200, stableChartSize.width),
+    h: Math.max(72, stableChartSize.height),
+  };
+  const isMicroH = heightTier === "micro";
+  const isCompactH = heightTier === "compact" || isMicroH;
+
+  const botByStrategy = useMemo(() => {
+    const m = new Map<string, (typeof rosterBots)[number]>();
+    for (const b of rosterBots) {
+      if (b.strategyId) m.set(b.strategyId, b);
+    }
+    return m;
+  }, [rosterBots]);
+
+  // 1. 帳戶主曲線
+  const rawAccountCurve: PlotPoint[] = useMemo(() => {
+    if (pf) {
+      if (!pfData) return [];
+      return portfolioEquityCurve(pfData)
+        .map((p) => ({ t: p.time_ms, v: toPlotNumber(p.equity) }))
+        .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+    }
+    const runId = bots[0]?.current_run_id ?? null;
+    return StateAdapter.equityCurve(events, runId)
+      .filter(
+        (p): p is typeof p & { time_ms: number } =>
+          typeof p.time_ms === "number" && Number.isFinite(p.time_ms)
+      )
+      .map((p) => ({ t: p.time_ms, v: toPlotNumber(p.equity) }))
+      .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+  }, [pf, pfData, bots, events]);
+
+  // 2. 單策略 / Bot 聚焦曲線
+  const focusedInstance = useMemo(() => {
+    if (!pfData || !focusedStrategyId) return null;
+    return pfData.instances.find((i) => i.strategy_id === focusedStrategyId) ?? null;
+  }, [pfData, focusedStrategyId]);
+
+  const focusedBot = focusedInstance ? botByStrategy.get(focusedInstance.strategy_id) ?? null : null;
+
+  const rawPrimaryCurve: PlotPoint[] = useMemo(() => {
+    if (focusedInstance && focusedInstance.pnl_curve?.length >= 2) {
+      return focusedInstance.pnl_curve
+        .map(([ts, val]) => ({ t: Date.parse(ts), v: toPlotNumber(val) }))
+        .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+    }
+    return rawAccountCurve;
+  }, [focusedInstance, rawAccountCurve]);
+
+  // 3. 週期篩選 + 保極值抽稀
+  const primaryCurve = useMemo(() => {
+    if (rawPrimaryCurve.length < 2) return rawPrimaryCurve;
+    const span = RANGE_MS[range];
+    let list = rawPrimaryCurve;
+    if (span) {
+      const lastT = rawPrimaryCurve[rawPrimaryCurve.length - 1].t;
+      const filtered = rawPrimaryCurve.filter((p) => p.t >= lastT - span);
+      if (filtered.length >= 2) list = filtered;
+    }
+    return downsamplePreservingExtrema(list, 320);
+  }, [rawPrimaryCurve, range]);
+
+  const actualSpanMs =
+    primaryCurve.length >= 2
+      ? primaryCurve[primaryCurve.length - 1].t - primaryCurve[0].t
+      : 24 * 3600_000;
+  const optimalInterval = pickOptimalInterval(actualSpanMs);
+
+  // 依曲線實際時間跨度自動抓取最高解析度 K 線（動態 import 避免首屏載入 pro-analytics-adapter）
+  useEffect(() => {
+    if (overlays.length === 0) return;
+    let alive = true;
+    const missing = overlays.filter((item) => !candleCache[`${item.instId}:${optimalInterval}`]);
+    if (missing.length === 0) return;
+
+    void import("@/adapters/pro-analytics-adapter").then(({ fetchLiveCandles }) => {
+      if (!alive) return;
+      for (const item of missing) {
+        const cacheKey = `${item.instId}:${optimalInterval}`;
+        setLoadingIds((prev) => new Set(prev).add(item.instId));
+        void fetchLiveCandles(item.instId, optimalInterval, 300)
+          .then((res) => {
+            if (!alive) return;
+            if (res?.bars?.length >= 2) {
+              setCandleCache((prev) => ({ ...prev, [cacheKey]: res.bars }));
+              setErrorByInst((prev) => {
+                if (!prev[item.instId]) return prev;
+                const cp = { ...prev };
+                delete cp[item.instId];
+                return cp;
+              });
+            } else {
+              setErrorByInst((prev) => ({ ...prev, [item.instId]: "無此幣種 K 線資料" }));
+            }
+          })
+          .catch((err) => {
+            if (!alive) return;
+            setErrorByInst((prev) => ({ ...prev, [item.instId]: String(err?.message ?? "讀取失敗") }));
+          })
+          .finally(() => {
+            if (!alive) return;
+            setLoadingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(item.instId);
+              return next;
+            });
+          });
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [overlays, optimalInterval, candleCache]);
+
+  const visibleOverlays = useMemo(
+    () => overlays.filter((o) => !hiddenLayerIds.has(o.instId)),
+    [overlays, hiddenLayerIds]
+  );
+  const visibleStrategyOverlays = useMemo(
+    () => strategyOverlays.filter((sid) => !hiddenLayerIds.has(`bot:${sid}`)),
+    [strategyOverlays, hiddenLayerIds]
+  );
+
+  const compareMode =
+    visibleOverlays.length > 0 || (visibleStrategyOverlays.length > 0 && !focusedInstance);
+
+  // 帳本摘要數值
+  const headlineEquity = useMemo(() => {
+    if (focusedInstance) return toPlotNumber(focusedInstance.pnl_usdt);
+    if (pf) return fig?.equity ?? null;
+    const eq = summary?.equity ? toPlotNumber(summary.equity) : NaN;
+    return Number.isFinite(eq) ? eq : null;
+  }, [focusedInstance, pf, fig, summary]);
+
+  const dayPct = useMemo(() => {
+    if (pf) return fig?.dayPct ?? null;
+    const raw = risk?.derived?.period_pnl_ratio ?? summary?.period_pnl_ratio;
+    const num = raw ? toPlotNumber(raw) : NaN;
+    const v = Number.isFinite(num) ? (Math.abs(num) <= 1 ? num * 100 : num) : NaN;
+    return Number.isFinite(v) ? v : null;
+  }, [pf, fig, risk, summary]);
+
+  const dayPnl = useMemo(() => {
+    if (pf) return fig?.dayPnl ?? null;
+    const raw = risk?.derived?.period_pnl ?? summary?.period_pnl;
+    const v = raw ? toPlotNumber(raw) : NaN;
+    return Number.isFinite(v) ? v : null;
+  }, [pf, fig, risk, summary]);
+
+  const dayBaseline = useMemo(() => {
+    if (pf) return fig?.baseline ?? null;
+    const raw = risk?.basis?.equity ?? summary?.basis_equity;
+    const v = raw ? toPlotNumber(raw) : NaN;
+    return Number.isFinite(v) ? v : null;
+  }, [pf, fig, risk, summary]);
+
+  const softLimitPct = 5;
+  const hardLimitPct = fig?.disasterPct && fig.disasterPct > 0 ? fig.disasterPct : 10;
+
+  // 時間軸與繪圖序列
+  const times = useMemo(() => primaryCurve.map((p) => p.t), [primaryCurve]);
+
+  const primaryValues = useMemo(() => {
+    if (primaryCurve.length === 0) return [];
+    if (!compareMode) return primaryCurve.map((p) => p.v);
+    const base = primaryCurve[0].v;
+    const denom = Math.abs(base) > 1e-6 ? Math.abs(base) : Math.max(1, fig?.equity ?? 10000);
+    return primaryCurve.map((p) => ((p.v - base) / denom) * 100);
+  }, [primaryCurve, compareMode, fig]);
+
+  // 水下回撤序列（% <= 0）＋ MaxDD 位置
+  const { drawdownValues, maxDdPct, maxDdIdx } = useMemo(() => {
+    if (primaryCurve.length < 2) {
+      return { drawdownValues: [] as number[], maxDdPct: 0, maxDdIdx: 0 };
+    }
+    const baseCapital = Math.max(1, fig?.equity ?? Math.abs(primaryCurve[0].v) ?? 10000);
+    let peak = primaryCurve[0].v;
+    let worst = 0;
+    let worstIdx = 0;
+    const dds = primaryCurve.map((pt, idx) => {
+      if (pt.v > peak) peak = pt.v;
+      const denom = focusedInstance ? baseCapital : Math.max(1, Math.abs(peak));
+      const dd = ((pt.v - peak) / denom) * 100;
+      const clamped = Math.min(0, Number.isFinite(dd) ? dd : 0);
+      if (clamped < worst) {
+        worst = clamped;
+        worstIdx = idx;
+      }
+      return clamped;
+    });
+    return { drawdownValues: dds, maxDdPct: worst, maxDdIdx: worstIdx };
+  }, [primaryCurve, fig, focusedInstance]);
+
+  // 歷史高點線（HWM）序列
+  const hwmValues = useMemo(() => {
+    if (!flags.showHwm || hiddenLayerIds.has("layer:hwm") || primaryValues.length < 2) return [];
+    let peak = -Infinity;
+    return primaryValues.map((v) => {
+      if (v > peak) peak = v;
+      return peak;
+    });
+  }, [flags.showHwm, hiddenLayerIds, primaryValues]);
+
+  // 市場基準疊加序列
+  const benchmarkSeries = useMemo(() => {
+    if (!compareMode || times.length < 2) return [];
+    return visibleOverlays
+      .map((item) => {
+        const bars = candleCache[`${item.instId}:${optimalInterval}`];
+        if (!bars?.length) return null;
+        const pts = bars.map((b) => ({ t: b.t, v: b.c }));
+        return {
+          id: item.instId,
+          label: item.base,
+          color: item.color,
+          values: interpolateSeriesPct(times, pts),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [compareMode, visibleOverlays, candleCache, optimalInterval, times]);
+
+  // Bot / 策略曲線疊加序列
+  const strategySeries = useMemo(() => {
+    if (!compareMode || !pfData || times.length < 2) return [];
+    const acctBase = fig?.equity && fig.equity > 0 ? fig.equity : 10000;
+    return visibleStrategyOverlays
+      .map((sid) => {
+        const inst = pfData.instances.find((x) => x.strategy_id === sid);
+        if (!inst || !inst.pnl_curve?.length) return null;
+        const pts = inst.pnl_curve
+          .map(([ts, v]) => ({ t: Date.parse(ts), v: toPlotNumber(v) }))
+          .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+        if (pts.length < 2) return null;
+        const sorted = [...pts].sort((a, b) => a.t - b.t);
+        const firstVal = sorted[0].v;
+        let ptr = 0;
+        const vals = times.map((t) => {
+          while (ptr + 1 < sorted.length && sorted[ptr + 1].t <= t) ptr++;
+          return ((sorted[ptr].v - firstVal) / acctBase) * 100;
+        });
+        const bot = botByStrategy.get(sid);
+        return {
+          id: `bot:${sid}`,
+          sid,
+          label: bot?.name ?? STRATEGY_SHORT_NAME[sid] ?? inst.label,
+          color: bot?.color ?? STRATEGY_COLOR[sid] ?? "#989286",
+          values: vals,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [compareMode, pfData, visibleStrategyOverlays, times, fig, botByStrategy]);
+
+  // 超額報酬線（Alpha = 帳戶報酬% - 第一個市場基準報酬%）
+  const alphaSeries = useMemo(() => {
+    if (
+      !flags.showAlpha ||
+      hiddenLayerIds.has("layer:alpha") ||
+      !compareMode ||
+      benchmarkSeries.length === 0
+    ) {
+      return null;
+    }
+    const bench = benchmarkSeries[0];
+    const vals = primaryValues.map((pv, i) => {
+      const bv = bench.values[i];
+      if (bv === null || bv === undefined || !Number.isFinite(bv)) return null;
+      return pv - bv;
+    });
+    return {
+      id: "layer:alpha",
+      label: `Alpha vs ${bench.label}`,
+      color: "#4CC3D1",
+      values: vals,
+    };
+  }, [flags.showAlpha, hiddenLayerIds, compareMode, benchmarkSeries, primaryValues]);
+
+  // 真實買賣成交打點（Fill Markers）
+  const fillDots = useMemo<FillDot[]>(() => {
+    if (!flags.showFills || hiddenLayerIds.has("layer:fills") || times.length < 2) return [];
+    const minT = times[0];
+    const maxT = times[times.length - 1];
+    const out: FillDot[] = [];
+
+    if (pf && pfData?.recent_orders?.length) {
+      for (const ord of pfData.recent_orders) {
+        const st = (ord.state ?? "").toLowerCase();
+        if (st && !st.includes("fill")) continue;
+        const t = Date.parse(ord.ts_utc);
+        if (!Number.isFinite(t) || t < minT || t > maxT) continue;
+        const sideLower = (ord.side ?? "").toLowerCase();
+        const side: "buy" | "sell" =
+          sideLower.includes("sell") || sideLower.includes("short") ? "sell" : "buy";
+        out.push({
+          id: ord.cl_ord_id || `${t}-${ord.inst_id}`,
+          idx: findNearestIndex(times, t),
+          t,
+          side,
+          label: `${side === "buy" ? "買入" : "賣出"} ${coinOf(ord.inst_id)}`,
+          priceText: ord.avg_px ? `@ ${ord.avg_px}` : "",
+        });
+      }
+    } else if (!pf && events.length > 0) {
+      for (const ev of events) {
+        if (ev.kind !== "fill") continue;
+        const t = ev.synthetic_time_ms ?? ev.wall_time_ms ?? NaN;
+        if (!Number.isFinite(t) || t < minT || t > maxT) continue;
+        const payload = (ev.payload ?? {}) as Record<string, unknown>;
+        const sideLower = String(payload.side ?? "").toLowerCase();
+        const side: "buy" | "sell" = sideLower.includes("sell") ? "sell" : "buy";
+        out.push({
+          id: `ev-${ev.seq ?? t}`,
+          idx: findNearestIndex(times, t),
+          t,
+          side,
+          label: `${side === "buy" ? "買入" : "賣出"} ${String(payload.symbol ?? "合約")}`,
+          priceText: payload.price ? `@ ${String(payload.price)}` : "",
+        });
+      }
+    }
+    return out.slice(-48);
+  }, [flags.showFills, hiddenLayerIds, times, pf, pfData, events]);
+
+  // 計算 Y 軸上下界與對數座標資格
+  const { yMin, yMax, riskLines, useLogY } = useMemo(() => {
+    const allVals: number[] = [...primaryValues];
+    for (const s of benchmarkSeries) {
+      for (const v of s.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
+    }
+    for (const s of strategySeries) {
+      for (const v of s.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
+    }
+    if (alphaSeries) {
+      for (const v of alphaSeries.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
+    }
+
+    const rLines: Array<{ label: string; yVal: number; color: string; dashed?: boolean }> = [];
+    if (flags.showRiskLines && !hiddenLayerIds.has("layer:risk") && !focusedInstance) {
+      if (compareMode) {
+        rLines.push({ label: "0%", yVal: 0, color: "rgba(244,236,220,0.28)", dashed: true });
+        const minPrimary = allVals.length ? Math.min(...allVals) : 0;
+        if (minPrimary <= -2.5) {
+          rLines.push({
+            label: `Soft -${softLimitPct}%`,
+            yVal: -softLimitPct,
+            color: "#E0A84B",
+            dashed: true,
+          });
+        }
+        if (minPrimary <= -(hardLimitPct * 0.55)) {
+          rLines.push({
+            label: `Hard -${hardLimitPct}%`,
+            yVal: -hardLimitPct,
+            color: "#D95360",
+            dashed: false,
+          });
+        }
+      } else if (dayBaseline && dayBaseline > 0) {
+        rLines.push({
+          label: "日切基準",
+          yVal: dayBaseline,
+          color: "rgba(244,236,220,0.32)",
+          dashed: true,
+        });
+        rLines.push({
+          label: `Soft -${softLimitPct}%`,
+          yVal: dayBaseline * (1 - softLimitPct / 100),
+          color: "#E0A84B",
+          dashed: true,
+        });
+        rLines.push({
+          label: `Hard -${hardLimitPct}%`,
+          yVal: dayBaseline * (1 - hardLimitPct / 100),
+          color: "#D95360",
+          dashed: false,
+        });
+      }
+    }
+
+    if (allVals.length === 0) return { yMin: 0, yMax: 1, riskLines: rLines, useLogY: false };
+    let lo = Math.min(...allVals);
+    let hi = Math.max(...allVals);
+    const spanRaw = Math.max(hi - lo, Math.abs(hi) * 0.004, compareMode ? 0.4 : 20);
+    for (const rl of rLines) {
+      if (rl.yVal >= lo - spanRaw * 1.8 && rl.yVal <= hi + spanRaw * 1.8) {
+        lo = Math.min(lo, rl.yVal);
+        hi = Math.max(hi, rl.yVal);
+      }
+    }
+    const pad = Math.max((hi - lo) * 0.14, compareMode ? 0.2 : 10);
+    const finLo = lo - pad;
+    const finHi = hi + pad;
+    const canLog = flags.logScale && !compareMode && finLo > 0 && finHi > finLo;
+    return { yMin: finLo, yMax: finHi, riskLines: rLines, useLogY: canLog };
+  }, [
+    primaryValues,
+    benchmarkSeries,
+    strategySeries,
+    alphaSeries,
+    flags.showRiskLines,
+    flags.logScale,
+    hiddenLayerIds,
+    focusedInstance,
+    compareMode,
+    dayBaseline,
+    softLimitPct,
+    hardLimitPct,
+  ]);
+
+  // 1:1 像素級雙窗格幾何（主圖 + 選配水下回撤副圖，完整支援矮卡高度縮放不裁切）
+  const showDdPane = flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2 && chartSize.h >= 125;
+  const W = chartSize.w;
+  const H = chartSize.h;
+  const padL = 6;
+  const padR = compareMode ? 78 : 64;
+  const padT = H < 140 ? 11 : 14;
+  const padB = H < 140 ? 16 : 20;
+  const plotW = Math.max(80, W - padL - padR);
+  const availH = Math.max(42, H - padT - padB);
+  const paneGap = showDdPane ? 10 : 0;
+  const ddH = showDdPane ? Math.max(32, Math.round((availH - paneGap) * 0.3)) : 0;
+  const plotH = Math.max(36, availH - ddH - paneGap);
+  const ddTop = padT + plotH + paneGap;
+
+  const toX = (i: number) =>
+    primaryValues.length <= 1 ? padL : padL + (i / (primaryValues.length - 1)) * plotW;
+
+  const toY = (v: number) => {
+    if (useLogY && v > 0) {
+      const logMin = Math.log(yMin);
+      const logMax = Math.log(yMax);
+      return padT + (1 - (Math.log(v) - logMin) / Math.max(1e-9, logMax - logMin)) * plotH;
+    }
+    return padT + (1 - (v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH;
+  };
+
+  const ddFloor = Math.min(-0.5, maxDdPct * 1.25);
+  const toDdY = (ddVal: number) => {
+    const ratio = Math.max(0, Math.min(1, ddVal / ddFloor));
+    return ddTop + ratio * ddH;
+  };
+
+  const buildPath = (vals: Array<number | null>) => {
+    let d = "";
+    let started = false;
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (v === null || !Number.isFinite(v)) {
+        started = false;
+        continue;
+      }
+      d += `${started ? "L" : "M"}${toX(i).toFixed(2)} ${toY(v).toFixed(2)}`;
+      started = true;
+    }
+    return d;
+  };
+
+  const mainLineD = buildPath(primaryValues);
+  const mainAreaD =
+    !compareMode && primaryValues.length >= 2
+      ? `${mainLineD} L${toX(primaryValues.length - 1).toFixed(2)} ${(padT + plotH).toFixed(2)} L${toX(0).toFixed(2)} ${(padT + plotH).toFixed(2)} Z`
+      : "";
+
+  const hwmPathD = hwmValues.length >= 2 ? buildPath(hwmValues) : "";
+
+  const ddLineD = useMemo(() => {
+    if (!showDdPane) return "";
+    let d = "";
+    for (let i = 0; i < drawdownValues.length; i++) {
+      d += `${i === 0 ? "M" : "L"}${toX(i).toFixed(2)} ${toDdY(drawdownValues[i]).toFixed(2)}`;
+    }
+    return d;
+  }, [showDdPane, drawdownValues, plotW, ddTop, ddH, ddFloor]);
+
+  const ddAreaD =
+    showDdPane && ddLineD
+      ? `${ddLineD} L${toX(drawdownValues.length - 1).toFixed(2)} ${ddTop.toFixed(2)} L${toX(0).toFixed(2)} ${ddTop.toFixed(2)} Z`
+      : "";
+
+  const firstVal = primaryValues.length ? primaryValues[0] : null;
+  const lastVal = primaryValues.length ? primaryValues[primaryValues.length - 1] : null;
+  const isPositiveTrend = firstVal !== null && lastVal !== null ? lastVal >= firstVal : true;
+  const mainStroke = focusedBot
+    ? focusedBot.color
+    : focusedInstance
+    ? STRATEGY_COLOR[focusedInstance.strategy_id] ?? "var(--v2-accent)"
+    : isPositiveTrend
+    ? "var(--v2-accent)"
+    : "var(--v2-down)";
+
+  // 目前實際存在且可見、具備視覺圖元可高亮的圖層集合（防刪除／隱藏後孤兒 ID 卡死反灰）
+  const isolatableLayerIds = useMemo(() => {
+    const set = new Set<string>(["__main__"]);
+    for (const o of overlays) {
+      if (!hiddenLayerIds.has(o.instId)) set.add(o.instId);
+    }
+    for (const sid of strategyOverlays) {
+      const id = `bot:${sid}`;
+      if (!hiddenLayerIds.has(id)) set.add(id);
+    }
+    if (showDdPane) set.add("layer:dd");
+    if (flags.showHwm && !hiddenLayerIds.has("layer:hwm")) set.add("layer:hwm");
+    if (flags.showFills && !hiddenLayerIds.has("layer:fills")) set.add("layer:fills");
+    if (flags.showAlpha && overlays.length > 0 && !hiddenLayerIds.has("layer:alpha")) {
+      set.add("layer:alpha");
+    }
+    return set;
+  }, [
+    overlays,
+    strategyOverlays,
+    hiddenLayerIds,
+    showDdPane,
+    flags.showHwm,
+    flags.showFills,
+    flags.showAlpha,
+  ]);
+
+  const effectiveIsolatedLayerId =
+    isolatedLayerId && isolatableLayerIds.has(isolatedLayerId) ? isolatedLayerId : null;
+
+  useEffect(() => {
+    if (isolatedLayerId && !isolatableLayerIds.has(isolatedLayerId)) {
+      setIsolatedLayerId(null);
+    }
+  }, [isolatedLayerId, isolatableLayerIds]);
+
+  // 懸停圖層膠囊獨立高亮（Isolate）透明度計算
+  const seriesOpacity = (layerId: string, baseOpacity = 1) => {
+    if (!effectiveIsolatedLayerId) return baseOpacity;
+    return effectiveIsolatedLayerId === layerId ? 1 : 0.16;
+  };
+
+  // 右側末端防撞標籤
+  const endTags = useMemo(() => {
+    if (primaryValues.length < 2) return [];
+    const list: Array<{ id: string; label: string; valueText: string; y: number; color: string }> =
+      [];
+    const lastMain = primaryValues[primaryValues.length - 1];
+    if (Number.isFinite(lastMain)) {
+      list.push({
+        id: "__main__",
+        label: focusedBot?.name ?? (focusedInstance ? "策略" : "帳戶"),
+        valueText: compareMode
+          ? `${lastMain >= 0 ? "+" : ""}${lastMain.toFixed(2)}%`
+          : masked
+          ? "•••"
+          : `$${Math.round(lastMain).toLocaleString("en-US")}`,
+        y: toY(lastMain),
+        color: mainStroke,
+      });
+    }
+    if (compareMode) {
+      for (const bs of benchmarkSeries) {
+        const lv = bs.values[bs.values.length - 1];
+        if (lv !== null && lv !== undefined && Number.isFinite(lv)) {
+          list.push({
+            id: bs.id,
+            label: bs.label,
+            valueText: `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%`,
+            y: toY(lv),
+            color: bs.color,
+          });
+        }
+      }
+      for (const ss of strategySeries) {
+        const lv = ss.values[ss.values.length - 1];
+        if (lv !== null && lv !== undefined && Number.isFinite(lv)) {
+          list.push({
+            id: ss.id,
+            label: ss.label.slice(0, 4),
+            valueText: `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%`,
+            y: toY(lv),
+            color: ss.color,
+          });
+        }
+      }
+      if (alphaSeries) {
+        const lv = alphaSeries.values[alphaSeries.values.length - 1];
+        if (lv !== null && lv !== undefined && Number.isFinite(lv)) {
+          list.push({
+            id: alphaSeries.id,
+            label: "α",
+            valueText: `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%`,
+            y: toY(lv),
+            color: alphaSeries.color,
+          });
+        }
+      }
+    }
+    return resolveTagCollisions(list, padT + 8, padT + plotH - 8, 18);
+  }, [
+    primaryValues,
+    benchmarkSeries,
+    strategySeries,
+    alphaSeries,
+    compareMode,
+    focusedBot,
+    focusedInstance,
+    masked,
+    mainStroke,
+    yMin,
+    yMax,
+    plotH,
+    useLogY,
+  ]);
+
+  const activeIdx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < primaryCurve.length ? hoverIdx : null;
+  const activePoint = activeIdx !== null ? primaryCurve[activeIdx] : null;
+  const nearbyFills = useMemo(() => {
+    if (activeIdx === null || fillDots.length === 0) return [];
+    return fillDots.filter((f) => Math.abs(f.idx - activeIdx) <= 2);
+  }, [activeIdx, fillDots]);
+
+  const clearLayerUiState = (layerId: string) => {
+    setIsolatedLayerId((cur) => (cur === layerId ? null : cur));
+    setHiddenLayerIds((prev) => {
+      if (!prev.has(layerId)) return prev;
+      const next = new Set(prev);
+      next.delete(layerId);
+      return next;
+    });
+  };
+
+  const handleUpdateFlags = (patch: Partial<ChartLayerFlags>) => {
+    setFlags((prev) => ({ ...prev, ...patch }));
+    if (patch.showDrawdown === false) clearLayerUiState("layer:dd");
+    if (patch.showHwm === false) clearLayerUiState("layer:hwm");
+    if (patch.showFills === false) clearLayerUiState("layer:fills");
+    if (patch.showAlpha === false) clearLayerUiState("layer:alpha");
+    if (patch.logScale === false) clearLayerUiState("layer:log");
+  };
+
+  const handleToggleOverlay = (instId: string, base: string) => {
+    setOverlays((prev) => {
+      if (prev.some((x) => x.instId === instId)) {
+        clearLayerUiState(instId);
+        return prev.filter((x) => x.instId !== instId);
+      }
+      return [...prev, { instId, base, color: pickColorForOverlay(prev) }];
+    });
+  };
+
+  const toggleStrategyOverlay = (sid: string) => {
+    if (focusedStrategyId === sid) {
+      setFocusedStrategyId(null);
+      return;
+    }
+    setStrategyOverlays((prev) => {
+      if (prev.includes(sid)) {
+        clearLayerUiState(`bot:${sid}`);
+        return prev.filter((x) => x !== sid);
+      }
+      return [...prev, sid];
+    });
+  };
+
+  const toggleHideLayer = (id: string) => {
+    setHiddenLayerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+        setIsolatedLayerId((cur) => (cur === id ? null : cur));
+      }
+      return next;
+    });
+  };
+
+  const handleResetLayers = () => {
+    setOverlays([]);
+    setStrategyOverlays([]);
+    setFocusedStrategyId(null);
+    setFlags(DEFAULT_LAYER_FLAGS);
+    setHiddenLayerIds(new Set());
+    setIsolatedLayerId(null);
+  };
+
+  // 圖層計數（給統一「圖層」按鈕顯示）
+  const activeLayerCount =
+    overlays.length +
+    strategyOverlays.length +
+    (flags.showRiskLines ? 1 : 0) +
+    (flags.showDrawdown ? 1 : 0) +
+    (flags.showHwm ? 1 : 0) +
+    (flags.showFills ? 1 : 0) +
+    (flags.showAlpha && overlays.length > 0 ? 1 : 0) +
+    (flags.logScale ? 1 : 0);
+
+  // On-Chart Layer HUD 膠囊清單
+  const hudLayers = useMemo(() => {
+    const items: Array<{
+      id: string;
+      label: string;
+      color: string;
+      valueText?: string;
+      loading?: boolean;
+      error?: string;
+      isolatable?: boolean;
+      onRemove: () => void;
+    }> = [];
+
+    for (const o of overlays) {
+      const bs = benchmarkSeries.find((x) => x.id === o.instId);
+      const lv = bs?.values[bs.values.length - 1];
+      items.push({
+        id: o.instId,
+        label: o.base,
+        color: o.color,
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        loading: loadingIds.has(o.instId),
+        error: errorByInst[o.instId],
+        onRemove: () => handleToggleOverlay(o.instId, o.base),
+      });
+    }
+
+    for (const sid of strategyOverlays) {
+      const bot = botByStrategy.get(sid);
+      const ss = strategySeries.find((x) => x.sid === sid);
+      const lv = ss?.values[ss.values.length - 1];
+      items.push({
+        id: `bot:${sid}`,
+        label: bot?.name ?? STRATEGY_SHORT_NAME[sid] ?? sid,
+        color: bot?.color ?? STRATEGY_COLOR[sid] ?? "#989286",
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        onRemove: () => toggleStrategyOverlay(sid),
+      });
+    }
+
+    if (flags.showDrawdown) {
+      items.push({
+        id: "layer:dd",
+        label: "回撤",
+        color: "#D95360",
+        valueText: `${maxDdPct.toFixed(2)}%`,
+        isolatable: showDdPane,
+        onRemove: () => handleUpdateFlags({ showDrawdown: false }),
+      });
+    }
+
+    if (flags.showHwm) {
+      items.push({
+        id: "layer:hwm",
+        label: "HWM",
+        color: "#C8A96E",
+        onRemove: () => handleUpdateFlags({ showHwm: false }),
+      });
+    }
+
+    if (flags.showFills) {
+      items.push({
+        id: "layer:fills",
+        label: "成交",
+        color: "#35B37E",
+        valueText: `${fillDots.length}`,
+        onRemove: () => handleUpdateFlags({ showFills: false }),
+      });
+    }
+
+    if (flags.showAlpha && overlays.length > 0) {
+      const lv = alphaSeries?.values[alphaSeries.values.length - 1];
+      items.push({
+        id: "layer:alpha",
+        label: `Alpha vs ${overlays[0].base}`,
+        color: "#4CC3D1",
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        onRemove: () => handleUpdateFlags({ showAlpha: false }),
+      });
+    }
+
+    if (flags.logScale && !compareMode) {
+      items.push({
+        id: "layer:log",
+        label: "對數軸",
+        color: "#9E8CE8",
+        isolatable: false,
+        onRemove: () => handleUpdateFlags({ logScale: false }),
+      });
+    }
+
+    return items;
+  }, [
+    overlays,
+    benchmarkSeries,
+    loadingIds,
+    errorByInst,
+    strategyOverlays,
+    botByStrategy,
+    strategySeries,
+    flags,
+    maxDdPct,
+    fillDots.length,
+    alphaSeries,
+    compareMode,
+  ]);
+
+  const maskMoney = (v: number | null, sign = false) =>
+    masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
+
+  const isWide = cardW >= 520;
+  const isTightWide = isWide && cardW < 640;
+  const isNarrowLeftCol = isWide && cardW < 760;
+  const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
+  const lossUsedRatio =
+    dayPct !== null && dayPct < 0 ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100) : 0;
+
+  // X 軸等距刻度
+  const xTicks = useMemo(() => {
+    if (times.length < 2) return [];
+    const count = plotW >= 420 ? 5 : 3;
+    const out: Array<{ idx: number; x: number; text: string }> = [];
+    for (let k = 0; k < count; k++) {
+      const idx = Math.round((k / (count - 1)) * (times.length - 1));
+      const t = times[idx];
+      const text = multiDay ? formatDateTime(t) : formatClock(t, false);
+      out.push({ idx, x: toX(idx), text: multiDay ? text.slice(0, 11) : text });
+    }
+    return out;
+  }, [times, plotW, multiDay]);
+
+  // 主圖 Y 軸刻度（矮圖表自動收斂為 3 條防重疊）
+  const yTickValues = useMemo(() => {
+    const fracs = plotH < 105 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
+    return fracs.map((frac) => {
+      if (useLogY) {
+        const logMin = Math.log(yMin);
+        const logMax = Math.log(yMax);
+        return { frac, val: Math.exp(logMax - frac * (logMax - logMin)) };
+      }
+      return { frac, val: yMax - frac * (yMax - yMin) };
+    });
+  }, [yMin, yMax, useLogY, plotH]);
+
+  return (
+    <div
+      ref={wrapRef}
+      data-testid="v2-equity-card"
+      data-scale-tier={heightTier}
+      className="flex h-full min-h-0 flex-col"
+    >
+      {/* 卡片標頭：去硬底線，乾淨留白＋現代膠囊分段控制 */}
+      <div
+        data-card-subbar="true"
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
+          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <h3
+            data-card-title-text={focusedInstance ? undefined : "true"}
+            className="text-sm font-semibold text-foreground tracking-tight truncate"
+          >
+            {focusedInstance
+              ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
+              : isZh
+              ? "帳戶權益"
+              : "Account Equity"}
+          </h3>
+          {focusedInstance && (
+            <button
+              type="button"
+              data-no-drag
+              onClick={() => setFocusedStrategyId(null)}
+              className="rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer"
+              style={{ background: "var(--v2-accent-soft)", color: "var(--v2-accent)" }}
+            >
+              返回全帳戶
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2" data-no-drag>
+          <div className="v2-seg shrink-0" role="tablist" aria-label="權益週期">
+            {(["24H", "7D", "30D", "ALL"] as RangeKey[]).map((r) => {
+              const on = range === r;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  data-active={on}
+                  onClick={() => setRange(r)}
+                  className="v2-seg-btn v2-num"
+                >
+                  {r}
+                </button>
+              );
+            })}
+          </div>
+
+          <ChartLayersPopover
+            overlays={overlays}
+            onToggleOverlay={handleToggleOverlay}
+            instances={pfData?.instances ?? []}
+            strategyOverlays={strategyOverlays}
+            focusedStrategyId={focusedStrategyId}
+            onToggleStrategyOverlay={toggleStrategyOverlay}
+            onFocusStrategy={setFocusedStrategyId}
+            flags={flags}
+            onUpdateFlags={handleUpdateFlags}
+            onResetAll={handleResetLayers}
+            activeCount={activeLayerCount}
+          />
+        </div>
+      </div>
+
+      {/* 主體（零內盒、零厚重灰方塊，直接於透明／純黑／玻璃卡面以留白與字級分層） */}
+      <div
+        className={`flex-1 min-h-0 grid ${
+          isWide ? "grid-cols-12 overflow-hidden" : "grid-cols-1 overflow-y-auto v2-scroll"
+        }`}
+      >
+        {/* 左欄：純淨無框總權益 ＋ 日損安全墊細條 ＋ 2×2 無盒對齊關鍵指標 */}
+        <div
+          data-testid="v2-equity-left"
+          className={`${
+            isWide
+              ? `${isTightWide ? "col-span-5" : "col-span-4"} flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll`
+              : ""
+          } ${
+            isMicroH
+              ? "px-4 py-1.5 gap-1.5"
+              : isCompactH
+              ? "px-4 py-1.5 gap-1.5"
+              : "pl-5 pr-4 pt-2.5 pb-4 gap-3.5"
+          }`}
+        >
+          {/* 總權益與今日損益（直接印於卡面，無套娃內盒） */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-t1 font-medium text-muted-foreground truncate">
+                {focusedInstance
+                  ? "Bot 累計損益"
+                  : pf?.showcase
+                  ? "OKX 實盤預覽（示範）"
+                  : pf
+                  ? "模擬盤總權益（USDT）"
+                  : "本機模擬權益（USDT）"}
+              </span>
+              <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                <button
+                  type="button"
+                  onClick={() => setMasked((v) => !v)}
+                  aria-label="隱藏或顯示金額"
+                  className="rounded-md p-0.5 -mr-1 text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                >
+                  {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                </button>
+              </V2Tooltip>
+            </div>
+
+            {isMicroH ? (
+              <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+                <span className="v2-num v2-display text-lg font-bold tracking-tight text-foreground leading-none">
+                  {maskMoney(headlineEquity, Boolean(focusedInstance))}
+                </span>
+                <span
+                  className="v2-num text-t1 font-semibold leading-none"
+                  style={{
+                    color:
+                      dayPnl === null
+                        ? "var(--v2-muted)"
+                        : dayPnl >= 0
+                        ? "var(--v2-up)"
+                        : "var(--v2-down)",
+                  }}
+                >
+                  {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
+                </span>
+              </div>
+            ) : (
+              <>
+                <div
+                  className={`v2-num v2-display font-bold tracking-tight text-foreground leading-none ${
+                    isCompactH ? "mt-1 text-xl" : "mt-2 text-2xl xl:text-3xl"
+                  }`}
+                >
+                  {maskMoney(headlineEquity, Boolean(focusedInstance))}
+                </div>
+
+                <div className={`${isCompactH ? "mt-1" : "mt-2"} flex items-center gap-1.5 flex-wrap`}>
+                  <span
+                    className="v2-num inline-flex items-center gap-1 text-t2 font-semibold whitespace-nowrap"
+                    style={{
+                      color:
+                        dayPnl === null
+                          ? "var(--v2-muted)"
+                          : dayPnl >= 0
+                          ? "var(--v2-up)"
+                          : "var(--v2-down)",
+                    }}
+                  >
+                    <span>{maskMoney(dayPnl, true)}</span>
+                    <span>({fmtPct(dayPct, { sign: true }) ?? "—"})</span>
+                  </span>
+                  {!(isCompactH && isNarrowLeftCol) && (
+                    <span className="text-t1 text-muted-foreground whitespace-nowrap">
+                      {isZh ? "今日損益" : "Today"}
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* 精簡資金結構比例條（歸位至總權益正下方：一眼看總額與停泊分布） */}
+            {!focusedInstance && structureSegments.length > 0 && (
+              <div
+                className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-1.5 space-y-1" : "mt-3 space-y-1.5"}`}
+                data-testid="v2-equity-structure-bar"
+              >
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.06]">
+                  {structureSegments.map((seg) => (
+                    <V2Tooltip
+                      key={seg.id}
+                      label={`${seg.label}: ${masked ? "••••" : fmtUsdt(seg.value) ?? "—"} (${seg.pct.toFixed(1)}%)`}
+                      side="top"
+                    >
+                      <div
+                        onMouseEnter={() => setHoveredScale(seg.id)}
+                        onMouseLeave={() => setHoveredScale(null)}
+                        style={{
+                          width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
+                          background: seg.color,
+                          opacity: hoveredScale && hoveredScale !== seg.id ? 0.35 : 0.95,
+                        }}
+                        className="h-full rounded-full transition-opacity cursor-pointer"
+                      />
+                    </V2Tooltip>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground v2-num">
+                  {activeScaleSeg ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 text-foreground">
+                        <span
+                          className="size-1.5 rounded-full shrink-0"
+                          style={{ background: activeScaleSeg.color }}
+                        />
+                        <span>{activeScaleSeg.label}</span>
+                      </span>
+                      <span className="text-foreground">
+                        {masked ? "••••" : fmtUsdt(activeScaleSeg.value, { digits: 0 }) ?? "—"} (
+                        {activeScaleSeg.pct.toFixed(1)}%)
+                      </span>
+                    </>
+                  ) : (
+                    <div
+                      className={`flex items-center w-full ${
+                        isCompactH && isNarrowLeftCol
+                          ? "flex-nowrap gap-x-2 overflow-hidden"
+                          : "flex-wrap gap-x-2.5 gap-y-0.5"
+                      }`}
+                    >
+                      {structureSegments.slice(0, isMicroH || (isCompactH && isNarrowLeftCol) ? 3 : 4).map((seg) => (
+                        <span key={seg.id} className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                          <span
+                            className="size-1.5 rounded-full shrink-0"
+                            style={{ background: seg.color }}
+                          />
+                          <span>
+                            {seg.label} {seg.pct.toFixed(0)}%
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 微型態 (< 220px)：單行精簡風控摘要，絕不截斷 */}
+          {isMicroH ? (
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06] text-t1 v2-num">
+              <span className="text-muted-foreground truncate">
+                槓桿{" "}
+                <strong className="text-foreground font-semibold">
+                  {pf
+                    ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                      ? `${fig.effectiveLeverage.toFixed(2)}x`
+                      : "—"
+                    : summary?.effective_leverage
+                    ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                    : "—"}
+                </strong>
+              </span>
+              <span
+                className="shrink-0 font-medium"
+                style={{
+                  color:
+                    lossUsedRatio >= 85
+                      ? "var(--v2-down)"
+                      : lossUsedRatio >= 50
+                      ? "var(--v2-warn)"
+                      : "var(--v2-up)",
+                }}
+              >
+                {dayPct !== null && dayPct >= 0
+                  ? "風控安全"
+                  : `日損耗 ${lossUsedRatio.toFixed(0)}%`}
+              </span>
+            </div>
+          ) : (
+            <>
+              {/* 日損風控安全墊（純淨無盒，僅保留細進度條與極淡上分隔線） */}
+              <div
+                className={`border-t border-white/[0.06] ${
+                  isCompactH ? "pt-1.5 space-y-1" : "pt-3 space-y-1.5"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5 text-t1 min-w-0">
+                  <span className="text-muted-foreground font-medium whitespace-nowrap truncate">
+                    {isNarrowLeftCol ? "日損安全墊" : "日損風控安全墊"}
+                  </span>
+                  <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
+                    {isNarrowLeftCol
+                      ? `-${softLimitPct}% / -${hardLimitPct}%`
+                      : `Soft -${softLimitPct}% · Hard -${hardLimitPct}%`}
+                  </span>
+                </div>
+                <div
+                  className="relative h-1.5 w-full rounded-full overflow-hidden"
+                  style={{ background: "rgba(255,255,255,0.08)" }}
+                >
+                  <span
+                    className="absolute top-0 bottom-0 w-[1.5px] z-10"
+                    style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "var(--v2-warn)" }}
+                  />
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)}%`,
+                      background:
+                        lossUsedRatio >= 85
+                          ? "var(--v2-down)"
+                          : lossUsedRatio >= 50
+                          ? "var(--v2-warn)"
+                          : "var(--v2-up)",
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-1.5 text-t1 text-muted-foreground v2-num min-w-0">
+                  <span
+                    className="whitespace-nowrap truncate"
+                    style={{ color: dayPct !== null && dayPct >= 0 ? "var(--v2-up)" : undefined }}
+                  >
+                    {dayPct !== null && dayPct >= 0
+                      ? isNarrowLeftCol
+                        ? "正收益 · 安全"
+                        : "今日正收益 · 安全"
+                      : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
+                  </span>
+                  <span className="whitespace-nowrap shrink-0">基準 {maskMoney(dayBaseline)}</span>
+                </div>
+              </div>
+
+              {/* 2×2 無盒純文字統計網格（零灰方塊、右欄微加寬讓累計費/資費不截斷） */}
+              <div
+                className={`grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] border-t border-white/[0.06] ${
+                  isCompactH ? "pt-1.5 gap-x-2.5 gap-y-1" : "pt-3 gap-x-3 gap-y-2.5"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-t1 text-muted-foreground truncate">未實現盈虧</div>
+                  <div
+                    className="v2-num mt-0.5 text-t3 font-semibold truncate"
+                    style={{
+                      color:
+                        (fig?.upl ?? 0) > 0
+                          ? "var(--v2-up)"
+                          : (fig?.upl ?? 0) < 0
+                          ? "var(--v2-down)"
+                          : "var(--v2-fg)",
+                    }}
+                  >
+                    {pf
+                      ? maskMoney(fig?.upl ?? null, true)
+                      : maskMoney(
+                          summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
+                          true
+                        )}
+                  </div>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="text-t1 text-muted-foreground truncate">
+                    {pf ? "有效槓桿" : "已實現損益"}
+                  </div>
+                  <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground truncate">
+                    {pf
+                      ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                        ? `${fig.effectiveLeverage.toFixed(2)}x`
+                        : "—"
+                      : maskMoney(
+                          summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null,
+                          true
+                        )}
+                  </div>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="text-t1 text-muted-foreground truncate">
+                    {pf ? "委託 / 保護單" : "有效槓桿"}
+                  </div>
+                  <V2Tooltip
+                    label={
+                      pf
+                        ? `委託 ${fig?.ordersCount ?? 0} 筆 · 保護單 ${fig?.algoOrderCount ?? 0} 筆`
+                        : ""
+                    }
+                    disabled={!pf}
+                    side="top"
+                  >
+                    <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap">
+                      {pf ? (
+                        <>
+                          <span>{fig?.ordersCount ?? 0}</span>
+                          <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
+                          <span>{fig?.algoOrderCount ?? 0}</span>
+                        </>
+                      ) : summary?.effective_leverage ? (
+                        `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                      ) : (
+                        "—"
+                      )}
+                    </div>
+                  </V2Tooltip>
+                </div>
+
+                <div className="min-w-0">
+                  <div className="text-t1 text-muted-foreground truncate">累計費 / 資費</div>
+                  <V2Tooltip
+                    label={`手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
+                      fig?.funding ?? null,
+                      true
+                    )}`}
+                    side="top"
+                  >
+                    <div className="v2-num mt-0.5 flex flex-wrap items-baseline gap-x-1 text-t2 font-medium text-foreground/85 leading-snug">
+                      <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
+                      <span className="text-muted-foreground/50">/</span>
+                      <span
+                        className="whitespace-nowrap"
+                        style={{
+                          color:
+                            (fig?.funding ?? 0) > 0
+                              ? "var(--v2-up)"
+                              : (fig?.funding ?? 0) < 0
+                              ? "var(--v2-down)"
+                              : "var(--v2-muted)",
+                        }}
+                      >
+                        {maskMoney(fig?.funding ?? null, true)}
+                      </span>
+                    </div>
+                  </V2Tooltip>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表 */}
+        <div
+          className={`${isWide ? (isTightWide ? "col-span-7" : "col-span-8") : ""} flex min-h-0 flex-col ${
+            isMicroH ? "px-3 py-1.5" : isCompactH ? "px-3.5 py-2" : "pl-2 pr-4 pt-2 pb-3.5"
+          }`}
+        >
+          {/* On-Chart Layer HUD（微型態隱藏膠囊列，把 100% 高度讓給走勢曲線） */}
+          {!isMicroH && (
+            <div
+              onMouseLeave={() => setIsolatedLayerId(null)}
+              className={`${isCompactH ? "mb-1" : "mb-1.5"} flex flex-wrap items-center gap-1.5 min-h-[20px] text-t1`}
+              data-no-drag
+            >
+            {/* 主曲線狀態膠囊 */}
+            <span
+              onMouseEnter={() => hudLayers.length > 0 && setIsolatedLayerId("__main__")}
+              onMouseLeave={() => setIsolatedLayerId(null)}
+              className="v2-num inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 cursor-default transition-opacity"
+              style={{
+                border: `1px solid ${mainStroke}55`,
+                background: `${mainStroke}14`,
+                color: "var(--v2-fg)",
+                opacity:
+                  effectiveIsolatedLayerId && effectiveIsolatedLayerId !== "__main__" ? 0.45 : 1,
+              }}
+            >
+              <span className="h-[2px] w-2.5 rounded-full" style={{ background: mainStroke }} />
+              <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶")}</span>
+              {!compareMode && firstVal !== null && lastVal !== null && Math.abs(firstVal) > 1e-6 && (
+                <span style={{ color: isPositiveTrend ? "var(--v2-up)" : "var(--v2-down)" }}>
+                  {((lastVal - firstVal) / Math.abs(firstVal)) * 100 >= 0 ? "+" : ""}
+                  {(((lastVal - firstVal) / Math.abs(firstVal)) * 100).toFixed(2)}%
+                </span>
+              )}
+              {compareMode && lastVal !== null && (
+                <span style={{ color: lastVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
+                  {lastVal >= 0 ? "+" : ""}
+                  {lastVal.toFixed(2)}%
+                </span>
+              )}
+            </span>
+
+            {/* 各啟用圖層膠囊（懸停獨立高亮、單擊眼眸暫隱、× 移除） */}
+            {hudLayers.map((layer) => {
+              const hidden = hiddenLayerIds.has(layer.id);
+              const canIsolate = !hidden && layer.isolatable !== false;
+              return (
+                <V2Tooltip
+                  key={layer.id}
+                  label={
+                    layer.error
+                      ? `載入異常：${layer.error}`
+                      : canIsolate
+                      ? `${layer.label}（懸停獨立高亮）`
+                      : layer.label
+                  }
+                  side="bottom"
+                >
+                  <span
+                    onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
+                    onMouseLeave={() => setIsolatedLayerId(null)}
+                    className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
+                    style={{
+                      border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
+                      background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
+                      color: layer.error ? "var(--v2-down)" : layer.color,
+                      opacity: hidden ? 0.4 : 1,
+                    }}
+                  >
+                    <span
+                      className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
+                      style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
+                    />
+                    <span className={hidden ? "line-through" : ""}>{layer.label}</span>
+                    {layer.valueText && !hidden && (
+                      <span className="opacity-90">{layer.valueText}</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleHideLayer(layer.id)}
+                      aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
+                      className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={layer.onRemove}
+                      aria-label={`移除圖層 ${layer.label}`}
+                      className="opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="size-2.5" />
+                    </button>
+                  </span>
+                </V2Tooltip>
+              );
+            })}
+          </div>
+          )}
+
+          {/* 像素級雙窗格 SVG 畫布容器（桌機隨容器高度完整縮放；行動端單欄給予 200px 完整可視高度） */}
+          <div
+            ref={chartBoxRef}
+            data-testid="v2-equity-chart-box"
+            className={`relative flex-1 w-full overflow-hidden ${isWide ? "min-h-0" : "min-h-[200px]"}`}
+          >
+            {primaryCurve.length < 2 ? (
+              <div className="grid h-full place-items-center text-t2 text-muted-foreground">
+                {pf?.loading ? "正在載入權益曲線…" : "目前區間尚無足夠權益快照點"}
+              </div>
+            ) : (
+              <>
+                <svg
+                  width={W}
+                  height={H}
+                  viewBox={`0 0 ${W} ${H}`}
+                  className="block select-none cursor-crosshair"
+                  onMouseMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const mx = e.clientX - rect.left;
+                    const my = e.clientY - rect.top;
+                    const rx = Math.max(0, Math.min(1, (mx - padL) / plotW));
+                    setHoverIdx(Math.round(rx * (primaryCurve.length - 1)));
+                    setHoverClient({ x: mx, y: my });
+                  }}
+                  onMouseLeave={() => {
+                    setHoverIdx(null);
+                    setHoverClient(null);
+                  }}
+                >
+                  <defs>
+                    <linearGradient id="v2EqGradSharp" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={mainStroke} stopOpacity="0.28" />
+                      <stop offset="68%" stopColor={mainStroke} stopOpacity="0.05" />
+                      <stop offset="100%" stopColor={mainStroke} stopOpacity="0.0" />
+                    </linearGradient>
+                    <linearGradient id="v2DdGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#F05A67" stopOpacity="0.06" />
+                      <stop offset="100%" stopColor="#F05A67" stopOpacity="0.34" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* 主圖水平細格線 + 1:1 銳利 Y 軸刻度 */}
+                  {yTickValues.map(({ frac, val }) => {
+                    const y = Math.round(padT + frac * plotH) + 0.5;
+                    return (
+                      <g key={frac}>
+                        <line
+                          x1={padL}
+                          x2={padL + plotW}
+                          y1={y}
+                          y2={y}
+                          stroke="rgba(244,236,220,0.055)"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={padL + plotW + 8}
+                          y={y + 3.5}
+                          fill="var(--v2-dim)"
+                          fontSize="10.5"
+                          fontFamily="var(--v2-font-mono)"
+                        >
+                          {compareMode
+                            ? `${val >= 0 ? "+" : ""}${val.toFixed(1)}%`
+                            : masked
+                            ? "•••"
+                            : Math.round(val).toLocaleString("en-US")}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* 垂直時間參考線（貫穿主圖＋回撤副圖）+ 底部 X 軸時間刻度 */}
+                  {xTicks.map((tk, idx) => (
+                    <g key={idx}>
+                      {idx > 0 && idx < xTicks.length - 1 && (
+                        <line
+                          x1={Math.round(tk.x) + 0.5}
+                          x2={Math.round(tk.x) + 0.5}
+                          y1={padT}
+                          y2={showDdPane ? ddTop + ddH : padT + plotH}
+                          stroke="rgba(244,236,220,0.035)"
+                          strokeWidth="1"
+                        />
+                      )}
+                      <text
+                        x={tk.x}
+                        y={H - 4}
+                        textAnchor={
+                          idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"
+                        }
+                        fill="var(--v2-dim)"
+                        fontSize="10"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        {tk.text}
+                      </text>
+                    </g>
+                  ))}
+
+                  {/* 風控與 0% 基準參考線（底層只畫線條，標籤移至主曲線之上加暗底墊防壓線） */}
+                  {riskLines.map((rl) => {
+                    if (rl.yVal < yMin || rl.yVal > yMax) return null;
+                    const y = Math.round(toY(rl.yVal)) + 0.5;
+                    return (
+                      <line
+                        key={rl.label}
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={y}
+                        y2={y}
+                        stroke={rl.color}
+                        strokeWidth="1"
+                        strokeDasharray={rl.dashed ? "4 4" : undefined}
+                      />
+                    );
+                  })}
+
+                  {/* 非比較模式下的柔和漸層底色 */}
+                  {mainAreaD && (
+                    <path
+                      d={mainAreaD}
+                      fill="url(#v2EqGradSharp)"
+                      opacity={seriesOpacity("__main__", 1)}
+                    />
+                  )}
+
+                  {/* 歷史高點線（High-Water Mark） */}
+                  {hwmPathD && (
+                    <path
+                      d={hwmPathD}
+                      fill="none"
+                      stroke="#C8A96E"
+                      strokeWidth="1.2"
+                      strokeDasharray="3 3"
+                      opacity={seriesOpacity("layer:hwm", 0.65)}
+                    />
+                  )}
+
+                  {/* 疊加幣種（高解析度乾淨實線） */}
+                  {benchmarkSeries.map((bs) => (
+                    <path
+                      key={bs.id}
+                      d={buildPath(bs.values)}
+                      fill="none"
+                      stroke={bs.color}
+                      strokeWidth={effectiveIsolatedLayerId === bs.id ? 2.2 : 1.6}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={seriesOpacity(bs.id, 0.92)}
+                    />
+                  ))}
+
+                  {/* 疊加 Bot / 策略曲線 */}
+                  {strategySeries.map((ss) => (
+                    <path
+                      key={ss.id}
+                      d={buildPath(ss.values)}
+                      fill="none"
+                      stroke={ss.color}
+                      strokeWidth={effectiveIsolatedLayerId === ss.id ? 2.1 : 1.5}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={seriesOpacity(ss.id, 0.88)}
+                    />
+                  ))}
+
+                  {/* 超額報酬線（Alpha Spread） */}
+                  {alphaSeries && (
+                    <path
+                      d={buildPath(alphaSeries.values)}
+                      fill="none"
+                      stroke={alphaSeries.color}
+                      strokeWidth={effectiveIsolatedLayerId === alphaSeries.id ? 2.1 : 1.5}
+                      strokeDasharray="5 3"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={seriesOpacity(alphaSeries.id, 0.92)}
+                    />
+                  )}
+
+                  {/* 主曲線（帳戶權益 / 聚焦 Bot） */}
+                  <path
+                    d={mainLineD}
+                    fill="none"
+                    stroke={mainStroke}
+                    strokeWidth={effectiveIsolatedLayerId === "__main__" ? 2.5 : 2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                    opacity={seriesOpacity("__main__", 1)}
+                  />
+
+                  {/* 買賣成交打點（Fill Markers） */}
+                  {fillDots.map((dot) => {
+                    const v = primaryValues[dot.idx];
+                    if (v === undefined || !Number.isFinite(v)) return null;
+                    const cx = toX(dot.idx);
+                    const cy = toY(v);
+                    const isBuy = dot.side === "buy";
+                    const pts = isBuy
+                      ? `${cx},${cy - 6} ${cx - 4.5},${cy + 2} ${cx + 4.5},${cy + 2}`
+                      : `${cx},${cy + 6} ${cx - 4.5},${cy - 2} ${cx + 4.5},${cy - 2}`;
+                    return (
+                      <polygon
+                        key={dot.id}
+                        points={pts}
+                        fill={isBuy ? "#35B37E" : "#D95360"}
+                        stroke="#090A0D"
+                        strokeWidth="1"
+                        opacity={seriesOpacity("layer:fills", 0.95)}
+                      />
+                    );
+                  })}
+
+                  {/* 風控與基準線標籤膠囊（置於主曲線之上並加半透明深黑底墊，避免曲線壓字） */}
+                  {riskLines.map((rl) => {
+                    if (rl.yVal < yMin || rl.yVal > yMax) return null;
+                    const y = Math.round(toY(rl.yVal)) + 0.5;
+                    const pillH = 15;
+                    const pillW =
+                      Math.ceil(
+                        Array.from(rl.label).reduce(
+                          (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 10 : 6.2),
+                          0
+                        )
+                      ) + 10;
+                    const pillY = y - pillH - 2 < padT ? y + 3 : y - pillH - 2;
+                    const textFill = rl.color.startsWith("rgba(")
+                      ? "rgba(244,236,220,0.78)"
+                      : rl.color;
+                    return (
+                      <g key={`lbl-${rl.label}`}>
+                        <rect
+                          x={padL + 4}
+                          y={pillY}
+                          width={pillW}
+                          height={pillH}
+                          rx="3.5"
+                          fill="rgba(7, 9, 13, 0.86)"
+                          stroke={rl.color}
+                          strokeOpacity="0.28"
+                          strokeWidth="0.75"
+                        />
+                        <text
+                          x={padL + 9}
+                          y={pillY + 10.5}
+                          fill={textFill}
+                          fontSize="9.5"
+                          fontFamily="var(--v2-font-mono)"
+                        >
+                          {rl.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* 右側末端防撞標籤＋發光端點光暈 */}
+                  {endTags.map((tg) => (
+                    <g key={tg.id} opacity={seriesOpacity(tg.id, 1)}>
+                      <circle cx={toX(primaryValues.length - 1)} cy={tg.y} r="6" fill={tg.color} opacity="0.24" />
+                      <circle cx={toX(primaryValues.length - 1)} cy={tg.y} r="3" fill={tg.color} />
+                      <rect
+                        x={padL + plotW + 5}
+                        y={tg.py - 9}
+                        width={padR - 7}
+                        height={18}
+                        rx="5"
+                        fill={tg.color}
+                        opacity={tg.id === "__main__" ? 0.96 : 0.22}
+                      />
+                      <text
+                        x={padL + plotW + 9}
+                        y={tg.py + 3.5}
+                        fill={tg.id === "__main__" ? "#090A0D" : tg.color}
+                        fontSize="10"
+                        fontWeight="700"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        {tg.valueText}
+                      </text>
+                    </g>
+                  ))}
+
+                  {/* 水下回撤副圖（Underwater Drawdown Sub-pane） */}
+                  {showDdPane && (
+                    <g opacity={seriesOpacity("layer:dd", 1)}>
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={Math.round(ddTop) + 0.5}
+                        y2={Math.round(ddTop) + 0.5}
+                        stroke="rgba(244,236,220,0.14)"
+                        strokeWidth="1"
+                      />
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={Math.round(ddTop + ddH) + 0.5}
+                        y2={Math.round(ddTop + ddH) + 0.5}
+                        stroke="rgba(244,236,220,0.06)"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={padL + 2}
+                        y={ddTop - 3}
+                        fill="var(--v2-dim)"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        DRAWDOWN · MaxDD {maxDdPct.toFixed(2)}%
+                      </text>
+                      <text
+                        x={padL + plotW + 8}
+                        y={ddTop + 8}
+                        fill="var(--v2-dim)"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        0%
+                      </text>
+                      <text
+                        x={padL + plotW + 8}
+                        y={ddTop + ddH}
+                        fill="#D95360"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        {ddFloor.toFixed(1)}%
+                      </text>
+                      {ddAreaD && <path d={ddAreaD} fill="url(#v2DdGrad)" />}
+                      {ddLineD && (
+                        <path
+                          d={ddLineD}
+                          fill="none"
+                          stroke="#D95360"
+                          strokeWidth="1.35"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {maxDdPct < -0.05 && (
+                        <circle
+                          cx={toX(maxDdIdx)}
+                          cy={toDdY(maxDdPct)}
+                          r="3"
+                          fill="#D95360"
+                          stroke="#090A0D"
+                          strokeWidth="1"
+                        />
+                      )}
+                    </g>
+                  )}
+
+                  {/* TradingView 貫穿式雙向十字準星 + 交點高亮 */}
+                  {activeIdx !== null && activePoint && primaryValues[activeIdx] !== undefined && (
+                    <g>
+                      <line
+                        x1={Math.round(toX(activeIdx)) + 0.5}
+                        x2={Math.round(toX(activeIdx)) + 0.5}
+                        y1={padT}
+                        y2={showDdPane ? ddTop + ddH : padT + plotH}
+                        stroke="rgba(244,236,220,0.3)"
+                        strokeWidth="1"
+                        strokeDasharray="3 3"
+                      />
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={Math.round(toY(primaryValues[activeIdx])) + 0.5}
+                        y2={Math.round(toY(primaryValues[activeIdx])) + 0.5}
+                        stroke="rgba(244,236,220,0.18)"
+                        strokeWidth="1"
+                        strokeDasharray="3 3"
+                      />
+                      {benchmarkSeries.map((bs) => {
+                        const bv = bs.values[activeIdx];
+                        if (bv === null || bv === undefined) return null;
+                        return (
+                          <circle
+                            key={bs.id}
+                            cx={toX(activeIdx)}
+                            cy={toY(bv)}
+                            r="3.5"
+                            fill="var(--v2-bg)"
+                            stroke={bs.color}
+                            strokeWidth="2"
+                          />
+                        );
+                      })}
+                      {strategySeries.map((ss) => {
+                        const sv = ss.values[activeIdx];
+                        if (sv === null || sv === undefined) return null;
+                        return (
+                          <circle
+                            key={ss.id}
+                            cx={toX(activeIdx)}
+                            cy={toY(sv)}
+                            r="3.2"
+                            fill="var(--v2-bg)"
+                            stroke={ss.color}
+                            strokeWidth="2"
+                          />
+                        );
+                      })}
+                      {showDdPane && drawdownValues[activeIdx] !== undefined && (
+                        <circle
+                          cx={toX(activeIdx)}
+                          cy={toDdY(drawdownValues[activeIdx])}
+                          r="3.2"
+                          fill="var(--v2-bg)"
+                          stroke="#D95360"
+                          strokeWidth="2"
+                        />
+                      )}
+                      <circle
+                        cx={toX(activeIdx)}
+                        cy={toY(primaryValues[activeIdx])}
+                        r="4.2"
+                        fill="var(--v2-bg)"
+                        stroke={mainStroke}
+                        strokeWidth="2.2"
+                      />
+                      {/* X 軸即時時間膠囊 */}
+                      {(() => {
+                        const tx = Math.max(46, Math.min(padL + plotW - 46, toX(activeIdx)));
+                        return (
+                          <g>
+                            <rect
+                              x={tx - 44}
+                              y={H - 16}
+                              width={88}
+                              height={15}
+                              rx="3"
+                              fill="var(--v2-surface-raised)"
+                              stroke="var(--v2-border-strong)"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={tx}
+                              y={H - 5}
+                              textAnchor="middle"
+                              fill="var(--v2-fg)"
+                              fontSize="9.5"
+                              fontFamily="var(--v2-font-mono)"
+                            >
+                              {formatDateTime(activePoint.t)}
+                            </text>
+                          </g>
+                        );
+                      })()}
+                    </g>
+                  )}
+                </svg>
+
+                {/* 浮動 Glass Tooltip（同框顯示主曲線、疊加基準、Bot、Alpha、即時回撤與成交明細） */}
+                {activeIdx !== null &&
+                  activePoint &&
+                  hoverClient &&
+                  primaryValues[activeIdx] !== undefined && (
+                    <div
+                      className="pointer-events-none absolute z-20 min-w-[184px] rounded-md px-3 py-2 text-t1"
+                      style={{
+                        top: `${Math.max(6, Math.min(H - 125, hoverClient.y - 16))}px`,
+                        left:
+                          hoverClient.x > plotW * 0.55
+                            ? `${Math.max(8, hoverClient.x - 208)}px`
+                            : `${Math.min(plotW - 190, hoverClient.x + 14)}px`,
+                        background: "color-mix(in srgb, var(--v2-popover) 92%, transparent)",
+                        backdropFilter: "blur(14px)",
+                        WebkitBackdropFilter: "blur(14px)",
+                        border: "1px solid var(--v2-border-strong)",
+                        boxShadow: "0 8px 28px rgba(0,0,0,0.68)",
+                      }}
+                    >
+                      <div
+                        className="v2-num text-muted-foreground mb-1 pb-1"
+                        style={{ borderBottom: "1px solid var(--v2-border)" }}
+                      >
+                        {formatDateTime(activePoint.t)}
+                      </div>
+                      <div className="space-y-1 v2-num">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="inline-flex items-center gap-1.5 text-foreground">
+                            <span className="size-1.5 rounded-full" style={{ background: mainStroke }} />
+                            <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶權益")}</span>
+                          </span>
+                          <span className="font-semibold text-foreground">
+                            {compareMode
+                              ? `${primaryValues[activeIdx] >= 0 ? "+" : ""}${primaryValues[activeIdx].toFixed(2)}%`
+                              : maskMoney(primaryValues[activeIdx])}
+                          </span>
+                        </div>
+
+                        {showDdPane && drawdownValues[activeIdx] !== undefined && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="inline-flex items-center gap-1.5" style={{ color: "#D95360" }}>
+                              <span className="size-1.5 rounded-full" style={{ background: "#D95360" }} />
+                              <span>當下回撤</span>
+                            </span>
+                            <span style={{ color: "#D95360" }}>
+                              {drawdownValues[activeIdx].toFixed(2)}%
+                            </span>
+                          </div>
+                        )}
+
+                        {benchmarkSeries.map((bs) => {
+                          const bv = bs.values[activeIdx];
+                          if (bv === null || bv === undefined) return null;
+                          const alpha = primaryValues[activeIdx] - bv;
+                          return (
+                            <div key={bs.id} className="flex items-center justify-between gap-3">
+                              <span className="inline-flex items-center gap-1.5" style={{ color: bs.color }}>
+                                <span className="size-1.5 rounded-full" style={{ background: bs.color }} />
+                                <span>{bs.label}</span>
+                              </span>
+                              <span style={{ color: bs.color }}>
+                                {bv >= 0 ? "+" : ""}
+                                {bv.toFixed(2)}%
+                                <span className="ml-1 text-muted-foreground">
+                                  (α{alpha >= 0 ? "+" : ""}
+                                  {alpha.toFixed(1)}%)
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {strategySeries.map((ss) => {
+                          const sv = ss.values[activeIdx];
+                          if (sv === null || sv === undefined) return null;
+                          return (
+                            <div key={ss.id} className="flex items-center justify-between gap-3">
+                              <span className="inline-flex items-center gap-1.5" style={{ color: ss.color }}>
+                                <span className="size-1.5 rounded-full" style={{ background: ss.color }} />
+                                <span>{ss.label}</span>
+                              </span>
+                              <span style={{ color: ss.color }}>
+                                {sv >= 0 ? "+" : ""}
+                                {sv.toFixed(2)}%
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {nearbyFills.length > 0 && (
+                          <div
+                            className="mt-1 pt-1 space-y-0.5"
+                            style={{ borderTop: "1px solid var(--v2-border)" }}
+                          >
+                            {nearbyFills.slice(0, 3).map((f) => (
+                              <div
+                                key={f.id}
+                                className="flex items-center justify-between gap-2"
+                                style={{ color: f.side === "buy" ? "var(--v2-up)" : "var(--v2-down)" }}
+                              >
+                                <span>
+                                  {f.side === "buy" ? "▲" : "▼"} {f.label}
+                                </span>
+                                <span className="text-muted-foreground">{f.priceText}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});

@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppShell } from "@/components/catos/shell";
+import { V2IconButton } from "@/v2/components/V2Tooltip";
+import { V2Select } from "@/v2/components/V2Select";
 import {
   fetchLiveCandles,
   fetchProCandles,
@@ -283,6 +285,8 @@ function ProChartPage() {
     const chart = chartRef.current;
     if (!chart) return;
 
+    const chartFontFamily = '"JetBrains Mono", "SF Mono", "Menlo", "Consolas", ui-monospace, monospace';
+
     chart.setStyles({
       grid: {
         show: true,
@@ -312,6 +316,14 @@ function ProChartPage() {
         },
         priceMark: {
           show: true,
+          high: {
+            textSize: 10,
+            textFamily: chartFontFamily,
+          },
+          low: {
+            textSize: 10,
+            textFamily: chartFontFamily,
+          },
           last: {
             show: true,
             upColor: conv.upHex,
@@ -333,11 +345,11 @@ function ProChartPage() {
       },
       xAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11 },
+        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
       },
       yAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11 },
+        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
       },
       separator: { color: "rgba(255,255,255,0.08)" },
       crosshair: {
@@ -406,6 +418,7 @@ function ProChartPage() {
       chart.setPaneOptions({ id: subPaneId, height: subHeight, minHeight: 72 });
     });
     chart.setPaneOptions({ id: "candle_pane", minHeight: 240 });
+    chart.overrideYAxis({ paneId: "candle_pane", gap: { top: 0.28, bottom: 0.1 } });
     chart.resize();
   }, [payload, bundleId]);
 
@@ -599,11 +612,10 @@ function ProChartPage() {
           <div className="flex flex-col gap-2.5 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-4">
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
               <div className="flex items-center justify-between gap-2">
-                <select
+                <V2Select
                   aria-label="選擇交易對"
                   value={activeTab.symbol}
-                  onChange={(e) => {
-                    const nextSym = e.target.value;
+                  onChange={(nextSym) => {
                     const meta = symbols.find((s) => s.symbol === nextSym);
                     const nextIv =
                       dataSource === "live"
@@ -613,21 +625,21 @@ function ProChartPage() {
                         : "4H";
                     updateActiveTab({ symbol: nextSym, interval: nextIv });
                   }}
-                  className="h-9 min-w-0 flex-1 md:flex-initial rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t3 font-semibold text-foreground outline-none focus:border-primary"
-                >
-                  {(symbols.length > 0
+                  mono
+                  menuMinWidth={190}
+                  className="min-w-0 flex-1 md:flex-initial md:min-w-[178px] font-semibold"
+                  options={(symbols.length > 0
                     ? symbols
                     : [
                         { symbol: "BTC-USDT-SWAP" },
                         { symbol: "ETH-USDT-SWAP" },
                         { symbol: "SOL-USDT-SWAP" },
                       ]
-                  ).map((s) => (
-                    <option key={s.symbol} value={s.symbol} className="bg-[#121216] text-foreground">
-                      {s.symbol}
-                    </option>
-                  ))}
-                </select>
+                  ).map((s) => ({
+                    value: s.symbol,
+                    label: s.symbol,
+                  }))}
+                />
 
                 <button
                   type="button"
@@ -793,34 +805,36 @@ function ProChartPage() {
                     {st.labelZh}
                   </button>
                 ))}
-                <button
-                  type="button"
+                <V2IconButton
+                  size="sm"
+                  tooltip="重新載入圖表"
                   onClick={() => reloadData(true)}
                   aria-label="重新載入圖表"
-                  className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
+                  className="v2-icon-hover shrink-0"
                 >
                   <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-                </button>
+                </V2IconButton>
               </div>
             </div>
 
-            {/* 熱門指標組合展開列 */}
-            {showBundleDrawer && (
-              <div className="grid grid-cols-2 gap-2 border-b border-white/[0.07] bg-black/30 p-3 sm:grid-cols-3 lg:grid-cols-6">
-                {INDICATOR_BUNDLES.map((b) => {
-                  const selected = b.id === bundleId;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        setBundleId(b.id);
-                        setShowBundleDrawer(false);
-                      }}
-                      className={cn(
-                        "rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
-                        selected
-                          ? "border-primary/70 bg-primary/[0.10]"
+            {/* 熱門指標組合平滑展開列 */}
+            <div className="v2-accordion" data-open={showBundleDrawer ? "true" : "false"}>
+              <div className="v2-accordion-inner">
+                <div className="grid grid-cols-2 gap-2 border-b border-white/[0.07] bg-black/30 p-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {INDICATOR_BUNDLES.map((b) => {
+                    const selected = b.id === bundleId;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          setBundleId(b.id);
+                          setShowBundleDrawer(false);
+                        }}
+                        className={cn(
+                          "rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
+                          selected
+                            ? "border-primary/70 bg-primary/[0.10]"
                           : "border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05]"
                       )}
                     >
@@ -829,11 +843,12 @@ function ProChartPage() {
                     </button>
                   );
                 })}
+                </div>
               </div>
-            )}
+            </div>
 
             {/* KLineChart v10 容器 */}
-            <div className="relative h-[460px] sm:h-[520px] w-full bg-background/40">
+            <div className="relative h-[460px] sm:h-[520px] xl:h-auto xl:min-h-[520px] xl:flex-1 w-full bg-background/40">
               <div ref={chartHostRef} className="size-full" />
               {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">

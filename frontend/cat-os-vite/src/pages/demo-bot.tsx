@@ -2,6 +2,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { CorePortfolioDemoPanel } from "@/components/catos/core-portfolio-panels";
 import { DemoBotCalendar, DemoBotLadder } from "@/components/catos/demo-bot-insights";
 import { StatStrip } from "@/components/catos/stat-strip";
 import { CardHeaderTabs } from "@/components/catos/card-header-tabs";
@@ -15,6 +16,7 @@ import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from 
 import { formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId } from "@/lib/format";
 import { guardianSilent, isOperatorStop, stopReasonLabel, unprotectedText } from "@/lib/status-truth";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export const Route = createFileRoute("/demo-bot")({
   head: () => ({ meta: [{ title: "模擬盤 Bot — catOS" }] }),
@@ -175,6 +177,17 @@ export function DemoBotContent() {
 
   return (
     <div className="mx-auto w-full max-w-[1640px]">
+      {!showcaseEnabled && (
+        <section className="mb-6">
+          <PageHead
+            code="OKX DEMO · PORTFOLIO"
+            title="OKX 模擬盤 · 四大策略組合預檢與調倉"
+            desc="連線與帳戶模式預檢、Dry-Run 目標倉位試算、手動調倉執行與執行帳本"
+          />
+          <CorePortfolioDemoPanel />
+        </section>
+      )}
+
       <PageHead code="OKX DEMO" title="OKX 模擬盤 · 單幣 BTC Bot"
                 desc="舊版單幣 Bot：核准啟停、運行觀測、保底停損與成交（四大策略改在「策略中心」各自啟停）"
                 right={
@@ -367,9 +380,11 @@ export function DemoBotContent() {
                         <span className="w-24 shrink-0 font-mono text-t2 text-muted-foreground tabular-nums">{formatDateTime(e.time_ms)}</span>
                         <span className={cn("w-24 shrink-0 font-sans font-medium", EVENT_ALERT.has(e.kind) ? "text-warn" : "text-foreground")}>
                           {EVENT_LABEL[e.kind] ?? e.kind}</span>
-                        <span className="min-w-0 truncate font-mono text-t2 text-muted-foreground" title={eventDetail(e)}>
-                          {e.kind === "stopped" && e.reason ? `${stopReasonLabel(String(e.reason))}（${String(e.reason)}）` : eventDetail(e)}
-                        </span>
+                        <V2Tooltip label={eventDetail(e)} side="top">
+                          <span className="min-w-0 truncate font-mono text-t2 text-muted-foreground">
+                            {e.kind === "stopped" && e.reason ? `${stopReasonLabel(String(e.reason))}（${String(e.reason)}）` : eventDetail(e)}
+                          </span>
+                        </V2Tooltip>
                       </div>
                     ))}
                   </div>

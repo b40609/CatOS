@@ -1,9 +1,9 @@
 /**
  * 側邊欄寬度動畫／拖曳期間的 ResizeObserver 節流協調器。
  *
- * 當側邊欄正在收合／展開（150ms）或被使用者拖曳調整寬度時，
+ * 當側邊欄正在收合／展開（150-180ms）或被使用者拖曳調整寬度時，
  * 卡片的 ResizeObserver 延後到動畫結束瞬間才觸發一次 React setState，
- * 徹底消滅動畫期間每幀 6 張卡片同時全樹重繪造成的掉幀！
+ * 徹底消滅動畫期間每幀多張卡片同時全樹重繪造成的掉幀！
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 
@@ -24,7 +24,7 @@ export function setSidebarDragging(active: boolean): void {
   }
 }
 
-export function notifySidebarAnimating(durationMs = 170): void {
+export function notifySidebarAnimating(durationMs = 190): void {
   if (typeof window === "undefined") return;
   if (settleTimer !== null) {
     window.clearTimeout(settleTimer);
@@ -94,6 +94,11 @@ export function useStableSize(
         if (p) commit(p.width, p.height);
       });
     };
+
+    // 初次量測同步校正，避免初始預設值與實際容器尺寸落差造成首幀閃跳
+    if (el.clientWidth > 0 || el.clientHeight > 0) {
+      commit(el.clientWidth, el.clientHeight);
+    }
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[entries.length - 1];

@@ -1,0 +1,793 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "../styles/incident-feed.css";
+
+/* Metric-adjusted local font fallbacks to keep cold-start CLS <= 0.005 during async Google Fonts swap */
+@font-face {
+  font-family: "IBM Plex Sans Fallback";
+  src: local("Segoe UI"), local("Arial"), local("Helvetica Neue");
+  size-adjust: 101.2%;
+  ascent-override: 101%;
+  descent-override: 27%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Consolas"), local("SFMono-Regular"), local("Menlo"), local("Courier New");
+  size-adjust: 100%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
+
+/* ============================================================================
+ * CatOS v2 · 純黑 × 瑞士私行終端設計系統 (Swiss Noir Private Quant Terminal)
+ * 完全獨立於舊版 globals.css，並完整相容原封不動保留之 incident-feed 與專業子頁
+ * ============================================================================ */
+
+:root {
+  color-scheme: dark;
+
+  /* 核心表面與層級（純黑深空畫布 + 純淨冷中性黑曜石石墨面 + 香檳金單一輔色） */
+  --v2-bg: #000000;
+  --v2-sidebar: #06070a;
+  --v2-surface: #0d0f14;
+  --v2-surface-alpha: 1;
+  --v2-surface-raised: #14171f;
+  --v2-popover: #11141b;
+  --v2-border-alpha: 0.07;
+  --v2-border: rgba(255, 255, 255, 0.07);
+  --v2-inner-border: rgba(255, 255, 255, 0.048);
+  --v2-border-strong: rgba(255, 255, 255, 0.14);
+
+  /* 文字系統（高對比清透象牙純白 + 現代中性冷灰） */
+  --v2-fg: #f5f7fa;
+  --v2-muted: #8e95a3;
+  --v2-dim: #5c6270;
+
+  /* 輔色（溫潤香檳金 #D4B272） */
+  --v2-accent-h: 39;
+  --v2-accent-s: 52%;
+  --v2-accent-l: 64%;
+  --v2-accent: #d4b272;
+  --v2-accent-ink: #0a0907;
+  --v2-accent-soft: rgba(212, 178, 114, 0.14);
+  --v2-accent-ring: rgba(212, 178, 114, 0.38);
+
+  /* 交易語意色（清透飽滿現代暗黑金融色） */
+  --v2-up: #24c98b;
+  --v2-up-soft: rgba(36, 201, 139, 0.14);
+  --v2-down: #f05a67;
+  --v2-down-soft: rgba(240, 90, 103, 0.14);
+  --v2-warn: #ebb052;
+  --v2-info: #62a0ea;
+
+  /* 總覽卡片與外框表面動態變數（由 v2ThemeStore 滑桿即時寫入，100% 驅動純黑細線／霧黑／透感玻璃／無框） */
+  --v2-leaf-bg: #050608;
+  --v2-leaf-bg-hover: #050608;
+  --v2-leaf-border: rgba(255, 255, 255, 0.085);
+  --v2-leaf-border-hover: rgba(255, 255, 255, 0.15);
+  --v2-leaf-blur: none;
+  --v2-leaf-shadow: none;
+  --v2-shell-topbar-bg: #000000;
+  --v2-shell-sidebar-bg: #06070a;
+  --v2-shell-chrome-blur: none;
+
+  /* 介面微動效黃金緩動曲線（Emil Kowalski / Apple UI 標準） */
+  --v2-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* 字體、縮放、圓角、密度、材質光學（皆由個人化高精度滑桿寫入） */
+  --v2-font-sans: "IBM Plex Sans", "IBM Plex Sans Fallback", -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --v2-font-display: "IBM Plex Sans", "IBM Plex Sans Fallback", -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --v2-font-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --v2-font-scale: 1;
+  --v2-mono-tracking: 0em;
+  --v2-radius: 12px;
+  --v2-density: 1;
+  --v2-glass-blur: 0px;
+  --v2-card-shadow: none;
+  --v2-card-glow: none;
+  --v2-motion-ms: 180ms;
+
+  /* 安全區域 */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  /* ===== 與原封不動保留之 UnifiedIncidentActivityCard & 既有專業子頁對齊 ===== */
+  --background: var(--v2-bg);
+  --foreground: var(--v2-fg);
+  --surface: var(--v2-surface);
+  --surface-raised: var(--v2-surface-raised);
+  --card: var(--v2-surface);
+  --card-foreground: var(--v2-fg);
+  --popover: var(--v2-popover);
+  --popover-foreground: var(--v2-fg);
+  --primary: var(--v2-accent);
+  --primary-foreground: var(--v2-accent-ink);
+  --secondary: var(--v2-surface-raised);
+  --secondary-foreground: var(--v2-fg);
+  --muted: var(--v2-surface-raised);
+  --muted-foreground: var(--v2-muted);
+  --accent: var(--v2-surface-raised);
+  --accent-foreground: var(--v2-fg);
+  --destructive: var(--v2-down);
+  --destructive-foreground: #ffffff;
+  --border: var(--v2-border);
+  --input: var(--v2-border-strong);
+  --ring: var(--v2-accent-ring);
+  --up: var(--v2-up);
+  --down: var(--v2-down);
+  --warn: var(--v2-warn);
+  --info: var(--v2-info);
+  /* 狀態語意色（成功／失敗，不隨紅漲綠跌設定互換） */
+  --ok: #24c98b;
+  --bad: #f05a67;
+  --gold: var(--v2-accent);
+  --gold-bright: #e5c88e;
+  --gold-dim: #9c7e47;
+  --accent-hex: var(--v2-accent);
+  --cta-from: #e5c88e;
+  --cta-to: #b89452;
+  --sidebar: var(--v2-sidebar);
+  --sidebar-foreground: var(--v2-fg);
+  --sidebar-primary: var(--v2-accent);
+  --sidebar-primary-foreground: var(--v2-accent-ink);
+  --sidebar-accent: var(--v2-surface-raised);
+  --sidebar-accent-foreground: var(--v2-fg);
+  --sidebar-border: var(--v2-border);
+  --sidebar-ring: var(--v2-accent-ring);
+  --allocation-btc: #f08a3e;
+  --allocation-eth: #8b8df8;
+  --allocation-sol: #4b91f1;
+  --allocation-arb: #f5b942;
+  --allocation-cash: #525560;
+  --radius: var(--v2-radius);
+
+  --font-sans: var(--v2-font-sans);
+  --font-mono: var(--v2-font-mono);
+
+  --text-t1: calc(10.5px * var(--v2-font-scale));
+  --text-t2: calc(11.5px * var(--v2-font-scale));
+  --text-t3: calc(12.5px * var(--v2-font-scale));
+  --text-t4: calc(13.5px * var(--v2-font-scale));
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-gold: var(--gold);
+  --color-gold-bright: var(--gold-bright);
+  --color-gold-dim: var(--gold-dim);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-warn: var(--warn);
+  --color-info: var(--info);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-chart-1: var(--gold);
+  --color-chart-2: var(--up);
+  --color-chart-3: var(--info);
+  --color-chart-4: var(--warn);
+  --color-chart-5: var(--down);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --text-t1: var(--text-t1);
+  --text-t2: var(--text-t2);
+  --text-t3: var(--text-t3);
+  --text-t4: var(--text-t4);
+}
+
+/* 基礎排版與瀏覽器原生表面主題化（selection、caret、focus、scrollbar、tabular-nums） */
+html {
+  font-size: calc(16px * var(--v2-font-scale));
+  background: var(--v2-bg);
+  color: var(--v2-fg);
+  font-family: var(--v2-font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body.v2-body {
+  margin: 0;
+  padding: 0;
+  background: var(--v2-bg);
+  color: var(--v2-fg);
+  font-family: var(--v2-font-sans);
+  caret-color: var(--v2-accent);
+  overflow: hidden;
+}
+
+::selection {
+  background: var(--v2-accent-soft);
+  color: var(--v2-fg);
+}
+
+/* 精細主題化捲軸（外觀與動態淡出統一由 styles/scrollbar.css 管理，避免未隔離 scrollbar-width 在 Chrome 121+ 覆蓋 WebKit 樣式） */
+.v2-scroll {
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 焦點外框（放進 @layer base，避免未分層規則蓋掉 focus:outline-none 與自訂 focus-visible 樣式）與數值等寬對齊 */
+@layer base {
+  :focus-visible {
+    outline: 1.5px solid var(--v2-accent);
+    outline-offset: 2px;
+  }
+}
+.v2-num {
+  font-family: var(--v2-font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--v2-mono-tracking);
+}
+.v2-display {
+  font-family: var(--v2-font-display);
+}
+
+/* 卡片標準外觀（純黑預設零陰影；切 Mica / Acrylic 時啟用真毛玻璃與層次深度） */
+.v2-card {
+  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent);
+  -webkit-backdrop-filter: blur(var(--v2-glass-blur));
+  backdrop-filter: blur(var(--v2-glass-blur));
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius);
+  box-shadow: var(--v2-card-shadow), var(--v2-card-glow);
+  transition: border-color var(--v2-motion-ms) ease, background-color var(--v2-motion-ms) ease;
+}
+
+/* iOS 風格平滑開關（OS 個人化布林控制） */
+.v2-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: rgba(244, 236, 220, 0.14);
+  border: 1px solid var(--v2-border-strong);
+  transition: background-color var(--v2-motion-ms) ease, border-color var(--v2-motion-ms) ease;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.v2-switch[aria-checked="true"] {
+  background: var(--v2-accent);
+  border-color: var(--v2-accent);
+}
+.v2-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  transition: transform var(--v2-motion-ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+.v2-switch[aria-checked="true"] .v2-switch-knob {
+  transform: translateX(16px);
+  background: var(--v2-accent-ink);
+}
+
+/* 精巧暗化開關（浮層與清單專用：關閉態採低調冷灰圓點，避免純白搶戲） */
+.v2-switch-sm {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background-color var(--v2-motion-ms) ease, border-color var(--v2-motion-ms) ease;
+  flex-shrink: 0;
+}
+.v2-switch-sm[aria-checked="true"] {
+  background: var(--v2-accent);
+  border-color: var(--v2-accent);
+}
+.v2-switch-sm-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--v2-muted);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition:
+    transform var(--v2-motion-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--v2-motion-ms) ease;
+}
+.group:hover .v2-switch-sm:not([aria-checked="true"]) .v2-switch-sm-knob {
+  background: rgba(245, 247, 250, 0.78);
+}
+.v2-switch-sm[aria-checked="true"] .v2-switch-sm-knob {
+  transform: translateX(13px);
+  background: var(--v2-accent-ink);
+}
+.v2-card-interactive:hover {
+  border-color: var(--v2-border-strong);
+}
+
+/* 兼容既有子頁 .panel class */
+.panel {
+  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent);
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius);
+}
+
+/* ===== 高精度阻尼滑桿（Precision Slider · 個人化與卡片微調核心元件） ===== */
+.v2-slider-track {
+  position: relative;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.v2-slider-rail {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(244, 236, 220, 0.14);
+  overflow: visible;
+}
+.v2-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--v2-accent);
+}
+.v2-slider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--v2-fg);
+  border: 2px solid var(--v2-accent);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+}
+.v2-slider-track:hover .v2-slider-thumb,
+.v2-slider-track[data-dragging="true"] .v2-slider-thumb {
+  transform: translate(-50%, -50%) scale(1.16);
+  box-shadow: 0 0 0 4px var(--v2-accent-soft), 0 2px 6px rgba(0, 0, 0, 0.7);
+}
+.v2-slider-tick {
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 7px;
+  transform: translate(-50%, -50%);
+  background: rgba(244, 236, 220, 0.22);
+  pointer-events: none;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ===== 極輕質感分段控制原語（融背景無壓迫感） ===== */
+.v2-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid rgba(255, 255, 255, 0.055);
+}
+.v2-seg-btn {
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: var(--text-t1);
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--v2-muted);
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.v2-seg-btn:hover {
+  color: var(--v2-fg);
+}
+.v2-seg-btn[data-active="true"] {
+  background: rgba(255, 255, 255, 0.095);
+  color: var(--v2-fg);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* A1 無縫側邊欄同步跟隨個人化外框變數；A2 浮島卡片由內聯 --v2-leaf-* 與卡片同步材質 */
+.v2-shell-root .v2-sidebar-shell aside[data-sidebar-style="seamless"] {
+  background: var(--v2-shell-sidebar-bg, var(--v2-bg)) !important;
+  -webkit-backdrop-filter: var(--v2-shell-chrome-blur, none);
+  backdrop-filter: var(--v2-shell-chrome-blur, none);
+}
+
+/* 3A 多頁籤窗格：頁籤列已呈現卡片名稱，隱藏卡內重複主標題、收緊工具副列留白 */
+.v2-workspace-host [data-has-tabs="true"] [data-card-header-solo="true"],
+.v2-workspace-host [data-has-tabs="true"] [data-card-title-text="true"] {
+  display: none;
+}
+.v2-workspace-host [data-has-tabs="true"] [data-card-subbar="true"] {
+  padding-top: 6px;
+  padding-bottom: 4px;
+}
+.v2-workspace-host [data-has-tabs="true"] .v2-audit-preserve > div > div:first-child {
+  height: 34px;
+  border-bottom-color: rgba(255, 255, 255, 0.045);
+}
+
+/* ===== 統一由「外觀個人化」滑桿驅動之總覽卡片表面（黑細線↔霧黑 / 透感玻璃 / 無框懸浮，1B 6px 縫隙） ===== */
+.v2-workspace-host [data-leaf-id] {
+  background: var(--v2-leaf-bg) !important;
+  border: 1px solid var(--v2-leaf-border) !important;
+  border-radius: var(--v2-radius, 12px) !important;
+  box-shadow: var(--v2-leaf-shadow, none) !important;
+  -webkit-backdrop-filter: var(--v2-leaf-blur, none) !important;
+  backdrop-filter: var(--v2-leaf-blur, none) !important;
+  transition: border-color 160ms var(--v2-ease-out), background-color 160ms var(--v2-ease-out), opacity 160ms var(--v2-ease-out);
+}
+.v2-workspace-host [data-leaf-id]:hover {
+  background: var(--v2-leaf-bg-hover) !important;
+  border-color: var(--v2-leaf-border-hover) !important;
+}
+
+/* 拖曳期間：被抓起的原位卡片呈現克制微縮凹槽（非刺眼虛線框），其餘卡片維持靜態不抖動 */
+.v2-workspace-host [data-leaf-id][data-drag-source="true"] {
+  opacity: 0.34 !important;
+  transform: scale(0.988);
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  transition: opacity 140ms var(--v2-ease-out), transform 180ms var(--v2-ease-out), border-color 140ms ease;
+}
+
+/* 全域單一水銀變形落點覆蓋層（對標 VS Code / Dockview：輕透清晰不糊底卡、115ms ease-out 平滑變形） */
+.v2-drop-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 90;
+  pointer-events: none;
+  border-radius: var(--v2-radius, 12px);
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.088) 0%,
+    rgba(226, 232, 240, 0.035) 55%,
+    rgba(255, 255, 255, 0.058) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 28px rgba(255, 255, 255, 0.045),
+    0 12px 32px rgba(0, 0, 0, 0.34);
+  transition:
+    transform 115ms var(--v2-ease-out),
+    width 115ms var(--v2-ease-out),
+    height 115ms var(--v2-ease-out),
+    opacity 130ms ease-out;
+  will-change: transform, width, height, opacity;
+}
+
+/* 1:1 零延遲跟手浮動卡片（TRACK 階段純 transform 直寫，絕不加 transform transition 避免糖漿拖影） */
+.v2-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  border-radius: 12px;
+  background: rgba(16, 18, 24, 0.78);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  backdrop-filter: blur(24px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 22px 54px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(0, 0, 0, 0.48);
+  will-change: transform;
+}
+
+/* 頁籤切換追蹤滑動指示條（可中斷 CSS transition，對標 mui/base-ui Tabs.Indicator） */
+.v2-tab-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  transition: transform 180ms var(--v2-ease-out), width 180ms var(--v2-ease-out);
+  will-change: transform, width;
+}
+
+/* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 黑曜石大圓角卡片裡 100% 原汁原味呈現且自然融入 */
+.v2-audit-preserve {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.v2-audit-preserve > * {
+  height: 100%;
+  min-height: 0;
+  background: transparent !important;
+}
+.v2-audit-preserve .tl-main > span:not(.tl-tag) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 既有專業子頁改由 AppShellBypassProvider 原生剝離外殼，只保留容器寬高與相容樣式工具 */
+.v2-legacy-host {
+  width: 100%;
+  min-height: 100%;
+}
+
+/* 與既有專業子頁共用之數值、標籤、微動效、捲軸與行動端熱區工具（原定義於 globals.css） */
+@utility num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+@utility label-xs {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+
+@keyframes cat-flash-up {
+  from {
+    background-color: color-mix(in oklab, var(--color-up) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes cat-flash-down {
+  from {
+    background-color: color-mix(in oklab, var(--color-down) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes cat-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@utility flash-up {
+  animation: cat-flash-up 0.6s ease-out;
+}
+
+@utility flash-down {
+  animation: cat-flash-down 0.6s ease-out;
+}
+
+@utility slide-in-row {
+  animation: cat-slide-in 0.35s ease-out;
+}
+
+.catos-cta-pill {
+  background: linear-gradient(95deg, var(--cta-from), var(--cta-to));
+  color: var(--primary-foreground);
+  box-shadow: 0 2px 14px color-mix(in srgb, var(--accent-hex) 28%, transparent);
+}
+.catos-cta-pill:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent-hex) 38%, transparent);
+}
+
+.terminal-chart .recharts-cartesian-axis-tick text {
+  font-family: var(--font-mono);
+}
+.allocation-btc { background: var(--allocation-btc); }
+.allocation-eth { background: var(--allocation-eth); }
+.allocation-sol { background: var(--allocation-sol); }
+.allocation-arb { background: var(--allocation-arb); }
+.allocation-cash { background: var(--allocation-cash); }
+
+/* .custom-scrollbar 樣式統一由 styles/scrollbar.css 接管（移除未隔離 scrollbar-width，避免 Chrome 121+ 退回原生箭頭） */
+
+@media (pointer: coarse) {
+  .touch-hit {
+    position: relative;
+  }
+  .touch-hit::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* iOS 獨立 PWA 頂部純色緩衝（避開系統漸層模糊帶） */
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone) {
+    .v2-topbar {
+      padding-top: var(--safe-top);
+      background: var(--v2-bg);
+    }
+  }
+}
+
+/* 防止 iOS Safari 聚焦輸入框自動縮放（必須位於 @layer 之外） */
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* ===== V2 統一浮層微動效、Tooltip 與折疊過渡（Apple / Linear 級阻尼曲線） ===== */
+@keyframes v2-tooltip-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.v2-tooltip-box {
+  animation: v2-tooltip-enter 120ms var(--v2-ease-out) both;
+}
+
+.v2-backdrop {
+  opacity: 0;
+  transition: opacity var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-backdrop[data-state="open"] {
+  opacity: 1;
+}
+
+.v2-popover-surface {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: top right;
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-popover-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-modal-surface {
+  opacity: 0;
+  transform: translateY(10px) scale(0.975);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-modal-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-floating-surface {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform var(--v2-motion-ms) var(--v2-ease-out);
+}
+.v2-floating-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.v2-sheet-surface {
+  opacity: 0;
+  transform: translateY(24px);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform 210ms var(--v2-ease-out);
+}
+.v2-sheet-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.v2-drawer-left-surface {
+  opacity: 0;
+  transform: translateX(-20px);
+  transition:
+    opacity var(--v2-motion-ms) var(--v2-ease-out),
+    transform 200ms var(--v2-ease-out);
+}
+.v2-drawer-left-surface[data-state="open"] {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+/* 平滑折疊手風琴（告別生硬條件渲染） */
+.v2-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 190ms var(--v2-ease-out);
+}
+.v2-accordion[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.v2-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Hover 微亮 icon 鈕共用 */
+.v2-icon-hover:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--v2-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v2-tooltip-box,
+  .v2-backdrop,
+  .v2-popover-surface,
+  .v2-modal-surface,
+  .v2-floating-surface,
+  .v2-sheet-surface,
+  .v2-drawer-left-surface,
+  .v2-accordion,
+  .v2-tab-indicator {
+    animation: none !important;
+    transition: none !important;
+  }
+}

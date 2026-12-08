@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Play, CheckCircle2, ArrowUpRight, ArrowDownLeft, AlertCircle, RefreshCw, Layers, Clock, XCircle, Loader2 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
@@ -485,46 +486,51 @@ function BacktestPage() {
       <PageHead
         code="RESEARCH // BACKTEST"
         title="歷史回測中心"
-        desc="單合約單週期 Closed Bar 策略回測 · Decimal 精準結算 · 零盤中偷窺"
+        desc="單合約收盤 K 線回測 · Decimal 精準結算"
         right={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {pollingRunId && (
-              <span className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono bg-primary/10 border border-primary/30 text-primary rounded animate-pulse">
+              <span className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono bg-primary/10 border border-primary/30 text-primary rounded">
                 <RefreshCw className="size-3 animate-spin" />
-                <span>輪詢任務: {pollingRunId.slice(0, 8)}...</span>
+                <span>執行中 {pollingRunId.slice(0, 8)}</span>
               </span>
             )}
-            <Button
+            <V2IconButton
               id="btn-refresh-backtest"
+              size="sm"
+              tooltip="重新整理清單"
               onClick={() => loadInitialData()}
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs border-border bg-surface hover:bg-surface-raised cursor-pointer"
+              className="v2-icon-hover"
+              style={{ border: "1px solid var(--v2-border)" }}
             >
-              <RefreshCw className={cn("size-3.5 mr-1", loading && "animate-spin")} /> 重新整理
-            </Button>
-            <Button
-              id="btn-open-backtest-modal"
-              onClick={() => setOpenSubmitDialog(true)}
-              size="sm"
-              disabled={submitting || isBusy || isRestartRequired}
-              className={cn(
-                "h-7 text-xs font-medium cursor-pointer",
-                isBusy || isRestartRequired
-                  ? "bg-muted text-muted-foreground cursor-not-allowed opacity-60"
-                  : "bg-primary text-primary-foreground hover:bg-primary/90"
-              )}
-              title={
+              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            </V2IconButton>
+            <V2Tooltip
+              label={
                 isRestartRequired
                   ? "原始碼已變更，後端需重啟後才可提交"
                   : isBusy
-                  ? "後端目前執行任務中 (單槽忙碌)"
+                  ? "後端目前執行任務中"
                   : "發起新回測"
               }
+              side="bottom"
             >
-              <Play className="size-3.5 mr-1 fill-current" />
-              {isBusy ? "服務忙碌中" : "發起新回測"}
-            </Button>
+              <Button
+                id="btn-open-backtest-modal"
+                onClick={() => setOpenSubmitDialog(true)}
+                size="sm"
+                disabled={submitting || isBusy || isRestartRequired}
+                className={cn(
+                  "h-7 text-xs font-medium cursor-pointer",
+                  isBusy || isRestartRequired
+                    ? "bg-muted text-muted-foreground cursor-not-allowed opacity-60"
+                    : "bg-primary text-primary-foreground hover:bg-primary/90"
+                )}
+              >
+                <Play className="size-3.5 mr-1 fill-current" />
+                {isBusy ? "計算中" : "發起回測"}
+              </Button>
+            </V2Tooltip>
           </div>
         }
       />
@@ -613,15 +619,17 @@ function BacktestPage() {
               <span className="text-t1 font-sans text-muted-foreground">往返勝率</span>
               <div className="mt-0.5 leading-tight">
                 {result?.trade_stats?.win_rate != null ? (
-                  <strong className="font-mono font-semibold text-sm text-foreground tabular-nums" title={result.trade_stats.notice} data-testid="backtest-header-win-rate">
-                    {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
-                    <span className="text-t1 font-normal text-muted-foreground ml-1.5">
-                      ({result.trade_stats.wins}/{result.trade_stats.closed_trips}) · 賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 期望{" "}
-                      <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
-                        {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+                  <V2Tooltip label={result.trade_stats.notice ?? ""} disabled={!result.trade_stats.notice} side="top">
+                    <strong className="font-mono font-semibold text-sm text-foreground tabular-nums" data-testid="backtest-header-win-rate">
+                      {formatRatioPct(result.trade_stats.win_rate, { sign: false })}
+                      <span className="text-t1 font-normal text-muted-foreground ml-1.5">
+                        ({result.trade_stats.wins}/{result.trade_stats.closed_trips}) · 賺賠比 {formatDecimal(result.trade_stats.payoff_ratio, { digits: 2 })} · 期望{" "}
+                        <span className={cn(signOf(result.trade_stats.expectancy) === "negative" ? "text-down" : "text-up")}>
+                          {formatDecimal(result.trade_stats.expectancy, { digits: 2, sign: true, suffix: " USDT" })}
+                        </span>
                       </span>
-                    </span>
-                  </strong>
+                    </strong>
+                  </V2Tooltip>
                 ) : !result ? (
                   <span className="font-mono text-sm text-muted-foreground">--</span>
                 ) : (
@@ -794,18 +802,19 @@ function BacktestPage() {
                 </div>
                 <div className="flex items-center justify-between border-t border-border/50 pt-2" data-testid="backtest-margin-model">
                   <span className="text-muted-foreground">保證金與強平</span>
-                  <span className="font-mono text-foreground font-medium text-right"
-                        title={result?.margin_model?.tiers_sha256 ?? undefined}>
-                    {!result
-                      ? "--"
-                      : !result.margin_model
-                        ? "舊結果：未啟用保證金模型"
-                        : result.margin_model.enabled
-                          ? `全倉檔位模型 · 檔位 ${result.margin_model.tiers_sha256?.slice(0, 12)}…${
-                              liquidation ? " · 已強平" : ""}${
-                              result.result.margin_rejection_count ? ` · 保證金不足拒單 ${result.result.margin_rejection_count} 次` : ""}`
-                          : `未啟用：${result.margin_model.reason_text ?? result.margin_model.reason}`}
-                  </span>
+                  <V2Tooltip label={result?.margin_model?.tiers_sha256 ?? ""} disabled={!result?.margin_model?.tiers_sha256} side="top">
+                    <span className="font-mono text-foreground font-medium text-right">
+                      {!result
+                        ? "--"
+                        : !result.margin_model
+                          ? "舊結果：未啟用保證金模型"
+                          : result.margin_model.enabled
+                            ? `全倉檔位模型 · 檔位 ${result.margin_model.tiers_sha256?.slice(0, 12)}…${
+                                liquidation ? " · 已強平" : ""}${
+                                result.result.margin_rejection_count ? ` · 保證金不足拒單 ${result.result.margin_rejection_count} 次` : ""}`
+                            : `未啟用：${result.margin_model.reason_text ?? result.margin_model.reason}`}
+                    </span>
+                  </V2Tooltip>
                 </div>
               </div>
             </Panel>

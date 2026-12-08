@@ -1,6 +1,8 @@
 import { create } from "zustand";
+import { toast } from "sonner";
 import type { LayoutNode, SplitDirection, DropPosition, HoverDropTarget } from "@/lib/layout-tree/types";
 import {
+  cloneTree,
   createDefaultTree,
   createQuadTree,
   createSentinelTree,
@@ -10,17 +12,20 @@ import {
   createCompareActivityTree,
   createFull9Tree,
   createMasterDetailTree,
+  detectLayoutPreset,
   updateRatio,
   splitLeaf,
   removeLeaf,
+  removeCardFromTree,
+  addCardToTree,
   replaceLeafCard,
   moveAndSplit,
   countLeaves,
+  getAllCardIds,
   getAllLeaves,
   addTabToLeaf,
   switchLeafTab,
   removeTabFromLeaf,
-  buildStableTreeFromCardIds,
 } from "@/lib/layout-tree/tree-ops";
 
 export type CardId =
@@ -58,7 +63,7 @@ export const CARD_TITLES: Record<CardId, { zh: string; en: string; icon: string 
   positions: { zh: "Bot策略持倉", en: "Bot Strategies & Positions", icon: "📊" },
   bots: { zh: "Bot策略持倉", en: "Bot Strategies & Positions", icon: "🤖" },
   pipeline: { zh: "策略研發進度", en: "Strategy Pipeline", icon: "🧭" },
-  allocation: { zh: "資金配置總覽", en: "Capital Allocation", icon: "🪙" },
+  allocation: { zh: "曝險與配置", en: "Exposure & Allocation", icon: "🪙" },
   fills: { zh: "即時成交流水", en: "Recent Fills", icon: "⚡" },
   incidents: { zh: "風險警報與異常事件", en: "Risk Incidents", icon: "🚨" },
   market_watch: { zh: "合約行情費率", en: "Perp Market & Funding", icon: "⏱️" },
@@ -92,19 +97,35 @@ export interface LayoutPresetMeta {
 export const RECOMMENDED_PRESETS: LayoutPresetMeta[] = [
   {
     id: "tsplit",
-    nameZh: "5卡標準總覽 (T-Split 上下解耦)",
-    shortName: "T-Split",
+    nameZh: "標準總覽 (4卡黃金分割)",
+    shortName: "標準總覽",
     tag: "推薦定案",
-    cardCount: 5,
-    desc: "帳戶權益 · 資金配置總覽 / Bot策略持倉 · 策略研發進度 · 系統事件日誌",
+    cardCount: 4,
+    desc: "帳戶權益 · 曝險與配置 / Bot策略持倉 · 系統事件日誌",
+  },
+  {
+    id: "full9",
+    nameZh: "全景監控 (7卡全模組展開)",
+    shortName: "全景監控",
+    tag: "完整大盤",
+    cardCount: 7,
+    desc: "全部 7 張卡片同步就位（隨排版方式自動分頁疊合或平鋪捲動）",
   },
   {
     id: "quad",
-    nameZh: "4卡象限盯盤 (雙欄經典對稱)",
-    shortName: "雙欄對稱",
-    tag: "高頻盯盤",
+    nameZh: "對稱四象限 (左右 50:50 雙欄)",
+    shortName: "對稱四象限",
+    tag: "平衡雙欄",
     cardCount: 4,
-    desc: "左欄：帳戶權益+策略研發進度 / 右欄：Bot策略持倉+系統事件日誌 (50:50)",
+    desc: "左欄：帳戶權益＋Bot策略持倉 / 右欄：曝險與配置＋系統事件日誌",
+  },
+  {
+    id: "focus_positions",
+    nameZh: "持倉專注 (單卡滿版檢視)",
+    shortName: "持倉專注",
+    tag: "單卡專注",
+    cardCount: 1,
+    desc: "100% 滿版展示 Bot 策略狀態、持倉部位與在途委託",
   },
   {
     id: "sentinel",
@@ -112,31 +133,15 @@ export const RECOMMENDED_PRESETS: LayoutPresetMeta[] = [
     shortName: "執行防線",
     tag: "防線專注",
     cardCount: 3,
-    desc: "左側 60% Bot策略持倉 / 右側 40% 策略研發進度與系統事件日誌",
+    desc: "左側 60% Bot策略持倉 / 右側 40% 帳戶權益與系統事件日誌",
   },
   {
     id: "flagship",
-    nameZh: "5卡全景總覽 (全核心模組展開)",
-    shortName: "全景總覽",
-    tag: "全景多螢",
+    nameZh: "5卡旗艦總覽 (含策略研發進度)",
+    shortName: "旗艦總覽",
+    tag: "五卡檢視",
     cardCount: 5,
-    desc: "上層：帳戶權益+資金配置總覽 / 下層：Bot策略持倉+策略研發進度+系統事件日誌",
-  },
-  {
-    id: "full9",
-    nameZh: "5卡全景大盤 (全核心模組展開)",
-    shortName: "5卡全景",
-    tag: "完整大盤",
-    cardCount: 5,
-    desc: "帳戶權益 · 資金配置總覽 · Bot策略持倉 · 策略研發進度 · 系統事件日誌",
-  },
-  {
-    id: "focus_positions",
-    nameZh: "單卡滿版專注 (Bot策略持倉全螢幕)",
-    shortName: "持倉全螢幕",
-    tag: "單卡專注",
-    cardCount: 1,
-    desc: "100% 滿版展示 Bot 策略狀態、持倉部位、在途掛單與交易所風控明細",
+    desc: "上層：帳戶權益＋曝險與配置 / 下層：Bot策略持倉＋策略研發進度＋系統事件日誌",
   },
   {
     id: "empty",
@@ -144,23 +149,23 @@ export const RECOMMENDED_PRESETS: LayoutPresetMeta[] = [
     shortName: "一鍵清空",
     tag: "從零自訂",
     cardCount: 0,
-    desc: "完全清空主畫面卡片，自由從控制中心挑選組裝專屬戰情視窗",
+    desc: "完全清空主畫面卡片，自由挑選組裝專屬戰情視窗",
   },
 ];
 
 export const DEFAULT_PROFILES: LayoutProfile[] = [
   {
     id: "layout_tsplit_v1_core",
-    name: "系統總覽 T-Split (5卡定案)",
-    shortName: "T-Split",
-    ratioText: "T-Split",
+    name: "標準總覽 (4卡黃金分割)",
+    shortName: "標準總覽",
+    ratioText: "62:38",
     icon: "🔲",
-    desc: "帳戶權益 · 資金配置總覽 · Bot策略持倉 · 策略研發進度 · 系統事件日誌",
+    desc: "帳戶權益 · 曝險與配置 · Bot策略持倉 · 系統事件日誌",
     isSystem: true,
     rootNode: createDefaultTree(),
-    leftColWidth: 57,
-    leftUpperHeight: 30,
-    rightUpperHeight: 30,
+    leftColWidth: 62,
+    leftUpperHeight: 46,
+    rightUpperHeight: 46,
     slots: {
       leftUpper: "equity",
       leftLower: "bots",
@@ -178,6 +183,7 @@ export type GripStyle = "clean_text" | "precision_dots" | "accent_notch" | "tact
 
 const STORAGE_KEY_PROFILES = "catos_layout_profiles_v15_overview5_3070";
 const STORAGE_KEY_CURRENT = "catos_current_layout_profile_id_v15_overview5_3070";
+const STORAGE_KEY_ACTIVE_PRESET = "catos_active_layout_preset_v1";
 const STORAGE_KEY_TOOLBAR_MODE = "catos_toolbar_candidate_mode_v1";
 const STORAGE_KEY_TREE = "catos_layout_tree_root_v15_overview5_3070";
 const STORAGE_KEY_SEAM_STYLE = "catos_seam_style_candidate_v1";
@@ -187,6 +193,7 @@ const STORAGE_KEY_GRIP_STYLE = "catos_grip_style_candidate_v1";
 interface LayoutState {
   isEditing: boolean;
   currentProfileId: string;
+  activePresetId: LayoutPresetId | null;
   profiles: LayoutProfile[];
 
   // 工具列模式
@@ -225,7 +232,15 @@ interface LayoutState {
   restoreMaximizedLeaf: () => void;
 
   // Layout Tree 引擎 Actions
-  setRootNode: (node: LayoutNode | null, persist?: boolean) => void;
+  setRootNode: (
+    node: LayoutNode | null,
+    persist?: boolean,
+    options?: {
+      keepMaximize?: boolean;
+      activePresetId?: LayoutPresetId | null;
+      currentProfileId?: string;
+    }
+  ) => void;
   clearAllCards: () => void;
   updateSplitRatio: (splitId: string, ratio: number, persist?: boolean) => void;
   splitLeafNode: (targetLeafId: string, direction: SplitDirection, side: "before" | "after", newCardId: CardId) => void;
@@ -234,9 +249,12 @@ interface LayoutState {
   setDraggingLeafId: (id: string | null) => void;
   setHoverTarget: (target: HoverDropTarget | null) => void;
   resetToDefaultLayout: () => void;
-  applyLayoutPreset: (preset?: LayoutPresetId) => void;
-  addNewCard: (cardId: CardId) => void;
-  toggleCardStable: (cardId: CardId) => void;
+  applyLayoutPreset: (
+    preset?: LayoutPresetId,
+    options?: { multiCardMode?: "3A" | "3C"; silent?: boolean }
+  ) => void;
+  addNewCard: (cardId: CardId, options?: { preferTabStack?: boolean }) => void;
+  toggleCardStable: (cardId: CardId, options?: { preferTabStack?: boolean }) => void;
   replaceLeafNode: (leafId: string, newCardId: CardId) => void;
   addTabToLeafNode: (leafId: string, cardId: CardId) => void;
   switchLeafTabNode: (leafId: string, cardId: CardId) => void;
@@ -260,9 +278,22 @@ interface LayoutState {
   showToast: (msg: string) => void;
 }
 
+function persistPresetSelection(presetId: LayoutPresetId | null, profileId: string) {
+  if (typeof window === "undefined") return;
+  try {
+    if (presetId) localStorage.setItem(STORAGE_KEY_ACTIVE_PRESET, presetId);
+    else localStorage.removeItem(STORAGE_KEY_ACTIVE_PRESET);
+    if (profileId) localStorage.setItem(STORAGE_KEY_CURRENT, profileId);
+    else localStorage.removeItem(STORAGE_KEY_CURRENT);
+  } catch {
+    // 靜默忽略儲存上限錯誤
+  }
+}
+
 function loadInitial(): {
   profiles: LayoutProfile[];
   currentId: string;
+  activePresetId: LayoutPresetId | null;
   activeProfile: LayoutProfile;
   rootNode: LayoutNode | null;
   seamStyle: SeamStyle;
@@ -273,7 +304,8 @@ function loadInitial(): {
   if (typeof window === "undefined") {
     return {
       profiles: DEFAULT_PROFILES,
-      currentId: DEFAULT_PROFILES[0].id,
+      currentId: "",
+      activePresetId: "tsplit",
       activeProfile: DEFAULT_PROFILES[0],
       rootNode: defaultTree,
       seamStyle: "compact",
@@ -291,8 +323,9 @@ function loadInitial(): {
         profiles = [...DEFAULT_PROFILES, ...custom];
       }
     }
-    const currentId = localStorage.getItem(STORAGE_KEY_CURRENT) || DEFAULT_PROFILES[0].id;
-    const active = profiles.find((p) => p.id === currentId) || profiles[0];
+    const storedCurrentId = localStorage.getItem(STORAGE_KEY_CURRENT) || "";
+    const matchedCustom = profiles.find((p) => !p.isSystem && p.id === storedCurrentId) ?? null;
+    const active = matchedCustom || profiles[0];
 
 function sanitizeAndPruneTree(root: LayoutNode | null): LayoutNode | null {
   if (!root) return null;
@@ -304,12 +337,7 @@ function sanitizeAndPruneTree(root: LayoutNode | null): LayoutNode | null {
   let hasBots = leaves.some((l) => l.cardId === "bots");
 
   for (const leaf of leaves) {
-    if (leaf.cardId === "market_watch" || leaf.cardId === "strategy_intents") {
-      if (tree) {
-        const next = removeLeaf(tree, leaf.id);
-        if (next) tree = next;
-      }
-    } else if (leaf.cardId === "positions") {
+    if (leaf.cardId === "positions") {
       // 4A 定案：持倉明細已併入策略實例與持倉 (bots)
       if (!hasBots && tree) {
         tree = replaceLeafCard(tree, leaf.id, "bots");
@@ -385,11 +413,27 @@ function sanitizeAndPruneTree(root: LayoutNode | null): LayoutNode | null {
     const gripStyle: GripStyle = "clean_text";
     localStorage.setItem(STORAGE_KEY_GRIP_STYLE, "clean_text");
 
-    return { profiles, currentId: active.id, activeProfile: active, rootNode, seamStyle, dragPreviewMode, gripStyle };
+    const detectedPreset = matchedCustom ? null : detectLayoutPreset(rootNode);
+    const storedPreset = localStorage.getItem(STORAGE_KEY_ACTIVE_PRESET) as LayoutPresetId | null;
+    const activePresetId: LayoutPresetId | null = matchedCustom
+      ? null
+      : detectedPreset ?? (storedPreset && storedPreset === "flagship" ? "flagship" : null);
+
+    return {
+      profiles,
+      currentId: matchedCustom ? matchedCustom.id : "",
+      activePresetId,
+      activeProfile: active,
+      rootNode,
+      seamStyle,
+      dragPreviewMode,
+      gripStyle,
+    };
   } catch {
     return {
       profiles: DEFAULT_PROFILES,
-      currentId: DEFAULT_PROFILES[0].id,
+      currentId: "",
+      activePresetId: "tsplit",
       activeProfile: DEFAULT_PROFILES[0],
       rootNode: defaultTree,
       seamStyle: "compact" as SeamStyle,
@@ -404,6 +448,7 @@ const init = loadInitial();
 export const useLayoutStore = create<LayoutState>((set, get) => ({
   isEditing: true,
   currentProfileId: init.currentId,
+  activePresetId: init.activePresetId,
   profiles: init.profiles,
   toolbarMode: "always_on",
 
@@ -471,10 +516,23 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   hoverSlot: null,
   toastMessage: null,
 
-  setRootNode: (node, persist = true) => {
-    set({ rootNode: node });
+  setRootNode: (node, persist = true, options) => {
+    const nextProfileId = options?.currentProfileId ?? "";
+    const nextPresetId =
+      options?.activePresetId !== undefined
+        ? options.activePresetId
+        : nextProfileId
+        ? null
+        : detectLayoutPreset(node);
+    set((state) => ({
+      rootNode: node,
+      activePresetId: nextPresetId,
+      currentProfileId: nextProfileId,
+      maximizedLeafId: options?.keepMaximize ? state.maximizedLeafId : null,
+    }));
     if (persist && typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(node));
+      localStorage.setItem(STORAGE_KEY_TREE, node ? JSON.stringify(node) : "null");
+      persistPresetSelection(nextPresetId, nextProfileId);
     }
   },
 
@@ -492,9 +550,16 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const cur = get().rootNode;
     if (!cur) return;
     const nextTree = splitLeaf(cur, targetLeafId, direction, side, newCardId);
-    set({ rootNode: nextTree });
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+      maximizedLeafId: null,
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
     const dirText = direction === "row" ? (side === "before" ? "左側" : "右側") : (side === "before" ? "上方" : "下方");
     get().showToast(`已於${dirText}分裂插入 [${CARD_TITLES[newCardId].zh.split(" ")[0]}]`);
@@ -506,23 +571,26 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
 
     const currentLeaves = getAllLeaves(currentTree);
     if (currentLeaves.length <= 1) {
-      get().showToast("工作區至少需保留 1 個模組");
+      get().showToast("工作區至少需保留 1 張卡片");
       return;
     }
 
-    const targetLeaf = currentLeaves.find((l) => l.id === leafId);
-    if (!targetLeaf) return;
-
-    const nextActive = currentLeaves
-      .filter((l) => l.id !== leafId)
-      .map((l) => l.cardId);
-
-    const nextTree = buildStableTreeFromCardIds(nextActive, currentTree);
-    set({ rootNode: nextTree });
+    const nextTree = removeLeaf(currentTree, leafId);
+    if (!nextTree) {
+      get().showToast("工作區至少需保留 1 張卡片");
+      return;
+    }
+    const nextPreset = detectLayoutPreset(nextTree);
+    set((state) => ({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+      maximizedLeafId: state.maximizedLeafId === leafId ? null : state.maximizedLeafId,
+    }));
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
-    get().showToast("已關閉卡片，其餘卡片保持原位自適應填滿");
   },
 
   moveAndSplitNode: (sourceLeafId, targetLeafId, pos) => {
@@ -530,9 +598,15 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const currentTree = get().rootNode;
     if (!currentTree) return;
     const nextTree = moveAndSplit(currentTree, sourceLeafId, targetLeafId, pos);
-    set({ rootNode: nextTree });
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
   },
 
@@ -547,7 +621,8 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     get().applyLayoutPreset("empty");
   },
 
-  applyLayoutPreset: (presetId = "tsplit") => {
+  applyLayoutPreset: (presetId = "tsplit", options) => {
+    const mode = options?.multiCardMode ?? "3A";
     let newTree: LayoutNode | null = null;
     switch (presetId) {
       case "master_detail":
@@ -560,7 +635,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
         newTree = createCompareActivityTree();
         break;
       case "full9":
-        newTree = createFull9Tree();
+        newTree = createFull9Tree(mode);
         break;
       case "tsplit":
         newTree = createDefaultTree();
@@ -583,54 +658,76 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       default:
         newTree = createDefaultTree();
     }
-    set({ rootNode: newTree });
+    set({
+      rootNode: newTree,
+      activePresetId: presetId,
+      currentProfileId: "",
+      maximizedLeafId: null,
+    });
     if (typeof window !== "undefined") {
       if (newTree) {
         localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(newTree));
       } else {
         localStorage.setItem(STORAGE_KEY_TREE, "null");
       }
+      persistPresetSelection(presetId, "");
     }
-    const meta = RECOMMENDED_PRESETS.find((p) => p.id === presetId);
-    get().showToast(`已套用排版：${meta?.nameZh || presetId}`);
+    if (!options?.silent) {
+      const meta = RECOMMENDED_PRESETS.find((p) => p.id === presetId);
+      get().showToast(`已套用佈局：${meta?.shortName || meta?.nameZh || presetId}`);
+    }
   },
 
-  addNewCard: (cardId) => {
+  addNewCard: (cardId, options) => {
     const currentTree = get().rootNode;
-    const currentLeaves = getAllLeaves(currentTree);
-    const activeIds = currentLeaves.map((l) => l.cardId);
+    const activeIds = getAllCardIds(currentTree);
 
     if (activeIds.includes(cardId)) return;
 
-    const nextActive = [...activeIds, cardId];
-    const nextTree = buildStableTreeFromCardIds(nextActive, currentTree);
-    set({ rootNode: nextTree });
+    const nextTree = addCardToTree(currentTree, cardId, options);
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+      maximizedLeafId: null,
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
-    get().showToast(`已掛載卡片 [${CARD_TITLES[cardId]?.zh?.split(" ")[0] || cardId}]`);
+    get().showToast(`已加入「${CARD_TITLES[cardId]?.zh?.split(" ")[0] || cardId}」`);
   },
 
-  toggleCardStable: (cardId) => {
+  toggleCardStable: (cardId, options) => {
     const currentTree = get().rootNode;
-    const currentLeaves = getAllLeaves(currentTree);
-    const activeIds = currentLeaves.map((l) => l.cardId);
+    const activeIds = getAllCardIds(currentTree);
 
-    let nextActive: CardId[];
+    let nextTree: LayoutNode | null;
     if (activeIds.includes(cardId)) {
       if (activeIds.length <= 1) {
-        get().showToast("工作區至少需保留 1 個模組");
+        get().showToast("工作區至少需保留 1 張卡片");
         return;
       }
-      nextActive = activeIds.filter((id) => id !== cardId);
+      nextTree = removeCardFromTree(currentTree, cardId);
+      if (!nextTree) {
+        get().showToast("工作區至少需保留 1 張卡片");
+        return;
+      }
     } else {
-      nextActive = [...activeIds, cardId];
+      nextTree = addCardToTree(currentTree, cardId, options);
     }
 
-    const nextTree = buildStableTreeFromCardIds(nextActive, currentTree);
-    set({ rootNode: nextTree });
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+      maximizedLeafId: null,
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
   },
 
@@ -638,22 +735,34 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const cur = get().rootNode;
     if (!cur) return;
     const nextTree = replaceLeafCard(cur, leafId, newCardId);
-    set({ rootNode: nextTree });
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
-    get().showToast(`已替換為 [${CARD_TITLES[newCardId]?.zh?.split(" ")[0] || newCardId}]`);
+    get().showToast(`已替換為「${CARD_TITLES[newCardId]?.zh?.split(" ")[0] || newCardId}」`);
   },
 
   addTabToLeafNode: (leafId, cardId) => {
     const cur = get().rootNode;
     if (!cur) return;
     const nextTree = addTabToLeaf(cur, leafId, cardId);
-    set({ rootNode: nextTree });
+    const nextPreset = detectLayoutPreset(nextTree);
+    set({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
     }
-    get().showToast(`已將 [${CARD_TITLES[cardId]?.zh?.split(" ")[0] || cardId}] 堆疊為分頁標籤`);
+    get().showToast(`已將「${CARD_TITLES[cardId]?.zh?.split(" ")[0] || cardId}」疊入分頁`);
   },
 
   switchLeafTabNode: (leafId, cardId) => {
@@ -669,16 +778,28 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   removeTabFromLeafNode: (leafId, cardId) => {
     const cur = get().rootNode;
     if (!cur) return;
-    const nextTree = removeTabFromLeaf(cur, leafId, cardId);
-    set({ rootNode: nextTree });
-    if (typeof window !== "undefined") {
-      if (nextTree) {
-        localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
-      } else {
-        localStorage.setItem(STORAGE_KEY_TREE, "null");
-      }
+    if (getAllCardIds(cur).length <= 1) {
+      get().showToast("工作區至少需保留 1 張卡片");
+      return;
     }
-    get().showToast(`已關閉 [${CARD_TITLES[cardId]?.zh?.split(" ")[0] || cardId}] 分頁`);
+    const nextTree = removeTabFromLeaf(cur, leafId, cardId);
+    if (!nextTree) {
+      get().showToast("工作區至少需保留 1 張卡片");
+      return;
+    }
+    const nextPreset = detectLayoutPreset(nextTree);
+    set((state) => ({
+      rootNode: nextTree,
+      activePresetId: nextPreset,
+      currentProfileId: "",
+      maximizedLeafId: state.maximizedLeafId && !getAllLeaves(nextTree).some((l) => l.id === state.maximizedLeafId)
+        ? null
+        : state.maximizedLeafId,
+    }));
+    if (typeof window !== "undefined") {
+      localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(nextTree));
+      persistPresetSelection(nextPreset, "");
+    }
   },
 
   // ==================== 舊版相容實作 ====================
@@ -730,34 +851,41 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   applyProfile: (id) => {
     const p = get().profiles.find((x) => x.id === id);
     if (!p) return;
-    const tree = p.rootNode ?? createDefaultTree();
+    const tree = p.rootNode ? cloneTree(p.rootNode) : createDefaultTree();
+    const isCustom = !p.isSystem;
+    const nextPresetId = isCustom ? null : detectLayoutPreset(tree);
+    const nextProfileId = isCustom ? id : "";
     set({
-      currentProfileId: id,
+      currentProfileId: nextProfileId,
+      activePresetId: nextPresetId,
       rootNode: tree,
+      maximizedLeafId: null,
       leftColWidth: p.leftColWidth,
       leftUpperHeight: p.leftUpperHeight,
       rightUpperHeight: p.rightUpperHeight,
       slots: { ...p.slots },
     });
     if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY_CURRENT, id);
+      persistPresetSelection(nextPresetId, nextProfileId);
       localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(tree));
     }
-    get().showToast(`已套用版面：「${p.shortName || p.name}」`);
+    get().showToast(`已套用工作區：「${p.shortName || p.name}」`);
   },
 
   saveNewProfile: (name) => {
     const newId = `profile_${Date.now()}`;
     const state = get();
+    const customCount = state.profiles.filter((p) => !p.isSystem).length;
+    const snapshot = state.rootNode ? cloneTree(state.rootNode) : null;
     const newProfile: LayoutProfile = {
       id: newId,
-      name: name.trim() || `自訂方案 #${state.profiles.length + 1}`,
-      shortName: name.trim() || `自訂 #${state.profiles.length + 1}`,
+      name: name.trim() || `自訂工作區 #${customCount + 1}`,
+      shortName: name.trim() || `自訂 #${customCount + 1}`,
       ratioText: `${Math.round(state.leftColWidth)}:${Math.round(100 - state.leftColWidth)}`,
       icon: "✨",
-      desc: `自訂比例 · 節點數 ${countLeaves(state.rootNode)}`,
+      desc: `共 ${getAllCardIds(snapshot).length} 張卡片 · ${countLeaves(snapshot)} 窗格`,
       isSystem: false,
-      rootNode: state.rootNode,
+      rootNode: snapshot,
       leftColWidth: state.leftColWidth,
       leftUpperHeight: state.leftUpperHeight,
       rightUpperHeight: state.rightUpperHeight,
@@ -766,28 +894,34 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     };
 
     const next = [...state.profiles, newProfile];
-    set({ profiles: next, currentProfileId: newId });
+    set({ profiles: next, currentProfileId: newId, activePresetId: null });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(next));
-      localStorage.setItem(STORAGE_KEY_CURRENT, newId);
+      persistPresetSelection(null, newId);
     }
-    get().showToast(`已成功另存新版面方案：「${newProfile.name}」`);
   },
 
   updateCurrentProfile: () => {
     const state = get();
-    const target = state.profiles.find((p) => p.id === state.currentProfileId);
+    const target = state.profiles.find((p) => !p.isSystem && p.id === state.currentProfileId);
     if (!target) return;
-    target.rootNode = state.rootNode;
-    target.leftColWidth = state.leftColWidth;
-    target.leftUpperHeight = state.leftUpperHeight;
-    target.rightUpperHeight = state.rightUpperHeight;
-    target.slots = { ...state.slots };
-    target.ratioText = `${Math.round(state.leftColWidth)}:${Math.round(100 - state.leftColWidth)}`;
-    target.updatedAt = new Date().toLocaleTimeString("zh-TW", { hour12: false });
-
+    const nextProfiles = state.profiles.map((p) =>
+      p.id === target.id
+        ? {
+            ...p,
+            rootNode: state.rootNode ? cloneTree(state.rootNode) : null,
+            leftColWidth: state.leftColWidth,
+            leftUpperHeight: state.leftUpperHeight,
+            rightUpperHeight: state.rightUpperHeight,
+            slots: { ...state.slots },
+            ratioText: `${Math.round(state.leftColWidth)}:${Math.round(100 - state.leftColWidth)}`,
+            updatedAt: new Date().toLocaleTimeString("zh-TW", { hour12: false }),
+          }
+        : p
+    );
+    set({ profiles: nextProfiles });
     if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(state.profiles));
+      localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(nextProfiles));
     }
   },
 
@@ -800,26 +934,31 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
       return;
     }
     const filtered = state.profiles.filter((x) => x.id !== id);
-    const nextId = DEFAULT_PROFILES[0].id;
-    set({ profiles: filtered });
-    get().applyProfile(nextId);
+    const deletingCurrent = state.currentProfileId === id;
+    const nextProfileId = deletingCurrent ? "" : state.currentProfileId;
+    const nextPresetId = deletingCurrent ? detectLayoutPreset(state.rootNode) : state.activePresetId;
+    set({
+      profiles: filtered,
+      currentProfileId: nextProfileId,
+      activePresetId: nextPresetId,
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem(STORAGE_KEY_PROFILES, JSON.stringify(filtered));
+      if (deletingCurrent) {
+        persistPresetSelection(nextPresetId, "");
+      }
     }
-    get().showToast(`已刪除自訂方案：「${p.name}」`);
   },
 
   resetSplits: () => {
-    const newTree = createDefaultTree();
-    set({ rootNode: newTree });
-    if (typeof window !== "undefined") {
-      localStorage.setItem(STORAGE_KEY_TREE, JSON.stringify(newTree));
-    }
-    get().showToast("已還原 60:40 核心四分割樹 (每條分割線自由拉伸)");
+    get().applyLayoutPreset("tsplit");
   },
 
   showToast: (msg) => {
     set({ toastMessage: msg });
+    if (typeof window !== "undefined") {
+      toast(msg);
+    }
     setTimeout(() => {
       if (get().toastMessage === msg) {
         set({ toastMessage: null });

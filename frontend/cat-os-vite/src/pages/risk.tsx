@@ -3,8 +3,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Lock, OctagonX, ScrollText, ShieldCheck, Unlock } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { StatStrip, type StatItem } from "@/components/catos/stat-strip";
 import { CorePortfolioRiskActionsPanel } from "@/components/catos/core-portfolio-panels";
+import { OkxDemoPortfolioRiskPanel } from "@/components/catos/okx-demo-risk-panel";
 import { KillSwitchPanel } from "@/components/catos/kill-switch-panel";
 import { LiveGateContent } from "@/pages/live";
 import { LogsContent } from "@/pages/logs";
@@ -268,7 +270,7 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
       <PageHead
         code="guardian // risk-engine"
         title="帳戶風控系統"
-        desc="風控權益 E_risk = 已核對權益 E_verified · 台北 00:00 建立當日基準 · Soft／Hard 與 Kill 鎖存只能人工恢復"
+        desc="台北 00:00 日基準 · Soft／Hard 與 Kill 鎖存人工解除"
         right={
           statusMeta && risk ? (
             <span className={cn("rounded border px-2 py-0.5 font-mono text-t2 font-bold", statusMeta.className)}>
@@ -294,6 +296,8 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
       >
         <KillSwitchPanel />
       </Panel>
+
+      <OkxDemoPortfolioRiskPanel />
 
       <CorePortfolioRiskActionsPanel />
 
@@ -397,7 +401,8 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
             ) : (
               <ol className="relative space-y-3 border-l border-border pl-4">
                 {riskEvents.map((ev) => (
-                  <li key={ev.seq} className="relative" title={ev.kind}>
+                  <V2Tooltip key={ev.seq} label={ev.kind} side="top">
+                    <li className="relative">
                     <span
                       className={cn(
                         "absolute -left-[1.32rem] top-1.5 size-1.5 rounded-full",
@@ -418,7 +423,8 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
                     <p className="mt-1 text-xs leading-relaxed text-foreground/85">
                       {eventTitle(ev, instById.get(ev.bot_id) ?? "合約")}
                     </p>
-                  </li>
+                    </li>
+                  </V2Tooltip>
                 ))}
               </ol>
             )}

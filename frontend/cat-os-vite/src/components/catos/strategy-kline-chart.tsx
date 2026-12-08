@@ -9,6 +9,7 @@ import {
 } from "@/state/personalOsStore";
 import type { TradeItem } from "@/adapters/research-api-adapter";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export interface StrategyKlineChartProps {
   equityCurve: { time_ms: number; equity: string }[];
@@ -365,15 +366,16 @@ export function StrategyKlineChart({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleResetView}
-          className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/60 px-2 py-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-          title="回到最新一根"
-        >
-          <RotateCcw className="size-3" />
-          <span>重置視角</span>
-        </button>
+        <V2Tooltip label="回到最新一根" side="bottom">
+          <button
+            type="button"
+            onClick={handleResetView}
+            className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/60 px-2 py-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            <RotateCcw className="size-3" />
+            <span>重置視角</span>
+          </button>
+        </V2Tooltip>
       </div>
 
       {/* KLineChart Canvas 容器（底色跟隨 OS 個人化） */}

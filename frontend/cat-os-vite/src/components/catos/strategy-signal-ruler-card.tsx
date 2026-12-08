@@ -293,7 +293,6 @@ export function StrategySignalRulerCard({
             {pointerPct !== null && (
               <div
                 style={{ left: `${pointerPct}%` }}
-                title={`目前現價 $${fmtPrice(currentPrice!)}`}
                 className="absolute -top-1 -translate-x-1/2 flex flex-col items-center pointer-events-none"
               >
                 <span className="w-0 h-0 border-l-[5px] border-r-[5px] border-t-[6px] border-l-transparent border-r-transparent border-t-primary" />

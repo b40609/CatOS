@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import { ResearchToolsSubNav } from "@/components/catos/section-subnav";
+import { V2Select } from "@/v2/components/V2Select";
 import {
   fetchProCatalog,
   fetchProRadar,
@@ -808,24 +809,28 @@ function AiLabPage() {
               </div>
               <form onSubmit={addClaim} className="space-y-2.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
+                  <V2Select
+                    aria-label="選擇幣種"
                     value={claimSym}
-                    onChange={(e) => setClaimSym(e.target.value)}
-                    className="h-9 rounded-lg border border-white/[0.12] bg-background/70 px-2.5 text-t2 text-foreground"
-                  >
-                    {(symbols.length > 0 ? symbols : [{ symbol: "BTC-USDT-SWAP", base: "BTC" }]).map((s) => (
-                      <option key={s.symbol} value={s.symbol} className="bg-[#121216]">{s.base}</option>
-                    ))}
-                  </select>
-                  <select
+                    onChange={(v) => setClaimSym(v)}
+                    mono
+                    className="min-w-[88px]"
+                    options={(symbols.length > 0 ? symbols : [{ symbol: "BTC-USDT-SWAP", base: "BTC" }]).map((s) => ({
+                      value: s.symbol,
+                      label: s.base,
+                    }))}
+                  />
+                  <V2Select
+                    aria-label="選擇方向"
                     value={claimDir}
-                    onChange={(e) => setClaimDir(e.target.value as "偏多" | "偏空" | "震盪")}
-                    className="h-9 rounded-lg border border-white/[0.12] bg-background/70 px-2.5 text-t2 text-foreground"
-                  >
-                    <option value="偏多" className="bg-[#121216]">偏多</option>
-                    <option value="偏空" className="bg-[#121216]">偏空</option>
-                    <option value="震盪" className="bg-[#121216]">震盪</option>
-                  </select>
+                    onChange={(v) => setClaimDir(v as "偏多" | "偏空" | "震盪")}
+                    className="min-w-[84px]"
+                    options={[
+                      { value: "偏多", label: "偏多" },
+                      { value: "偏空", label: "偏空" },
+                      { value: "震盪", label: "震盪" },
+                    ]}
+                  />
                   <input
                     type="text"
                     value={claimThesis}

@@ -371,21 +371,7 @@
 .allocation-arb { background: var(--allocation-arb); }
 .allocation-cash { background: var(--allocation-cash); }
 
-/* Bloomberg / TradingView 專業終端 5px 微光極簡滾動條 */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 4px;
-}
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in oklab, var(--primary) 55%, transparent);
-}
+/* .custom-scrollbar 樣式已統一移至 styles/scrollbar.css 管理，避免共用 chunk 載入順序回蓋舊版 5px 樣式 */
 
 /* 行動端工程底線：iOS Safari 輸入框字級 >= 16px，避免聚焦自動放大 */
 @media (max-width: 767px) {

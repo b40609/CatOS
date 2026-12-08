@@ -8,6 +8,7 @@ import { ACTIVE_STATES, type BotViewDTO } from "@/contracts";
 import { formatDecimal, formatRatioPct, formatTimeframe, toPlotNumber, toneOf } from "@/lib/format";
 import { useRouter } from "@/lib/router";
 import { ArrowUpRight } from "lucide-react";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 interface V0BotTableProps {
   className?: string;
@@ -149,10 +150,10 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
               const spark = sparkFor(bot);
               const busyKey = controls.busy;
               return (
-                <tr key={bot.bot_id} onClick={() => selectBot(bot.bot_id)}
-                  className={cn("hover:bg-secondary/30 transition-all group cursor-pointer",
-                    isSelected && "bg-secondary/40", !isActive && "opacity-80")}
-                  title="點擊選取此實例">
+                <V2Tooltip key={bot.bot_id} label="點擊選取此實例" side="top">
+                  <tr onClick={() => selectBot(bot.bot_id)}
+                    className={cn("hover:bg-secondary/30 transition-all group cursor-pointer",
+                      isSelected && "bg-secondary/40", !isActive && "opacity-80")}>
                   <td className="py-2.5 pl-3 pr-2">
                     <div className="flex items-center gap-2">
                       <span className={cn("w-2 h-2 rounded-full shrink-0",
@@ -225,30 +226,34 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
                         </svg>
                       ) : null}
                       {isActive ? (
-                        <button type="button" disabled={!controls.canStop || busyKey !== null}
-                          onClick={(e) => { e.stopPropagation(); void controls.stop(bot); }}
-                          title={controls.canStop ? "完成當前事件後停止此 run" : "目前不可停止"}
-                          className="px-2 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-secondary transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
-                          {busyKey === `stop:${bot.bot_id}` ? "送出中" : "暫停"}
-                        </button>
+                        <V2Tooltip label={controls.canStop ? "完成當前事件後停止此 run" : "目前不可停止"} side="top">
+                          <button type="button" disabled={!controls.canStop || busyKey !== null}
+                            onClick={(e) => { e.stopPropagation(); void controls.stop(bot); }}
+                            className="px-2 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-secondary transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
+                            {busyKey === `stop:${bot.bot_id}` ? "送出中" : "暫停"}
+                          </button>
+                        </V2Tooltip>
                       ) : (
-                        <button type="button" disabled={!controls.canStart || busyKey !== null}
-                          onClick={(e) => { e.stopPropagation(); void controls.start(bot); }}
-                          title={controls.canStart ? "以固定模板啟動新 run (POST /bots/start)" : "槽位占用、來源漂移或非本機模式時不可啟動"}
-                          className="px-2 py-0.5 rounded text-t2 font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
-                          {busyKey === `start:${bot.bot_id}` ? "送出中" : "恢復"}
-                        </button>
+                        <V2Tooltip label={controls.canStart ? "以固定模板啟動新 run (POST /bots/start)" : "槽位占用、來源漂移或非本機模式時不可啟動"} side="top">
+                          <button type="button" disabled={!controls.canStart || busyKey !== null}
+                            onClick={(e) => { e.stopPropagation(); void controls.start(bot); }}
+                            className="px-2 py-0.5 rounded text-t2 font-mono border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
+                            {busyKey === `start:${bot.bot_id}` ? "送出中" : "恢復"}
+                          </button>
+                        </V2Tooltip>
                       )}
-                      <button type="button"
-                        onClick={(e) => { e.stopPropagation(); selectBot(bot.bot_id); navigate("/bots"); }}
-                        title="開啟實例監控頁"
-                        className="px-2 py-0.5 rounded text-t2 font-mono border border-primary/40 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-all cursor-pointer flex items-center gap-0.5 whitespace-nowrap">
-                        <span>詳情</span>
-                        <ArrowUpRight className="size-2.5" />
-                      </button>
+                      <V2Tooltip label="開啟實例監控頁" side="top">
+                        <button type="button"
+                          onClick={(e) => { e.stopPropagation(); selectBot(bot.bot_id); navigate("/bots"); }}
+                          className="px-2 py-0.5 rounded text-t2 font-mono border border-primary/40 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground transition-all cursor-pointer flex items-center gap-0.5 whitespace-nowrap">
+                          <span>詳情</span>
+                          <ArrowUpRight className="size-2.5" />
+                        </button>
+                      </V2Tooltip>
                     </div>
                   </td>
                 </tr>
+                </V2Tooltip>
               );
             })}
           </tbody>

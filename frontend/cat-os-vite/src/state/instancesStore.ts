@@ -34,7 +34,7 @@ interface LiveInstancesSnapshot {
 const INSTANCES_PERSIST_KEY = "portfolio:instances";
 const MIN_REVALIDATE_MS = 4_000;
 
-function computeFingerprint(res: InstancesResponse): string {
+export function computeInstancesFingerprint(res: InstancesResponse): string {
   const acc = res.account;
   const instSig = res.instances
     .map((i) => `${i.strategy_id}:${i.state}:${i.alloc_pct}:${i.multiplier}:${i.pnl_usdt}:${i.updated_at ?? ""}:${i.last_run?.ts ?? ""}:${i.pending_run ? 1 : 0}`)
@@ -74,7 +74,7 @@ function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerpri
     if (persisted?.value && Array.isArray(persisted.value.instances)) {
       return {
         snapshot: { data: persisted.value, error: null, loading: false },
-        fingerprint: computeFingerprint(persisted.value),
+        fingerprint: computeInstancesFingerprint(persisted.value),
       };
     }
   }
@@ -133,7 +133,7 @@ export async function refreshLiveInstances(force = false): Promise<void> {
       const res = await instancesApi.list();
       lastFetchedAt = Date.now();
       writePersistedSnapshot(INSTANCES_PERSIST_KEY, res);
-      const fp = computeFingerprint(res);
+      const fp = computeInstancesFingerprint(res);
       if (fp === liveFingerprint && liveSnapshot.data !== null && liveSnapshot.error === null && !liveSnapshot.loading) {
         return;
       }

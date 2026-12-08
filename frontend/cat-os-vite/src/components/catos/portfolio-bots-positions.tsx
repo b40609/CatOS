@@ -5,13 +5,14 @@
  * - 持倉是策略自己的帳本份額（last_qty × 標記價）；手續費與資金費不分策略，只在權益卡看帳戶合計。
  */
 import React, { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useStableSize } from "@/lib/sidebar-motion";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Link } from "@/lib/router";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
 import { InstanceActions, StatusPill } from "./instance-controls";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import type { PortfolioDashboard } from "@/state/dashboardData";
 import type { StrategyInstance } from "@/adapters/strategy-instances-adapter";
 import { formatClock, formatDateTime } from "@/lib/format";
@@ -150,13 +151,13 @@ export const PortfolioBotsPositionsCard = memo(function PortfolioBotsPositionsCa
         {legs.length > 0 && (
           <div className="flex flex-wrap gap-1.5 font-mono text-t1">
             {legs.map((l) => (
-              <span
-                key={l.instId}
-                className={cn("rounded-full px-2 py-0.5 tabular-nums", l.side === "long" ? "bg-up/12 text-up" : "bg-down/12 text-down")}
-                title={`${l.instId} 策略份額 ${l.qty}`}
-              >
-                {l.coin} {l.side === "long" ? "Long" : "Short"} · {fmtUsdt(l.notional) ?? TEXT_NOT_FETCHED}
-              </span>
+              <V2Tooltip key={l.instId} label={`${l.instId} 策略份額 ${l.qty}`} side="top">
+                <span
+                  className={cn("rounded-full px-2 py-0.5 tabular-nums", l.side === "long" ? "bg-up/12 text-up" : "bg-down/12 text-down")}
+                >
+                  {l.coin} {l.side === "long" ? "Long" : "Short"} · {fmtUsdt(l.notional) ?? TEXT_NOT_FETCHED}
+                </span>
+              </V2Tooltip>
             ))}
           </div>
         )}

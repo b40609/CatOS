@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { useStableSize } from "@/lib/sidebar-motion";
@@ -649,9 +650,11 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
               {cardW >= 340 && fig?.accountTs && (
                 <>
                   <span className="opacity-40">·</span>
-                  <span className="font-mono" title={`帳戶快照 ${fig.accountTs}`}>
-                    快照 {formatClock(Date.parse(fig.accountTs), false)}
-                  </span>
+                  <V2Tooltip label={`帳戶快照 ${fig.accountTs}`} side="bottom">
+                    <span className="font-mono">
+                      快照 {formatClock(Date.parse(fig.accountTs), false)}
+                    </span>
+                  </V2Tooltip>
                 </>
               )}
             </div>
@@ -780,7 +783,8 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
           </div>
 
           {/* 中段：極簡克制「日損風控安全墊」（去彩虹色塊，聚焦單一結論） */}
-          <div className="flex flex-col gap-1.5" title={cushion.tooltip}>
+          <V2Tooltip label={cushion.tooltip ?? ""} disabled={!cushion.tooltip} side="top">
+            <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-1.5 text-t1 leading-tight">
               <span className="text-muted-foreground font-sans truncate">日損風控緩衝</span>
               <span
@@ -847,7 +851,8 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
                 {cushion.hardLabel ? `+${cushion.hardLabel}` : "不適用"}
               </span>
             </div>
-          </div>
+            </div>
+          </V2Tooltip>
 
           {/* 底部：4 行純 1px 細線對齊帳本 */}
           <div
@@ -859,33 +864,33 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
             )}
           >
             {ledgerRows.map((row, idx) => (
-              <div
-                key={row.label}
-                title={row.title}
-                className={cn(
-                  "flex items-baseline justify-between gap-2 min-w-0 leading-tight",
-                  isShort ? "py-1" : "py-1.5",
-                  isStacked && cardW >= 400
-                    ? idx < 2
-                      ? "border-b border-white/[0.04]"
-                      : ""
-                    : idx < ledgerRows.length - 1
-                    ? "border-b border-white/[0.04]"
-                    : "pb-0"
-                )}
-              >
-                <span className="text-t2 text-muted-foreground font-sans whitespace-nowrap truncate leading-tight">
-                  {row.label}
-                </span>
-                <span
+              <V2Tooltip key={row.label} label={row.title ?? ""} disabled={!row.title} side="top">
+                <div
                   className={cn(
-                    "font-mono text-t3 tabular-nums whitespace-nowrap shrink-0 leading-tight",
-                    row.tone
+                    "flex items-baseline justify-between gap-2 min-w-0 leading-tight",
+                    isShort ? "py-1" : "py-1.5",
+                    isStacked && cardW >= 400
+                      ? idx < 2
+                        ? "border-b border-white/[0.04]"
+                        : ""
+                      : idx < ledgerRows.length - 1
+                      ? "border-b border-white/[0.04]"
+                      : "pb-0"
                   )}
                 >
-                  {row.value}
-                </span>
-              </div>
+                  <span className="text-t2 text-muted-foreground font-sans whitespace-nowrap truncate leading-tight">
+                    {row.label}
+                  </span>
+                  <span
+                    className={cn(
+                      "font-mono text-t3 tabular-nums whitespace-nowrap shrink-0 leading-tight",
+                      row.tone
+                    )}
+                  >
+                    {row.value}
+                  </span>
+                </div>
+              </V2Tooltip>
             ))}
           </div>
         </div>

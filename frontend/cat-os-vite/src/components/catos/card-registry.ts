@@ -1,9 +1,11 @@
 import {
+  Activity,
   TrendingUp,
   GitBranch,
   Bot,
   PieChart,
   ScrollText,
+  ShieldCheck,
 } from "lucide-react";
 import type { CardId } from "@/state/layoutStore";
 
@@ -46,8 +48,8 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "allocation",
-    nameZh: "資金配置總覽",
-    nameEn: "Capital Allocation",
+    nameZh: "曝險與配置",
+    nameEn: "Exposure & Allocation",
     category: "資產風控",
     desc: "按策略／幣種／多空／損益／保證金 5 視角監控曝險上限，點擊圓環切換 % / x / $",
     icon: PieChart,
@@ -108,10 +110,42 @@ export const ALL_CARDS: CardMeta[] = [
       codeId: "ACTION_AUDIT_DECK_V3",
     },
   },
+  {
+    id: "market_watch",
+    nameZh: "合約行情費率",
+    nameEn: "Perp Market & Funding",
+    category: "策略行情",
+    desc: "OKX 公開永續合約即時漲跌與資金費率一覽",
+    icon: Activity,
+    badge: "即時費率",
+    spec: {
+      dataFeed: "OKX Public Tickers / Funding",
+      latency: "15s 輪詢",
+      engine: "唯讀公開行情",
+      tier: "策略情報",
+      codeId: "MARKET_FUNDING_V2",
+    },
+  },
+  {
+    id: "strategy_intents",
+    nameZh: "帳戶風控系統",
+    nameEn: "Account Risk System",
+    category: "資產風控",
+    desc: "日損門檻、槓桿使用率、實盤硬鎖與緊急停止總開關狀態",
+    icon: ShieldCheck,
+    badge: "Kill-Switch",
+    spec: {
+      dataFeed: "Supervisor Risk / Kill-Switch",
+      latency: "1s 心跳",
+      engine: "Decimal 風控閘門",
+      tier: "核心防線",
+      codeId: "ACCOUNT_RISK_V2",
+    },
+  },
 ];
 
 /**
- * 各卡片最小安全閱讀高度 (px)：確保 5 卡標準佈局完整貼合單一視窗，僅在極限多層堆疊時撐開捲動
+ * 各卡片最小安全閱讀高度 (px)：確保標準佈局完整貼合單一視窗，僅在極限多層堆疊時撐開捲動
  */
 export const CARD_DEFAULT_MIN_HEIGHTS: Partial<Record<CardId, number>> = {
   equity: 170,
@@ -119,6 +153,8 @@ export const CARD_DEFAULT_MIN_HEIGHTS: Partial<Record<CardId, number>> = {
   bots: 165,
   pipeline: 165,
   activity_deck: 220,
+  market_watch: 170,
+  strategy_intents: 170,
   positions: 165,
   fills: 160,
   incidents: 160,

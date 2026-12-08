@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, RefreshCw, Search } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import { CatModuleHeader, CatSubTabs, PlannedModulePanel } from "@/components/catos/cat-subtabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { fetchLiveOkxMarket, type LiveOkxMarketResponse, type LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { cn } from "@/lib/utils";
 
@@ -87,16 +88,17 @@ function MarketsPage() {
           title="行情總覽"
           desc="直連 OKX 公開永續行情、24H 漲跌、成交量、未平倉量與即時資金費率年化。"
           actions={
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void load(true)}
-              title="立即刷新 OKX 即時行情"
-              className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-background/80 px-2.5 font-mono text-t2 text-foreground hover:border-primary/45 hover:text-primary disabled:opacity-50 cursor-pointer"
-            >
-              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-              <span>更新行情</span>
-            </button>
+            <V2Tooltip label="立即刷新 OKX 即時行情" side="bottom">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void load(true)}
+                className="inline-flex h-7 items-center gap-1.5 rounded border border-border bg-background/80 px-2.5 font-mono text-t2 text-foreground hover:border-primary/45 hover:text-primary disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                <span>更新行情</span>
+              </button>
+            </V2Tooltip>
           }
           tabs={
             <CatSubTabs

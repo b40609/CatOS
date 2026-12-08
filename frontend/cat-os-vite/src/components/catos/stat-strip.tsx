@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export interface StatItem {
   label: ReactNode;
@@ -48,17 +49,17 @@ export function StatStrip({
       )}
       <div className={cn("grid grid-cols-2 gap-px bg-white/[0.06]", DESKTOP_COLS[items.length] ?? "md:grid-cols-4")}>
         {items.map((it, i) => (
-          <div
-            key={i}
-            title={it.title}
-            className={cn("min-w-0 bg-surface px-4 py-3", odd && i === items.length - 1 && "col-span-2 md:col-span-1")}
-          >
-            <div className="text-t2 font-sans text-muted-foreground">{it.label}</div>
-            <div className={cn("mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums break-words", it.tone ?? "text-foreground")}>
-              {it.value}
+          <V2Tooltip key={i} label={it.title ?? ""} disabled={!it.title} side="top">
+            <div
+              className={cn("min-w-0 bg-surface px-4 py-3", odd && i === items.length - 1 && "col-span-2 md:col-span-1")}
+            >
+              <div className="text-t2 font-sans text-muted-foreground">{it.label}</div>
+              <div className={cn("mt-1 font-mono text-lg font-semibold tracking-tight tabular-nums break-words", it.tone ?? "text-foreground")}>
+                {it.value}
+              </div>
+              {it.sub && <div className="mt-0.5 text-t1 font-mono text-muted-foreground/80 break-words">{it.sub}</div>}
             </div>
-            {it.sub && <div className="mt-0.5 text-t1 font-mono text-muted-foreground/80 break-words">{it.sub}</div>}
-          </div>
+          </V2Tooltip>
         ))}
       </div>
       {footer && <div className="border-t border-white/[0.06] px-4 py-2 text-t2 font-sans text-muted-foreground">{footer}</div>}

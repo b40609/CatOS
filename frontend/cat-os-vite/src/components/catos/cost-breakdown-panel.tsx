@@ -2,6 +2,7 @@ import { Panel } from "@/components/catos/shell";
 import type { CostBreakdown, CostTotal } from "@/adapters/research-api-adapter";
 import { cn } from "@/lib/utils";
 import { formatDecimal, signOf, toneOf } from "@/lib/format";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 /** One shape for a single run and for a sum of walk-forward windows. */
 export interface CostView {
@@ -58,7 +59,11 @@ const BPS = { digits: 2, suffix: " bps" } as const;
 function Row({ label, value, tone, hint }: { label: string; value: string; tone?: string; hint?: string }) {
   return (
     <div className="flex items-center justify-between gap-3 border-b border-border/50 py-1.5 last:border-b-0">
-      <span className="text-muted-foreground" title={hint}>{label}</span>
+      <V2Tooltip label={hint ?? ""} disabled={!hint} side="top">
+        <span className={cn("text-muted-foreground", hint && "underline decoration-dotted decoration-white/20 underline-offset-4")}>
+          {label}
+        </span>
+      </V2Tooltip>
       <span className={cn("font-mono text-foreground", tone)}>{value}</span>
     </div>
   );

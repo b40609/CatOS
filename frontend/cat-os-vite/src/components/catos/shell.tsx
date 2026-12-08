@@ -34,6 +34,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { AppShellBypassProvider, useAppShellBypass } from "@/lib/app-shell-bypass";
+export { AppShellBypassProvider };
 import { useI18n } from "@/lib/i18n";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ControlCenterPopover } from "@/components/catos/control-center-popover";
@@ -239,15 +241,16 @@ export function PersistentShell({ children }: { children: ReactNode }) {
 }
 
 export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
+  const bypass = useAppShellBypass();
   const { persistent, setDashboardTools } = useContext(ShellLayoutContext);
 
   useLayoutEffect(() => {
-    if (!persistent) return;
+    if (bypass || !persistent) return;
     setDashboardTools(dashboardTools);
     return () => setDashboardTools(undefined);
-  }, [persistent, dashboardTools, setDashboardTools]);
+  }, [bypass, persistent, dashboardTools, setDashboardTools]);
 
-  if (persistent) {
+  if (bypass || persistent) {
     return <>{children}</>;
   }
   return <ShellFrame dashboardTools={dashboardTools}>{children}</ShellFrame>;

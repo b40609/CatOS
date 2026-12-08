@@ -16,10 +16,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from catos.workspace_api import UI_CSP, create_app
 from fastapi.testclient import TestClient
-
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401
+
+from catos.workspace_api import UI_CSP, create_app
 
 
 def _write_test_dist(root: Path) -> Path:

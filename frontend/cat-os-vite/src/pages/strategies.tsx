@@ -1,26 +1,32 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Cpu, Layers, Play, Radio } from "lucide-react";
+import { Cpu, Layers, Play, Radio, SlidersHorizontal } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
 import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
 import { LightweightAreaChart } from "@/components/catos/lightweight-svg-charts";
 import { useInstances, useSingleBot } from "@/state/instancesStore";
+import { ReplayPanel } from "@/components/catos/replay-panel";
+import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
+import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
+import { useCatStore } from "@/state/catStore";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { StateAdapter } from "@/state/stateAdapter";
+import { fetchDemoBotDeployable, getCachedDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
+
+const LazyCorePortfolioStrategySection = lazy(() =>
+  import("@/components/catos/core-portfolio-panels").then((m) => ({ default: m.CorePortfolioStrategySection })),
+);
 const LazyDemoDeployDrawer = lazy(() =>
   import("@/components/catos/demo-deploy-drawer").then((m) => ({ default: m.DemoDeployDrawer })),
 );
-import { ReplayPanel } from "@/components/catos/replay-panel";
-import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
 const LazyDemoBotContent = lazy(() =>
   import("@/pages/demo-bot").then((m) => ({ default: m.DemoBotContent })),
 );
 const LazyBotsContent = lazy(() =>
   import("@/pages/bots").then((m) => ({ default: m.BotsContent })),
 );
-import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
-import { useCatStore } from "@/state/catStore";
-import { StateAdapter } from "@/state/stateAdapter";
-import { fetchDemoBotDeployable, getCachedDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
 import { researchApi, type ResearchStrategyMeta } from "@/adapters/research-api-adapter";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { getShowcaseBacktestBundle } from "@/adapters/showcase-fixtures";
@@ -63,7 +69,9 @@ function Row({ label, value, title }: { label: string; value: string; title?: st
   return (
     <div className="flex items-start justify-between gap-3 border-b border-border/60 py-1.5 text-xs last:border-0">
       <dt className="num shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="num min-w-0 break-all text-right text-primary" title={title}>{value}</dd>
+      <V2Tooltip label={title ?? ""} disabled={!title} side="top">
+        <dd className="num min-w-0 break-all text-right text-primary">{value}</dd>
+      </V2Tooltip>
     </div>
   );
 }
@@ -113,19 +121,27 @@ function StrategyListItem({
   );
 }
 
-export type StrategyHubTab = "catalog" | "demo" | "local";
+export type StrategyHubTab = "catalog" | "portfolio" | "demo" | "local";
 
 const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof Layers }[] = [
   { id: "catalog", label: "策略庫", icon: Layers },
+  { id: "portfolio", label: "組合參數與核准", icon: SlidersHorizontal },
   { id: "demo", label: "OKX 模擬盤", icon: Radio },
   { id: "local", label: "本機模擬盤", icon: Cpu },
 ];
 
 export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab } = {}) {
-  const [tab, setTab] = useState<StrategyHubTab>(initialTab);
+  const pendingStrategyTab = useV2WorkspaceStore((s) => s.pendingStrategyTab);
+  const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
+  const [tab, setTab] = useState<StrategyHubTab>(() => pendingStrategyTab ?? initialTab);
   useEffect(() => {
+    if (pendingStrategyTab) {
+      setTab(pendingStrategyTab);
+      setPendingStrategyTab(null);
+      return;
+    }
     setTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, pendingStrategyTab, setPendingStrategyTab]);
   const instances = useInstances(15000);
   const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
@@ -236,7 +252,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
 
   return (
     <AppShell>
-      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤 */}
+      {/* 頁內四分頁：策略庫 · 組合參數與核准 · OKX 模擬盤 · 本機模擬盤 */}
       <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
         {STRATEGY_TABS.map((t) => {
           const Icon = t.icon;
@@ -262,6 +278,18 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
         })}
       </div>
 
+      {tab === "portfolio" && (
+        <div className="space-y-3">
+          <PageHead
+            code="module / portfolio-config"
+            title="四大策略組合參數與資料夾核准"
+            desc="調整組合槓桿檔位（1.0x～4.0x）、全倉／逐倉參數預覽，以及 strategies/ 資料夾策略 AST 驗證與核准"
+          />
+          <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入組合參數中…</div>}>
+            <LazyCorePortfolioStrategySection showConfig />
+          </Suspense>
+        </div>
+      )}
       {tab === "demo" && (
         <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入 OKX 模擬盤中…</div>}>
           <LazyDemoBotContent />
@@ -277,7 +305,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
       <PageHead
         code="module / strategy-center"
         title="策略中心"
-        desc="四大策略各自獨立啟停 · manifest 登錄策略載入前核對來源 sha256"
+        desc="獨立策略啟停與來源雜湊驗證"
         right={
           <span className="num text-t3 text-muted-foreground">
             登錄 <span className="text-primary font-semibold">{strategies.length}</span> · 綁定 Bot{" "}
@@ -505,9 +533,11 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
 
                     <div className="mt-3 border-t border-white/[0.06] pt-2.5 text-t2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="num min-w-0 break-words text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
-                          參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
-                        </span>
+                        <V2Tooltip label={specs.map((p) => `${p.name}: ${p.min}~${p.max}`).join(", ")} disabled={specs.length === 0} side="top">
+                          <span className="num min-w-0 break-words text-muted-foreground">
+                            參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
+                          </span>
+                        </V2Tooltip>
                         <div className="flex shrink-0 items-center gap-2">
                           <Link
                             to="/backtest"

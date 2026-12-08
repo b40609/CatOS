@@ -2,6 +2,7 @@ import { memo, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { useCatStore } from "@/state/catStore";
 import { useOverviewSignals } from "@/lib/overview-signals";
 import { useStableSize } from "@/lib/sidebar-motion";
@@ -82,7 +83,8 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
   const isSuperNarrow = dims.width < 340;
   const isUltraWide = dims.width >= 680;
   const isWide = dims.width >= 580;
-  const isFlat = dims.height < 200;
+  const isFlat = dims.height < 210;
+  const isMicroH = dims.height < 165;
 
   const gridColsClass = isUltraWide
     ? "grid-cols-[minmax(200px,1fr)_minmax(0,1.3fr)_minmax(140px,0.9fr)_14px]"
@@ -207,7 +209,13 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
 
   return (
     <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
-      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
+      <div
+        data-card-subbar="true"
+        className={cn(
+          "flex items-center justify-between border-b border-white/[0.045] shrink-0 gap-2 cursor-grab active:cursor-grabbing",
+          isFlat ? "px-3 h-8" : "px-4 h-10"
+        )}
+      >
         <CardHeaderTitle
           cardId="pipeline"
           title="策略研發進度"
@@ -229,9 +237,9 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
         />
       </div>
 
-      {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線 */}
-      {!isNarrow && rows.length > 0 && (
-        <div className={cn("grid gap-3 px-4 py-2 border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85 shrink-0", gridColsClass)}>
+      {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線（極矮卡自動收合保留空間給列表） */}
+      {!isNarrow && !isMicroH && rows.length > 0 && (
+        <div className={cn("grid gap-3 px-4 border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85 shrink-0", isFlat ? "py-1" : "py-2", gridColsClass)}>
           <span>策略 / 標的</span>
           <div className="grid grid-cols-5 text-center">
             {STAGES.map((label, idx) => (
@@ -252,16 +260,15 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
           </div>
         ) : (
           rows.map((row) => (
-            <div
-              key={row.id}
-              onClick={() => navigate(row.route)}
-              title={row.detail}
-              className={cn(
-                "px-4 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
-                isFlat ? "py-2" : "py-3",
-                isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2.5" : cn("grid gap-3", gridColsClass)
-              )}
-            >
+            <V2Tooltip key={row.id} label={row.detail} disabled={!row.detail} side="top">
+              <div
+                onClick={() => navigate(row.route)}
+                className={cn(
+                  "px-4 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
+                  isFlat ? "py-2" : "py-3",
+                  isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2.5" : cn("grid gap-3", gridColsClass)
+                )}
+              >
               <div className="min-w-0">
                 <div className="text-t3 font-medium text-foreground group-hover:text-primary transition-colors break-words leading-tight font-sans">
                   {row.name}
@@ -323,12 +330,11 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
                   <ChevronRight className="size-3.5 text-muted-foreground/35 group-hover:text-primary transition-colors justify-self-end" />
                 </>
               )}
-            </div>
+              </div>
+            </V2Tooltip>
           ))
         )}
       </div>
-
-      <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-surface/90 to-transparent" />
     </div>
   );
 });

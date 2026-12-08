@@ -576,7 +576,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
       )}
 
       {/* 3. 底欄：統計摘要＋Maker 撤單切換 */}
-      <div className="px-4 py-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-transparent">
+      <div className="px-4 min-h-[38px] py-1.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-transparent">
         <div className="flex items-center gap-2 min-w-0">
           <span>
             成交{" "}

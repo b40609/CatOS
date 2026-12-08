@@ -24,6 +24,7 @@ import { EnableDialog, StopDialog } from "./instance-dialogs";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export { useInstances, useSingleBot, useNow, untilText, Pill, StatusPill, InstanceActions, StopDialog, EnableDialog };
 
@@ -887,32 +888,33 @@ function rank(i: StrategyInstance): number {
 export function RefreshAccountButton({ onDone, iconOnly = false }: { onDone: () => void; iconOnly?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
-    <button
-      type="button"
-      disabled={busy}
-      title="更新 OKX 模擬盤帳戶快照"
-      aria-label="更新帳戶快照"
-      onClick={async () => {
-        setBusy(true);
-        try {
-          await instancesApi.refreshAccount();
-          invalidateInstancesCache();
-          toast.success("已更新帳戶快照");
-        } catch (e) {
-          toast.error((e as Error).message);
-        } finally {
-          setBusy(false);
-          onDone();
-        }
-      }}
-      className={cn(
-        "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded border border-border bg-background/80 text-t2 font-medium text-foreground/90 hover:border-primary/45 hover:text-primary disabled:opacity-60 transition-colors",
-        iconOnly ? "size-7" : "h-7 px-2.5",
-      )}
-    >
-      <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
-      {!iconOnly && <span>更新帳戶</span>}
-    </button>
+    <V2Tooltip label="更新 OKX 模擬盤帳戶快照" side="bottom">
+      <button
+        type="button"
+        disabled={busy}
+        aria-label="更新帳戶快照"
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await instancesApi.refreshAccount();
+            invalidateInstancesCache();
+            toast.success("已更新帳戶快照");
+          } catch (e) {
+            toast.error((e as Error).message);
+          } finally {
+            setBusy(false);
+            onDone();
+          }
+        }}
+        className={cn(
+          "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded border border-border bg-background/80 text-t2 font-medium text-foreground/90 hover:border-primary/45 hover:text-primary disabled:opacity-60 transition-colors",
+          iconOnly ? "size-7" : "h-7 px-2.5",
+        )}
+      >
+        <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
+        {!iconOnly && <span>更新帳戶</span>}
+      </button>
+    </V2Tooltip>
   );
 }
 

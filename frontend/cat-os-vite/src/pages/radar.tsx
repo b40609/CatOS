@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import {
   fetchLiveOkxMarket,
   fetchProRadar,
@@ -259,14 +260,14 @@ function RadarPage() {
                 </button>
               </div>
 
-              <button
-                type="button"
+              <V2IconButton
+                tooltip="重新整理即時行情"
                 onClick={handleRefreshAll}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 text-t2 text-foreground/90 hover:bg-white/[0.08] cursor-pointer"
+                className="v2-icon-hover"
+                style={{ border: "1px solid var(--v2-border)" }}
               >
                 <RefreshCw className={cn("size-3.5", (loading || liveLoading) && "animate-spin")} />
-                <span>即時同步</span>
-              </button>
+              </V2IconButton>
             </div>
           </div>
 
@@ -832,23 +833,25 @@ function RadarPage() {
                         )}
                       </td>
                       <td className="px-3.5 py-2.5 text-right font-sans">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Link
-                            to="/pro-chart"
-                            title="開專業圖表"
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.10] px-2 text-t1 text-foreground/85 hover:bg-white/[0.06]"
-                          >
-                            <CandlestickChart className="size-3" />
-                            <span>看圖</span>
-                          </Link>
-                          <Link
-                            to="/ai-lab"
-                            title="開 SMC 與計畫審查"
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-primary/35 bg-primary/10 px-2 text-t1 text-primary hover:bg-primary/20"
-                          >
-                            <Sparkles className="size-3" />
-                            <span>審查</span>
-                          </Link>
+                        <div className="inline-flex items-center gap-1">
+                          <V2Tooltip label="開啟專業圖表" side="top">
+                            <Link
+                              to="/pro-chart"
+                              aria-label="開啟專業圖表"
+                              className="grid size-7 place-items-center rounded-md border border-white/[0.10] text-foreground/85 hover:bg-white/[0.06] transition-colors"
+                            >
+                              <CandlestickChart className="size-3.5" />
+                            </Link>
+                          </V2Tooltip>
+                          <V2Tooltip label="開啟 SMC 與計畫審查" side="top">
+                            <Link
+                              to="/ai-lab"
+                              aria-label="開啟 SMC 與計畫審查"
+                              className="grid size-7 place-items-center rounded-md border border-primary/35 bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                            >
+                              <Sparkles className="size-3.5" />
+                            </Link>
+                          </V2Tooltip>
                         </div>
                       </td>
                     </tr>
