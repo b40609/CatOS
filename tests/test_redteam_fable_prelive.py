@@ -1,6 +1,7 @@
 """實盤前紅隊（Fable 5.2，2026-12-08）：會失敗的重現測試。
 
-審查基底：26b7784dfe242521e106ecf16b0a60ea06efe9c7（分支 redteam/fable-prelive-20261208）。
+審查基底：0984ec96（R2 修復之後；分支 redteam/fable-prelive-20261208 已併入）。行號以這個基底為準。
+三項在 26b7784d 與 0984ec96 上都是紅燈，R2 修復沒有涵蓋。
 報告：omnikit-status/CatOS/reports/2026-12-08-實盤前紅隊-fable.md
 
 規則：
@@ -53,7 +54,7 @@ class _RestingOkx(_MakerSender):
 
     1. /trade/orders-pending 會列出仍在簿上的掛單（真實 OKX 如此；原替身回固定清單）。
     2. 查不存在的委託回 51603「Order does not exist」而不是空陣列
-       （repo 自己的紀錄：tests/test_catos_lite_cut2.py:512「Real OKX answers the order query with 51603」）。
+       （repo 自己的紀錄：tests/test_catos_lite_cut2.py:521「Real OKX answers the order query with 51603」）。
     3. 可注入一次網路中斷（第 N 次 /market/ticker 連線被重設）或在送單當下硬殺行程。
     """
 
@@ -127,8 +128,8 @@ class OrphanedMakerOrderTests(unittest.TestCase):
         - 那張 post-only 還掛在交易所，但整個程式沒有任何地方會撤它（撤單只出現在 reconciler 的正常流程
           與全平 flatten_demo_account）。
         - 之後每一次重試，preflight 的 reconcile_unresolved_demo_orders 查到它是 LIVE，就把它列為
-          「尚有未確認終態之委託」阻擋項（okx_demo_broker.py:2428-2429、:2474-2477），整輪調倉拋錯。
-          排程 15 分鐘試 4 次後當天放棄（demo_instances.py:1819、:1936-1939），隔天同樣被擋，
+          「尚有未確認終態之委託」阻擋項（okx_demo_broker.py:2569-2571、:2640-2643），整輪調倉拋錯。
+          排程 15 分鐘試 4 次後當天放棄（demo_instances.py:1844、:1961-1965），隔天同樣被擋，
           直到那張單自己成交或使用者上 OKX 手動撤單。
         - 中斷當下只做完一部分腿：帳戶停在半套部位，新訊號進不來；孤兒單之後可能在任何時間以舊價成交，
           部位在引擎沒下指令時改變。
@@ -175,15 +176,15 @@ class WriteAheadIntentNeverLandedTests(unittest.TestCase):
         """
         缺陷等級：P1（永久卡死，沒有任何介面或自動流程能解，要手改 SQLite）。
 
-        實盤怎麼觸發：register_order_intent 先落盤 SUBMITTING（okx_demo_broker.py:1065、:1152），再送
+        實盤怎麼觸發：register_order_intent 先落盤 SUBMITTING（okx_demo_broker.py:1073、:1161），再送
         POST。這時行程被硬殺（Windows 工作排程「結束」是 TerminateProcess、Windows Update 重開機、斷電、
         看門狗 --daemon-autostart 重拉），而這張單沒有到達 OKX。Phase B 交付文件自己列了這條沒驗：
         「daemon 在送單途中被硬殺…Phase B 沒有新增測試」。
 
         為什麼卡死：重啟後 reconcile_unresolved_demo_orders 查這張單。程式設計的出口是
-        「查無此單 -> CANCELED intent_never_landed」（:2421-2426），但它只認「回空陣列」。真實 OKX 對
-        不存在的委託回的是錯誤碼 51603（repo 自己的紀錄在 tests/test_catos_lite_cut2.py:512），走的是
-        except OkxDemoApiError 分支（:2393-2403）；那裡只有 UNKNOWN 才會用成交紀錄補查
+        「查無此單 -> CANCELED intent_never_landed」（:2563-2568），但它只認「回空陣列」。真實 OKX 對
+        不存在的委託回的是錯誤碼 51603（repo 自己的紀錄在 tests/test_catos_lite_cut2.py:521），走的是
+        except OkxDemoApiError 分支（:2535-2545）；那裡只有 UNKNOWN 才會用成交紀錄補查
         （_record_from_fills :2359 對 SUBMITTING 直接回 False）。於是這筆永遠是 still_unresolved，
         預檢永遠有阻擋項，日調倉、啟用、停止平倉全部拋錯。不會隨時間自己好。
 
@@ -345,13 +346,13 @@ class StaleArchiveHoleTests(unittest.TestCase):
         缺陷等級：P1（訊號靜默失真，有確定的起始日：2026-12-31）。
 
         實盤怎麼觸發：不用任何故障。refresh_market_snapshot_from_okx 每次只向 OKX 要最近 30 根 1Dutc
-        （okx_demo_broker.py:1337，其中 1 根是當天未收盤），疊在行程啟動時載入的本機歸檔上，也不把補到的
+        （okx_demo_broker.py:1344，其中 1 根是當天未收盤），疊在行程啟動時載入的本機歸檔上，也不把補到的
         K 線寫回歸檔。正式歸檔最後一根完整日線是 2026-11-30（C:/dev/CatOS/data/okx/btcdom-research，
         2026-12-02 抓的）。30 根只蓋得到「今天往回 29 天」，所以從 UTC 2026-12-31 那次日調倉起少掉
-        12-01，之後每天多少一天。合併時只取各合約交集再排序（:1366-1370），沒有任何連續性檢查；
-        check_market_signal_freshness 只看最後一根的日期（:1301-1310），照樣放行。
+        12-01，之後每天多少一天。合併時只取各合約交集再排序（:1373-1377），沒有任何連續性檢查；
+        check_market_signal_freshness 只看最後一根的日期（:1308-1317），照樣放行。
 
-        後果：TSMOM 的 30／91／365 日回看（strategies.py:111）與 60 日波動率、Donchian 的通道都用
+        後果：TSMOM 的 30／91／365 日回看（strategies.py:112）與 60 日波動率、Donchian 的通道都用
         「往回數幾根」取值，缺口讓它們實際回看的天數變長、而且每天再多一天；缺口那一段的漲跌引擎完全
         看不到。上線第 13 天（12-31）開始，沒有任何告警。
 
