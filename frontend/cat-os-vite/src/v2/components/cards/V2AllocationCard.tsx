@@ -83,25 +83,50 @@ export function V2AllocationCard() {
   const [barHoveredId, setBarHoveredId] = useState<string | null>(null);
   /** 僅由點擊圓環弧段或長條鎖定（再點一次解除） */
   const [pinnedSliceId, setPinnedSliceId] = useState<string | null>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [bodySize, setBodySize] = useState({ w: 480, h: 320 });
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [cardSize, setCardSize] = useState({ w: 520, h: 360 });
+  const [heightTier, setHeightTier] = useState<"micro" | "compact" | "full">("full");
+  const [sideBySide, setSideBySide] = useState(true);
 
   useEffect(() => {
-    const el = bodyRef.current;
+    const el = cardRef.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const w = Math.floor(e.contentRect.width);
-        const h = Math.floor(e.contentRect.height);
-        setBodySize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      }
+    const update = (w: number, h: number) => {
+      if (w <= 0 || h <= 0) return;
+      setCardSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      // 遲滯區間（Hysteresis ±14px）：防止卡片在臨界尺寸或自動撐高容器內反覆跨檻造成 60fps 閃爍
+      setHeightTier((prev) => {
+        if (prev === "micro") {
+          if (h >= 294) return "full";
+          if (h >= 210) return "compact";
+          return "micro";
+        }
+        if (prev === "compact") {
+          if (h < 196) return "micro";
+          if (h >= 294) return "full";
+          return "compact";
+        }
+        if (h < 196) return "micro";
+        if (h < 278) return "compact";
+        return "full";
+      });
+      setSideBySide((prev) => {
+        const micro = h < 204;
+        const enterW = micro ? 316 : 404;
+        const leaveW = micro ? 298 : 386;
+        if (prev) return w >= leaveW;
+        return w >= enterW;
+      });
+    };
+    update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
+    const ro = new ResizeObserver(() => {
+      update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const isCompactH = bodySize.h < 220;
-  const isMicroH = bodySize.h < 148;
-  const sideBySide = isMicroH ? bodySize.w >= 280 : bodySize.w >= 360;
+  const isMicroH = heightTier === "micro";
+  const isCompactH = heightTier === "compact" || isMicroH;
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -328,18 +353,19 @@ export function V2AllocationCard() {
 
   const totalSliceVal = useMemo(() => slices.reduce((a, s) => a + s.value, 0), [slices]);
 
-  // 圓餅二維自適應幾何（已定案 2A 自適應）：徹底解除 196px / 210px 硬鎖，確保壓矮至 175px 甚至更低時絕不削頭
+  // 圓餅二維自適應幾何（已定案 2A 自適應）：由最外層固定卡片尺寸推導，切斷與內層 padding/scrollbar 的回饋迴圈
   const R = 72;
   const C = 2 * Math.PI * R;
-  const verticalPad = isMicroH ? 10 : isCompactH ? 14 : 22;
+  const estBodyH = Math.max(76, cardSize.h - (isMicroH ? 50 : isCompactH ? 62 : 78));
+  const estBodyW = Math.max(120, cardSize.w - (isMicroH ? 28 : isCompactH ? 32 : 40));
   const donutPx = sideBySide
     ? Math.max(
         76,
-        Math.min(240, Math.floor(Math.min(Math.max(76, bodySize.h - verticalPad), bodySize.w * 0.42)))
+        Math.min(240, Math.floor(Math.min(estBodyH, estBodyW * 0.42)))
       )
     : Math.max(
         84,
-        Math.min(184, Math.floor(Math.min(Math.max(84, bodySize.h * 0.52), bodySize.w * 0.52)))
+        Math.min(184, Math.floor(Math.min(estBodyH * 0.54, estBodyW * 0.52)))
       );
   const innerCirclePx = (130 / 180) * donutPx;
   const isTinyDonut = donutPx < 112;
@@ -376,7 +402,7 @@ export function V2AllocationCard() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={cardRef} className="flex h-full min-h-0 flex-col">
       {/* 標頭：去硬橫線，改用乾淨留白＋現代膠囊分段控制 */}
       <div
         className={`flex shrink-0 items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
@@ -418,8 +444,7 @@ export function V2AllocationCard() {
 
       {/* 內容：使用 my-auto 取代 justify-center，徹底根治 overflow-y-auto 下矮卡頂部被推出裁切的 CSS 削頭坑 */}
       <div
-        ref={bodyRef}
-        data-scale-tier={isMicroH ? "micro" : isCompactH ? "compact" : "full"}
+        data-scale-tier={heightTier}
         className={`v2-scroll flex flex-1 min-h-0 flex-col overflow-y-auto ${
           isMicroH ? "px-3.5 py-1" : isCompactH ? "px-4 py-1.5" : "px-5 pt-2 pb-4"
         }`}
@@ -597,7 +622,7 @@ export function V2AllocationCard() {
           {/* 右側／下方純淨無盒排行條（平常完全透明融入卡面，僅 hover／鎖定浮現極淡微亮） */}
           <div
             className={`flex-1 min-w-0 w-full ${
-              isMicroH && sideBySide && bodySize.w >= 420
+              isMicroH && sideBySide && cardSize.w >= 452
                 ? "grid grid-cols-2 gap-x-2.5 gap-y-1"
                 : isCompactH
                 ? "space-y-0.5"

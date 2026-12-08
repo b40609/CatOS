@@ -5,6 +5,7 @@ import { stateAdapter } from "@/state/stateAdapter";
 import { applyV2ThemeToDom, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { V2Shell } from "@/v2/components/V2Shell";
 import { V2Dashboard } from "@/v2/components/V2Dashboard";
+import { AppShellBypassProvider } from "@/components/catos/shell";
 
 // v2 原生專屬子頁（純黑瑞士私行風格）
 const V2PerformancePage = lazy(() =>
@@ -99,9 +100,11 @@ function V2RouterView() {
         </Suspense>
       ) : LegacyComp ? (
         <div className="v2-legacy-host">
-          <Suspense fallback={<LoadingView />}>
-            <LegacyComp />
-          </Suspense>
+          <AppShellBypassProvider>
+            <Suspense fallback={<LoadingView />}>
+              <LegacyComp />
+            </Suspense>
+          </AppShellBypassProvider>
         </div>
       ) : (
         <V2Dashboard />

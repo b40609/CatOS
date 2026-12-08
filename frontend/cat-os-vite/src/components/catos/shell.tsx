@@ -21,7 +21,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ControlCenterPopover } from "@/components/catos/control-center-popover";
@@ -174,7 +174,26 @@ const MOBILE_PRIMARY_TABS: {
   { to: "/strategies", labelZh: "策略", labelEn: "Strategy", icon: Layers },
 ];
 
+const AppShellBypassContext = createContext(false);
+
+/** 在 v2 外殼內掛載既有專業子頁時使用：直接透傳內容，不渲染舊側欄／頂欄／雙層 main 與舊 CommandPalette */
+export function AppShellBypassProvider({ children }: { children: ReactNode }) {
+  return (
+    <AppShellBypassContext.Provider value={true}>
+      {children}
+    </AppShellBypassContext.Provider>
+  );
+}
+
 export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
+  const bypass = useContext(AppShellBypassContext);
+  if (bypass) {
+    return <>{children}</>;
+  }
+  return <LegacyAppShellImpl dashboardTools={dashboardTools}>{children}</LegacyAppShellImpl>;
+}
+
+function LegacyAppShellImpl({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
   const {
     collapsed,
     sidebarWidth,

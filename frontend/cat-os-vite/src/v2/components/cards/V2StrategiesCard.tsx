@@ -46,20 +46,21 @@ export function V2StrategiesCard() {
   const isZh = lang !== "en";
 
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [cardH, setCardH] = useState(360);
+  const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const h = Math.floor(e.contentRect.height);
-        setCardH((prev) => (prev === h ? prev : h));
-      }
+    const update = (h: number) => {
+      if (h <= 0) return;
+      setIsCompactH((prev) => (prev ? h < 246 : h < 230));
+    };
+    update(Math.floor(el.clientHeight));
+    const ro = new ResizeObserver(() => {
+      update(Math.floor(el.clientHeight));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const isCompactH = cardH < 235;
 
   const [subTab, setSubTab] = useState<SubTab>("bots");
   const [expandedId, setExpandedId] = useState<string | null>(null);

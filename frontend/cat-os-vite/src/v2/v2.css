@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 @import "../styles/incident-feed.css";
 
 /* ============================================================================
@@ -64,6 +65,7 @@
   --background: var(--v2-bg);
   --foreground: var(--v2-fg);
   --surface: var(--v2-surface);
+  --surface-raised: var(--v2-surface-raised);
   --card: var(--v2-surface);
   --card-foreground: var(--v2-fg);
   --popover: var(--v2-popover);
@@ -85,6 +87,28 @@
   --down: var(--v2-down);
   --warn: var(--v2-warn);
   --info: var(--v2-info);
+  /* 狀態語意色（成功／失敗，不隨紅漲綠跌設定互換） */
+  --ok: #24c98b;
+  --bad: #f05a67;
+  --gold: var(--v2-accent);
+  --gold-bright: #e5c88e;
+  --gold-dim: #9c7e47;
+  --accent-hex: var(--v2-accent);
+  --cta-from: #e5c88e;
+  --cta-to: #b89452;
+  --sidebar: var(--v2-sidebar);
+  --sidebar-foreground: var(--v2-fg);
+  --sidebar-primary: var(--v2-accent);
+  --sidebar-primary-foreground: var(--v2-accent-ink);
+  --sidebar-accent: var(--v2-surface-raised);
+  --sidebar-accent-foreground: var(--v2-fg);
+  --sidebar-border: var(--v2-border);
+  --sidebar-ring: var(--v2-accent-ring);
+  --allocation-btc: #f08a3e;
+  --allocation-eth: #8b8df8;
+  --allocation-sol: #4b91f1;
+  --allocation-arb: #f5b942;
+  --allocation-cash: #525560;
   --radius: var(--v2-radius);
 
   --font-sans: var(--v2-font-sans);
@@ -100,6 +124,7 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -113,13 +138,33 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-gold: var(--gold);
+  --color-gold-bright: var(--gold-bright);
+  --color-gold-dim: var(--gold-dim);
   --color-up: var(--up);
   --color-down: var(--down);
   --color-warn: var(--warn);
   --color-info: var(--info);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --color-chart-1: var(--gold);
+  --color-chart-2: var(--up);
+  --color-chart-3: var(--info);
+  --color-chart-4: var(--warn);
+  --color-chart-5: var(--down);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
   --text-t1: var(--text-t1);
@@ -581,35 +626,119 @@ body.v2-body {
   text-overflow: ellipsis;
 }
 
-/* 掛載既有專業子頁時，無損剝離舊 AppShell 側欄與頂欄，只保留內容並吃 v2 變數 */
+/* 既有專業子頁改由 AppShellBypassProvider 原生剝離外殼，只保留容器寬高與相容樣式工具 */
 .v2-legacy-host {
   width: 100%;
   min-height: 100%;
 }
-.v2-legacy-host > div {
-  position: static !important;
-  height: auto !important;
-  min-height: 100% !important;
-  display: block !important;
-  overflow: visible !important;
-  background: transparent !important;
+
+/* 與既有專業子頁共用之數值、標籤、微動效、捲軸與行動端熱區工具（原定義於 globals.css） */
+@utility num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
 }
-.v2-legacy-host > div > aside,
-.v2-legacy-host > div > div > header,
-.v2-legacy-host > div > nav[aria-label],
-.v2-legacy-host > div > div.fixed {
-  display: none !important;
+
+@utility label-xs {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  letter-spacing: 0;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
 }
-.v2-legacy-host > div > div {
-  height: auto !important;
-  overflow: visible !important;
-  padding-left: 0 !important;
-  transition: none !important;
+
+@keyframes cat-flash-up {
+  from {
+    background-color: color-mix(in oklab, var(--color-up) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
 }
-.v2-legacy-host > div > div > main {
-  padding: 0 !important;
-  overflow: visible !important;
-  height: auto !important;
+
+@keyframes cat-flash-down {
+  from {
+    background-color: color-mix(in oklab, var(--color-down) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes cat-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@utility flash-up {
+  animation: cat-flash-up 0.6s ease-out;
+}
+
+@utility flash-down {
+  animation: cat-flash-down 0.6s ease-out;
+}
+
+@utility slide-in-row {
+  animation: cat-slide-in 0.35s ease-out;
+}
+
+.catos-cta-pill {
+  background: linear-gradient(95deg, var(--cta-from), var(--cta-to));
+  color: var(--primary-foreground);
+  box-shadow: 0 2px 14px color-mix(in srgb, var(--accent-hex) 28%, transparent);
+}
+.catos-cta-pill:hover {
+  filter: brightness(1.06);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--accent-hex) 38%, transparent);
+}
+
+.terminal-chart .recharts-cartesian-axis-tick text {
+  font-family: var(--font-mono);
+}
+.allocation-btc { background: var(--allocation-btc); }
+.allocation-eth { background: var(--allocation-eth); }
+.allocation-sol { background: var(--allocation-sol); }
+.allocation-arb { background: var(--allocation-arb); }
+.allocation-cash { background: var(--allocation-cash); }
+
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(244, 236, 220, 0.16) transparent;
+}
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--primary) 55%, transparent);
+}
+
+@media (pointer: coarse) {
+  .touch-hit {
+    position: relative;
+  }
+  .touch-hit::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
 }
 
 /* iOS 獨立 PWA 頂部純色緩衝（避開系統漸層模糊帶） */
