@@ -1,0 +1,310 @@
+/* =========================================================================
+ * CatOS 全站純 CSS 滿血捲軸系統（方案 3：A2 Hover 平滑淡入 ＋ A3 動態漸層淡出）
+ *
+ * 設計重點：
+ * 1. 徹底消滅 Windows 原生上下箭頭按鈕（::-webkit-scrollbar-button），全站零裸奔。
+ * 2. 熱區與視覺分離：10px 易拖曳熱區 ＋ 3px 透明邊框內縮成 4px 極細浮動膠囊，
+ *    Hover 滑塊時縮成 2px 透明邊框（視覺平滑加粗至 6px）並亮出 CatOS 暖金微光。
+ * 3. 軌道內縮（margin-block/inline: 6px），自動避讓卡片圓角，不切角不撞框。
+ * 4. Houdini @property 讓標準捲動容器平時 0% 全隱形、移入/聚焦才絲滑淡入，
+ *    且互不繼承串擾；未知冷門容器安全退回 0.16 低調微灰。
+ * 5. CSS Scroll-Driven Animations（mask-image）對可捲動的無外框清單自動啟用
+ *    頂底動態柔光淡出（無溢位時 timeline inactive 零遮罩；含 sticky 表頭僅淡底部）。
+ * 6. Firefox 以 @supports not selector(::-webkit-scrollbar) 隔離標準屬性，
+ *    避開 Chrome 121+ 標準屬性覆蓋 ::-webkit-scrollbar 的衝突。
+ * ========================================================================= */
+
+@property --catos-sb-alpha {
+  syntax: "<number>";
+  initial-value: 0.16;
+  inherits: true;
+}
+
+@property --catos-fade-top {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+
+@property --catos-fade-bottom {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+
+/* -------------------------------------------------------------------------
+ * 1. Chromium / Edge / Safari（WebKit 偽元素全站預設，同步覆蓋舊 .custom-scrollbar）
+ * ------------------------------------------------------------------------- */
+*::-webkit-scrollbar,
+.custom-scrollbar::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-button,
+.custom-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-track,
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 6px;
+  margin-inline: 6px;
+}
+
+*::-webkit-scrollbar-corner,
+.custom-scrollbar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb,
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, var(--catos-sb-alpha));
+  border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover,
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklab, var(--primary) 65%, transparent);
+  border-width: 2px;
+}
+
+*::-webkit-scrollbar-thumb:active,
+.custom-scrollbar::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in oklab, var(--primary) 88%, transparent);
+  border-width: 2px;
+}
+
+/* 整頁主視窗保持極低調常駐微光，避免污染內層子容器的 --catos-sb-alpha */
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track {
+  margin-block: 4px;
+  margin-inline: 4px;
+}
+
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklab, var(--primary) 65%, transparent);
+}
+
+/* -------------------------------------------------------------------------
+ * 2. A2：標準捲動容器平時 0% 全隱形，Hover / 聚焦時平滑淡入（僅掛在捲動容器，零全域 transition 負擔）
+ * ------------------------------------------------------------------------- */
+@media (hover: hover) and (pointer: fine) {
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .overflow-y-scroll,
+    .overflow-x-scroll,
+    .overflow-scroll,
+    .custom-scrollbar,
+    pre,
+    textarea
+  ) {
+    --catos-sb-alpha: 0;
+    transition: --catos-sb-alpha 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .overflow-y-scroll,
+    .overflow-x-scroll,
+    .overflow-scroll,
+    .custom-scrollbar,
+    pre,
+    textarea
+  ):is(:hover, :focus-within) {
+    --catos-sb-alpha: 0.24;
+  }
+}
+
+/* 觸控裝置不強制隱藏透明度，保留系統觸控回饋 */
+@media (hover: none) {
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .custom-scrollbar
+  ) {
+    --catos-sb-alpha: 0.18;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 3. Firefox 隔離標準屬性（Chrome 121+ 不進此分支，避免覆蓋 ::-webkit-scrollbar）
+ * ------------------------------------------------------------------------- */
+@supports not selector(::-webkit-scrollbar) {
+  html,
+  body {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  }
+
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .overflow-y-scroll,
+    .overflow-x-scroll,
+    .overflow-scroll,
+    .custom-scrollbar,
+    pre,
+    textarea
+  ) {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .overflow-y-scroll,
+    .overflow-x-scroll,
+    .overflow-scroll,
+    .custom-scrollbar,
+    pre,
+    textarea
+  ):is(:hover, :focus-within) {
+    scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 4. A3：純 CSS Scroll-Driven Animations 頂底動態漸層淡出（mask-image，無背景色限制）
+ *    - 無溢位容器：scroll(self y) timeline inactive，維持 0px 零遮罩
+ *    - 純清單／卡片內層：頂 18px ＋ 底 22px 雙向動態淡出（到頂／到底自動歸 0）
+ *    - 含 sticky 表頭之表格：頂部恆 0px 保護表頭銳利，僅底部 22px 動態淡出
+ *    - 排除主視口、含 border 外殼（避免吃掉外框線）、程式碼框與顯式停用容器
+ * ------------------------------------------------------------------------- */
+@keyframes catos-scroll-fade-y {
+  0% {
+    --catos-fade-top: 0px;
+    --catos-fade-bottom: 22px;
+  }
+  5% {
+    --catos-fade-top: 18px;
+    --catos-fade-bottom: 22px;
+  }
+  95% {
+    --catos-fade-top: 18px;
+    --catos-fade-bottom: 22px;
+  }
+  100% {
+    --catos-fade-top: 18px;
+    --catos-fade-bottom: 0px;
+  }
+}
+
+@keyframes catos-scroll-fade-bottom-only {
+  0% {
+    --catos-fade-top: 0px;
+    --catos-fade-bottom: 22px;
+  }
+  95% {
+    --catos-fade-top: 0px;
+    --catos-fade-bottom: 22px;
+  }
+  100% {
+    --catos-fade-top: 0px;
+    --catos-fade-bottom: 0px;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  :is(.overflow-y-auto, .overflow-auto, .scroll-fade-y, .scroll-fade-bottom):not(
+    html,
+    body,
+    main,
+    pre,
+    textarea,
+    [data-no-scroll-fade],
+    .no-scroll-fade,
+    [class*="border"],
+    [class*="100dvh"],
+    [class*="animate-"]
+  ) {
+    --catos-fade-top: 0px;
+    --catos-fade-bottom: 0px;
+    -webkit-mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--catos-fade-top),
+      #000 calc(100% - var(--catos-fade-bottom)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 var(--catos-fade-top),
+      #000 calc(100% - var(--catos-fade-bottom)),
+      transparent 100%
+    );
+    animation: catos-scroll-fade-y linear both;
+    animation-timeline: scroll(self y);
+  }
+
+  /* 內含 sticky 表頭或顯式指定僅底部淡出時，保護頂部 0px 不被遮罩 */
+  :is(.overflow-y-auto, .overflow-auto):not(
+    html,
+    body,
+    main,
+    pre,
+    textarea,
+    [data-no-scroll-fade],
+    .no-scroll-fade,
+    [class*="border"],
+    [class*="100dvh"],
+    [class*="animate-"]
+  ):has(.sticky, [class*="sticky"]),
+  .scroll-fade-bottom {
+    animation-name: catos-scroll-fade-bottom-only;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 5. 無障礙與動態減量保護
+ * ------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .overflow-y-auto,
+    .overflow-x-auto,
+    .overflow-auto,
+    .overflow-y-scroll,
+    .overflow-x-scroll,
+    .overflow-scroll,
+    .custom-scrollbar,
+    pre,
+    textarea
+  ) {
+    transition-duration: 1ms;
+  }
+}
+
+@media (forced-colors: active) {
+  *::-webkit-scrollbar,
+  *::-webkit-scrollbar-thumb,
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-button {
+    all: revert;
+  }
+
+  :is(.overflow-y-auto, .overflow-auto, .scroll-fade-y, .scroll-fade-bottom) {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+    animation: none !important;
+  }
+}
