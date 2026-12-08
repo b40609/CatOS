@@ -11,6 +11,7 @@ import {
   TrendingDown,
   TrendingUp,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import {
   fetchLiveHyperliquid,
@@ -354,37 +355,62 @@ export function ChartLayersPopover({
     );
   }, [lowerQ, riskToggleRows, advToggleRows]);
 
+  const riskActiveCount = useMemo(
+    () => riskToggleRows.filter((r) => r.checked).length,
+    [riskToggleRows]
+  );
+
+  const advActiveCount = useMemo(
+    () => advToggleRows.filter((r) => r.checked && !r.disabled).length,
+    [advToggleRows]
+  );
+
   const renderToggleItem = (item: {
     key: keyof ChartLayerFlags;
     title: string;
     desc: string;
+    icon: LucideIcon;
     accent: string;
     checked: boolean;
     disabled?: boolean;
-  }) => (
-    <button
-      key={item.key}
-      type="button"
-      disabled={item.disabled}
-      onClick={() => onUpdateFlags({ [item.key]: !item.checked })}
-      className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left transition-colors hover:bg-white/[0.04] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="size-2 rounded-full shrink-0" style={{ background: item.accent }} />
-          <span className="text-t2 font-medium text-foreground truncate">{item.title}</span>
-        </div>
-        <p className="mt-0.5 pl-4 text-t1 text-muted-foreground leading-snug">{item.desc}</p>
-      </div>
-      <span
-        role="switch"
-        aria-checked={item.checked}
-        className="v2-switch pointer-events-none"
+  }) => {
+    const Icon = item.icon;
+    const isOn = item.checked && !item.disabled;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        disabled={item.disabled}
+        onClick={() => onUpdateFlags({ [item.key]: !item.checked })}
+        className="group flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors hover:bg-white/[0.04] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+        style={{ background: isOn ? `${item.accent}10` : undefined }}
       >
-        <span className="v2-switch-knob" />
-      </span>
-    </button>
-  );
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span
+            className="inline-grid size-6 shrink-0 place-items-center rounded-md transition-colors"
+            style={{
+              background: isOn ? `${item.accent}24` : `${item.accent}14`,
+              border: `1px solid ${isOn ? `${item.accent}68` : `${item.accent}38`}`,
+              color: item.accent,
+            }}
+          >
+            <Icon className="size-3.5" strokeWidth={1.9} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-t2 font-medium text-foreground truncate">{item.title}</div>
+            <p className="mt-0.5 text-t1 text-muted-foreground leading-snug">{item.desc}</p>
+          </div>
+        </div>
+        <span
+          role="switch"
+          aria-checked={item.checked}
+          className="v2-switch-sm pointer-events-none"
+        >
+          <span className="v2-switch-sm-knob" />
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div className="inline-flex items-center" data-no-drag>
@@ -516,7 +542,7 @@ export function ChartLayersPopover({
             )}
 
             {/* 主捲動列表 */}
-            <div className="v2-scroll flex-1 min-h-0 overflow-y-auto divide-y" style={{ borderColor: "var(--v2-border)" }}>
+            <div className="v2-scroll flex-1 min-h-0 overflow-y-auto">
               {/* 搜尋模式：跨分類合併結果 */}
               {rawQuery ? (
                 <>
@@ -528,7 +554,14 @@ export function ChartLayersPopover({
                   )}
 
                   {filteredBots.length > 0 && (
-                    <div className="py-1">
+                    <div
+                      className="py-1"
+                      style={
+                        matchingToggles.length > 0
+                          ? { borderTop: "1px solid var(--v2-border)" }
+                          : undefined
+                      }
+                    >
                       <div className="px-3 py-1 text-t1 text-muted-foreground">Bot 交易員曲線</div>
                       {filteredBots.map((b) => {
                         const overlaid = strategyOverlays.includes(b.sid);
@@ -577,7 +610,14 @@ export function ChartLayersPopover({
                     </div>
                   )}
 
-                  <div className="py-1">
+                  <div
+                    className="py-1"
+                    style={
+                      matchingToggles.length > 0 || filteredBots.length > 0
+                        ? { borderTop: "1px solid var(--v2-border)" }
+                        : undefined
+                    }
+                  >
                     <div className="px-3 py-1 text-t1 text-muted-foreground">
                       市場基準（{totalSwaps ? `支援全 OKX ${totalSwaps}+ 幣種` : "OKX 即時 K 線"}）
                     </div>
@@ -799,14 +839,26 @@ export function ChartLayersPopover({
 
                   {/* 分頁 3：風控與回撤 */}
                   {tab === "risk" && (
-                    <div className="divide-y" style={{ borderColor: "var(--v2-border)" }}>
+                    <div className="py-1">
+                      <div className="flex items-center justify-between px-3 py-1 text-t1 text-muted-foreground">
+                        <span>疊加風控基準線與水下回撤參考層</span>
+                        <span className="v2-num">
+                          已開 {riskActiveCount}/{riskToggleRows.length}
+                        </span>
+                      </div>
                       {riskToggleRows.map((item) => renderToggleItem(item))}
                     </div>
                   )}
 
                   {/* 分頁 4：交易與進階 */}
                   {tab === "advanced" && (
-                    <div className="divide-y" style={{ borderColor: "var(--v2-border)" }}>
+                    <div className="py-1">
+                      <div className="flex items-center justify-between px-3 py-1 text-t1 text-muted-foreground">
+                        <span>成交位置標記、超額報酬與座標尺度</span>
+                        <span className="v2-num">
+                          已開 {advActiveCount}/{advToggleRows.length}
+                        </span>
+                      </div>
                       {advToggleRows.map((item) => renderToggleItem(item))}
                     </div>
                   )}

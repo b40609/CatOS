@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Eye, EyeOff, X } from "lucide-react";
-import { useRouter } from "@/lib/router";
+import { Eye, EyeOff, X } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { usePortfolioDashboard } from "@/state/dashboardData";
@@ -172,7 +171,6 @@ const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
  * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
 export function V2EquityCard() {
-  const { navigate } = useRouter();
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
@@ -260,17 +258,35 @@ export function V2EquityCard() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const [cardDims, setCardDims] = useState({ w: 720, h: 380 });
+  const [heightTier, setHeightTier] = useState<"full" | "compact" | "micro">("compact");
   const [chartSize, setChartSize] = useState({ w: 540, h: 250 });
 
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const w = Math.floor(e.contentRect.width);
-        const h = Math.floor(e.contentRect.height);
-        setCardDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
-      }
+    const update = (w: number, h: number) => {
+      if (w <= 0 || h <= 0) return;
+      setCardDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      // 遲滯區間防止 3C / 臨界高度反覆切檔，同時在 365px 筆電高度保持 compact 不裁底
+      setHeightTier((prev) => {
+        if (prev === "micro") {
+          if (h >= 400) return "full";
+          if (h >= 230) return "compact";
+          return "micro";
+        }
+        if (prev === "compact") {
+          if (h < 216) return "micro";
+          if (h >= 400) return "full";
+          return "compact";
+        }
+        if (h < 216) return "micro";
+        if (h < 384) return "compact";
+        return "full";
+      });
+    };
+    update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
+    const ro = new ResizeObserver(() => {
+      update(Math.floor(el.clientWidth), Math.floor(el.clientHeight));
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -291,9 +307,6 @@ export function V2EquityCard() {
   }, []);
 
   const cardW = cardDims.w;
-  const cardH = cardDims.h;
-  const heightTier: "full" | "compact" | "micro" =
-    cardH < 220 ? "micro" : cardH < 360 ? "compact" : "full";
   const isMicroH = heightTier === "micro";
   const isCompactH = heightTier === "compact" || isMicroH;
 
@@ -1117,16 +1130,6 @@ export function V2EquityCard() {
             onResetAll={handleResetLayers}
             activeCount={activeLayerCount}
           />
-
-          <button
-            type="button"
-            onClick={() => navigate("/performance")}
-            title={isZh ? "開啟專屬損益日曆與量化績效頁" : "Open Performance & PnL Calendar"}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-t1 font-medium whitespace-nowrap text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
-          >
-            <span>{isZh ? "績效報表" : "Performance"}</span>
-            <ArrowUpRight className="size-3" />
-          </button>
         </div>
       </div>
 
@@ -1140,7 +1143,7 @@ export function V2EquityCard() {
         <div
           className={`${
             isWide
-              ? "col-span-4 flex min-h-0 flex-col justify-between overflow-hidden"
+              ? "col-span-4 flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll"
               : ""
           } ${
             isMicroH

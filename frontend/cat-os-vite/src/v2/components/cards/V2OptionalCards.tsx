@@ -1,34 +1,33 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Lock, ShieldAlert, ShieldCheck } from "lucide-react";
-import { useRouter } from "@/lib/router";
+import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
 import { fetchLiveOkxMarket, type LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 
-function useCardHeight() {
+function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
   const ref = useRef<HTMLDivElement>(null);
-  const [h, setH] = useState(320);
+  const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) {
-        const next = Math.floor(e.contentRect.height);
-        setH((prev) => (prev === next ? prev : next));
-      }
+    const update = (h: number) => {
+      if (h <= 0) return;
+      setIsCompactH((prev) => (prev ? h < leaveThreshold : h < enterThreshold));
+    };
+    update(Math.floor(el.clientHeight));
+    const ro = new ResizeObserver(() => {
+      update(Math.floor(el.clientHeight));
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
-  return { ref, h };
+  }, [enterThreshold, leaveThreshold]);
+  return { ref, isCompactH };
 }
 
 /** 可選卡片：合約行情費率（預設隱藏，進「版面與卡片」即可新增） */
 export function V2MarketPulseCard() {
-  const { navigate } = useRouter();
-  const { ref, h } = useCardHeight();
-  const isCompactH = h < 235;
+  const { ref, isCompactH } = useCompactCardHeight(230, 246);
   const [rows, setRows] = useState<LiveOkxTickerRow[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -56,15 +55,6 @@ export function V2MarketPulseCard() {
         }`}
       >
         <h3 className="text-sm font-semibold text-foreground tracking-tight">合約行情費率</h3>
-        <button
-          type="button"
-          data-no-drag
-          onClick={() => navigate("/radar")}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
-        >
-          <span>完整雷達</span>
-          <ArrowUpRight className="size-3.5" />
-        </button>
       </div>
       <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-0.5 space-y-0.5">
         {loading ? (
@@ -116,9 +106,7 @@ export function V2MarketPulseCard() {
 
 /** 可選卡片：帳戶風控系統（預設隱藏，進「版面與卡片」即可新增） */
 export function V2RiskGuardCard() {
-  const { navigate } = useRouter();
-  const { ref, h } = useCardHeight();
-  const isCompactH = h < 240;
+  const { ref, isCompactH } = useCompactCardHeight(234, 250);
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = pfData ? portfolioFigures(pfData) : null;
@@ -135,15 +123,6 @@ export function V2RiskGuardCard() {
         }`}
       >
         <h3 className="text-sm font-semibold text-foreground tracking-tight">帳戶風控系統</h3>
-        <button
-          type="button"
-          data-no-drag
-          onClick={() => navigate("/risk")}
-          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
-        >
-          <span>風控管理</span>
-          <ArrowUpRight className="size-3.5" />
-        </button>
       </div>
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto text-t2 ${

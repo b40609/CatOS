@@ -232,6 +232,42 @@ body.v2-body {
   transform: translateX(16px);
   background: var(--v2-accent-ink);
 }
+
+/* 精巧暗化開關（浮層與清單專用：關閉態採低調冷灰圓點，避免純白搶戲） */
+.v2-switch-sm {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background-color var(--v2-motion-ms) ease, border-color var(--v2-motion-ms) ease;
+  flex-shrink: 0;
+}
+.v2-switch-sm[aria-checked="true"] {
+  background: var(--v2-accent);
+  border-color: var(--v2-accent);
+}
+.v2-switch-sm-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--v2-muted);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transition:
+    transform var(--v2-motion-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--v2-motion-ms) ease;
+}
+.group:hover .v2-switch-sm:not([aria-checked="true"]) .v2-switch-sm-knob {
+  background: rgba(245, 247, 250, 0.78);
+}
+.v2-switch-sm[aria-checked="true"] .v2-switch-sm-knob {
+  transform: translateX(13px);
+  background: var(--v2-accent-ink);
+}
 .v2-card-interactive:hover {
   border-color: var(--v2-border-strong);
 }
