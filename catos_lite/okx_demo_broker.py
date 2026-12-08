@@ -29,6 +29,7 @@ from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_DO
 import hashlib
 import hmac
 import http.client
+import itertools
 import json
 import os
 import sys
@@ -124,13 +125,23 @@ _CRED_LINE_RE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
 PERMISSION_REJECT_CODE = "50124"
+ORDER_NOT_FOUND_CODE = "51603"
 # Fills fallback for UNKNOWN orders: /trade/fills keeps 3 days; wait for propagation before trusting "no fill".
 FILLS_PAGE_LIMIT = 100
 FILLS_CONFIRM_MIN_AGE_S = 600.0
 FILLS_CONFIRM_MAX_AGE_S = 2 * 86_400.0
+# RT-2: minimum propagation grace before a write-ahead SUBMITTING intent receiving HTTP 200 51603 is closed out.
+SUBMITTING_NOT_FOUND_MIN_AGE_S = 60.0
 # Right after an ambiguous submit, look for the fills a few times before declaring UNKNOWN.
 SUBMIT_FILLS_CHECKS = 3
 SUBMIT_FILLS_WAIT_S = 1.0
+
+# RT-3: paginated 1Dutc candle backfill & strict contiguous window before strategy signal evaluation.
+CANDLE_FIRST_PAGE_LIMIT = 100
+CANDLE_NEXT_PAGE_LIMIT = 300
+MAX_CANDLE_BACKFILL_PAGES = 6
+MIN_CONTIGUOUS_SIGNAL_DAYS = 367
+MAX_SIGNAL_LOOKBACK_DAYS = 500
 
 # 2026-12-07 Phase A (P1-1): follow the best quote for a few rounds before chasing with a market order.
 DEFAULT_POST_ONLY_ROUNDS = 3
@@ -1115,7 +1126,24 @@ class OkxDemoBroker:
         try:
             res_ok = self._query_order_result(inst_id, cl_ord_id, side, "post_only", q.base_qty)
         except DemoBrokerError as exc:
-            res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
+            # RT-1 FIX: POST succeeded so the order may be resting on OKX; attempt immediate cancel before returning UNKNOWN.
+            c_res = self.cancel_order(inst_id=inst_id, cl_ord_id=cl_ord_id)
+            if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                res_ok = OrderResult(
+                    cl_ord_id=cl_ord_id,
+                    inst_id=inst_id,
+                    side=c_res.side or side,
+                    order_type="post_only",
+                    requested_qty=q.base_qty,
+                    filled_qty=c_res.filled_qty,
+                    avg_fill_px=c_res.avg_fill_px,
+                    fee_usdt=c_res.fee_usdt,
+                    state=c_res.state,
+                    tag=c_res.tag,
+                    reason=c_res.reason,
+                )
+            else:
+                res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
         if self._bound_store is not None:
             self._bound_store.record_order(res_ok)
         return res_ok
@@ -1278,6 +1306,8 @@ class OkxDemoBroker:
             except DemoBrokerError as exc:
                 return OrderResult(cl_ord_id, inst_id, "buy", "post_only", ZERO, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
             if res.state in ("FILLED", "CANCELED", "REJECTED"):
+                if self._bound_store is not None and self._bound_store.owns_order(cl_ord_id):
+                    self._bound_store.record_order(res)
                 return res
             if attempt < 2:
                 self._sleep(0.3)
@@ -1288,13 +1318,70 @@ class OkxDemoBroker:
         )
 
 
+def _trailing_contiguous_days(day_ms_iter: Any) -> list[int]:
+    """Return the longest strictly contiguous (step == DAY_MS) trailing suffix of UTC day open timestamps."""
+    s = sorted(set(day_ms_iter))
+    if not s:
+        return []
+    cut = len(s) - 1
+    while cut > 0 and s[cut] - s[cut - 1] == DAY_MS:
+        cut -= 1
+    return s[cut:]
+
+
+def _fmt_day_ms(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).strftime("%Y-%m-%d")
+
+
+def _backfill_closed_daily_bars(
+    broker: OkxDemoBroker,
+    inst_id: str,
+    dmap: dict[int, DailyBar],
+) -> None:
+    """Paginate backwards on /api/v5/market/candles (1Dutc) until closed bars join the local archive contiguously."""
+    archive_max = max(dmap) if dmap else None
+    archive_tail_len = len(_trailing_contiguous_days(dmap.keys()))
+    target_tail_len = max(MIN_CONTIGUOUS_SIGNAL_DAYS, min(archive_tail_len, MAX_SIGNAL_LOOKBACK_DAYS))
+    after_ms: int | None = None
+
+    for page in range(MAX_CANDLE_BACKFILL_PAGES):
+        limit = CANDLE_FIRST_PAGE_LIMIT if page == 0 else CANDLE_NEXT_PAGE_LIMIT
+        params: dict[str, str] = {"instId": inst_id, "bar": "1Dutc", "limit": str(limit)}
+        if after_ms is not None:
+            params["after"] = str(after_ms)
+        rows = broker._request("GET", "/api/v5/market/candles", params=params)
+        if not rows:
+            break
+        page_oldest_ms: int | None = None
+        for r in rows:
+            if not r:
+                continue
+            try:
+                raw_ts = int(r[0])
+            except (TypeError, ValueError):
+                continue
+            ms = (raw_ts // DAY_MS) * DAY_MS
+            if page_oldest_ms is None or ms < page_oldest_ms:
+                page_oldest_ms = ms
+            if len(r) < 9 or str(r[8]) != "1":  # strictly closed 1D UTC candles only!
+                continue
+            dmap[ms] = DailyBar(ms, _dec(r[1]), _dec(r[2]), _dec(r[3]), _dec(r[4]))
+        if page_oldest_ms is None or (after_ms is not None and page_oldest_ms >= after_ms):
+            break
+        tail = _trailing_contiguous_days(dmap.keys())
+        joined_archive = archive_max is not None and page_oldest_ms <= archive_max + DAY_MS and len(tail) >= target_tail_len
+        if joined_archive or len(tail) >= MAX_SIGNAL_LOOKBACK_DAYS:
+            break
+        after_ms = page_oldest_ms
+
+
 def check_market_signal_freshness(
     market_snap: dict[str, Any],
     *,
     now_utc: datetime | None = None,
     max_stale_days: int = 2,
 ) -> tuple[bool, str]:
-    """P1-4 hard gate: reject synthetic fallback or stale offline data for real Demo order execution."""
+    """P1-4 + RT-3 hard gate: reject synthetic fallback, stale offline data, or non-contiguous daily series."""
     src = str(market_snap.get("source", ""))
     as_of = str(market_snap.get("as_of_utc", ""))
     if src == "synthetic_fallback" or src not in ("okx_local_archive", "okx_live_refreshed"):
@@ -1305,16 +1392,33 @@ def check_market_signal_freshness(
     if not as_of:
         return False, "缺少行情日期（as_of_utc），無法確認訊號新鮮度。"
     try:
-        bar_date = datetime.strptime(as_of[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        bar_date = datetime.strptime(as_of[:10], "%Y-%m-%d").replace(tzinfo=UTC)
     except ValueError:
         return False, f"無效行情日期格式：{as_of}"
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     age_days = (now.date() - bar_date.date()).days
     if age_days > max_stale_days:
         return (
             False,
             f"行情訊號已過期（最後完整日線 {as_of} 距今已 {age_days} 天，上限 {max_stale_days} 天）；請先刷新 OKX 日線後再調倉。",
         )
+    daily_bars = market_snap.get("daily_bars")
+    if isinstance(daily_bars, dict) and daily_bars:
+        for sym in sorted(daily_bars):
+            bars = daily_bars[sym] or []
+            if len(bars) < 366:
+                return (
+                    False,
+                    f"行情完整日線長度不足（{sym} 僅 {len(bars)} 根，至少需 366 根）；請重新同步完整歷史 K 線。",
+                )
+            window = bars[-MAX_SIGNAL_LOOKBACK_DAYS:]
+            for prev_b, cur_b in itertools.pairwise(window):
+                if cur_b.open_time_ms - prev_b.open_time_ms != DAY_MS:
+                    msg = (
+                        f"行情日線序列存在缺口（{sym}：{_fmt_day_ms(prev_b.open_time_ms)} -> {_fmt_day_ms(cur_b.open_time_ms)}），"
+                        "為防趨勢訊號失真已拒絕交易；請重新同步完整歷史 K 線。"
+                    )
+                    return False, msg
     return True, "ok"
 
 
@@ -1341,13 +1445,8 @@ def refresh_market_snapshot_from_okx(
         }
 
         for sym in ALL_10_SWAPS:
-            rows = broker._request("GET", "/api/v5/market/candles", params={"instId": sym, "bar": "1Dutc", "limit": "30"})
             dmap = bars_by_sym.setdefault(sym, {})
-            for r in rows:
-                if len(r) < 9 or str(r[8]) != "1":  # strictly closed 1D UTC candles only!
-                    continue
-                ms = (int(r[0]) // DAY_MS) * DAY_MS
-                dmap[ms] = DailyBar(ms, _dec(r[1]), _dec(r[2]), _dec(r[3]), _dec(r[4]))
+            _backfill_closed_daily_bars(broker, sym, dmap)
 
         for coin in CARRY_3_COINS:
             sp = f"{coin}-USDT"
@@ -1360,7 +1459,7 @@ def refresh_market_snapshot_from_okx(
                 smap[ms] = _dec(r[4])
 
             frows = broker._request(
-                "GET", "/api/v5/public/funding-rate-history", params={"instId": f"{coin}-USDT-SWAP", "limit": "90"}
+                "GET", "/api/v5/public/funding-rate-history", params={"instId": f"{coin}-USDT-SWAP", "limit": "100"}
             )
             fmap = funding_by_coin.setdefault(coin, {})
             day_acc: dict[int, Decimal] = {}
@@ -1370,13 +1469,23 @@ def refresh_market_snapshot_from_okx(
                     day_acc[ms] = day_acc.get(ms, ZERO) + _dec(fr.get("realizedRate") or fr.get("fundingRate"), ZERO)
             fmap.update(day_acc)
 
-        common = set(bars_by_sym["BTC-USDT-SWAP"].keys())
+        common = set(bars_by_sym.get("BTC-USDT-SWAP", {}).keys())
         for sym in ALL_10_SWAPS:
-            if sym in bars_by_sym:
-                common &= set(bars_by_sym[sym].keys())
-        sorted_days = sorted(common)[-1600:]
-        if len(sorted_days) < 367:
-            return base_store.snapshot_at(len(base_store.common_days) - 1)
+            common &= set(bars_by_sym.get(sym, {}).keys())
+        all_sorted = sorted(common)
+        sorted_days = _trailing_contiguous_days(all_sorted)[-1600:]
+        if len(sorted_days) < MIN_CONTIGUOUS_SIGNAL_DAYS:
+            if len(all_sorted) > len(sorted_days) and sorted_days:
+                gap_idx = len(all_sorted) - len(sorted_days) - 1
+                d_before = _fmt_day_ms(all_sorted[gap_idx])
+                d_after = _fmt_day_ms(all_sorted[gap_idx + 1])
+                raise DemoBrokerError(
+                    f"OKX 日線序列存在無法回補的缺口（{d_before} -> {d_after}，最新連續完整日線僅 {len(sorted_days)} 根，"
+                    f"低於 {MIN_CONTIGUOUS_SIGNAL_DAYS} 根安全門檻），拒絕以失真行情產生訊號。"
+                )
+            raise DemoBrokerError(
+                f"OKX 共同連續完整日線不足（僅 {len(sorted_days)} 根，至少需 {MIN_CONTIGUOUS_SIGNAL_DAYS} 根），拒絕產生交易訊號。"
+            )
 
         latest_day_ms = sorted_days[-1]
         as_of_utc = datetime.fromtimestamp((latest_day_ms + DAY_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -2496,6 +2605,89 @@ def sync_position_adjustments(
     return out
 
 
+def _is_order_not_found_error(exc: OkxDemoApiError) -> bool:
+    """True when OKX answers HTTP 200 with 51603 ('Order does not exist') on GET /api/v5/trade/order."""
+    return exc.http_status == 200 and ORDER_NOT_FOUND_CODE in (exc.code, exc.s_code, exc.outer_code)
+
+
+def _resolve_not_found_order(
+    broker: OkxDemoBroker,
+    item: dict[str, str],
+    *,
+    min_age_s: float,
+    not_found_reason: str,
+    cancel_resting: bool = False,
+    record: bool = True,
+) -> OrderResult | None:
+    """RT-2: deterministically close out a SUBMITTING/UNKNOWN order after OKX explicitly reports 51603.
+
+    Double-checks /trade/orders-pending and /trade/fills so an eventual-consistency lag on /trade/order
+    can never drop a resting order or an already executed fill. Requires ``age_s >= min_age_s`` before
+    declaring zero-fill cancelation (in-flight wire grace), without a 2-day upper ceiling because /trade/order
+    itself answered HTTP 200 51603 rather than 50013 busy.
+    """
+    iid = item["inst_id"]
+    cid = item["cl_ord_id"]
+    side = item.get("side", "")
+    order_type = item.get("order_type", "")
+    requested_qty = _dec(item.get("requested_qty"), ZERO)
+    try:
+        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        age_s = (datetime.now(UTC) - submitted).total_seconds()
+        with localcontext(ACCOUNTING_CTX):
+            spec = broker.get_spec(iid)
+            inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
+            pending = broker._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": iid})
+            if any(str(p.get("clOrdId", "")) == cid for p in pending):
+                if cancel_resting and record:
+                    c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                    if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                        return c_res
+                return None
+            if len(pending) >= FILLS_PAGE_LIMIT:
+                return None
+            fills = broker._request(
+                "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": iid, "limit": str(FILLS_PAGE_LIMIT)}
+            )
+            mine = [f for f in fills if str(f.get("clOrdId", "")) == cid]
+            size = ZERO
+            notional = ZERO
+            fee_usdt = ZERO
+            for f in mine:
+                sz = _dec(f.get("fillSz"), ZERO)
+                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
+                px = _dec(f.get("fillPx"), ZERO)
+                fee = abs(_dec(f.get("fee"), ZERO))
+                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
+                size += sz_base
+                notional += sz_base * px
+            avg_px = notional / size if size > ZERO else ZERO
+            fill_side = str(mine[0].get("side", side)) if mine else side
+            if requested_qty > ZERO and size >= requested_qty:
+                return OrderResult(
+                    cid, iid, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
+                    reason="confirmed_by_fills",
+                )
+            if age_s < min_age_s:
+                return None
+            if size == ZERO and len(fills) >= FILLS_PAGE_LIMIT and item.get("state") == "UNKNOWN":
+                return None
+            return OrderResult(
+                cid,
+                iid,
+                fill_side,
+                order_type,
+                requested_qty,
+                size,
+                avg_px,
+                round(fee_usdt, 6),
+                "CANCELED",
+                reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
+            )
+    except (DemoBrokerError, ValueError):
+        return None
+
+
 def _record_from_fills(
     broker: OkxDemoBroker,
     store: DemoExecutionStore,
@@ -2510,8 +2702,8 @@ def _record_from_fills(
     if item.get("state") != "UNKNOWN":
         return False
     try:
-        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        age_s = (datetime.now(timezone.utc) - submitted).total_seconds()
+        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        age_s = (datetime.now(UTC) - submitted).total_seconds()
         res = broker.confirm_order_from_fills(
             inst_id=item["inst_id"],
             cl_ord_id=item["cl_ord_id"],
@@ -2537,12 +2729,15 @@ def reconcile_unresolved_demo_orders(
     *,
     record: bool = True,
     projected: list[OrderResult] | None = None,
+    cancel_resting: bool = False,
 ) -> list[str]:
     """Re-query any SUBMITTING/UNKNOWN/LIVE/PARTIAL own orders by clOrdId before ownership checks.
 
     2026-12-08 R2-B2: ``record=False`` (dry runs) runs the same OKX GETs and returns the same unresolved
     list, but writes nothing: every result a real run would record is appended to ``projected`` (project
-    its fills with ``DemoExecutionStore.projected_fill_delta``)."""
+    its fills with ``DemoExecutionStore.projected_fill_delta``).
+    RT-1: ``cancel_resting=True`` (real rebalances) actively cancels any lingering LIVE/PARTIAL own order
+    orphaned by an aborted earlier run and confirms its terminal state before trading."""
     if store is None:
         return []
     still_unresolved: list[str] = []
@@ -2562,17 +2757,41 @@ def reconcile_unresolved_demo_orders(
         try:
             q_res = broker.get_order(inst_id=iid, cl_ord_id=cid)
         except OkxDemoApiError as exc:
-            if permission_rejected and exc.code == "51603":
+            if permission_rejected and _is_order_not_found_error(exc):
                 # OKX refused with 50124 and confirms the order does not exist (51603)
                 _rec(
                     OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
                 )
                 continue
+            if _is_order_not_found_error(exc) and item["state"] in ("SUBMITTING", "UNKNOWN"):
+                min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
+                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
+                resolved = _resolve_not_found_order(
+                    broker,
+                    item,
+                    min_age_s=min_age,
+                    not_found_reason=nf_reason,
+                    cancel_resting=cancel_resting,
+                    record=record,
+                )
+                if resolved is not None:
+                    _rec(resolved)
+                    continue
+            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    continue
             if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
         except DemoBrokerError:
+            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    continue
             if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
             still_unresolved.append(f"{iid}:{cid}")
@@ -2597,6 +2816,22 @@ def reconcile_unresolved_demo_orders(
             continue
         _rec(q_res)
         if q_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+            if cancel_resting and record and q_res.state in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    store.log_event(
+                        "warn",
+                        f"預檢自動撤銷殘留掛單：{iid}:{cid} -> {c_res.state}",
+                        {
+                            "kind": "orphan_order_canceled",
+                            "inst_id": iid,
+                            "cl_ord_id": cid,
+                            "terminal_state": c_res.state,
+                            "filled_qty": _fmt_dec(max(q_res.filled_qty, c_res.filled_qty)),
+                        },
+                    )
+                    continue
             still_unresolved.append(f"{iid}:{cid}({q_res.state})")
     return still_unresolved
 
@@ -2618,6 +2853,7 @@ def preflight_demo_account(
     main_bot_accounts_dir: Path | None = None,
     sync_adjustments: bool = False,
     dry_run: bool = False,
+    cancel_resting: bool = False,
 ) -> dict[str, Any]:
     """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
     the read-only status view only previews them (``owned_extra``) and writes nothing new.
@@ -2629,7 +2865,11 @@ def preflight_demo_account(
     with localcontext(ACCOUNTING_CTX):
         projected_orders: list[OrderResult] = []
         unresolved_own = reconcile_unresolved_demo_orders(
-            broker, store, record=not dry_run, projected=projected_orders
+            broker,
+            store,
+            record=not dry_run,
+            projected=projected_orders,
+            cancel_resting=cancel_resting and not dry_run,
         )
         order_extra: dict[str, Decimal] = (
             store.projected_fill_delta(projected_orders) if dry_run and store is not None and projected_orders else {}
@@ -2790,7 +3030,7 @@ def preflight_demo_account(
             "carry_feasibility": feasibility,
             "recent_funding_bills": bills[:30],
             "all_fetched_funding_bills": bills,
-            "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "checked_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
 
@@ -3030,8 +3270,13 @@ def execute_demo_rebalance(
         raise DemoBrokerError(fresh_msg)
 
     pf = preflight_demo_account(
-        broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir, sync_adjustments=not dry_run,
+        broker,
+        config,
+        store=store,
+        main_bot_accounts_dir=main_bot_accounts_dir,
+        sync_adjustments=not dry_run,
         dry_run=dry_run,
+        cancel_resting=not dry_run,
     )
     order_extra_preview: dict[str, Decimal] = (
         {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}

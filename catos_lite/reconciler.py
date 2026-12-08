@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 import json
+import logging
 from pathlib import Path
 
 from .broker import BrokerAdapter, OrderResult, assert_mode_authorized, make_cl_ord_id
 from .strategies import TargetAllocation
+
+LOG = logging.getLogger(__name__)
 
 D = Decimal
 ZERO = D("0")
@@ -136,71 +139,96 @@ def _execute_maker_chase(
         live_cl: str | None = None
         live_px: Decimal | None = None
         live_filled = ZERO
-        for rnd in range(rounds):
-            rem = qty - filled_done
-            if rem <= ZERO:
-                return orders, False, ""
-            if live_cl is None:
-                limit_px = bbo.bid if side == "buy" else bbo.ask
-                cl_m = _maker_round_cl(inst_id, run_key, leg_tag, rnd)
-                m_res = broker.place_post_only(
-                    inst_id=inst_id, side=side, qty=rem, price=limit_px, cl_ord_id=cl_m, reduce_only=reduce_only,
-                    **_ref_kwargs(broker, ref_px),
-                )
-                orders.append(m_res)
-                if m_res.state == "UNKNOWN":
-                    return orders, True, f"unknown_post_only:{inst_id}:{cl_m}"
-                if m_res.state == "FILLED" or m_res.filled_qty >= rem:
+        try:
+            for rnd in range(rounds):
+                rem = qty - filled_done
+                if rem <= ZERO:
                     return orders, False, ""
-                if m_res.state in ("CANCELED", "REJECTED"):
-                    # Post-only crossed or was refused: nothing rests; its partial fill (if any) is final.
-                    filled_done += m_res.filled_qty
-                    if rnd + 1 < rounds:
-                        bbo = broker.get_bbo(inst_id)
-                    continue
-                live_cl, live_px, live_filled = cl_m, limit_px, m_res.filled_qty
-            else:
-                # Same quote still best: let the resting order work one more period, then read it.
-                waiter = getattr(broker, "wait_post_only", None)
-                if callable(waiter):
-                    waiter()
-                q_res = broker.get_order(inst_id=inst_id, cl_ord_id=live_cl)
-                orders.append(q_res)
-                if q_res.state == "UNKNOWN":
-                    return orders, True, f"unknown_post_only:{inst_id}:{live_cl}"
-                live_filled = max(live_filled, q_res.filled_qty)
-                if q_res.state == "FILLED" or filled_done + live_filled >= qty:
-                    return orders, False, ""
-                if q_res.state in ("CANCELED", "REJECTED"):
-                    filled_done += live_filled
-                    live_cl, live_px, live_filled = None, None, ZERO
-                    if rnd + 1 < rounds:
-                        bbo = broker.get_bbo(inst_id)
-                    continue
+                if live_cl is None:
+                    limit_px = bbo.bid if side == "buy" else bbo.ask
+                    cl_m = _maker_round_cl(inst_id, run_key, leg_tag, rnd)
+                    m_res = broker.place_post_only(
+                        inst_id=inst_id, side=side, qty=rem, price=limit_px, cl_ord_id=cl_m, reduce_only=reduce_only,
+                        **_ref_kwargs(broker, ref_px),
+                    )
+                    orders.append(m_res)
+                    if m_res.state == "UNKNOWN":
+                        return orders, True, f"unknown_post_only:{inst_id}:{cl_m}"
+                    if m_res.state == "FILLED" or m_res.filled_qty >= rem:
+                        return orders, False, ""
+                    if m_res.state in ("CANCELED", "REJECTED"):
+                        # Post-only crossed or was refused: nothing rests; its partial fill (if any) is final.
+                        filled_done += m_res.filled_qty
+                        if rnd + 1 < rounds:
+                            bbo = broker.get_bbo(inst_id)
+                        continue
+                    live_cl, live_px, live_filled = cl_m, limit_px, m_res.filled_qty
+                else:
+                    # Same quote still best: let the resting order work one more period, then read it.
+                    waiter = getattr(broker, "wait_post_only", None)
+                    if callable(waiter):
+                        waiter()
+                    q_res = broker.get_order(inst_id=inst_id, cl_ord_id=live_cl)
+                    orders.append(q_res)
+                    if q_res.state == "UNKNOWN":
+                        resting_cl = live_cl
+                        live_cl = None
+                        c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=resting_cl)
+                        orders.append(c_res)
+                        return orders, True, f"unknown_post_only:{inst_id}:{resting_cl}"
+                    live_filled = max(live_filled, q_res.filled_qty)
+                    if q_res.state == "FILLED" or filled_done + live_filled >= qty:
+                        live_cl = None
+                        return orders, False, ""
+                    if q_res.state in ("CANCELED", "REJECTED"):
+                        filled_done += live_filled
+                        live_cl, live_px, live_filled = None, None, ZERO
+                        if rnd + 1 < rounds:
+                            bbo = broker.get_bbo(inst_id)
+                        continue
 
-            if rnd + 1 >= rounds:
-                break
-            new_bbo = broker.get_bbo(inst_id)
-            new_px = new_bbo.bid if side == "buy" else new_bbo.ask
-            if new_px == live_px:
+                if rnd + 1 >= rounds:
+                    break
+                new_bbo = broker.get_bbo(inst_id)
+                new_px = new_bbo.bid if side == "buy" else new_bbo.ask
+                if new_px == live_px:
+                    bbo = new_bbo
+                    continue
+                # Quote moved away: cancel and confirm terminal before re-posting only the remainder.
+                resting_cl = live_cl
+                live_cl = None
+                c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=resting_cl)
+                orders.append(c_res)
+                if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+                    return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{resting_cl}"
+                filled_done += max(live_filled, c_res.filled_qty)
+                live_px, live_filled = None, ZERO
                 bbo = new_bbo
-                continue
-            # Quote moved away: cancel and confirm terminal before re-posting only the remainder.
-            c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=live_cl)
-            orders.append(c_res)
-            if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
-                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{live_cl}"
-            filled_done += max(live_filled, c_res.filled_qty)
-            live_cl, live_px, live_filled = None, None, ZERO
-            bbo = new_bbo
 
-        if live_cl is not None:
-            c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=live_cl)
-            orders.append(c_res)
-            # P2-2 FIX: Cancel MUST reach confirmed terminal state (FILLED/CANCELED/REJECTED) before chase!
-            if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
-                return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{live_cl}"
-            filled_done += max(live_filled, c_res.filled_qty)
+            if live_cl is not None:
+                resting_cl = live_cl
+                live_cl = None
+                c_res = broker.cancel_order(inst_id=inst_id, cl_ord_id=resting_cl)
+                orders.append(c_res)
+                # P2-2 FIX: Cancel MUST reach confirmed terminal state (FILLED/CANCELED/REJECTED) before chase!
+                if c_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+                    return orders, True, f"unconfirmed_cancel:{c_res.state}:{inst_id}:{resting_cl}"
+                filled_done += max(live_filled, c_res.filled_qty)
+        except Exception:
+            # RT-1 FIX: Never leave our own resting post-only orphaned on the book if a subsequent GET fails.
+            if live_cl is not None:
+                orphan_cl = live_cl
+                live_cl = None
+                try:
+                    broker.cancel_order(inst_id=inst_id, cl_ord_id=orphan_cl)
+                except Exception:
+                    LOG.warning(
+                        "best-effort cancel of resting maker order %s:%s failed during unwind",
+                        inst_id,
+                        orphan_cl,
+                        exc_info=True,
+                    )
+            raise
 
         rem = qty - filled_done
         if rem <= ZERO:

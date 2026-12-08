@@ -1860,6 +1860,14 @@ class PortfolioScheduler:
         # R1 B3: entries that are already stale on the lock-free view are consumed without a run; the rest
         # are checked again under the exec lock (``run_checked``) before anything is sent.
         live_entries = [e for e in entries if request_still_valid(e, instances)]
+        if entries and not live_entries:
+            # Guard against cross-process read tear when {INSTANCE_KV, RUN_REQUEST_KV} committed after line 1772.
+            instances = self.get_instances()
+            any_running = any(r.get("state") == "running" for r in instances.values())
+            pending_run = any(r.get("pending_run") for r in instances.values())
+            any_active = any(is_active(r) for r in instances.values()) or pending_run
+            due_pending = pending_run and lock_reason is None and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
+            live_entries = [e for e in entries if request_still_valid(e, instances)]
         consumed_seq = max([req_seq] + [int(e.get("seq") or 0) for e in entries]) if request is not None else handled_seq
         due_request = bool(live_entries)
         if request is not None and consumed_seq > handled_seq and not due_request and not (due_daily or due_pending):
