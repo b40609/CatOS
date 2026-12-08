@@ -3,13 +3,22 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, CandlestickChart, Radio, ShieldAlert, ShieldCheck } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
 import { AccountEquityBand } from "@/components/catos/account-equity-band";
-import { BotsPositionsCard } from "@/components/catos/bots-positions-card";
+import { PortfolioBotsPositionsCard } from "@/components/catos/portfolio-bots-positions";
+import { PortfolioActivityCard } from "@/components/catos/portfolio-activity-card";
 import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card";
 import { AllocationDonutCard } from "@/components/catos/allocation-donut-card";
-import { LayoutModeToolbar } from "@/components/catos/layout-mode-toolbar";
-import { UnifiedIncidentActivityCard } from "@/components/catos/unified-incident-activity-card";
+
+const LazyLayoutModeToolbar = lazy(() =>
+  import("@/components/catos/layout-mode-toolbar").then((m) => ({ default: m.LayoutModeToolbar }))
+);
 const LazyWorkspaceGrid = lazy(() =>
   import("@/components/catos/workspace-grid").then((m) => ({ default: m.WorkspaceGrid }))
+);
+const LazyFallbackBotsCard = lazy(() =>
+  import("@/components/catos/bots-positions-card").then((m) => ({ default: m.BotsPositionsCard }))
+);
+const LazyFallbackIncidentCard = lazy(() =>
+  import("@/components/catos/unified-incident-activity-card").then((m) => ({ default: m.UnifiedIncidentActivityCard }))
 );
 import type { CardId } from "@/state/layoutStore";
 import { useCatStore } from "@/state/catStore";
@@ -138,7 +147,7 @@ function DecisionSummaryStrip() {
   }, [pf, pfData, killSwitch, risk, connStatus, connDetail, summary, runningCount, openCount]);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-white/[0.07] bg-surface px-3.5 py-2.5 sm:px-4">
+    <div className="flex min-h-[46px] flex-wrap items-center justify-between gap-3 rounded-[6px] border border-white/[0.07] bg-surface px-3.5 py-2 sm:px-4">
       <div className="flex flex-col items-start gap-2 min-w-0 flex-1 sm:flex-row sm:items-center sm:gap-2.5">
         <span
           className={cn(
@@ -186,6 +195,26 @@ function DecisionSummaryStrip() {
   );
 }
 
+function OverviewBotsSection({ className }: { className?: string }) {
+  const pf = usePortfolioDashboard();
+  if (pf) return <PortfolioBotsPositionsCard pf={pf} className={className} />;
+  return (
+    <Suspense fallback={null}>
+      <LazyFallbackBotsCard className={className} />
+    </Suspense>
+  );
+}
+
+function OverviewActivitySection({ className }: { className?: string }) {
+  const pf = usePortfolioDashboard();
+  if (pf) return <PortfolioActivityCard pf={pf} className={className} />;
+  return (
+    <Suspense fallback={null}>
+      <LazyFallbackIncidentCard className={className} />
+    </Suspense>
+  );
+}
+
 function Dashboard() {
   const viewMode = usePersonalOs((s) => s.overviewLayout);
   const isMobile = useIsMobile();
@@ -199,7 +228,7 @@ function Dashboard() {
 
       case "bots":
       case "positions":
-        return <BotsPositionsCard className="h-full" />;
+        return <OverviewBotsSection className="h-full" />;
 
       case "pipeline":
         return <StrategyPipelineCard className="h-full" />;
@@ -207,7 +236,7 @@ function Dashboard() {
       case "activity_deck":
       case "incidents":
       case "fills":
-        return <UnifiedIncidentActivityCard className="h-full" />;
+        return <OverviewActivitySection className="h-full" />;
 
       default:
         return null;
@@ -216,7 +245,15 @@ function Dashboard() {
 
   return (
     <PortfolioDashboardProvider>
-    <AppShell dashboardTools={!isMobile && viewMode === "workspace" ? <LayoutModeToolbar /> : undefined}>
+    <AppShell
+      dashboardTools={
+        !isMobile && viewMode === "workspace" ? (
+          <Suspense fallback={null}>
+            <LazyLayoutModeToolbar />
+          </Suspense>
+        ) : undefined
+      }
+    >
       {viewMode === "focus" || isMobile ? (
         <div className="mx-auto w-full max-w-[1640px] space-y-3">
           {/* 一句話風控與總體判讀條 */}
@@ -236,11 +273,11 @@ function Dashboard() {
               左卡依內容長高（四個策略＋展開列全部看得到，不被固定高度切掉）；
               右卡用 contain:size 不參與列高計算，只跟著左卡撐滿同列、內部自己捲動，兩卡永遠等高。 */}
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:min-h-[372px] flex flex-col [contain:layout_style]">
-              <BotsPositionsCard className="flex-1" />
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:min-h-[448px] flex flex-col [contain:layout_style]">
+              <OverviewBotsSection className="flex-1" />
             </section>
-            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:min-h-[372px] xl:[contain:size_layout_style] flex flex-col">
-              <UnifiedIncidentActivityCard className="flex-1 min-h-0" />
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:min-h-[448px] xl:[contain:size_layout_style] flex flex-col">
+              <OverviewActivitySection className="flex-1 min-h-0" />
             </section>
           </div>
 

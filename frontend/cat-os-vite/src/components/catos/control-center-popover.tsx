@@ -25,7 +25,6 @@ import {
   type PinnedTopControl,
   type SurfaceTone,
 } from "@/state/personalOsStore";
-import { useLayoutStore } from "@/state/layoutStore";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -84,8 +83,12 @@ export function ControlCenterPopover() {
   const setShowStatusBar = usePersonalOs((s) => s.setShowStatusBar);
   const togglePinnedTopControl = usePersonalOs((s) => s.togglePinnedTopControl);
 
-  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
   const { enabled: showcaseEnabled, toggle: toggleShowcase } = useShowcaseMode();
+  const resetMultiPaneLayout = () => {
+    void import("@/state/layoutStore").then((m) => {
+      m.useLayoutStore.getState().applyLayoutPreset("tsplit");
+    });
+  };
 
   useEffect(() => {
     const openFromEvent = () => setIsOpen(true);
@@ -160,7 +163,7 @@ export function ControlCenterPopover() {
             {overviewLayout === "workspace" && (
               <button
                 type="button"
-                onClick={() => applyLayoutPreset("tsplit")}
+                onClick={resetMultiPaneLayout}
                 className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 font-mono text-t1 text-muted-foreground hover:border-primary/45 hover:text-foreground cursor-pointer"
               >
                 <RotateCcw className="size-3" />

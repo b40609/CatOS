@@ -1,14 +1,17 @@
 """CatOS localhost app: research and local-sim APIs plus the built React UI on one port."""
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
-from pathlib import Path
 import os
 import socket
+from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.requests import Request
 
 from catos.workspace_snapshot import LocalSimReader, SnapshotError
 
@@ -80,21 +83,163 @@ def ui_file(dist, relative):
     return FileResponse(path, media_type=UI_TYPES[path.suffix.lower()])
 
 
+_ETAG_PATHS = frozenset({"/api/portfolio/instances", "/api/lite/instances"})
+
+
+def _normalize_weak_etag(raw_token: str) -> str:
+    token = raw_token.strip()
+    if token.startswith(("W/", "w/")):
+        token = token[2:].strip()
+    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+        return token[1:-1].removesuffix("-gzip")
+    return ""
+
+
+def _if_none_match_hit(header_value: str | None, current_etag: str) -> bool:
+    """RFC 9110 Section 8.8.3.2 weak comparison for GET/HEAD If-None-Match."""
+    if not header_value:
+        return False
+    stripped = header_value.strip()
+    if stripped == "*":
+        return True
+    target = _normalize_weak_etag(current_etag)
+    if not target:
+        return False
+    for part in stripped.split(","):
+        if _normalize_weak_etag(part) == target:
+            return True
+    return False
+
+
+class _WorkspaceOuterAsgiMiddleware:
+    """Pure ASGI outer transport middleware for CatOS workspace:
+    1. Enforces 127.0.0.1 host boundary before touching inner routes.
+    2. Computes weak ETag on GET/HEAD /api/portfolio/instances (/api/lite/instances) and short-circuits
+       matching If-None-Match with 304 Not Modified BEFORE outer GZip compression (0 compression CPU).
+    3. Coalesces <512-byte two-frame responses emitted by inner BaseHTTPMiddleware so Starlette's
+       GZipMiddleware(minimum_size=512) accurately skips tiny payloads while streaming large files.
+    4. Splits Cache-Control: 1-year immutable on 200 /assets/* vs no-store on /, root files and /api/*.
+    """
+
+    def __init__(self, app, *, minimum_gzip_size: int = 512):
+        self.app = app
+        self.minimum_gzip_size = minimum_gzip_size
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req = Request(scope)
+        if req.url.hostname != "127.0.0.1":
+            body = b'{"detail":"workspace_requires_127_0_0_1"}'
+            await send({
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                    (b"cache-control", b"no-store, max-age=0"),
+                    (b"x-content-type-options", b"nosniff"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+
+        path = req.url.path
+        method = req.method
+        inm_header = Headers(scope=scope).get("if-none-match")
+        want_etag = method in ("GET", "HEAD") and path in _ETAG_PATHS
+
+        start_msg = None
+        buffered_chunks: list[bytes] = []
+        streaming_started = False
+
+        def apply_standard_headers(msg, status_code: int):
+            headers = MutableHeaders(raw=msg["headers"])
+            if method in ("GET", "HEAD") and path.startswith("/assets/") and status_code == 200:
+                headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                headers["Cache-Control"] = "no-store, max-age=0"
+            headers["X-Content-Type-Options"] = "nosniff"
+            if path == "/":
+                headers["Content-Security-Policy"] = UI_CSP
+
+        async def send_wrapper(message):
+            nonlocal start_msg, streaming_started
+            msg_type = message["type"]
+
+            if msg_type == "http.response.start":
+                start_msg = {
+                    "type": "http.response.start",
+                    "status": message["status"],
+                    "headers": list(message.get("headers", [])),
+                }
+                apply_standard_headers(start_msg, start_msg["status"])
+                return
+
+            if msg_type != "http.response.body" or start_msg is None:
+                await send(message)
+                return
+
+            chunk = message.get("body", b"") or b""
+            more_body = bool(message.get("more_body", False))
+            status_code = start_msg["status"]
+
+            # Path A: Weak ETag aggregation on read-only portfolio instances (200 OK)
+            if want_etag and status_code == 200:
+                if chunk:
+                    buffered_chunks.append(chunk)
+                if more_body:
+                    return
+                full_body = b"".join(buffered_chunks)
+                etag = f'W/"{hashlib.sha256(full_body).hexdigest()[:32]}"'
+                headers = MutableHeaders(raw=start_msg["headers"])
+                headers["ETag"] = etag
+                if _if_none_match_hit(inm_header, etag):
+                    start_msg["status"] = 304
+                    for h in ("content-length", "content-type", "content-encoding"):
+                        if h in headers:
+                            del headers[h]
+                    await send(start_msg)
+                    await send({"type": "http.response.body", "body": b"", "more_body": False})
+                else:
+                    out_body = full_body if method == "GET" else b""
+                    headers["content-length"] = str(len(out_body))
+                    await send(start_msg)
+                    await send({"type": "http.response.body", "body": out_body, "more_body": False})
+                return
+
+            # Path B: Coalesce small responses (< minimum_gzip_size) split by inner BaseHTTPMiddleware
+            if not streaming_started:
+                if chunk:
+                    buffered_chunks.append(chunk)
+                total_buffered = sum(len(c) for c in buffered_chunks)
+                if more_body and total_buffered < self.minimum_gzip_size:
+                    return
+                streaming_started = True
+                combined = b"".join(buffered_chunks)
+                buffered_chunks.clear()
+                if not more_body:
+                    headers = MutableHeaders(raw=start_msg["headers"])
+                    if "content-encoding" not in headers and status_code not in (204, 304) and method != "HEAD":
+                        headers["content-length"] = str(len(combined))
+                await send(start_msg)
+                await send({"type": "http.response.body", "body": combined, "more_body": more_body})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 def mount_workspace(app, *, evidence_root=None, ui_dist=None):
     reader = LocalSimReader(evidence_root or ROOT / "outputs" / "local-sim-r4")
     dist = Path(ui_dist) if ui_dist is not None else UI_DIST
     loaded_build = workspace_build()
 
-    @app.middleware("http")
-    async def workspace_headers(request, call_next):
-        if request.url.hostname != "127.0.0.1":
-            return JSONResponse({"detail": "workspace_requires_127_0_0_1"}, status_code=403)
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store, max-age=0"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        if request.url.path == "/":
-            response.headers["Content-Security-Policy"] = UI_CSP
-        return response
+    app.add_middleware(_WorkspaceOuterAsgiMiddleware, minimum_gzip_size=512)
+    app.add_middleware(GZipMiddleware, minimum_size=512)
 
     @app.get("/", response_class=HTMLResponse)
     def ui_index():
@@ -112,7 +257,7 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
         return {"contract": "catos.workspace.v1", "build_id": loaded_build,
                 "current_build_id": current, "restart_required": loaded_build != current,
                 "ui": "ready" if (dist / "index.html").is_file() else "not_built",
-                "runtime_controls": [], "observed_at": datetime.now(timezone.utc).isoformat()}
+                "runtime_controls": [], "observed_at": datetime.now(UTC).isoformat()}
 
     @app.get("/api/workspace/local-sim/runs")
     def runs():
@@ -149,10 +294,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
                portfolio_demo_sender=None, portfolio_kill_switch_path=None,
                portfolio_demo_credentials_path=None):
-    import os
-    from catos.research_api import create_app as create_research_app
     from catos.local_sim_control_api import mount_simulation
     from catos.replay_api import mount_replay
+    from catos.research_api import create_app as create_research_app
     app = mount_workspace(create_research_app(output_dir=output_dir),
                           evidence_root=evidence_root, ui_dist=ui_dist)
     # Read-only approvals and Bot replay progress (step 2); UI approval/launch lives under /api/workspace/demo-bot.

@@ -1,3 +1,4 @@
+import { isPrimaryMousePress } from "@/lib/router";
 import { cn } from "@/lib/utils";
 
 export interface CardHeaderTabItem<T extends string = string> {
@@ -39,7 +40,14 @@ export function CardHeaderTabs<T extends string>({
           <button
             key={item.id}
             type="button"
-            onClick={() => onChange(item.id)}
+            onPointerDown={(e) => {
+              if (item.id !== value && isPrimaryMousePress(e)) {
+                onChange(item.id);
+              }
+            }}
+            onClick={() => {
+              if (item.id !== value) onChange(item.id);
+            }}
             className={cn(
               "px-2.5 py-1 rounded-[4px] text-t2 leading-none transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
               isActive

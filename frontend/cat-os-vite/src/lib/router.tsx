@@ -109,6 +109,30 @@ export function useRouterState<T>(options?: { select?: (state: { location: { pat
   return path as unknown as T;
 }
 
+/**
+ * 判斷是否為純滑鼠左鍵按下（不含任何修飾鍵、非觸控手勢），
+ * 用於側欄與安全分頁 onPointerDown 指尖級瞬切，且 100% 不干擾手機觸控捲動。
+ */
+export function isPrimaryMousePress(e: {
+  pointerType?: string;
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  defaultPrevented?: boolean;
+}): boolean {
+  return (
+    !e.defaultPrevented &&
+    e.pointerType === 'mouse' &&
+    e.button === 0 &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    !e.altKey
+  );
+}
+
 export function Link({
   to,
   children,
@@ -116,6 +140,7 @@ export function Link({
   activeProps,
   inactiveProps,
   activeOptions,
+  instantOnPress,
   ...props
 }: {
   to: string;
@@ -124,6 +149,7 @@ export function Link({
   activeProps?: { className?: string };
   inactiveProps?: { className?: string };
   activeOptions?: { exact?: boolean };
+  instantOnPress?: boolean;
   [key: string]: any;
 }) {
   const { path, navigate } = useContext(RouterContext);
@@ -135,7 +161,13 @@ export function Link({
     isActive ? activeProps?.className : inactiveProps?.className,
   ].filter(Boolean).join(' ');
 
-  const { onClick: userOnClick, onPointerEnter: userOnPointerEnter, onFocus: userOnFocus, ...rest } = props;
+  const {
+    onClick: userOnClick,
+    onPointerEnter: userOnPointerEnter,
+    onPointerDown: userOnPointerDown,
+    onFocus: userOnFocus,
+    ...rest
+  } = props;
   return (
     <a
       href={`#${to}`}
@@ -147,6 +179,13 @@ export function Link({
       onFocus={(e) => {
         prefetchRoute(to);
         if (typeof userOnFocus === 'function') userOnFocus(e);
+      }}
+      onPointerDown={(e) => {
+        prefetchRoute(to);
+        if (typeof userOnPointerDown === 'function') userOnPointerDown(e);
+        if (instantOnPress && isPrimaryMousePress(e)) {
+          navigate(to);
+        }
       }}
       onClick={(e) => {
         // 呼叫端的 onClick（例如 stopPropagation）先跑，再導覽；不能讓它整個蓋掉導覽

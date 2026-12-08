@@ -1220,6 +1220,7 @@ export const AllocationDonutCard = memo(function AllocationDonutCard({ className
             {/* 安全置中滾動區：去硬框線，改為清透圓角互動列 */}
             <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar pr-0.5 flex flex-col">
               <div
+                key={pf && !pf.data ? "pf-loading" : "ready"}
                 className={cn(
                   "my-auto",
                   isFlat

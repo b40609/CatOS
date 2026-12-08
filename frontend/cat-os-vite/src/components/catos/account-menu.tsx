@@ -10,17 +10,10 @@ import {
   User,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useRouter } from "@/lib/router";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { useI18n } from "@/lib/i18n";
 import { ACCENT_PALETTE, SURFACE_PALETTE, usePersonalOs } from "@/state/personalOsStore";
 import { useCatStore } from "@/state/catStore";
@@ -64,6 +57,7 @@ export function AccountMenu() {
   const [diagOpen, setDiagOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [desktopOpen, setDesktopOpen] = useState(false);
+  const desktopWrapRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
 
   useEffect(() => {
@@ -74,6 +68,24 @@ export function AccountMenu() {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [mobileOpen]);
+
+  useEffect(() => {
+    if (!desktopOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (desktopWrapRef.current && !desktopWrapRef.current.contains(e.target as Node)) {
+        setDesktopOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDesktopOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [desktopOpen]);
 
   const avatarId = usePersonalOs((s) => s.avatarId);
   const customAvatarUrl = usePersonalOs((s) => s.customAvatarUrl);
@@ -303,8 +315,12 @@ export function AccountMenu() {
             )}
         </>
       ) : (
-        <DropdownMenu open={desktopOpen} onOpenChange={setDesktopOpen}>
-          <DropdownMenuTrigger
+        <div ref={desktopWrapRef} className="relative inline-flex items-center select-none">
+          <button
+            type="button"
+            onClick={() => setDesktopOpen((v) => !v)}
+            aria-expanded={desktopOpen}
+            aria-haspopup="menu"
             aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
             title={effectiveName}
             onPointerEnter={() => { void loadPersonalOsModal(); }}
@@ -316,81 +332,97 @@ export function AccountMenu() {
               size="md"
               className="transition-transform duration-150 group-hover:scale-105 group-active:scale-95 group-hover:ring-primary/50"
             />
-          </DropdownMenuTrigger>
+          </button>
 
           {menuOpen && (
-          <DropdownMenuContent
-            side="bottom"
-            align="end"
-            sideOffset={10}
-            collisionPadding={12}
-            className="w-[min(320px,calc(100vw-24px))] rounded-2xl border border-white/[0.10] bg-popover p-3 shadow-[0_20px_56px_rgba(0,0,0,0.85)]"
-          >
-            {renderHeaderIdentity()}
-            {renderStatusGrid()}
+            <div
+              role="menu"
+              aria-label={isZh ? "帳號與個人檔案" : "Account & Profile"}
+              className="absolute right-0 top-11 z-50 w-[min(320px,calc(100vw-24px))] rounded-2xl border border-white/[0.10] bg-popover p-3 shadow-[0_20px_56px_rgba(0,0,0,0.85)] catos-pop-enter"
+            >
+              {renderHeaderIdentity()}
+              {renderStatusGrid()}
 
-            {/* 3. 分組常用入口（38–40px 一列，無重複項目） */}
-            <DropdownMenuGroup className="space-y-0.5">
-              <DropdownMenuItem
-                onClick={() => openPreferences("identity")}
-                className={menuRowCls}
-              >
-                <User />
-                <span>{isZh ? "個人檔案與名稱" : "Profile & Name"}</span>
-                <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">
-                  {effectiveName}
-                </span>
-              </DropdownMenuItem>
-
-              <DropdownMenuItem
-                onClick={() => openPreferences("theme")}
-                className={menuRowCls}
-              >
-                <Palette />
-                <span>{isZh ? "外觀與偏好" : "Preferences"}</span>
-                <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
-                  <span
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: activeAccent.hex }}
-                  />
-                  <span>
-                    {activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => openPreferences("identity")}
+                  className={cn(menuRowCls, "w-full text-left")}
+                >
+                  <User />
+                  <span>{isZh ? "個人檔案與名稱" : "Profile & Name"}</span>
+                  <span className="ml-auto truncate max-w-[110px] text-t2 text-muted-foreground">
+                    {effectiveName}
                   </span>
-                </span>
-              </DropdownMenuItem>
+                </button>
 
-              <DropdownMenuItem
-                onClick={() => navigate("/strategies")}
-                className={menuRowCls}
-              >
-                <Activity />
-                <span>{isZh ? "策略中心" : "Strategy Hub"}</span>
-                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-              </DropdownMenuItem>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => openPreferences("theme")}
+                  className={cn(menuRowCls, "w-full text-left")}
+                >
+                  <Palette />
+                  <span>{isZh ? "外觀與偏好" : "Preferences"}</span>
+                  <span className="ml-auto inline-flex items-center gap-1.5 text-t2 text-muted-foreground">
+                    <span
+                      className="size-2 rounded-full"
+                      style={{ backgroundColor: activeAccent.hex }}
+                    />
+                    <span>
+                      {activeSurface.nameZh.split(" ")[0]} · {activeAccent.nameZh}
+                    </span>
+                  </span>
+                </button>
 
-              <DropdownMenuItem
-                onClick={() => navigate("/risk")}
-                className={menuRowCls}
-              >
-                <ShieldCheck />
-                <span>{isZh ? "風控中心" : "Risk Control"}</span>
-                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-              </DropdownMenuItem>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDesktopOpen(false);
+                    navigate("/strategies");
+                  }}
+                  className={cn(menuRowCls, "w-full text-left")}
+                >
+                  <Activity />
+                  <span>{isZh ? "策略中心" : "Strategy Hub"}</span>
+                  <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                </button>
 
-              <DropdownMenuItem
-                onClick={() => navigate("/settings")}
-                className={menuRowCls}
-              >
-                <Settings2 />
-                <span>{isZh ? "系統設定" : "System Settings"}</span>
-                <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDesktopOpen(false);
+                    navigate("/risk");
+                  }}
+                  className={cn(menuRowCls, "w-full text-left")}
+                >
+                  <ShieldCheck />
+                  <span>{isZh ? "風控中心" : "Risk Control"}</span>
+                  <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                </button>
 
-            {renderDiagSection()}
-          </DropdownMenuContent>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setDesktopOpen(false);
+                    navigate("/settings");
+                  }}
+                  className={cn(menuRowCls, "w-full text-left")}
+                >
+                  <Settings2 />
+                  <span>{isZh ? "系統設定" : "System Settings"}</span>
+                  <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
+                </button>
+              </div>
+
+              {renderDiagSection()}
+            </div>
           )}
-        </DropdownMenu>
+        </div>
       )}
 
       {isModalOpen && (

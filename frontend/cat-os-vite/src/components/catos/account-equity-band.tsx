@@ -551,32 +551,32 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
       : null;
 
   const periodRatioStr = summary?.period_pnl_ratio ?? null;
-  const pfLedgerRows = fig
+  const pfLedgerRows = pf
     ? [
         {
           label: "未實現 PnL",
-          value: fmtUsdt(fig.upl, { sign: true }) ?? TEXT_NOT_FETCHED,
-          tone: fig.upl === null ? "text-muted-foreground" : fig.upl > 0 ? "text-up" : fig.upl < 0 ? "text-down" : "text-foreground",
+          value: (fig ? fmtUsdt(fig.upl, { sign: true }) : null) ?? TEXT_NOT_FETCHED,
+          tone: !fig || fig.upl === null ? "text-muted-foreground" : fig.upl > 0 ? "text-up" : fig.upl < 0 ? "text-down" : "text-foreground",
           title: "OKX 模擬盤帳戶回報的未實現損益（永續＋現貨）",
         },
         {
           label: "今日基準",
-          value: fmtUsdt(fig.baseline) ?? TEXT_NOT_FETCHED,
-          tone: fig.baseline !== null ? "text-foreground font-semibold" : "text-muted-foreground",
-          title: fig.baselineKnown
+          value: (fig ? fmtUsdt(fig.baseline) : null) ?? TEXT_NOT_FETCHED,
+          tone: fig && fig.baseline !== null ? "text-foreground font-semibold" : "text-muted-foreground",
+          title: fig?.baselineKnown
             ? `台北日 ${fig.taipeiDay ?? "?"} 首次帳戶觀測的權益`
             : "後端還沒寫入今天的基準，不拿目前權益充當基準",
         },
         {
           label: "手續費累計",
-          value: fmtUsdt(fig.fees, { digits: 4 }) ?? TEXT_NOT_FETCHED,
-          tone: fig.fees !== null ? "text-foreground/80 font-medium" : "text-muted-foreground",
-          title: fig.ordersCount !== null ? `帳本全部 ${fig.ordersCount} 筆委託的手續費合計` : "帳本沒有回報手續費合計",
+          value: (fig ? fmtUsdt(fig.fees, { digits: 4 }) : null) ?? TEXT_NOT_FETCHED,
+          tone: fig && fig.fees !== null ? "text-foreground/80 font-medium" : "text-muted-foreground",
+          title: fig && fig.ordersCount !== null ? `帳本全部 ${fig.ordersCount} 筆委託的手續費合計` : "帳本沒有回報手續費合計",
         },
         {
           label: "資金費累計",
-          value: fmtUsdt(fig.funding, { sign: true, digits: 4 }) ?? TEXT_NOT_FETCHED,
-          tone: fig.funding === null ? "text-muted-foreground" : fig.funding > 0 ? "text-up" : fig.funding < 0 ? "text-down" : "text-foreground",
+          value: (fig ? fmtUsdt(fig.funding, { sign: true, digits: 4 }) : null) ?? TEXT_NOT_FETCHED,
+          tone: !fig || fig.funding === null ? "text-muted-foreground" : fig.funding > 0 ? "text-up" : fig.funding < 0 ? "text-down" : "text-foreground",
           title: "已和 OKX 資金費帳單對帳的合計（不分策略）",
         },
       ]
@@ -727,7 +727,12 @@ export const AccountEquityBand = memo(function AccountEquityBand({ className, sh
               )}
             </div>
 
-            <div className="flex items-baseline justify-between gap-2 min-w-0">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2 min-w-0",
+                isShort || isNarrow ? "min-h-5" : isWide ? "min-h-[30px]" : "min-h-6"
+              )}
+            >
               <div
                 className={cn(
                   "font-sans font-semibold text-foreground tracking-tight tabular-nums leading-none truncate",

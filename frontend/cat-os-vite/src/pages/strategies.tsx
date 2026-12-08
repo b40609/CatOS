@@ -22,7 +22,8 @@ import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { fetchDemoBotDeployable, getCachedDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
 import { researchApi, type ResearchStrategyMeta } from "@/adapters/research-api-adapter";
-import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
+import { useShowcaseMode } from "@/adapters/showcase-mode";
+import { getShowcaseBacktestBundle } from "@/adapters/showcase-fixtures";
 import type { DemoBotDeployableDTO, RegisteredStrategyDTO } from "@/contracts";
 import { formatDecimal, formatTimeframe, shortId, toPlotNumber } from "@/lib/format";
 import {

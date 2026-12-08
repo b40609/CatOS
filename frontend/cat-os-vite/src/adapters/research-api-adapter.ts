@@ -19,6 +19,8 @@
  */
 
 import { getCached, invalidateCache, swrFetch } from '@/lib/swr-cache';
+import { ResearchApiError } from './api-error';
+export { ResearchApiError };
 
 export interface ResearchVersion {
   instance_id: string;
@@ -601,18 +603,7 @@ export interface ValidationResultPayload {
   build_id?: string;
 }
 
-// ==================== Error Definition ====================
-
-export class ResearchApiError extends Error {
-  constructor(
-    public status: number,
-    public detail: string,
-    message?: string
-  ) {
-    super(message || `[HTTP ${status}] ${detail}`);
-    this.name = 'ResearchApiError';
-  }
-}
+// ==================== Error Definition (re-exported from ./api-error) ====================
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -638,7 +629,7 @@ export const researchApi = {
   },
 
   getCachedCatalog(): ResearchCatalog | undefined {
-    return getCached<ResearchCatalog>('research:catalog');
+    return getCached<ResearchCatalog>('research:catalog', undefined, 'research:catalog');
   },
 
   getCachedRuns(): ResearchRunStatus[] | undefined {
@@ -689,7 +680,7 @@ export const researchApi = {
           throw new ResearchApiError(0, 'network_error', '無法載入研究目錄契約');
         }
       },
-      { ttlMs: 60_000, force, signal },
+      { ttlMs: 60_000, force, signal, persistKey: 'research:catalog' },
     );
   },
 

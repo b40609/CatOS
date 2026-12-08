@@ -42,6 +42,7 @@ import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES } from "@/contracts";
 import { formatTimeframe } from "@/lib/format";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { ROUTE_TO_GO_CHORD } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -362,17 +363,32 @@ export function CommandPalette({
           <CommandGroup key={group.title} heading={group.title}>
             {group.items.map((item) => {
               const Icon = item.icon;
+              const chord = ROUTE_TO_GO_CHORD[item.to];
               return (
                 <CommandItem
                   key={item.to}
-                  value={`${item.label} ${item.hint ?? ""} ${item.to}`}
+                  value={`${item.label} ${item.hint ?? ""} ${item.to} ${chord ? chord.join(" ") : ""}`}
                   keywords={item.keywords}
                   onSelect={() => handleNav(item.to)}
                   className="cursor-pointer"
                 >
                   <Icon className={cn("mr-2 size-4", item.to === "/live" ? "text-bad" : "text-primary")} />
                   <span>{item.label}</span>
-                  {item.hint && <span className="ml-auto pl-3 text-t2 text-muted-foreground">{item.hint}</span>}
+                  {(item.hint || chord) && (
+                    <span className="ml-auto flex items-center gap-2 pl-3 text-t2 text-muted-foreground">
+                      {item.hint && <span className="truncate">{item.hint}</span>}
+                      {chord && (
+                        <span className="inline-flex items-center gap-0.5 shrink-0" aria-label={`快捷鍵 ${chord[0]} ${chord[1]}`}>
+                          <kbd className="rounded border border-white/[0.1] bg-white/[0.06] px-1.5 py-0.5 font-mono text-t1 text-foreground/80">
+                            {chord[0]}
+                          </kbd>
+                          <kbd className="rounded border border-white/[0.1] bg-white/[0.06] px-1.5 py-0.5 font-mono text-t1 text-foreground/80">
+                            {chord[1]}
+                          </kbd>
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </CommandItem>
               );
             })}
@@ -462,6 +478,10 @@ export function CommandPalette({
           </CommandItem>
         </CommandGroup>
       </CommandList>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] bg-surface/60 px-3 py-2 text-t1 text-muted-foreground">
+        <span>雙鍵直達：按 <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">G</kbd> 後 0.9 秒內接 <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">O</kbd> 總覽 · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">S</kbd> 策略 · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">C</kbd> 圖表 · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">R</kbd> 雷達 · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">B</kbd> 回測 · <kbd className="rounded bg-white/[0.08] px-1 py-0.5 font-mono text-foreground/85">K</kbd> 風控</span>
+        <span className="font-mono">Ctrl+B 側欄</span>
+      </div>
     </CommandDialog>
   );
 }

@@ -19,7 +19,8 @@ import {
   type StrategyInstance,
 } from "@/adapters/strategy-instances-adapter";
 import { invalidateInstancesCache, untilText, useInstances, useNow, useSingleBot } from "@/state/instancesStore";
-import { EnableDialog, InstanceActions, Pill, StatusPill, StopDialog } from "./instance-controls";
+import { InstanceActions, Pill, StatusPill } from "./instance-controls";
+import { EnableDialog, StopDialog } from "./instance-dialogs";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";

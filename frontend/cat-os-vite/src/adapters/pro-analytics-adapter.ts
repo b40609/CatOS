@@ -303,13 +303,14 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function getCachedProCatalog(): ProCatalogResponse | undefined {
-  return getCached<ProCatalogResponse>("pro:catalog");
+  return getCached<ProCatalogResponse>("pro:catalog", undefined, "pro:catalog");
 }
 
 export function fetchProCatalog(force = false): Promise<ProCatalogResponse> {
   return swrFetch("pro:catalog", () => reqJson<ProCatalogResponse>("/api/pro/catalog"), {
     ttlMs: 300_000,
     force,
+    persistKey: "pro:catalog",
   });
 }
 
@@ -332,15 +333,17 @@ export function fetchProCandles(
 }
 
 export function getCachedProRadar(template = "all"): ProRadarResponse | undefined {
-  return getCached<ProRadarResponse>(`pro:radar:${template}`);
+  const key = `pro:radar:${template}`;
+  return getCached<ProRadarResponse>(key, undefined, key);
 }
 
 export function fetchProRadar(template = "all", force = false): Promise<ProRadarResponse> {
   const q = new URLSearchParams({ template });
+  const key = `pro:radar:${template}`;
   return swrFetch(
-    `pro:radar:${template}`,
+    key,
     () => reqJson<ProRadarResponse>(`/api/pro/radar?${q.toString()}`),
-    { ttlMs: 30_000, force }
+    { ttlMs: 30_000, force, persistKey: key }
   );
 }
 

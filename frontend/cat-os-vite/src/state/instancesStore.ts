@@ -1,21 +1,26 @@
 /**
- * 全站共享 OKX 模擬盤組合實例資料層（零 Recharts 依賴）。
+ * 全站共享 OKX 模擬盤組合實例資料層（零 Recharts 依賴＋sessionStorage 0ms 冷啟動瞬顯鏡像）。
  *
- * 解決舊版每頁各自 useInstances() 的三大效能瓶頸：
+ * 解決舊版每頁各自 useInstances() 的效能瓶頸：
  * 1. 切頁不再丟棄資料、不再閃「讀取中」、不再重複打 118KB /api/portfolio/instances。
- * 2. 與上次 payload 內容完全一致時保持物件參考不變，消滅每 15 秒全首頁無謂重繪。
- * 3. 分頁隱藏（document.hidden）時自動暫停輪詢，切回前景才按需刷新。
- * 4. 與 instance-widgets.tsx（含 Recharts）徹底解耦，首屏不再誤載 395KB Recharts。
+ * 2. F5 重整或手機喚醒時，第 1 幀 0ms 直接顯示 sessionStorage 上次唯讀帳本快照，同時背景立即靜默校準換新。
+ * 3. 與上次 payload 內容完全一致（或 ETag 304）時保持物件參考不變，消滅每 15 秒全首頁無謂重繪。
+ * 4. 分頁隱藏（document.hidden）時自動暫停輪詢，切回前景才按需刷新。
+ * 5. 預覽假資料產生器（showcase-instances）改為開啟預覽時動態 import()，正常首屏 0 KB 負擔。
  */
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   instancesApi,
   isoMs,
+  resetInstancesEtag,
   type InstancesResponse,
 } from "@/adapters/strategy-instances-adapter";
-import { fetchDemoBotOverview } from "@/adapters/demo-bot-api-adapter";
-import { useShowcaseMode } from "@/adapters/showcase-mode";
-import { buildShowcaseInstances } from "@/adapters/showcase-instances";
+import { isShowcaseMode, subscribeShowcaseMode, useShowcaseMode } from "@/adapters/showcase-mode";
+import {
+  readPersistedSnapshot,
+  removePersistedSnapshot,
+  writePersistedSnapshot,
+} from "@/lib/swr-cache";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 
 // ------------------------------------------------------------------ shared live instances store
@@ -26,29 +31,10 @@ interface LiveInstancesSnapshot {
   loading: boolean;
 }
 
+const INSTANCES_PERSIST_KEY = "portfolio:instances";
 const MIN_REVALIDATE_MS = 4_000;
 
-let liveSnapshot: LiveInstancesSnapshot = { data: null, error: null, loading: true };
-let liveFingerprint = "";
-let lastFetchedAt = 0;
-let liveInflight: Promise<void> | null = null;
-const liveListeners = new Set<() => void>();
-const subscriberPollMs = new Map<symbol, number>();
-let pollTimer: number | null = null;
-let visibilityBound = false;
-
-let showcaseCache: InstancesResponse | null = null;
-function getShowcaseSnapshot(): InstancesResponse {
-  if (!showcaseCache) showcaseCache = buildShowcaseInstances();
-  return showcaseCache;
-}
-
-function emitLive() {
-  for (const fn of liveListeners) fn();
-}
-
 function computeFingerprint(res: InstancesResponse): string {
-  // 快速指紋：帳戶快照時間、權益、回撤、鎖存、實例狀態、委託數、事件最新 ID 與權益點數
   const acc = res.account;
   const instSig = res.instances
     .map((i) => `${i.strategy_id}:${i.state}:${i.alloc_pct}:${i.multiplier}:${i.pnl_usdt}:${i.updated_at ?? ""}:${i.last_run?.ts ?? ""}:${i.pending_run ? 1 : 0}`)
@@ -82,8 +68,60 @@ function computeFingerprint(res: InstancesResponse): string {
   ].join("#");
 }
 
+function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerprint: string } {
+  if (typeof window !== "undefined" && !isShowcaseMode()) {
+    const persisted = readPersistedSnapshot<InstancesResponse>(INSTANCES_PERSIST_KEY);
+    if (persisted?.value && Array.isArray(persisted.value.instances)) {
+      return {
+        snapshot: { data: persisted.value, error: null, loading: false },
+        fingerprint: computeFingerprint(persisted.value),
+      };
+    }
+  }
+  return {
+    snapshot: { data: null, error: null, loading: true },
+    fingerprint: "",
+  };
+}
+
+const initialLive = loadInitialLiveSnapshot();
+let liveSnapshot: LiveInstancesSnapshot = initialLive.snapshot;
+let liveFingerprint = initialLive.fingerprint;
+// lastFetchedAt 維持 0：即使已從 sessionStorage 0ms 瞬顯舊快照，首次掛載仍必定立即向後端打真實請求靜默換新
+let lastFetchedAt = 0;
+let liveInflight: Promise<void> | null = null;
+const liveListeners = new Set<() => void>();
+const subscriberPollMs = new Map<symbol, number>();
+let pollTimer: number | null = null;
+let visibilityBound = false;
+
+let showcaseCache: InstancesResponse | null = null;
+let showcaseLoading: Promise<void> | null = null;
+
+function ensureShowcaseSnapshotLoaded() {
+  if (showcaseCache || showcaseLoading) return;
+  showcaseLoading = import("@/adapters/showcase-instances")
+    .then((m) => {
+      showcaseCache = m.buildShowcaseInstances();
+      emitLive();
+    })
+    .finally(() => {
+      showcaseLoading = null;
+    });
+}
+
+function emitLive() {
+  for (const fn of liveListeners) fn();
+}
+
+subscribeShowcaseMode(() => {
+  removePersistedSnapshot(INSTANCES_PERSIST_KEY);
+  resetInstancesEtag();
+  lastFetchedAt = 0;
+});
+
 export async function refreshLiveInstances(force = false): Promise<void> {
-  if (!force && liveSnapshot.data && Date.now() - lastFetchedAt < MIN_REVALIDATE_MS) {
+  if (!force && lastFetchedAt > 0 && liveSnapshot.data && Date.now() - lastFetchedAt < MIN_REVALIDATE_MS) {
     return;
   }
   if (liveInflight) {
@@ -94,6 +132,7 @@ export async function refreshLiveInstances(force = false): Promise<void> {
     try {
       const res = await instancesApi.list();
       lastFetchedAt = Date.now();
+      writePersistedSnapshot(INSTANCES_PERSIST_KEY, res);
       const fp = computeFingerprint(res);
       if (fp === liveFingerprint && liveSnapshot.data !== null && liveSnapshot.error === null && !liveSnapshot.loading) {
         return;
@@ -114,16 +153,18 @@ export async function refreshLiveInstances(force = false): Promise<void> {
   return req;
 }
 
-/** 寫入操作後主動失效並刷新共享帳本 */
+/** 寫入操作後主動失效並清除 sessionStorage 鏡像與 ETag */
 export function invalidateInstancesCache(): void {
   lastFetchedAt = 0;
   liveFingerprint = "";
+  resetInstancesEtag();
+  removePersistedSnapshot(INSTANCES_PERSIST_KEY);
 }
 
 /** 供路由預載（hover 連結）背景預熱資料 */
 export function prefetchInstances(): void {
   if (typeof window === "undefined") return;
-  if (!liveSnapshot.data && !liveInflight) {
+  if ((lastFetchedAt === 0 || !liveSnapshot.data) && !liveInflight) {
     void refreshLiveInstances(false);
   }
 }
@@ -179,7 +220,10 @@ export function useInstances(pollMs = 15000) {
   const snap = useSyncExternalStore(subscribeLive, getLiveSnapshot, getLiveSnapshot);
 
   useEffect(() => {
-    if (showcase) return;
+    if (showcase) {
+      ensureShowcaseSnapshotLoaded();
+      return;
+    }
     ensureVisibilityListener();
     const token = Symbol("instances-sub");
     subscriberPollMs.set(token, pollMs);
@@ -193,14 +237,16 @@ export function useInstances(pollMs = 15000) {
 
   const reload = useCallback(async () => {
     if (showcase) return;
+    invalidateInstancesCache();
     await refreshLiveInstances(true);
   }, [showcase]);
 
   if (showcase) {
+    ensureShowcaseSnapshotLoaded();
     return {
-      data: getShowcaseSnapshot(),
+      data: showcaseCache,
       error: null as string | null,
-      loading: false,
+      loading: showcaseCache === null,
       reload,
       showcase: true,
     };
@@ -237,6 +283,7 @@ async function refreshSingleBot(force = false): Promise<void> {
   if (!force && singleBotSnap.ready && Date.now() - singleBotFetchedAt < 8_000) return;
   if (singleBotInflight) return singleBotInflight;
   const req = (async () => {
+    const { fetchDemoBotOverview } = await import("@/adapters/demo-bot-api-adapter");
     const res = await fetchDemoBotOverview();
     singleBotFetchedAt = Date.now();
     const nextRun = res.ok ? res.data.current ?? res.data.runs[0] ?? null : singleBotSnap.run;
@@ -307,7 +354,6 @@ function subscribeNow(cb: () => void) {
 }
 
 export function useNow(intervalMs = 30000) {
-  // 預設 30s 走全站單一定時器；若呼叫端指定更短週期則走專屬節流定時器
   const globalTick = useSyncExternalStore(
     subscribeNow,
     () => sharedNow,

@@ -17,7 +17,7 @@
  * 5. Demo/Live send no request: reads resolve to {available:false}, mutations
  *    reject with 403 mode_not_available.
  */
-import { ResearchApiError } from '@/adapters/research-api-adapter';
+import { ResearchApiError } from '@/adapters/api-error';
 import type { AdapterResult, WorkspaceAdapter } from '@/adapters/types';
 import type {
   BotMode,

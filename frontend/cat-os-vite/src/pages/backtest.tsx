@@ -37,7 +37,8 @@ import {
   type BacktestResultPayload,
   type BacktestRequest,
 } from "@/adapters/research-api-adapter";
-import { getShowcaseBacktestBundle, useShowcaseMode } from "@/adapters/showcase-mode";
+import { useShowcaseMode } from "@/adapters/showcase-mode";
+import { getShowcaseBacktestBundle } from "@/adapters/showcase-fixtures";
 
 export const Route = createFileRoute("/backtest")({
   head: () => ({

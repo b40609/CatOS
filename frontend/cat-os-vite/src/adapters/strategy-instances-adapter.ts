@@ -193,8 +193,39 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 
 const BASE = "/api/portfolio";
 
+let lastInstancesEtag: string | null = null;
+let lastInstancesPayload: InstancesResponse | null = null;
+
+export function resetInstancesEtag(): void {
+  lastInstancesEtag = null;
+  lastInstancesPayload = null;
+}
+
+async function fetchInstancesWithEtag(signal?: AbortSignal): Promise<InstancesResponse> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (lastInstancesEtag && lastInstancesPayload) {
+    headers["If-None-Match"] = lastInstancesEtag;
+  }
+  const res = await fetch(`${BASE}/instances`, { signal, headers });
+  if (res.status === 304 && lastInstancesPayload) {
+    return lastInstancesPayload;
+  }
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) {
+    const msg = (typeof data?.detail === "string" && data.detail) || `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  const etag = res.headers.get("etag");
+  if (etag) {
+    lastInstancesEtag = etag;
+    lastInstancesPayload = data as InstancesResponse;
+  }
+  return data as InstancesResponse;
+}
+
 export const instancesApi = {
-  list: (signal?: AbortSignal) => req<InstancesResponse>(`${BASE}/instances`, { signal }),
+  list: (signal?: AbortSignal) => fetchInstancesWithEtag(signal),
   detail: (sid: string, signal?: AbortSignal) =>
     req<{ instance: StrategyInstance; scheduler: SchedulerStatus; attribution: Attribution[] }>(`${BASE}/instances/${sid}`, { signal }),
   preview: (sid: string, alloc_pct: string, multiplier: string) =>

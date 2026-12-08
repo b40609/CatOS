@@ -1,22 +1,13 @@
 /**
  * 統一路由 Chunk 載入表與智慧預載引擎。
  *
- * 1. App.tsx 的 React.lazy 與側邊欄/Link 的 hover prefetch 共用同一份 loader，
+ * 1. App.tsx 的 React.lazy 與側邊欄/Link 的 hover/pointerdown prefetch 共用同一份 loader，
  *    滑鼠移到連結瞬間就已把 JS chunk 與關鍵唯讀 API 資料送進記憶體，點下去 0ms 瞬切。
- * 2. 首頁就緒後於瀏覽器閒置期（requestIdleCallback）靜默預載最高頻 4 頁 chunk，
- *    完全不干擾首屏載入。
+ * 2. 所有子頁專屬 API adapter 皆改用動態 import()，確保首屏 0 KB 子頁 adapter 靜態打包負擔。
+ * 3. 首頁就緒後於瀏覽器閒置期（requestIdleCallback）靜默預載最高頻輕量頁 chunk，不干擾首屏載入。
  */
 import { prefetchInstances } from "@/state/instancesStore";
-import { researchApi } from "@/adapters/research-api-adapter";
-import { fetchDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
-import {
-  fetchLiveCandles,
-  fetchLiveMacro,
-  fetchLiveOkxMarket,
-  fetchProCatalog,
-  fetchProRadar,
-} from "@/adapters/pro-analytics-adapter";
-import { isPreviewPickMode } from "@/adapters/preview-pick-fixture";
+import { isPreviewPickMode } from "@/adapters/showcase-mode";
 
 export const routeChunkLoaders = {
   performance: () => import("@/pages/performance"),
@@ -92,7 +83,7 @@ export function prefetchRouteChunk(rawPath: string): void {
   });
 }
 
-/** 預載目標路由的 JS chunk ＋ 關鍵唯讀 API 資料（滑鼠 hover / focus 導覽連結時呼叫） */
+/** 預載目標路由的 JS chunk ＋ 關鍵唯讀 API 資料（滑鼠 hover / focus / pointerdown 導覽連結時呼叫） */
 export function prefetchRoute(rawPath: string): void {
   const path = cleanPath(rawPath);
   prefetchRouteChunk(path);
@@ -107,21 +98,32 @@ export function prefetchRoute(rawPath: string): void {
     prefetchInstances();
   } else if (path === "/strategies" || path === "/demo-bot" || path === "/bots") {
     prefetchInstances();
-    void researchApi.getCatalog().catch(() => {});
-    void fetchDemoBotDeployable().catch(() => {});
+    void import("@/adapters/research-api-adapter")
+      .then((m) => m.researchApi.getCatalog())
+      .catch(() => {});
+    void import("@/adapters/demo-bot-api-adapter")
+      .then((m) => m.fetchDemoBotDeployable())
+      .catch(() => {});
   } else if (path === "/backtest" || path === "/optimization" || path === "/validation") {
-    void researchApi.getCatalog().catch(() => {});
-    void researchApi.getRuns().catch(() => {});
+    void import("@/adapters/research-api-adapter")
+      .then((m) => Promise.all([m.researchApi.getCatalog(), m.researchApi.getRuns()]))
+      .catch(() => {});
   } else if (path === "/radar" || path === "/markets") {
-    void fetchProRadar("all").catch(() => {});
-    void fetchLiveOkxMarket(false).catch(() => {});
+    void import("@/adapters/pro-analytics-adapter")
+      .then((m) => Promise.all([m.fetchProRadar("all"), m.fetchLiveOkxMarket(false)]))
+      .catch(() => {});
   } else if (path === "/pro-chart") {
-    void fetchProCatalog().catch(() => {});
-    void fetchLiveCandles("BTC-USDT-SWAP", "4H", 300, false).catch(() => {});
+    void import("@/adapters/pro-analytics-adapter")
+      .then((m) => Promise.all([m.fetchProCatalog(), m.fetchLiveCandles("BTC-USDT-SWAP", "4H", 300, false)]))
+      .catch(() => {});
   } else if (path === "/intel-hub" || path === "/macro") {
-    void fetchLiveMacro(false).catch(() => {});
+    void import("@/adapters/pro-analytics-adapter")
+      .then((m) => m.fetchLiveMacro(false))
+      .catch(() => {});
   } else if (path === "/settings") {
-    void researchApi.getVersion().catch(() => {});
+    void import("@/adapters/research-api-adapter")
+      .then((m) => m.researchApi.getVersion())
+      .catch(() => {});
   }
 }
 

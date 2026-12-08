@@ -12,9 +12,8 @@
  *    immediate full refresh instead of optimistic edits.
  */
 
-import { ResearchApiError } from '@/adapters/research-api-adapter';
-import { buildPreviewPickState, isPreviewPickMode } from '@/adapters/preview-pick-fixture';
-import { subscribeShowcaseMode } from '@/adapters/showcase-mode';
+import { ResearchApiError } from '@/adapters/api-error';
+import { isPreviewPickMode, subscribeShowcaseMode } from '@/adapters/showcase-mode';
 import { newRequestId, simulationApi } from '@/adapters/simulation-api-adapter';
 import type { WorkspaceAdapter } from '@/adapters/types';
 import type { BotMode, CommandType, EventDTO, WorkspaceStateDTO } from '@/contracts';
@@ -53,6 +52,7 @@ export class StateAdapter {
     const store = useCatStore.getState();
     if (store.mode === 'local' && isPreviewPickMode()) {
       this.stopPolling();
+      const { buildPreviewPickState } = await import('@/adapters/preview-pick-fixture');
       this.applyState(buildPreviewPickState());
       useCatStore.getState().setConnection({ status: 'ok', detail: null, http_status: 200, last_ok_ms: Date.now(), polling: false });
       return;

@@ -41,6 +41,7 @@ import { Repeat2, Layers, Telescope, History, Compass } from "lucide-react";
 import { NotificationsPopover } from "@/components/catos/notifications-popover";
 import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
 import { useRouter } from "@/lib/router";
+import { createGoChordTracker } from "@/lib/keyboard-shortcuts";
 import { notifySidebarAnimating, setSidebarDragging } from "@/lib/sidebar-motion";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -268,8 +269,10 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
     toggleCollapsedRaw();
   }, [toggleCollapsedRaw]);
 
-  const { path: pathname, isPending: isRoutePending } = useRouter();
+  const { path: pathname, isPending: isRoutePending, navigate } = useRouter();
   const [cmdOpen, setCmdOpen] = useState(false);
+  const cmdOpenRef = useRef(cmdOpen);
+  cmdOpenRef.current = cmdOpen;
   const asideRef = useRef<HTMLElement>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const prevEffectiveWidthRef = useRef<number | null>(null);
@@ -428,8 +431,10 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
   }, [isResizing]);
 
   useEffect(() => {
+    const chordTracker = createGoChordTracker();
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        chordTracker.reset();
         const target = e.target as HTMLElement | null;
         if (
           target &&
@@ -444,16 +449,19 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
         return;
       }
       if (e.key === "Escape") {
+        chordTracker.reset();
         setCmdOpen(false);
         return;
       }
       if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
+        chordTracker.reset();
         e.preventDefault();
         void loadCommandPalette();
         setCmdOpen((prev) => !prev);
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        chordTracker.reset();
         const target = e.target as HTMLElement | null;
         if (
           target &&
@@ -467,9 +475,16 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
         e.preventDefault();
         void loadCommandPalette();
         setCmdOpen(true);
+        return;
+      }
+      const chordRoute = chordTracker.handleKeyDown(e, Date.now(), cmdOpenRef.current);
+      if (chordRoute) {
+        e.preventDefault();
+        navigate(chordRoute);
       }
     };
     const openFromEvent = () => {
+      chordTracker.reset();
       void loadCommandPalette();
       setCmdOpen(true);
     };
@@ -479,7 +494,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("catos-open-command-palette", openFromEvent);
     };
-  }, [toggleCollapsed]);
+  }, [toggleCollapsed, navigate]);
 
   // 手機固定視口殼下文件不該有捲動量。iOS 會為了露出輸入框把整個視窗往上推，
   // 鍵盤收起後 iOS 26 常留下殘餘位移（visualViewport.offsetTop > 0），整個殼跟著上移。
@@ -597,7 +612,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
           {/* 1. 頂部品牌列 + Sentrix 同款暖金漸層「回測圖表 ›」（對標 Sentrix「專業圖表 ›」） */}
           {!collapsed ? (
             <div className="flex h-14 shrink-0 items-center justify-between gap-2 px-3.5 border-b border-white/[0.06]">
-              <Link to="/" className="flex items-center gap-2 min-w-0 group" title="CatOS">
+              <Link to="/" instantOnPress className="flex items-center gap-2 min-w-0 group" title="CatOS">
                 <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary transition-colors group-hover:border-primary/40">
                   <Cat className="size-4.5" strokeWidth={2} />
                 </span>
@@ -608,6 +623,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
 
               <Link
                 to="/pro-chart"
+                instantOnPress
                 className="catos-cta-pill inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-t2 font-semibold transition-all"
                 title={isZh ? "開啟多幣專業圖表工作區" : "Open Pro Chart"}
               >
@@ -620,6 +636,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
             <div className="flex flex-col items-center gap-2 py-3 shrink-0 border-b border-white/[0.06]">
               <Link
                 to="/"
+                instantOnPress
                 className="grid size-9 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary hover:border-primary/40 transition-colors"
                 title="CatOS 帳戶總覽"
               >
@@ -627,6 +644,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
               </Link>
               <Link
                 to="/pro-chart"
+                instantOnPress
                 className="catos-cta-pill grid size-9 place-items-center rounded-full transition-all"
                 title={isZh ? "專業圖表" : "Pro Charts"}
               >
@@ -647,6 +665,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
             {!collapsed ? (
               <Link
                 to="/"
+                instantOnPress
                 activeOptions={{ exact: true }}
                 className={cn(
                   "flex h-10 items-center gap-2.5 rounded-xl border px-3 text-t4 transition-colors",
@@ -664,6 +683,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
             ) : (
               <Link
                 to="/"
+                instantOnPress
                 activeOptions={{ exact: true }}
                 onMouseEnter={() => setFlyout(null)}
                 className={cn(
@@ -772,6 +792,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
                             <Link
                               key={item.to}
                               to={item.to}
+                              instantOnPress
                               tabIndex={isOpen ? undefined : -1}
                               aria-current={isItemActive ? "page" : undefined}
                               className={cn(
@@ -806,6 +827,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
                   <Link
                     key={item.to}
                     to={item.to}
+                    instantOnPress
                     onMouseEnter={() => setFlyout(null)}
                     className={cn(
                       "mx-auto flex h-10 w-[52px] items-center justify-center rounded-xl transition-colors",
@@ -823,6 +845,7 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
                 <Link
                   key={item.to}
                   to={item.to}
+                  instantOnPress
                   aria-current={active ? "page" : undefined}
                   className={cn(
                     "flex h-9 items-center gap-2.5 rounded-xl px-3 text-t4 transition-colors",
