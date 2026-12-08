@@ -12,25 +12,32 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 from catos_lite.config import LitePortfolioConfig
 from catos_lite.demo_instances import (
+    build_instance_targets,
     load_instances,
     rebalance_instances,
     save_instances,
 )
+from catos_lite.ledger import DAY_MS, MarketSeriesStore
 from catos_lite.okx_demo_broker import (
     DemoBrokerError,
     DemoExecutionStore,
     OkxDemoBroker,
+    check_market_signal_freshness,
+    refresh_market_snapshot_from_okx,
 )
-from tests.test_catos_lite_phase_a import _creds, _MakerSender, _xs_market
+from catos_lite.strategies import ALL_10_SWAPS
+from tests.test_catos_lite_phase_a import _creds, _instances, _MakerSender, _xs_market
 
 D = Decimal
 ZERO = D("0")
@@ -226,3 +233,173 @@ class WriteAheadIntentNeverLandedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------- RT-3：行情歸檔過期後的日線缺口
+
+ARCHIVE_LAST_DAY = datetime(2026, 11, 30, tzinfo=UTC)  # 正式歸檔最後一根完整日線（bundle_summary.json end_utc 2026-12-01T16:00Z）
+_SYMS = [*ALL_10_SWAPS, "BTC-USDT", "DOGE-USDT", "LINK-USDT"]
+
+
+def _day_ms(dt: datetime) -> int:
+    return int(dt.timestamp() * 1000) // DAY_MS * DAY_MS
+
+
+def _px(inst: str, day_ms: int) -> Decimal:
+    """確定性的價格路徑：11-30 以前持平，12-15 漲到 1.30 倍，之後回落到 1.15 倍；每天正負 1% 來回。"""
+    base = D(100 + 10 * _SYMS.index(inst))
+    last = _day_ms(ARCHIVE_LAST_DAY)
+    peak = _day_ms(datetime(2026, 12, 15, tzinfo=UTC))
+    end = _day_ms(datetime(2027, 1, 14, tzinfo=UTC))
+    if day_ms <= last:
+        shape = D("1.00")
+    elif day_ms <= peak:
+        shape = D("1.00") + D("0.30") * D(day_ms - last) / D(peak - last)
+    elif day_ms <= end:
+        shape = D("1.30") - D("0.15") * D(day_ms - peak) / D(end - peak)
+    else:
+        shape = D("1.15")
+    wobble = D("1.01") if (day_ms // DAY_MS) % 2 == 0 else D("0.99")
+    return round(base * shape * wobble, 6)
+
+
+def _write_archive(root: Path, last_day: datetime, n_days: int = 420) -> None:
+    """本機歸檔（data/okx/btcdom-research 的格式）：每個合約一份 4H K 線 CSV，到 last_day 為止。"""
+    last = _day_ms(last_day)
+    for inst in _SYMS:
+        folder = root / inst
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "candles_4h.csv").open("w", encoding="utf-8", newline="") as f:
+            f.write("open_time_ms,open,high,low,close\n")
+            for d in range(n_days - 1, -1, -1):
+                day = last - d * DAY_MS
+                p = _px(inst, day)
+                for h in range(6):
+                    f.write(f"{day + h * 4 * 3_600_000},{p},{p},{p},{p}\n")
+
+
+class _CandleOkx:
+    """OKX 公開行情替身：/market/candles（1Dutc，新到舊，最後一欄 confirm，支援 limit／after／before）
+    與 /public/funding-rate-history。``today`` 是交易所現在的 UTC 日（當天那根尚未收盤）。"""
+
+    def __init__(self, today: datetime):
+        self.today_ms = _day_ms(today)
+        self.requests: list[str] = []
+
+    def send(self, method, target, headers, body):
+        self.requests.append(target)
+        path, _, qs = target.partition("?")
+        params = dict(parse_qsl(qs))
+        if path in ("/api/v5/market/candles", "/api/v5/market/history-candles"):
+            limit = max(1, min(300, int(params.get("limit", "100"))))
+            newest = self.today_ms
+            if params.get("after"):
+                newest = min(newest, (int(params["after"]) - 1) // DAY_MS * DAY_MS)
+            oldest = int(params["before"]) if params.get("before") else None
+            rows = []
+            for k in range(limit):
+                day = newest - k * DAY_MS
+                if oldest is not None and day <= oldest:
+                    break
+                p = str(_px(params["instId"], day))
+                rows.append([str(day), p, p, p, p, "1", "1", "1", "0" if day == self.today_ms else "1"])
+            return 200, json.dumps({"code": "0", "msg": "", "data": rows}).encode()
+        if path == "/api/v5/public/funding-rate-history":
+            return 200, json.dumps({"code": "0", "msg": "", "data": []}).encode()
+        return 404, b"{}"
+
+
+def _refreshed_snapshot(archive_last: datetime, today: datetime, td: str) -> dict | None:
+    """正式路徑：本機歸檔 -> refresh_market_snapshot_from_okx -> 新鮮度閘門。拒絕交易（拋錯或閘門不過）回 None。"""
+    root = Path(td) / f"archive-{archive_last:%Y%m%d}"
+    _write_archive(root, archive_last)
+    base = MarketSeriesStore(root)
+    assert base.source == "okx_local_archive", base.source
+    broker = OkxDemoBroker(_creds(), sender=_CandleOkx(today), sleep=lambda _s: None)
+    try:
+        snap = refresh_market_snapshot_from_okx(broker, base)
+    except DemoBrokerError:
+        return None
+    ok, _why = check_market_signal_freshness(snap, now_utc=today + timedelta(minutes=5))
+    return snap if ok else None
+
+
+def _holes(snap: dict, inst: str = "BTC-USDT-SWAP", window: int = 366) -> list[str]:
+    days = [b.open_time_ms for b in snap["daily_bars"][inst]][-window:]
+    out = []
+    for a, b in itertools.pairwise(days):
+        if b - a != DAY_MS:
+            fmt = "%Y-%m-%d"
+            out.append(
+                f"{datetime.fromtimestamp(a / 1000, tz=UTC):{fmt}} -> {datetime.fromtimestamp(b / 1000, tz=UTC):{fmt}}"
+                f"（少 {(b - a) // DAY_MS - 1} 天）"
+            )
+    return out
+
+
+class StaleArchiveHoleTests(unittest.TestCase):
+    """RT-3：本機歸檔超過 30 天沒重抓，日線序列出現缺口，新鮮度閘門照樣放行，訊號被悄悄改掉。"""
+
+    def test_rt3a_daily_series_is_contiguous_or_refused_once_archive_is_older_than_30_days(self):
+        """
+        缺陷等級：P1（訊號靜默失真，有確定的起始日：2026-12-31）。
+
+        實盤怎麼觸發：不用任何故障。refresh_market_snapshot_from_okx 每次只向 OKX 要最近 30 根 1Dutc
+        （okx_demo_broker.py:1337，其中 1 根是當天未收盤），疊在行程啟動時載入的本機歸檔上，也不把補到的
+        K 線寫回歸檔。正式歸檔最後一根完整日線是 2026-11-30（C:/dev/CatOS/data/okx/btcdom-research，
+        2026-12-02 抓的）。30 根只蓋得到「今天往回 29 天」，所以從 UTC 2026-12-31 那次日調倉起少掉
+        12-01，之後每天多少一天。合併時只取各合約交集再排序（:1366-1370），沒有任何連續性檢查；
+        check_market_signal_freshness 只看最後一根的日期（:1301-1310），照樣放行。
+
+        後果：TSMOM 的 30／91／365 日回看（strategies.py:111）與 60 日波動率、Donchian 的通道都用
+        「往回數幾根」取值，缺口讓它們實際回看的天數變長、而且每天再多一天；缺口那一段的漲跌引擎完全
+        看不到。上線第 13 天（12-31）開始，沒有任何告警。
+
+        變綠判準：歸檔比 30 天舊時，合併出來的日線在策略會用到的 366 根內必須連續（補抓到接上），
+        或者明確拒絕交易（拋 DemoBrokerError／新鮮度閘門不過）。兩種都算修好。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            for today in (datetime(2026, 12, 31, tzinfo=UTC), datetime(2027, 1, 15, tzinfo=UTC)):
+                with self.subTest(run_day_utc=f"{today:%Y-%m-%d}"):
+                    snap = _refreshed_snapshot(ARCHIVE_LAST_DAY, today, td)
+                    if snap is None:
+                        continue  # 拒絕用有洞的行情交易：可接受
+                    self.assertEqual(
+                        _holes(snap), [],
+                        f"{today:%Y-%m-%d} 的日調倉拿到有缺口的日線，來源仍標 {snap['source']}、as_of {snap['as_of_utc']}，"
+                        "新鮮度閘門放行",
+                    )
+
+    def test_rt3b_same_market_same_moment_targets_do_not_depend_on_archive_age(self):
+        """
+        缺陷等級：P1（RT-3 的後果量化：同一個市場、同一個時刻，目標部位只因歸檔多久沒重抓而不同）。
+
+        實盤怎麼觸發：同 RT-3a。這裡取 2027-01-15（歸檔 46 天沒重抓，缺 12-01 到 12-16 共 16 天）。
+        價格 12-15 漲到 1.30 倍後回落到 1.15 倍：真正的 30 日動能是負的（現在低於 30 天前），
+        但有洞的序列把「往回第 30 根」數到 11-29（1.00 倍），算成正的。
+
+        後果：權益 10000 U 時，BTC 日線趨勢策略的目標名目是 2500.00 U，正確值是 1944.17 U（多 28.6%），方向性部位超配，
+        而且介面與看門狗都不會顯示任何異常。
+
+        變綠判準：用舊歸檔算出的各策略目標，與用完整歸檔（到前天為止）算出的完全相同；
+        或者舊歸檔那一邊明確拒絕交易。
+        """
+        today = datetime(2027, 1, 15, tzinfo=UTC)
+        cfg = LitePortfolioConfig()
+        inst = _instances(core_tsmom_1d={"state": "running", "alloc_pct": "100", "multiplier": "1"})
+        with tempfile.TemporaryDirectory() as td:
+            truth = _refreshed_snapshot(today - timedelta(days=2), today, td)
+            self.assertIsNotNone(truth, "對照組（完整歸檔）必須可交易")
+            self.assertEqual(_holes(truth), [], "對照組的日線必須連續")
+            stale = _refreshed_snapshot(ARCHIVE_LAST_DAY, today, td)
+            if stale is None:
+                return  # 拒絕用有洞的行情交易：可接受
+
+            def targets(snap: dict) -> dict[str, str]:
+                virtual, _, _ = build_instance_targets(cfg, snap, equity_usdt=D("10000"), marks={}, instances=inst)
+                return {k: str(v) for k, v in sorted(virtual["core_tsmom_1d"].items())}
+
+            self.assertEqual(
+                targets(stale), targets(truth),
+                f"權益 10000 U、同一時刻：舊歸檔（缺 {_holes(stale)}）算出的 BTC 趨勢目標與完整歸檔不同",
+            )
