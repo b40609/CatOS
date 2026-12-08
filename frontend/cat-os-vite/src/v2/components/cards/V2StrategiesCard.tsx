@@ -112,7 +112,7 @@ export function V2StrategiesCard() {
       >
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="text-t4 font-semibold text-foreground truncate">
-            {isZh ? "Bot 交易員與持倉" : "Bot Traders & Positions"}
+            {isZh ? "Bot策略持倉" : "Bot Strategies & Positions"}
           </h3>
           <span className="v2-num text-t1 text-muted-foreground shrink-0">
             {runningCount} 運行

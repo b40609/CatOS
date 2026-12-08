@@ -460,7 +460,7 @@ export function AccountEquityBand({ className, showHeader = true }: AccountEquit
         <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
             cardId="equity"
-            title="帳戶權益與損益"
+            title="帳戶權益"
             subtext={
               cardW >= 380 ? (
                 <span className="inline-flex items-center gap-1.5 text-t1 text-muted-foreground leading-none shrink-0 whitespace-nowrap">

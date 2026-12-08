@@ -6,7 +6,7 @@ import { usePortfolioDashboard } from "@/state/dashboardData";
 import { fetchLiveOkxMarket, type LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 
-/** 可選卡片：行情脈動與資金費率（預設隱藏，進「編輯看板」即可新增） */
+/** 可選卡片：合約行情費率（預設隱藏，進「版面與卡片」即可新增） */
 export function V2MarketPulseCard() {
   const { navigate } = useRouter();
   const [rows, setRows] = useState<LiveOkxTickerRow[]>([]);
@@ -34,7 +34,7 @@ export function V2MarketPulseCard() {
         className="flex shrink-0 items-center justify-between px-4 py-2.5"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
-        <h3 className="text-t4 font-semibold text-foreground">行情脈動與費率</h3>
+        <h3 className="text-t4 font-semibold text-foreground">合約行情費率</h3>
         <button
           type="button"
           onClick={() => navigate("/radar")}
@@ -88,7 +88,7 @@ export function V2MarketPulseCard() {
   );
 }
 
-/** 可選卡片：風控護欄與總開關（預設隱藏，進「編輯看板」即可新增） */
+/** 可選卡片：帳戶風控系統（預設隱藏，進「版面與卡片」即可新增） */
 export function V2RiskGuardCard() {
   const { navigate } = useRouter();
   const pf = usePortfolioDashboard();
@@ -105,7 +105,7 @@ export function V2RiskGuardCard() {
         className="flex shrink-0 items-center justify-between px-4 py-2.5"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
-        <h3 className="text-t4 font-semibold text-foreground">風控護欄與總開關</h3>
+        <h3 className="text-t4 font-semibold text-foreground">帳戶風控系統</h3>
         <button
           type="button"
           onClick={() => navigate("/risk")}

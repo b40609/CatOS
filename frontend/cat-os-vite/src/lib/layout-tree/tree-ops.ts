@@ -608,12 +608,16 @@ export function buildStableTreeFromCardIds(
   const topTierRatio = getNodeRatio("split-top-tier", 0.5);
   const bottomTierRatio = getNodeRatio("split-bottom-tier", 0.57);
   const bottomLeftRatio = getNodeRatio("split-bottom-left", 0.45);
+  const extraTierRatio = getNodeRatio("split-extra-tier", 0.5);
+  const outerExtraRatio = getNodeRatio("split-outer-extra", 0.72);
 
   const hasEquity = activeCardIds.includes("equity");
   const hasAllocation = activeCardIds.includes("allocation");
   const hasBots = activeCardIds.includes("bots") || activeCardIds.includes("positions");
   const hasPipeline = activeCardIds.includes("pipeline");
   const hasActivity = activeCardIds.includes("activity_deck");
+  const hasMarketWatch = activeCardIds.includes("market_watch");
+  const hasRiskGuard = activeCardIds.includes("strategy_intents");
 
   // 1. 上半部 (equity | allocation 左右 50:50)
   let topNode: LayoutNode | null = null;
@@ -666,9 +670,27 @@ export function buildStableTreeFromCardIds(
     bottomNode = { type: "leaf", id: "leaf-activity-deck", cardId: "activity_deck" };
   }
 
-  // 4. 上下結合 (上層 34% / 下層 66%)
+  // 4. 選配底層 (market_watch | strategy_intents)
+  let extraNode: LayoutNode | null = null;
+  if (hasMarketWatch && hasRiskGuard) {
+    extraNode = {
+      type: "split",
+      id: "split-extra-tier",
+      direction: "row",
+      ratio: extraTierRatio,
+      first: { type: "leaf", id: "leaf-market-watch", cardId: "market_watch" },
+      second: { type: "leaf", id: "leaf-risk-guard", cardId: "strategy_intents" },
+    };
+  } else if (hasMarketWatch) {
+    extraNode = { type: "leaf", id: "leaf-market-watch", cardId: "market_watch" };
+  } else if (hasRiskGuard) {
+    extraNode = { type: "leaf", id: "leaf-risk-guard", cardId: "strategy_intents" };
+  }
+
+  // 5. 上下結合
+  let coreNode: LayoutNode | null = null;
   if (topNode && bottomNode) {
-    return {
+    coreNode = {
       type: "split",
       id: "split-root",
       direction: "col",
@@ -676,10 +698,23 @@ export function buildStableTreeFromCardIds(
       first: topNode,
       second: bottomNode,
     };
+  } else {
+    coreNode = topNode ?? bottomNode;
   }
 
-  if (topNode) return topNode;
-  if (bottomNode) return bottomNode;
+  if (coreNode && extraNode) {
+    return {
+      type: "split",
+      id: "split-outer-extra",
+      direction: "col",
+      ratio: outerExtraRatio,
+      first: coreNode,
+      second: extraNode,
+    };
+  }
+
+  if (coreNode) return coreNode;
+  if (extraNode) return extraNode;
 
   return createDefaultTree();
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, X } from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, X } from "lucide-react";
+import { useRouter } from "@/lib/router";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { usePortfolioDashboard } from "@/state/dashboardData";
@@ -171,6 +172,7 @@ const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
  * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
 export function V2EquityCard() {
+  const { navigate } = useRouter();
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
@@ -178,6 +180,7 @@ export function V2EquityCard() {
   const summary = useCatStore((s) => s.summary);
   const risk = useCatStore((s) => s.risk);
   const bots = useCatStore((s) => s.bots);
+  const positions = useCatStore((s) => s.positions);
   const events = useCatStore((s) => s.events);
   const rosterBots = useV2BotRosterStore((s) => s.bots);
 
@@ -193,6 +196,57 @@ export function V2EquityCard() {
   const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
   const [isolatedLayerId, setIsolatedLayerId] = useState<string | null>(null);
   const [masked, setMasked] = useState(false);
+  const [hoveredScale, setHoveredScale] = useState<string | null>(null);
+
+  // 帳戶資金結構細條（100% 總權益拆解：歸位至總權益正下方，與右卡曝險圓餅徹底分工）
+  const structureSegments = useMemo(() => {
+    if (pf && pfData?.account && fig && fig.equity && fig.equity > 0) {
+      const equity = fig.equity;
+      const imr = Math.max(0, Math.min(equity, fig.imr ?? 0));
+      const spotNonUsdt = (pfData.account.spot ?? []).reduce((acc, s) => {
+        if (s.ccy === "USDT") return acc;
+        const usd = toPlotNumber(s.eq_usd);
+        return acc + (Number.isFinite(usd) && usd > 0 ? usd : 0);
+      }, 0);
+      const spotClamped = Math.max(0, Math.min(equity - imr, spotNonUsdt));
+      const availClamped = Math.max(0, Math.min(equity - imr - spotClamped, fig.availUsdt ?? 0));
+      const reserved = Math.max(0, equity - imr - spotClamped - availClamped);
+      const total = Math.max(1e-6, equity);
+
+      const segs: Array<{ id: string; label: string; value: number; pct: number; color: string }> = [];
+      if (imr > 0.01) {
+        segs.push({ id: "imr", label: "保證金", value: imr, pct: (imr / total) * 100, color: "#C8A96E" });
+      }
+      if (spotClamped > 0.01) {
+        segs.push({ id: "spot", label: "現貨", value: spotClamped, pct: (spotClamped / total) * 100, color: "#6E9EC9" });
+      }
+      if (reserved > 1) {
+        segs.push({ id: "reserved", label: "凍結", value: reserved, pct: (reserved / total) * 100, color: "#9E8CE8" });
+      }
+      segs.push({
+        id: "avail",
+        label: "可用",
+        value: availClamped,
+        pct: (availClamped / total) * 100,
+        color: "rgba(244,236,220,0.22)",
+      });
+      return segs;
+    }
+
+    const eq = summary?.equity ? toPlotNumber(summary.equity) : 0;
+    const notionalUsed = positions.reduce(
+      (acc, p) => acc + Math.abs(toPlotNumber(p.notional ?? "0") || 0),
+      0
+    );
+    const used = Math.min(eq, Math.max(0, notionalUsed));
+    const avail = Math.max(0, eq - used);
+    const total = Math.max(1e-6, eq);
+    return [
+      { id: "used", label: "占用", value: used, pct: eq > 0 ? (used / total) * 100 : 0, color: "#C8A96E" },
+      { id: "avail", label: "可用", value: avail, pct: eq > 0 ? (avail / total) * 100 : 100, color: "rgba(244,236,220,0.22)" },
+    ];
+  }, [pf, pfData, fig, summary, positions]);
+  const activeScaleSeg = structureSegments.find((s) => s.id === hoveredScale) ?? null;
 
   // 高精度滑鼠十字準星狀態
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -999,7 +1053,7 @@ export function V2EquityCard() {
             {focusedInstance
               ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
               : isZh
-              ? "帳戶權益與走勢"
+              ? "帳戶權益"
               : "Account Equity"}
           </h3>
           {focusedInstance && (
@@ -1054,6 +1108,18 @@ export function V2EquityCard() {
             onResetAll={handleResetLayers}
             activeCount={activeLayerCount}
           />
+
+          <span className="h-3.5 w-[1px]" style={{ background: "var(--v2-border-strong)" }} />
+
+          <button
+            type="button"
+            onClick={() => navigate("/performance")}
+            title={isZh ? "開啟專屬損益日曆與量化績效頁" : "Open Performance & PnL Calendar"}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-t1 font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          >
+            <span>{isZh ? "績效報表" : "Performance"}</span>
+            <ArrowUpRight className="size-3" />
+          </button>
         </div>
       </div>
 
@@ -1113,6 +1179,59 @@ export function V2EquityCard() {
                 {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
               </span>
             </div>
+
+            {/* 精簡資金結構比例條（歸位至總權益正下方：一眼看總額與停泊分布） */}
+            {!focusedInstance && structureSegments.length > 0 && (
+              <div className="mt-2.5 space-y-1" data-testid="v2-equity-structure-bar">
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px]">
+                  {structureSegments.map((seg) => (
+                    <div
+                      key={seg.id}
+                      onMouseEnter={() => setHoveredScale(seg.id)}
+                      onMouseLeave={() => setHoveredScale(null)}
+                      style={{
+                        width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
+                        background: seg.color,
+                        opacity: hoveredScale && hoveredScale !== seg.id ? 0.4 : 1,
+                      }}
+                      className="h-full transition-opacity cursor-pointer"
+                      title={`${seg.label}: ${masked ? "••••" : fmtUsdt(seg.value) ?? "—"} (${seg.pct.toFixed(1)}%)`}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground v2-num">
+                  {activeScaleSeg ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 text-foreground">
+                        <span
+                          className="size-1.5 rounded-full shrink-0"
+                          style={{ background: activeScaleSeg.color }}
+                        />
+                        <span>{activeScaleSeg.label}</span>
+                      </span>
+                      <span className="text-foreground">
+                        {masked ? "••••" : fmtUsdt(activeScaleSeg.value, { digits: 0 }) ?? "—"} (
+                        {activeScaleSeg.pct.toFixed(1)}%)
+                      </span>
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 w-full">
+                      {structureSegments.map((seg) => (
+                        <span key={seg.id} className="inline-flex items-center gap-1">
+                          <span
+                            className="size-1.5 rounded-full shrink-0"
+                            style={{ background: seg.color }}
+                          />
+                          <span>
+                            {seg.label} {seg.pct.toFixed(0)}%
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 日損風控安全墊（專責當日回撤警戒，與資金結構正交） */}

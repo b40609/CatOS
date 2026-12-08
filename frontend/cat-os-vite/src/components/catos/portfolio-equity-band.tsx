@@ -69,7 +69,7 @@ export function PortfolioEquityBand({ data, onReload, className }: PortfolioEqui
       {/* 7777 緊湊頂列 */}
       <header className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-4 py-2">
         <div className="flex items-center gap-2 min-w-0">
-          <h2 className="text-t4 font-semibold tracking-tight text-foreground">帳戶權益與損益</h2>
+          <h2 className="text-t4 font-semibold tracking-tight text-foreground">帳戶權益</h2>
           <Pill tone={data.kill_switch_engaged || data.disaster_latched ? "bad" : "ok"} dot>
             {data.kill_switch_engaged ? "Kill-Switch" : data.disaster_latched ? "日損鎖定" : "OKX 模擬盤"}
           </Pill>

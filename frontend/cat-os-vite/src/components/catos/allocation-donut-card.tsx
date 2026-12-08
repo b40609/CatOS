@@ -1146,7 +1146,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       <div className="flex flex-wrap items-center justify-between px-4 min-h-10 py-1.5 border-b border-white/[0.06] shrink-0 gap-x-2 gap-y-1">
         <CardHeaderTitle
           cardId="allocation"
-          title="持倉與額度"
+          title="資金配置總覽"
           subtext={
             !isSuperNarrow ? (
               <span

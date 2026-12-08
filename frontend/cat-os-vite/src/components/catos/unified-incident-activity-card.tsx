@@ -881,7 +881,7 @@ export function UnifiedIncidentActivityCard({ className }: UnifiedIncidentActivi
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="activity_deck"
-          title={isSuperNarrow ? '待處理 / 審計' : '待處理與事件審計'}
+          title={isSuperNarrow ? '事件日誌' : '系統事件日誌'}
         />
 
         <CardHeaderTabs

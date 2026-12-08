@@ -194,7 +194,7 @@ function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositio
         <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle
             cardId="bots"
-            title="策略實例與持倉"
+            title="Bot策略持倉"
             subtext={
               dims.width >= 390 ? (
                 <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">

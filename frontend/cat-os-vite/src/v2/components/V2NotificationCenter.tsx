@@ -539,7 +539,7 @@ export function V2NotificationCenter() {
                 >
                   <div className="text-t3 font-medium text-foreground">目前無嚴重告警</div>
                   <p className="text-t2 text-muted-foreground leading-relaxed">
-                    日常成交（BUY/SELL）、風控對帳（RISK）與策略待辦（DEV/GATE/IDEA）已統一收在總覽「待處理與事件審計」卡片，不在此重複干擾。
+                    日常成交（BUY/SELL）、風控對帳（RISK）與策略待辦（DEV/GATE/IDEA）已統一收在總覽「系統事件日誌」卡片，不在此重複干擾。
                   </p>
                 </div>
               )}
