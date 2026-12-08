@@ -469,9 +469,49 @@ export function removeTabFromLeaf(
 }
 
 /**
- * 拖曳卡片操作 (四向扇區分裂插入 ＋ 中央落點卡片對調換位 Central Swap ⇄)：
- * - 若落點為 center，觸發兩張卡片對調換位 (Swap ⇄) 或從卡片庫就地替換；
- * - 若落點為四周邊界，來源節點移出後原分支自動平滑合併填滿 (Auto-Merge)，並在目標邊界分裂展開 (Dock / Split ⊞)。
+ * 取得樹中所有已掛載的卡片 ID（含同格 Tab Stack 非活躍分頁，去重保序）
+ */
+export function getAllCardIds(node: LayoutNode | null | undefined): CardId[] {
+  const leaves = getAllLeaves(node);
+  const seen = new Set<CardId>();
+  const out: CardId[] = [];
+  for (const leaf of leaves) {
+    const ids = leaf.tabs && leaf.tabs.length > 0 ? leaf.tabs : [leaf.cardId];
+    for (const id of ids) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 將同格 Tab Stack 中的指定分頁拆出成獨立相鄰窗格
+ */
+export function popOutTabFromLeaf(
+  root: LayoutNode,
+  leafId: string,
+  cardId: CardId,
+  direction: SplitDirection = "row",
+  side: "before" | "after" = "after"
+): LayoutNode {
+  const target = findNode(root, leafId);
+  if (!target || target.type !== "leaf") return root;
+  const tabs = target.tabs && target.tabs.length > 0 ? target.tabs : [target.cardId];
+  if (tabs.length <= 1 || !tabs.includes(cardId)) return root;
+
+  const afterRemove = removeTabFromLeaf(root, leafId, cardId);
+  if (!afterRemove) return root;
+  return splitLeaf(afterRemove, leafId, direction, side, cardId);
+}
+
+/**
+ * 拖曳卡片操作 (四向扇區分裂插入 ＋ 中央落點對調換位 / 同格頁籤堆疊)：
+ * - centerAction === "swap"（預設，相容舊版）：落點 center 觸發對調換位 (Swap ⇄)
+ * - centerAction === "tab"（3A 頁籤堆疊模式）：落點 center 將來源卡疊入目標窗格為新頁籤 (Tab Stack)
+ * - 若落點為四周邊界，來源移出（多頁籤時僅拆出該頁籤）並在目標邊界分裂展開 (Dock / Split ⊞)
  */
 export function moveAndSplit(
   root: LayoutNode,
@@ -479,7 +519,8 @@ export function moveAndSplit(
   targetLeafId: string,
   dropPosition: DropPosition,
   newLeafId?: string,
-  draggedCardId?: CardId
+  draggedCardId?: CardId,
+  centerAction: "swap" | "tab" = "swap"
 ): LayoutNode {
   if (sourceLeafId === targetLeafId) return root;
 
@@ -487,22 +528,36 @@ export function moveAndSplit(
   const sourceNode = isGalleryNew ? null : (findNode(root, sourceLeafId) as LeafNode | null);
   const sourceCardId: CardId | undefined = isGalleryNew
     ? (draggedCardId || (sourceLeafId.replace("gallery-new-", "") as CardId))
-    : sourceNode?.cardId;
+    : (draggedCardId || sourceNode?.activeTab || sourceNode?.cardId);
 
   if (!sourceCardId) return root;
 
-  // 1. 若落點為中央區域 (center)：觸發卡片對調換位 (Central Swap ⇄) 或自卡片庫就地替換
+  const sourceHasMultiTabs = Boolean(sourceNode?.tabs && sourceNode.tabs.length > 1);
+
+  // 1. 落點為中央區域 (center)
   if (dropPosition === "center") {
+    if (centerAction === "tab") {
+      if (isGalleryNew) {
+        return addTabToLeaf(root, targetLeafId, sourceCardId);
+      }
+      const treeAfterPrune = sourceHasMultiTabs
+        ? removeTabFromLeaf(root, sourceLeafId, sourceCardId)
+        : removeLeaf(root, sourceLeafId);
+      if (!treeAfterPrune) return root;
+      return addTabToLeaf(treeAfterPrune, targetLeafId, sourceCardId);
+    }
     if (isGalleryNew) {
       return replaceLeafCard(root, targetLeafId, sourceCardId);
     }
     return swapLeaves(root, sourceLeafId, targetLeafId);
   }
 
-  // 2. 四邊邊界分裂：先從原樹中剪除來源節點 (原分支平滑合併關閉)
+  // 2. 四邊邊界分裂：先從原樹中剪除來源節點（若來源有多個 Tab，僅抽出拖曳中的單一 Tab）
   let treeAfterPrune: LayoutNode | null = root;
   if (!isGalleryNew) {
-    treeAfterPrune = removeLeaf(root, sourceLeafId);
+    treeAfterPrune = sourceHasMultiTabs
+      ? removeTabFromLeaf(root, sourceLeafId, sourceCardId)
+      : removeLeaf(root, sourceLeafId);
     if (!treeAfterPrune) return root;
   }
 
@@ -536,7 +591,7 @@ export function moveAndSplit(
     direction,
     side,
     sourceCardId,
-    newLeafId || (isGalleryNew ? `leaf-${sourceCardId}-${Date.now()}` : sourceLeafId)
+    newLeafId || (isGalleryNew || sourceHasMultiTabs ? `leaf-${sourceCardId}-${Date.now()}` : sourceLeafId)
   );
 }
 

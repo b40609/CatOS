@@ -93,7 +93,8 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
   const isSuperNarrow = dims.width < 340;
   const isUltraWide = dims.width >= 680;
   const isWide = dims.width >= 580;
-  const isFlat = dims.height < 200;
+  const isFlat = dims.height < 210;
+  const isMicroH = dims.height < 165;
 
   const gridColsClass = isUltraWide
     ? "grid-cols-[minmax(200px,1fr)_minmax(0,1.3fr)_minmax(140px,0.9fr)_14px]"
@@ -218,7 +219,12 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
 
   return (
     <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
-      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
+      <div
+        className={cn(
+          "flex items-center justify-between border-b border-white/[0.06] shrink-0 gap-2",
+          isFlat ? "px-3 h-8" : "px-4 h-10"
+        )}
+      >
         <CardHeaderTitle
           cardId="pipeline"
           title="策略研發進度"
@@ -240,9 +246,9 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
         />
       </div>
 
-      {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線 */}
-      {!isNarrow && rows.length > 0 && (
-        <div className={cn("grid gap-3 px-4 py-2 border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85 shrink-0", gridColsClass)}>
+      {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線（極矮卡自動收合保留空間給列表） */}
+      {!isNarrow && !isMicroH && rows.length > 0 && (
+        <div className={cn("grid gap-3 px-4 border-b border-white/[0.06] text-t1 font-sans text-muted-foreground/85 shrink-0", isFlat ? "py-1" : "py-2", gridColsClass)}>
           <span>策略 / 標的</span>
           <div className="grid grid-cols-5 text-center">
             {STAGES.map((label, idx) => (

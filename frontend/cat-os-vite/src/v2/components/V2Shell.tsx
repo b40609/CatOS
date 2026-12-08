@@ -15,8 +15,10 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { useCatStore } from "@/state/catStore";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { V2Sidebar } from "./V2Sidebar";
 import { ModeCapsule } from "./ModeCapsule";
+import { V2LayoutLabBar } from "./V2LayoutLabBar";
 import { PersonalizationDrawer } from "./PersonalizationDrawer";
 import { V2NotificationCenter } from "./V2NotificationCenter";
 
@@ -37,8 +39,10 @@ export function V2Shell({ children }: V2ShellProps) {
 
   const killSwitch = useCatStore((s) => s.killSwitch);
   const themeCfg = useV2ThemeStore((s) => s.config);
+  const seamAxis = useV2LayoutLabStore((s) => s.seamAxis);
   const isZh = themeCfg.language !== "en";
   const isDashboard = path === "/";
+  const isDesktopDashboard = isDashboard && !isMobile;
 
   return (
     <div
@@ -128,6 +132,13 @@ export function V2Shell({ children }: V2ShellProps) {
             <ModeCapsule />
           </div>
 
+          {/* 桌機總覽專屬：嵌入頂欄中央的三軸方案即時比較切換器（行動端移至總覽內容頂部，絕不與 ModeCapsule 擠壓重疊） */}
+          {isDesktopDashboard && (
+            <div className="flex flex-1 min-w-0 justify-center px-1">
+              <V2LayoutLabBar />
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5 shrink-0">
             {/* 總覽專屬：開啟 18770 卡片庫與自訂排版抽屜 (Alt+M)；平時可直接拖曳卡片頂部換位／拖曳分割線拉伸 */}
             {isDashboard && (
@@ -185,9 +196,18 @@ export function V2Shell({ children }: V2ShellProps) {
           </div>
         </header>
 
-        {/* 主內容捲動容器（嚴守 WebKit 行動端捲動底線） */}
+        {/* 主內容捲動容器（桌機總覽依軸 1 切換 0px 貼邊 / 4px 微隙 / 現行外距，徹底消除底部黑洞；行動端與子頁維持安全捲動） */}
         <main
-          className="v2-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-4"
+          data-seam-axis={isDesktopDashboard ? seamAxis : undefined}
+          className={
+            isDesktopDashboard
+              ? seamAxis === "1A"
+                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-0"
+                : seamAxis === "1B"
+                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-1"
+                : "flex flex-1 min-h-0 flex-col overflow-hidden px-3 py-3 sm:px-5 sm:py-4"
+              : "v2-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-4"
+          }
           style={{
             paddingBottom: isMobile ? "calc(68px + var(--safe-bottom))" : undefined,
           }}

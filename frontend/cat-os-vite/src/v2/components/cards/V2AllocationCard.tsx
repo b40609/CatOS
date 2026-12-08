@@ -14,6 +14,7 @@ import { toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 
 /** 高純度即時風控三維度（損益歸因移交專屬 /performance 頁面，資金結構條歸位左卡總權益下方） */
 type Dimension = "bot" | "coin" | "direction";
@@ -75,6 +76,7 @@ export function V2AllocationCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
+  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const isZh = lang !== "en";
 
   const [dim, setDim] = useState<Dimension>("bot");
@@ -99,7 +101,10 @@ export function V2AllocationCard() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const sideBySide = bodySize.w >= 410;
+  const isAdaptive2A = scaleAxis === "2A";
+  const isCompactH = isAdaptive2A && bodySize.h < 220;
+  const isMicroH = isAdaptive2A && bodySize.h < 148;
+  const sideBySide = isMicroH ? bodySize.w >= 280 : bodySize.w >= 360;
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -326,14 +331,35 @@ export function V2AllocationCard() {
 
   const totalSliceVal = useMemo(() => slices.reduce((a, s) => a + s.value, 0), [slices]);
 
-  // 圓餅幾何（解放上方比例尺後，自適應放大至 200~240px 錶盤比例，提供從容讀數與氣場）
+  // 圓餅二維自適應幾何：徹底解除 196px / 210px 硬鎖，確保壓矮至 175px 甚至更低時絕不削頭
   const R = 72;
   const C = 2 * Math.PI * R;
-  const donutPx = sideBySide
-    ? Math.max(196, Math.min(240, Math.floor(Math.min(Math.max(210, bodySize.h - 24), bodySize.w * 0.44))))
-    : Math.max(156, Math.min(196, Math.floor(bodySize.w * 0.56)));
+  const verticalPad = isMicroH ? 10 : isCompactH ? 14 : 22;
+  const donutPx = isAdaptive2A
+    ? sideBySide
+      ? Math.max(
+          76,
+          Math.min(240, Math.floor(Math.min(Math.max(76, bodySize.h - verticalPad), bodySize.w * 0.42)))
+        )
+      : Math.max(
+          84,
+          Math.min(184, Math.floor(Math.min(Math.max(84, bodySize.h * 0.52), bodySize.w * 0.52)))
+        )
+    : sideBySide
+    ? Math.max(
+        96,
+        Math.min(240, Math.floor(Math.min(Math.max(96, bodySize.h - 18), bodySize.w * 0.44)))
+      )
+    : Math.max(96, Math.min(190, Math.floor(bodySize.w * 0.54)));
   const innerCirclePx = (130 / 180) * donutPx;
-  const hudValueFontPx = calcDonutHudFontSize(hudValue, innerCirclePx, sideBySide ? 28 : 22, 12);
+  const isTinyDonut = donutPx < 112;
+  const isMidDonut = donutPx < 152;
+  const hudValueFontPx = calcDonutHudFontSize(
+    hudValue,
+    innerCirclePx,
+    isTinyDonut ? 16 : isMidDonut ? 21 : sideBySide ? 28 : 22,
+    10
+  );
   const arcData = useMemo(() => {
     let acc = 0;
     return slices.map((s) => {
@@ -363,8 +389,10 @@ export function V2AllocationCard() {
     <div className="flex h-full min-h-0 flex-col">
       {/* 標頭 + 純三維度切換（拖曳空白標題列可即時換位／分裂） */}
       <div
-        className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
-        style={{ borderBottom: "1px solid var(--v2-border)" }}
+        className={`flex shrink-0 items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
+          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+        }`}
+        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
         <h3 className="text-t4 font-semibold text-foreground truncate">
           {isZh ? "曝險與配置" : "Exposure & Allocation"}
@@ -405,14 +433,23 @@ export function V2AllocationCard() {
         </div>
       </div>
 
-      {/* 內容：100% 空間專注大錶盤互動圓餅圖 + 右側水平排行長條 */}
+      {/* 內容：使用 my-auto 取代 justify-center，徹底根治 overflow-y-auto 下矮卡頂部被推出裁切的 CSS 削頭坑 */}
       <div
         ref={bodyRef}
-        className="v2-scroll flex flex-1 min-h-0 flex-col justify-center overflow-y-auto px-4 py-3"
+        data-scale-tier={isMicroH ? "micro" : isCompactH ? "compact" : "full"}
+        className={`v2-scroll flex flex-1 min-h-0 flex-col overflow-y-auto ${
+          isMicroH ? "px-3 py-1" : isCompactH ? "px-3 py-1.5" : "px-4 py-3"
+        }`}
       >
         <div
-          className={`flex w-full items-center gap-5 ${
-            sideBySide ? "flex-row" : "flex-col gap-3"
+          className={`my-auto flex w-full items-center ${
+            sideBySide
+              ? isMicroH
+                ? "flex-row gap-3"
+                : isCompactH
+                ? "flex-row gap-4"
+                : "flex-row gap-5"
+              : "flex-col gap-2.5"
           }`}
           data-no-drag
         >
@@ -470,22 +507,26 @@ export function V2AllocationCard() {
                   }}
                   title="點擊解除鎖定，返回總覽"
                   style={{ maxWidth: Math.round(innerCirclePx * 0.88) }}
-                  className="pointer-events-auto flex flex-col items-center justify-center gap-1 rounded-full px-1 py-1 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)]"
+                  className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                    isTinyDonut ? "gap-0.5 py-0" : "gap-1 py-1"
+                  }`}
                 >
-                  <span
-                    className="text-t1 leading-none text-muted-foreground truncate"
-                    style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
-                  >
-                    {activeSlice.label}
-                  </span>
+                  {!isTinyDonut && (
+                    <span
+                      className="text-t1 leading-none text-muted-foreground truncate"
+                      style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
+                    >
+                      {activeSlice.label}
+                    </span>
+                  )}
                   <span
                     className="v2-num font-bold text-foreground leading-none tracking-tight whitespace-nowrap"
                     style={{
                       fontSize: calcDonutHudFontSize(
                         `${Math.round(activeSlice.share * 100)}%`,
                         innerCirclePx,
-                        sideBySide ? 28 : 22,
-                        12
+                        isTinyDonut ? 16 : isMidDonut ? 21 : sideBySide ? 28 : 22,
+                        10
                       ),
                     }}
                   >
@@ -493,9 +534,9 @@ export function V2AllocationCard() {
                   </span>
                   <span
                     className="v2-num text-t1 leading-none text-muted-foreground whitespace-nowrap truncate"
-                    style={{ maxWidth: Math.round(innerCirclePx * 0.74) }}
+                    style={{ maxWidth: Math.round(innerCirclePx * 0.78) }}
                   >
-                    {activeSlice.displayValue}
+                    {isTinyDonut ? activeSlice.label : activeSlice.displayValue}
                   </span>
                 </button>
               ) : (
@@ -508,16 +549,18 @@ export function V2AllocationCard() {
                     disabled={!canToggleUnit}
                     onClick={() => canToggleUnit && setHudUnit((u) => nextHudUnit(u))}
                     title={canToggleUnit ? "點擊切換顯示單位（% → x → $）" : undefined}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
-                      canToggleUnit ? "cursor-pointer" : "cursor-default"
-                    }`}
+                    className={`flex flex-col items-center justify-center rounded-md px-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                      isTinyDonut ? "gap-0.5" : "gap-1"
+                    } ${canToggleUnit ? "cursor-pointer" : "cursor-default"}`}
                   >
-                    <span
-                      className="text-t1 leading-none text-muted-foreground truncate"
-                      style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
-                    >
-                      {hudSub}
-                    </span>
+                    {!isTinyDonut && (
+                      <span
+                        className="text-t1 leading-none text-muted-foreground truncate"
+                        style={{ maxWidth: Math.round(innerCirclePx * 0.72) }}
+                      >
+                        {hudSub}
+                      </span>
+                    )}
                     <span
                       className="v2-num font-bold leading-none whitespace-nowrap"
                       style={{ color: hudColor, fontSize: hudValueFontPx, letterSpacing: "-0.02em" }}
@@ -526,9 +569,11 @@ export function V2AllocationCard() {
                     </span>
                   </button>
 
-                  {canToggleUnit && (
+                  {canToggleUnit && !isTinyDonut && (
                     <div
-                      className="v2-num mt-1.5 inline-flex items-center gap-1 text-t1 leading-none"
+                      className={`v2-num inline-flex items-center gap-1 text-t1 leading-none ${
+                        isMidDonut ? "mt-0.5" : "mt-1.5"
+                      }`}
                       role="group"
                       aria-label="切換圓餅中心單位"
                     >
@@ -565,10 +610,18 @@ export function V2AllocationCard() {
             </div>
           </div>
 
-          {/* 右側／下方水平進度長條圖（維持原有邏輯：鼠標滑過即即時觸發預覽與高亮） */}
-          <div className="flex-1 min-w-0 w-full space-y-1">
+          {/* 右側／下方水平進度長條圖（2A 極矮自動切 2 欄高密排列，避免溢出；維持 hover 即時預覽） */}
+          <div
+            className={`flex-1 min-w-0 w-full ${
+              isMicroH && sideBySide && bodySize.w >= 420
+                ? "grid grid-cols-2 gap-x-2.5 gap-y-1"
+                : isCompactH
+                ? "space-y-0.5"
+                : "space-y-1"
+            }`}
+          >
             {arcData.length === 0 ? (
-              <p className="text-t2 text-muted-foreground text-center py-4">目前無持倉曝險</p>
+              <p className="text-t2 text-muted-foreground text-center py-4 col-span-2">目前無持倉曝險</p>
             ) : (
               arcData.slice(0, 6).map((arc) => {
                 const isActive = activeSlice?.id === arc.id;
@@ -580,32 +633,40 @@ export function V2AllocationCard() {
                     onMouseEnter={() => setBarHoveredId(arc.id)}
                     onMouseLeave={() => setBarHoveredId(null)}
                     onClick={() => handleSliceClick(arc)}
-                    className="flex w-full flex-col gap-0.5 rounded-md px-2 py-1 text-left transition-colors cursor-pointer"
+                    className={`flex w-full flex-col gap-0.5 rounded-md text-left transition-colors cursor-pointer ${
+                      isMicroH ? "px-1.5 py-0.5" : isCompactH ? "px-1.5 py-0.5" : "px-2 py-1"
+                    }`}
                     style={{
                       background: isActive ? "rgba(244,236,220,0.065)" : "transparent",
                     }}
                   >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex w-full items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className="size-2 rounded-full shrink-0"
                           style={{ background: arc.color }}
                         />
-                        <span className="text-t2 font-medium text-foreground truncate">
+                        <span
+                          className={`${
+                            isMicroH ? "text-t1" : "text-t2"
+                          } font-medium text-foreground truncate`}
+                        >
                           {arc.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0 v2-num">
+                      <div className="flex items-center gap-1.5 shrink-0 v2-num">
+                        {!isMicroH && (
+                          <span
+                            className="text-t2"
+                            style={{
+                              color: arc.isLoss ? "var(--v2-down)" : "var(--v2-fg)",
+                            }}
+                          >
+                            {arc.displayValue}
+                          </span>
+                        )}
                         <span
-                          className="text-t2"
-                          style={{
-                            color: arc.isLoss ? "var(--v2-down)" : "var(--v2-fg)",
-                          }}
-                        >
-                          {arc.displayValue}
-                        </span>
-                        <span
-                          className="w-9 text-right text-t1 font-semibold"
+                          className={`${isMicroH ? "w-8" : "w-9"} text-right text-t1 font-semibold`}
                           style={{
                             color: arc.nearLimit ? "var(--v2-warn)" : "var(--v2-muted)",
                           }}

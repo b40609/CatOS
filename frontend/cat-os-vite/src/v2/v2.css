@@ -18,6 +18,7 @@
   --v2-popover: #0e1015;
   --v2-border-alpha: 0.09;
   --v2-border: rgba(244, 236, 220, 0.09);
+  --v2-inner-border: rgba(244, 236, 220, 0.055);
   --v2-border-strong: rgba(244, 236, 220, 0.18);
 
   /* 文字系統（瑞士私行暖象牙白 + 低疲勞暖灰） */
@@ -295,17 +296,139 @@ body.v2-body {
   pointer-events: none;
 }
 
-/* 原版二元切分樹工作區套用 v2 純黑瑞士私行與 Win11/iOS 個人化材質滑桿 */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* 原版二元切分樹工作區套用軸 1 三種外框與接縫風格（解除舊 !important 鎖死） */
 .v2-workspace-host [data-leaf-id] {
-  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent) !important;
+  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent);
   backdrop-filter: blur(var(--v2-glass-blur));
   -webkit-backdrop-filter: blur(var(--v2-glass-blur));
-  border-color: var(--v2-border) !important;
+}
+
+/* 1A：VS Code / Allotment / Bloomberg 貼邊一體式（0px 外距、0px 圓角、相鄰面板共享 1px 低對比暗線＋弱化內線） */
+.v2-workspace-host[data-seam="1A"] [data-leaf-id] {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.v2-workspace-host[data-seam="1A"] {
+  --v2-border: rgba(244, 236, 220, 0.06);
+  --v2-inner-border: rgba(244, 236, 220, 0.045);
+}
+
+/* 1B：Hyperliquid / Binance Pro 極密微隙（4px 外框、3px 暗溝槽、4px 微圓角、低對比薄邊框） */
+.v2-workspace-host[data-seam="1B"] [data-leaf-id] {
+  border: 1px solid rgba(244, 236, 220, 0.075) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+.v2-workspace-host[data-seam="1B"] [data-leaf-id]:hover {
+  border-color: rgba(244, 236, 220, 0.14) !important;
+}
+.v2-workspace-host[data-seam="1B"] {
+  --v2-inner-border: rgba(244, 236, 220, 0.05);
+}
+
+/* 現行對照：保留原本 8px 懸浮卡片外觀作現場 A/B 基準 */
+.v2-workspace-host[data-seam="legacy"] [data-leaf-id] {
+  border: 1px solid var(--v2-border) !important;
   border-radius: var(--v2-radius) !important;
   box-shadow: var(--v2-card-shadow), var(--v2-card-glow);
 }
-.v2-workspace-host [data-leaf-id]:hover {
+.v2-workspace-host[data-seam="legacy"] [data-leaf-id]:hover {
   border-color: var(--v2-border-strong) !important;
+}
+
+/* ===== 軸 3B：Dockview 純黑瑞士私行主題（同步跟隨軸 1 的 1A / 1B / legacy 邊縫風格） ===== */
+.v2-dockview-host {
+  height: 100%;
+  width: 100%;
+  position: relative;
+}
+.v2-dockview-theme {
+  color-scheme: dark;
+  --dv-paneview-active-outline-color: var(--v2-accent);
+  --dv-group-view-background-color: var(--v2-surface);
+  --dv-tabs-and-actions-container-background-color: #060709;
+  --dv-tabs-and-actions-container-height: 32px;
+  --dv-tabs-and-actions-container-font-size: var(--text-t2);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--v2-surface);
+  --dv-activegroup-hiddenpanel-tab-background-color: #060709;
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--v2-surface);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: #060709;
+  --dv-activegroup-visiblepanel-tab-color: var(--v2-fg);
+  --dv-activegroup-hiddenpanel-tab-color: var(--v2-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--v2-fg);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--v2-dim);
+  --dv-tab-divider-color: rgba(244, 236, 220, 0.06);
+  --dv-separator-border: rgba(244, 236, 220, 0.09);
+  --dv-paneview-header-border-color: rgba(244, 236, 220, 0.07);
+  --dv-drag-over-background-color: rgba(200, 169, 110, 0.16);
+  --dv-drag-over-border: 1px solid rgba(200, 169, 110, 0.72);
+  --dv-drag-over-border-color: rgba(200, 169, 110, 0.72);
+  --dv-edge-dock-indicator-color: var(--v2-accent);
+  --dv-icon-hover-background-color: rgba(244, 236, 220, 0.09);
+  --dv-tabs-container-scrollbar-color: rgba(244, 236, 220, 0.16);
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: var(--v2-accent);
+  --dv-active-sash-transition-duration: 0.12s;
+  --dv-active-sash-transition-delay: 0.08s;
+  --dv-border-radius: 0px;
+  --dv-spacing-padding: 0px;
+  --dv-tab-border-radius: 0px;
+  --dv-tab-margin: 0px;
+  --dv-overlay-z-index: 60;
+}
+.v2-dockview-host[data-seam="1A"] .v2-dockview-theme {
+  --dv-border-radius: 0px;
+  --dv-spacing-padding: 0px;
+  --dv-separator-border: rgba(244, 236, 220, 0.085);
+}
+.v2-dockview-host[data-seam="1B"] .v2-dockview-theme {
+  --dv-border-radius: 4px;
+  --dv-spacing-padding: 0px;
+  --dv-separator-border: rgba(244, 236, 220, 0.06);
+  background: var(--v2-bg);
+}
+.v2-dockview-host[data-seam="1B"] .dv-groupview {
+  border: 1px solid rgba(244, 236, 220, 0.08);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.v2-dockview-host[data-seam="legacy"] .v2-dockview-theme {
+  --dv-border-radius: var(--v2-radius);
+  --dv-spacing-padding: 0px;
+  background: var(--v2-bg);
+}
+.v2-dockview-host[data-seam="legacy"] .dv-groupview {
+  border: 1px solid var(--v2-border);
+  border-radius: var(--v2-radius);
+  overflow: hidden;
+}
+.v2-dockview-theme .dv-tabs-and-actions-container {
+  border-bottom: 1px solid rgba(244, 236, 220, 0.07);
+}
+.v2-dockview-theme .dv-tab.dv-active-tab {
+  position: relative;
+}
+.v2-dockview-theme .dv-tab.dv-active-tab::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  background: var(--v2-accent);
+  pointer-events: none;
+}
+.v2-dockview-theme .dv-content-container {
+  background: var(--v2-surface);
+  overflow: hidden;
 }
 
 /* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 卡片裡 100% 原汁原味呈現 */

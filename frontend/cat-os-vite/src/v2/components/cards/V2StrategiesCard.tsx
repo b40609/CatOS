@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, ChevronRight, Crosshair, Pencil, Plus } from "lucide-react";
 import { useRouter } from "@/lib/router";
 import { useCatStore } from "@/state/catStore";
@@ -20,6 +20,7 @@ import { formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore, type V2TraderBot } from "@/v2/store/v2BotRosterStore";
+import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { BotEditorModal } from "@/v2/components/BotEditorModal";
 
@@ -43,7 +44,24 @@ export function V2StrategiesCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
+  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const isZh = lang !== "en";
+
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [cardH, setCardH] = useState(360);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const h = Math.floor(e.contentRect.height);
+        setCardH((prev) => (prev === h ? prev : h));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const isCompactH = scaleAxis === "2A" && cardH < 235;
 
   const [subTab, setSubTab] = useState<SubTab>("bots");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -104,11 +122,13 @@ export function V2StrategiesCard() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
       {/* 卡片標頭（拖曳空白標題列可即時換位／分裂） */}
       <div
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
-        style={{ borderBottom: "1px solid var(--v2-border)" }}
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
+          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+        }`}
+        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="text-t4 font-semibold text-foreground truncate">
@@ -221,12 +241,18 @@ export function V2StrategiesCard() {
                         background: focused ? `${bot.color}12` : "transparent",
                       }}
                     >
-                      <div className="flex items-center gap-2.5 px-4 py-2.5 hover:bg-white/[0.025] transition-colors">
+                      <div
+                        className={`flex items-center gap-2 hover:bg-white/[0.025] transition-colors ${
+                          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5 gap-2.5"
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={() => setExpandedId(expanded ? null : bot.id)}
                           aria-expanded={expanded}
-                          className="flex flex-1 min-w-0 items-center gap-2.5 text-left cursor-pointer"
+                          className={`flex flex-1 min-w-0 items-center text-left cursor-pointer ${
+                            isCompactH ? "gap-2" : "gap-2.5"
+                          }`}
                         >
                           {expanded ? (
                             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
@@ -236,7 +262,7 @@ export function V2StrategiesCard() {
                           <BotAvatarBadge
                             icon={bot.icon}
                             color={bot.color}
-                            size="md"
+                            size={isCompactH ? "sm" : "md"}
                             statusDot={statusDot}
                           />
                           <div className="min-w-0 flex-1">
@@ -298,7 +324,9 @@ export function V2StrategiesCard() {
                               >
                                 {fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
                               </div>
-                              <div className="text-t1 text-muted-foreground">累計損益</div>
+                              {!isCompactH && (
+                                <div className="text-t1 text-muted-foreground">累計損益</div>
+                              )}
                             </div>
                           ) : (
                             <button

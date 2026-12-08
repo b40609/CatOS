@@ -18,6 +18,7 @@ import { formatClock, formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { pickColorForOverlay, type OverlaySymbolItem } from "./CompareSymbolPicker";
 import { ChartLayersPopover, type ChartLayerFlags } from "./ChartLayersPopover";
 
@@ -187,6 +188,7 @@ export function V2EquityCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
+  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const isZh = lang !== "en";
 
   const [range, setRange] = useState<RangeKey>("ALL");
@@ -259,14 +261,18 @@ export function V2EquityCard() {
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
-  const [cardW, setCardW] = useState(720);
+  const [cardDims, setCardDims] = useState({ w: 720, h: 380 });
   const [chartSize, setChartSize] = useState({ w: 540, h: 250 });
 
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setCardW(e.contentRect.width);
+      for (const e of entries) {
+        const w = Math.floor(e.contentRect.width);
+        const h = Math.floor(e.contentRect.height);
+        setCardDims((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -277,14 +283,27 @@ export function V2EquityCard() {
     if (!el) return;
     const ro = new ResizeObserver((entries) => {
       for (const e of entries) {
-        const w = Math.max(240, Math.floor(e.contentRect.width));
-        const h = Math.max(170, Math.floor(e.contentRect.height));
+        const w = Math.max(200, Math.floor(e.contentRect.width));
+        const h = Math.max(72, Math.floor(e.contentRect.height));
         setChartSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const cardW = cardDims.w;
+  const cardH = cardDims.h;
+  const heightTier: "full" | "compact" | "micro" | "scroll" =
+    scaleAxis === "2B"
+      ? "scroll"
+      : cardH < 220
+      ? "micro"
+      : cardH < 360
+      ? "compact"
+      : "full";
+  const isMicroH = heightTier === "micro";
+  const isCompactH = heightTier === "compact" || isMicroH;
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -682,19 +701,19 @@ export function V2EquityCard() {
     hardLimitPct,
   ]);
 
-  // 1:1 像素級雙窗格幾何（主圖 + 選配水下回撤副圖）
-  const showDdPane = flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2;
+  // 1:1 像素級雙窗格幾何（主圖 + 選配水下回撤副圖，完整支援矮卡高度縮放不裁切）
+  const showDdPane = flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2 && chartSize.h >= 125;
   const W = chartSize.w;
   const H = chartSize.h;
   const padL = 6;
   const padR = compareMode ? 78 : 64;
-  const padT = 10;
-  const padB = 20;
+  const padT = H < 140 ? 6 : 10;
+  const padB = H < 140 ? 16 : 20;
   const plotW = Math.max(80, W - padL - padR);
-  const availH = Math.max(100, H - padT - padB);
-  const paneGap = showDdPane ? 12 : 0;
-  const ddH = showDdPane ? Math.max(48, Math.round((availH - paneGap) * 0.3)) : 0;
-  const plotH = Math.max(68, availH - ddH - paneGap);
+  const availH = Math.max(42, H - padT - padB);
+  const paneGap = showDdPane ? 10 : 0;
+  const ddH = showDdPane ? Math.max(32, Math.round((availH - paneGap) * 0.3)) : 0;
+  const plotH = Math.max(36, availH - ddH - paneGap);
   const ddTop = padT + plotH + paneGap;
 
   const toX = (i: number) =>
@@ -1028,9 +1047,9 @@ export function V2EquityCard() {
     return out;
   }, [times, plotW, multiDay]);
 
-  // 主圖 Y 軸刻度
+  // 主圖 Y 軸刻度（矮圖表自動收斂為 3 條防重疊）
   const yTickValues = useMemo(() => {
-    const fracs = [0, 0.25, 0.5, 0.75, 1];
+    const fracs = plotH < 105 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
     return fracs.map((frac) => {
       if (useLogY) {
         const logMin = Math.log(yMin);
@@ -1039,14 +1058,21 @@ export function V2EquityCard() {
       }
       return { frac, val: yMax - frac * (yMax - yMin) };
     });
-  }, [yMin, yMax, useLogY]);
+  }, [yMin, yMax, useLogY, plotH]);
 
   return (
-    <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
+    <div
+      ref={wrapRef}
+      data-testid="v2-equity-card"
+      data-scale-tier={heightTier}
+      className="flex h-full min-h-0 flex-col"
+    >
       {/* 卡片標頭：極簡純淨（僅週期切換 ＋ 單一統一「圖層」入口） */}
       <div
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
-        style={{ borderBottom: "1px solid var(--v2-border)" }}
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
+          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+        }`}
+        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="text-t4 font-semibold text-foreground truncate">
@@ -1123,24 +1149,40 @@ export function V2EquityCard() {
         </div>
       </div>
 
-      {/* 主體 */}
+      {/* 主體（2A 依高度自動切換完整/緊湊/微型；2B 保留原排版並提供平滑內部捲軸） */}
       <div
         className={`flex-1 min-h-0 grid ${
-          isWide ? "grid-cols-12" : "grid-cols-1 overflow-y-auto v2-scroll"
+          isWide
+            ? heightTier === "scroll"
+              ? "grid-cols-12 overflow-hidden"
+              : "grid-cols-12 overflow-hidden"
+            : "grid-cols-1 overflow-y-auto v2-scroll"
         }`}
       >
-        {/* 左欄：瑞士私行純線帳本（移除與右卡重疊之「可用保證金」） */}
+        {/* 左欄：瑞士私行純線帳本（2A 緊湊態 4 行轉 2×2；微型態只留核心大數＋今日損益＋資金條） */}
         <div
-          className={`${isWide ? "col-span-4 flex flex-col justify-between" : ""} p-4 space-y-3`}
+          className={`${
+            isWide
+              ? heightTier === "scroll"
+                ? "col-span-4 flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll"
+                : "col-span-4 flex min-h-0 flex-col justify-between overflow-hidden"
+              : ""
+          } ${
+            isMicroH
+              ? "px-3 py-2 space-y-1.5"
+              : isCompactH
+              ? "px-3 py-2 space-y-2"
+              : "p-4 space-y-3"
+          }`}
           style={
             isWide
-              ? { borderRight: "1px solid var(--v2-border)" }
-              : { borderBottom: "1px solid var(--v2-border)" }
+              ? { borderRight: "1px solid var(--v2-inner-border, var(--v2-border))" }
+              : { borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }
           }
         >
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-t2 text-muted-foreground">
+              <span className={`${isMicroH ? "text-t1" : "text-t2"} text-muted-foreground truncate`}>
                 {focusedInstance
                   ? "Bot 累計損益"
                   : pf?.showcase
@@ -1153,17 +1195,21 @@ export function V2EquityCard() {
                 type="button"
                 onClick={() => setMasked((v) => !v)}
                 aria-label="隱藏或顯示金額"
-                className="text-muted-foreground hover:text-foreground cursor-pointer"
+                className="text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
               >
                 {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
               </button>
             </div>
 
-            <div className="v2-num v2-display mt-1 text-2xl font-semibold tracking-tight text-foreground">
+            <div
+              className={`v2-num v2-display font-semibold tracking-tight text-foreground leading-tight ${
+                isMicroH ? "mt-0.5 text-lg" : isCompactH ? "mt-0.5 text-xl" : "mt-1 text-2xl"
+              }`}
+            >
               {maskMoney(headlineEquity, Boolean(focusedInstance))}
             </div>
 
-            <div className="mt-1 flex items-center gap-2 text-t2">
+            <div className={`${isMicroH ? "mt-0.5 text-t1" : "mt-1 text-t2"} flex items-center gap-1.5 flex-wrap`}>
               <span className="text-muted-foreground">{isZh ? "今日損益" : "Today"}</span>
               <span
                 className="v2-num font-semibold"
@@ -1182,7 +1228,10 @@ export function V2EquityCard() {
 
             {/* 精簡資金結構比例條（歸位至總權益正下方：一眼看總額與停泊分布） */}
             {!focusedInstance && structureSegments.length > 0 && (
-              <div className="mt-2.5 space-y-1" data-testid="v2-equity-structure-bar">
+              <div
+                className={`${isMicroH ? "mt-1.5 space-y-0.5" : isCompactH ? "mt-2 space-y-1" : "mt-2.5 space-y-1"}`}
+                data-testid="v2-equity-structure-bar"
+              >
                 <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px]">
                   {structureSegments.map((seg) => (
                     <div
@@ -1215,8 +1264,8 @@ export function V2EquityCard() {
                       </span>
                     </>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 w-full">
-                      {structureSegments.map((seg) => (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 w-full">
+                      {structureSegments.slice(0, isMicroH ? 3 : 4).map((seg) => (
                         <span key={seg.id} className="inline-flex items-center gap-1">
                           <span
                             className="size-1.5 rounded-full shrink-0"
@@ -1234,114 +1283,222 @@ export function V2EquityCard() {
             )}
           </div>
 
-          {/* 日損風控安全墊（專責當日回撤警戒，與資金結構正交） */}
-          <div className="space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--v2-border)" }}>
-            <div className="flex items-center justify-between text-t1">
-              <span className="text-muted-foreground">日損風控安全墊</span>
-              <span className="v2-num text-muted-foreground">
-                Soft -{softLimitPct}% · Hard -{hardLimitPct}%
-              </span>
-            </div>
+          {/* 微型態 (< 220px)：改以單行精簡風控摘要呈現，絕不截斷 */}
+          {isMicroH ? (
             <div
-              className="relative h-2 w-full rounded-full overflow-hidden"
-              style={{ background: "rgba(244,236,220,0.08)" }}
+              className="flex items-center justify-between gap-2 pt-1.5 text-t1 v2-num"
+              style={{ borderTop: "1px solid var(--v2-inner-border, var(--v2-border))" }}
             >
+              <span className="text-muted-foreground truncate">
+                槓桿{" "}
+                <strong className="text-foreground font-medium">
+                  {pf
+                    ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                      ? `${fig.effectiveLeverage.toFixed(2)}x`
+                      : "—"
+                    : summary?.effective_leverage
+                    ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                    : "—"}
+                </strong>
+              </span>
               <span
-                className="absolute top-0 bottom-0 w-[1px] z-10"
-                style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "#E0A84B" }}
-              />
-              <div
-                className="h-full rounded-full transition-all duration-300"
+                className="shrink-0"
                 style={{
-                  width: `${Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)}%`,
-                  background:
+                  color:
                     lossUsedRatio >= 85
                       ? "var(--v2-down)"
                       : lossUsedRatio >= 50
                       ? "var(--v2-warn)"
                       : "var(--v2-up)",
                 }}
-              />
-            </div>
-            <div className="flex items-center justify-between text-t1 text-muted-foreground v2-num">
-              <span>
-                {dayPct !== null && dayPct >= 0
-                  ? "今日正收益 · 安全"
-                  : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
-              </span>
-              <span>基準 {maskMoney(dayBaseline)}</span>
-            </div>
-          </div>
-
-          {/* 4 行極簡髮絲帳本（零重複資訊） */}
-          <div
-            className="space-y-1.5 pt-2 text-t2"
-            style={{ borderTop: "1px solid var(--v2-border)" }}
-          >
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">未實現盈虧</span>
-              <span
-                className="v2-num font-medium"
-                style={{
-                  color:
-                    (fig?.upl ?? 0) > 0
-                      ? "var(--v2-up)"
-                      : (fig?.upl ?? 0) < 0
-                      ? "var(--v2-down)"
-                      : "var(--v2-fg)",
-                }}
               >
-                {pf
-                  ? maskMoney(fig?.upl ?? null, true)
-                  : maskMoney(
-                      summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
-                      true
-                    )}
+                {dayPct !== null && dayPct >= 0
+                  ? "風控安全"
+                  : `日損耗 ${lossUsedRatio.toFixed(0)}%`}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">
-                {pf ? "有效槓桿" : "已實現損益"}
-              </span>
-              <span className="v2-num text-foreground">
-                {pf
-                  ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
-                    ? `${fig.effectiveLeverage.toFixed(2)}x`
-                    : "—"
-                  : maskMoney(
-                      summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null,
-                      true
-                    )}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">
-                {pf ? "執行委託 / 保護單" : "有效槓桿"}
-              </span>
-              <span className="v2-num text-foreground">
-                {pf
-                  ? `${fig?.ordersCount ?? 0} 筆 · ${fig?.algoOrderCount ?? 0} 保護`
-                  : summary?.effective_leverage
-                  ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
-                  : "—"}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">累計手續費 / 費率</span>
-              <span className="v2-num text-muted-foreground">
-                {maskMoney(fig?.fees ?? null)} / {maskMoney(fig?.funding ?? null, true)}
-              </span>
-            </div>
-          </div>
+          ) : (
+            <>
+              {/* 日損風控安全墊（專責當日回撤警戒，與資金結構正交） */}
+              <div
+                className={`${isCompactH ? "space-y-1 pt-1.5" : "space-y-1.5 pt-2"}`}
+                style={{ borderTop: "1px solid var(--v2-inner-border, var(--v2-border))" }}
+              >
+                <div className="flex items-center justify-between text-t1">
+                  <span className="text-muted-foreground">日損風控安全墊</span>
+                  <span className="v2-num text-muted-foreground">
+                    Soft -{softLimitPct}% · Hard -{hardLimitPct}%
+                  </span>
+                </div>
+                <div
+                  className={`relative w-full rounded-full overflow-hidden ${isCompactH ? "h-1.5" : "h-2"}`}
+                  style={{ background: "rgba(244,236,220,0.08)" }}
+                >
+                  <span
+                    className="absolute top-0 bottom-0 w-[1px] z-10"
+                    style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "#E0A84B" }}
+                  />
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)}%`,
+                      background:
+                        lossUsedRatio >= 85
+                          ? "var(--v2-down)"
+                          : lossUsedRatio >= 50
+                          ? "var(--v2-warn)"
+                          : "var(--v2-up)",
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-t1 text-muted-foreground v2-num">
+                  <span>
+                    {dayPct !== null && dayPct >= 0
+                      ? "今日正收益 · 安全"
+                      : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
+                  </span>
+                  <span>基準 {maskMoney(dayBaseline)}</span>
+                </div>
+              </div>
+
+              {/* 4 行極簡髮絲帳本（緊湊態自動轉 2×2 網格零溢出） */}
+              {heightTier === "compact" ? (
+                <div
+                  className="grid grid-cols-2 gap-x-2.5 gap-y-1 pt-1.5 text-t1"
+                  style={{ borderTop: "1px solid var(--v2-inner-border, var(--v2-border))" }}
+                >
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-muted-foreground truncate">未實現</span>
+                    <span
+                      className="v2-num font-medium shrink-0"
+                      style={{
+                        color:
+                          (fig?.upl ?? 0) > 0
+                            ? "var(--v2-up)"
+                            : (fig?.upl ?? 0) < 0
+                            ? "var(--v2-down)"
+                            : "var(--v2-fg)",
+                      }}
+                    >
+                      {pf
+                        ? maskMoney(fig?.upl ?? null, true)
+                        : maskMoney(
+                            summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
+                            true
+                          )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-muted-foreground truncate">
+                      {pf ? "槓桿" : "已實現"}
+                    </span>
+                    <span className="v2-num text-foreground shrink-0">
+                      {pf
+                        ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                          ? `${fig.effectiveLeverage.toFixed(2)}x`
+                          : "—"
+                        : maskMoney(
+                            summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null,
+                            true
+                          )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-muted-foreground truncate">
+                      {pf ? "委託/保護" : "槓桿"}
+                    </span>
+                    <span className="v2-num text-foreground shrink-0">
+                      {pf
+                        ? `${fig?.ordersCount ?? 0}·${fig?.algoOrderCount ?? 0}`
+                        : summary?.effective_leverage
+                        ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-muted-foreground truncate">費/資費</span>
+                    <span className="v2-num text-muted-foreground truncate">
+                      {maskMoney(fig?.fees ?? null)}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="space-y-1.5 pt-2 text-t2"
+                  style={{ borderTop: "1px solid var(--v2-inner-border, var(--v2-border))" }}
+                >
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">未實現盈虧</span>
+                    <span
+                      className="v2-num font-medium"
+                      style={{
+                        color:
+                          (fig?.upl ?? 0) > 0
+                            ? "var(--v2-up)"
+                            : (fig?.upl ?? 0) < 0
+                            ? "var(--v2-down)"
+                            : "var(--v2-fg)",
+                      }}
+                    >
+                      {pf
+                        ? maskMoney(fig?.upl ?? null, true)
+                        : maskMoney(
+                            summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
+                            true
+                          )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      {pf ? "有效槓桿" : "已實現損益"}
+                    </span>
+                    <span className="v2-num text-foreground">
+                      {pf
+                        ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                          ? `${fig.effectiveLeverage.toFixed(2)}x`
+                          : "—"
+                        : maskMoney(
+                            summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null,
+                            true
+                          )}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">
+                      {pf ? "執行委託 / 保護單" : "有效槓桿"}
+                    </span>
+                    <span className="v2-num text-foreground">
+                      {pf
+                        ? `${fig?.ordersCount ?? 0} 筆 · ${fig?.algoOrderCount ?? 0} 保護`
+                        : summary?.effective_leverage
+                        ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">累計手續費 / 費率</span>
+                    <span className="v2-num text-muted-foreground">
+                      {maskMoney(fig?.fees ?? null)} / {maskMoney(fig?.funding ?? null, true)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
 
-        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表（移除底部多餘策略列） */}
-        <div className={`${isWide ? "col-span-8" : ""} flex min-h-0 flex-col p-3.5`}>
-          {/* On-Chart Layer HUD（懸停膠囊獨立高亮，附眼眸顯隱與移除鍵） */}
-          <div
-            className="mb-1.5 flex flex-wrap items-center gap-1.5 min-h-[22px] text-t1"
-            data-no-drag
-          >
+        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表 */}
+        <div
+          className={`${isWide ? "col-span-8" : ""} flex min-h-0 flex-col ${
+            isMicroH ? "px-2.5 py-1.5" : isCompactH ? "px-3 py-2" : "p-3.5"
+          }`}
+        >
+          {/* On-Chart Layer HUD（微型態隱藏膠囊列，把 100% 高度讓給走勢曲線） */}
+          {!isMicroH && (
+            <div
+              className={`${isCompactH ? "mb-1" : "mb-1.5"} flex flex-wrap items-center gap-1.5 min-h-[20px] text-t1`}
+              data-no-drag
+            >
             {/* 主曲線狀態膠囊 */}
             <span
               onMouseEnter={() => setIsolatedLayerId("__main__")}
@@ -1415,9 +1572,14 @@ export function V2EquityCard() {
               );
             })}
           </div>
+          )}
 
-          {/* 像素級雙窗格 SVG 畫布容器 */}
-          <div ref={chartBoxRef} className="relative flex-1 min-h-[190px] w-full overflow-hidden">
+          {/* 像素級雙窗格 SVG 畫布容器（2A 與 2B 皆解除硬鎖，隨容器高度完整縮放不裁底） */}
+          <div
+            ref={chartBoxRef}
+            data-testid="v2-equity-chart-box"
+            className="relative flex-1 min-h-0 w-full overflow-hidden"
+          >
             {primaryCurve.length < 2 ? (
               <div className="grid h-full place-items-center text-t2 text-muted-foreground">
                 {pf?.loading ? "正在載入權益曲線…" : "目前區間尚無足夠權益快照點"}

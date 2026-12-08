@@ -16,6 +16,7 @@ import {
   replaceLeafCard,
   moveAndSplit,
   countLeaves,
+  getAllCardIds,
   getAllLeaves,
   addTabToLeaf,
   switchLeafTab,
@@ -304,12 +305,7 @@ function sanitizeAndPruneTree(root: LayoutNode | null): LayoutNode | null {
   let hasBots = leaves.some((l) => l.cardId === "bots");
 
   for (const leaf of leaves) {
-    if (leaf.cardId === "market_watch" || leaf.cardId === "strategy_intents") {
-      if (tree) {
-        const next = removeLeaf(tree, leaf.id);
-        if (next) tree = next;
-      }
-    } else if (leaf.cardId === "positions") {
+    if (leaf.cardId === "positions") {
       // 4A 定案：持倉明細已併入策略實例與持倉 (bots)
       if (!hasBots && tree) {
         tree = replaceLeafCard(tree, leaf.id, "bots");
@@ -597,8 +593,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
 
   addNewCard: (cardId) => {
     const currentTree = get().rootNode;
-    const currentLeaves = getAllLeaves(currentTree);
-    const activeIds = currentLeaves.map((l) => l.cardId);
+    const activeIds = getAllCardIds(currentTree);
 
     if (activeIds.includes(cardId)) return;
 
@@ -613,8 +608,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
 
   toggleCardStable: (cardId) => {
     const currentTree = get().rootNode;
-    const currentLeaves = getAllLeaves(currentTree);
-    const activeIds = currentLeaves.map((l) => l.cardId);
+    const activeIds = getAllCardIds(currentTree);
 
     let nextActive: CardId[];
     if (activeIds.includes(cardId)) {

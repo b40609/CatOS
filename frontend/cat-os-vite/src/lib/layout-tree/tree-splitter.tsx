@@ -3,12 +3,16 @@ import { cn } from "@/lib/utils";
 import type { SplitDirection } from "./types";
 import { useLayoutStore, type SeamStyle } from "@/state/layoutStore";
 
+export type ExtendedSeamStyle = SeamStyle | "micro";
+
 interface TreeSplitterProps {
   direction: SplitDirection;
   currentRatio: number;
   onRatioChange: (newRatio: number, persist: boolean) => void;
   onReset: () => void;
-  seamStyle?: SeamStyle;
+  seamStyle?: ExtendedSeamStyle;
+  /** 縱向最小像素防壓爆底線（預設 120px，可依軸 2 / 軸 3 調整） */
+  minColPixel?: number;
 }
 
 export function TreeSplitter({
@@ -17,9 +21,10 @@ export function TreeSplitter({
   onRatioChange,
   onReset,
   seamStyle: propSeamStyle,
+  minColPixel = 120,
 }: TreeSplitterProps) {
   const storeSeamStyle = useLayoutStore((s) => s.seamStyle);
-  const seamStyle = propSeamStyle || storeSeamStyle || "seamless";
+  const seamStyle: ExtendedSeamStyle = propSeamStyle || storeSeamStyle || "seamless";
 
   const [isDragging, setIsDragging] = useState(false);
   const splitterRef = useRef<HTMLDivElement>(null);
@@ -49,8 +54,8 @@ export function TreeSplitter({
     let latestRatio = startRatio;
 
     // 業界標準安全底線 (VS Code / Bloomberg / TradingView 規格)：
-    // 橫向寬度至少 260px，縱向高度至少 120px，防止被拉出畸形死角
-    const minPixel = isRow ? 260 : 120;
+    // 橫向寬度至少 260px，縱向高度依設定防壓爆底線，防止被拉出畸形死角
+    const minPixel = isRow ? 260 : minColPixel;
     const minRatio = Math.max(0.12, Math.min(0.42, minPixel / containerSize));
     const maxRatio = 1 - minRatio;
 
@@ -87,19 +92,27 @@ export function TreeSplitter({
   return (
     <div
       ref={splitterRef}
+      data-tree-splitter={direction}
       onPointerDown={handlePointerDown}
       onDoubleClick={onReset}
       className={cn(
-        "relative flex items-center justify-center select-none group touch-none shrink-0 transition-colors z-20",
+        "relative flex items-center justify-center select-none group touch-none shrink-0 z-20",
         seamStyle === "compact" && (
           isRow
             ? "w-[8px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
             : "h-[8px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
         ),
+        /* 1B 極密微隙：精準 3px 暗溝槽＋隱藏 7px 透明拖曳熱區 */
+        seamStyle === "micro" && (
+          isRow
+            ? "w-[3px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
+            : "h-[3px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
+        ),
+        /* 1A VS Code / Allotment 貼邊共享 1px 暗線＋4px 透明浮動 Sash（零版面推擠） */
         seamStyle === "seamless" && (
           isRow
-            ? "w-2.5 cursor-col-resize self-stretch -mx-[4px]"
-            : "h-2.5 cursor-row-resize w-full -my-[4px]"
+            ? "w-[1px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[3px] before:z-10"
+            : "h-[1px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[3px] before:z-10"
         ),
         seamStyle === "floating" && (
           isRow
@@ -107,27 +120,36 @@ export function TreeSplitter({
             : "h-2.5 cursor-row-resize w-full -my-[3px]"
         )
       )}
-      title="拖曳自由拉伸 · 雙擊還原 50:50"
+      title="拖曳自由拉伸 · 雙擊還原預設比例"
     >
-      {/* 分割線本體 (Bloomberg AIM 5px 微隙：平時內斂 1px 暗線，hover 浮現金色鐳射導軌) */}
+      {/* 分割線本體：1A 平時 1px 低對比共享暗線，hover 延遲 80ms 淡入香檳金導軌 */}
       <div
         className={cn(
-          "transition-all duration-150 pointer-events-none",
-          isRow ? "h-full w-[1px]" : "w-full h-[1px]",
+          "pointer-events-none transition-all",
+          seamStyle === "seamless" ? "duration-150 delay-75 group-hover:delay-75" : "duration-150",
+          isRow ? "h-full" : "w-full",
           seamStyle === "compact" && (
             isDragging
-              ? "bg-primary shadow-[0_0_10px_var(--primary)] w-[1.5px] h-[1.5px]"
-              : "bg-transparent group-hover:bg-primary/85"
+              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
+              : cn("bg-transparent group-hover:bg-primary/85", isRow ? "w-[1px]" : "h-[1px]")
+          ),
+          seamStyle === "micro" && (
+            isDragging
+              ? cn("bg-primary shadow-[0_0_8px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
+              : cn("bg-transparent group-hover:bg-primary/80", isRow ? "w-[1.5px]" : "h-[1.5px]")
           ),
           seamStyle === "seamless" && (
             isDragging
-              ? "bg-primary shadow-[0_0_10px_var(--primary)] w-[1.5px] h-[1.5px]"
-              : "bg-border/75 group-hover:bg-primary group-hover:shadow-[0_0_8px_var(--primary)]"
+              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
+              : cn(
+                  "bg-[rgba(244,236,220,0.085)] group-hover:bg-primary group-hover:shadow-[0_0_8px_var(--primary)]",
+                  isRow ? "w-[1px] group-hover:w-[2px]" : "h-[1px] group-hover:h-[2px]"
+                )
           ),
           seamStyle === "floating" && (
             isDragging
-              ? "bg-primary shadow-[0_0_10px_var(--primary)]"
-              : "bg-transparent group-hover:bg-primary/80 group-hover:shadow-[0_0_6px_var(--primary)]"
+              ? cn("bg-primary shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
+              : cn("bg-transparent group-hover:bg-primary/80", isRow ? "w-[1px]" : "h-[1px]")
           )
         )}
       />

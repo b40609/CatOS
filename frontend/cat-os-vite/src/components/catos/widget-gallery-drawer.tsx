@@ -21,7 +21,7 @@ import {
   POPULAR_SWAP_SYMBOLS,
   type BarTimeframe,
 } from "@/state/microWidgetStore";
-import { getAllLeaves } from "@/lib/layout-tree/tree-ops";
+import { getAllCardIds } from "@/lib/layout-tree/tree-ops";
 import { ALL_CARDS } from "./card-registry";
 import { cn } from "@/lib/utils";
 
@@ -94,8 +94,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
 
   const activeProfile = profiles.find((p) => p.id === currentProfileId) || profiles[0];
   const customProfiles = profiles.filter((p) => !p.isSystem);
-  const currentLeaves = getAllLeaves(rootNode);
-  const activeCardIds = currentLeaves.map((l) => l.cardId);
+  const activeCardIds = getAllCardIds(rootNode);
 
   // 頂部狀態列微模組 Store
   const {
@@ -116,7 +115,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
 
   const mountedHeaderCount =
     (klineClockMounted ? 1 : 0) + (fundingClockMounted ? 1 : 0) + (marketTapeMounted ? 1 : 0);
-  const totalMountedCount = currentLeaves.length + mountedHeaderCount;
+  const totalMountedCount = activeCardIds.length + mountedHeaderCount;
   const totalAvailableModules = ALL_CARDS.length + 3;
 
   // 快捷鍵 ESC 關閉
@@ -227,7 +226,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
               <LayoutGrid className="size-3 text-emerald-400" />
               <span>版面大卡</span>
               <span className="text-t1 font-mono px-1 rounded bg-black/30 text-emerald-400">
-                {currentLeaves.length}/{ALL_CARDS.length}
+                {activeCardIds.length}/{ALL_CARDS.length}
               </span>
             </button>
 
@@ -441,7 +440,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
             <div className="space-y-2">
               <div className="flex items-center justify-between px-1 text-t2 font-mono text-muted-foreground/75">
                 <span>點擊切換開關 · 左側儀表板即時響應</span>
-                <span>{currentLeaves.length} 張開啟</span>
+                <span>{activeCardIds.length} 張開啟</span>
               </div>
 
               <div className="space-y-1.5">
@@ -833,7 +832,7 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
               {activeTab === "profiles"
                 ? `當前：${activeProfile?.shortName || activeProfile?.name || "預設排版"}`
                 : activeTab === "workspace"
-                ? `已掛載 ${currentLeaves.length} 卡 · 120 FPS 無縫重排`
+                ? `已掛載 ${activeCardIds.length} 卡 · 120 FPS 無縫重排`
                 : "頂部行情總線跳動中"}
             </span>
           </div>
