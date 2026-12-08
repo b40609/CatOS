@@ -309,7 +309,7 @@ export function ChartLayersPopover({
         checked: flags.showHwm,
       },
     ],
-    [flags.showRiskLines, flags.showDrawdown, flags.showHwm]
+    [flags.showRiskLines, flags.showDrawdown, flags.showHwm, isPortfolio]
   );
 
   const advToggleRows = useMemo(

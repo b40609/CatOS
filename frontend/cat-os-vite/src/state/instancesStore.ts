@@ -37,45 +37,29 @@ export const INSTANCES_PERSIST_KEY = "portfolio:instances";
 export const DEFAULT_INSTANCES_POLL_MS = 15_000;
 const MIN_REVALIDATE_MS = 4_000;
 
+function canonicalizeValue(val: unknown): unknown {
+  if (val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map(canonicalizeValue);
+  const obj = val as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    const v = obj[k];
+    if (v !== undefined) {
+      out[k] = canonicalizeValue(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * 完整確定性指紋（涵蓋 InstancesResponse 全部欄位與巢狀結構，且對物件鍵順序免疫）：
+ * - 確保 HTTP 200 回應中任何安全／排程／風控／持倉／歸屬／事件欄位（如 scheduler.thread_alive）翻轉時，
+ *   100% 替換記憶體快照並觸發告警投影，絕不把舊快照標成最新。
+ * - 真正 HTTP 304 Not Modified 由物件參考相等（res === liveSnapshot.data）O(1) 短路。
+ */
 export function computeInstancesFingerprint(res: InstancesResponse): string {
-  const acc = res.account;
-  const instSig = res.instances
-    .map((i) => `${i.strategy_id}:${i.state}:${i.alloc_pct}:${i.multiplier}:${i.pnl_usdt}:${i.updated_at ?? ""}:${i.last_run?.ts ?? ""}:${i.pending_run ? 1 : 0}`)
-    .join("|");
-  const lastEv = res.events.length ? res.events[0]?.id ?? res.events.length : 0;
-  const lastOrd = res.recent_orders.length ? `${res.recent_orders[0]?.cl_ord_id ?? ""}:${res.recent_orders[0]?.state ?? ""}` : "";
-  const curveLen = res.equity_curve.length;
-  const curveTail = curveLen ? res.equity_curve[curveLen - 1]?.join(",") : "";
-  return [
-    acc?.ts ?? "noacc",
-    acc?.equity_usdt ?? "",
-    acc?.upl_usdt ?? "",
-    acc?.margin_usage_pct ?? "",
-    acc?.positions.length ?? 0,
-    acc?.pending_orders.length ?? 0,
-    acc?.algo_orders.length ?? 0,
-    res.kill_switch_engaged ? 1 : 0,
-    res.disaster_latched ? 1 : 0,
-    res.day_baseline_known ? 1 : 0,
-    res.day_baseline_usdt ?? "",
-    res.day_dd_pct ?? "",
-    res.disaster_daily_loss_pct ?? "",
-    res.single_coin_dir_cap_pct ?? "",
-    res.contract_leverage ?? "",
-    res.live_locked ? 1 : 0,
-    res.spot_permission_missing ? 1 : 0,
-    res.fees_total_usdt ?? "",
-    res.funding_total_usdt ?? "",
-    res.orders_total_count ?? 0,
-    res.scheduler?.next_run_at ?? "",
-    res.scheduler?.error ?? "",
-    res.scheduler?.last_monitor_at ?? "",
-    lastEv,
-    lastOrd,
-    curveLen,
-    curveTail,
-    instSig,
-  ].join("#");
+  return JSON.stringify(canonicalizeValue(res));
 }
 
 function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerprint: string } {
@@ -166,8 +150,13 @@ export async function refreshLiveInstances(force = false): Promise<void> {
       const res = await instancesApi.list();
       const now = Date.now();
       lastFetchedAt = now;
-      writePersistedSnapshot(INSTANCES_PERSIST_KEY, res, undefined, now);
-      const fp = computeInstancesFingerprint(res);
+      const isSameRef = res === liveSnapshot.data;
+      if (!isSameRef) {
+        writePersistedSnapshot(INSTANCES_PERSIST_KEY, res, undefined, now);
+      } else if (liveSnapshot.data) {
+        writePersistedSnapshot(INSTANCES_PERSIST_KEY, liveSnapshot.data, undefined, now);
+      }
+      const fp = isSameRef && liveFingerprint ? liveFingerprint : computeInstancesFingerprint(res);
       const pollFloor = effectivePollMs() || DEFAULT_INSTANCES_POLL_MS;
       if (
         fp === liveFingerprint &&

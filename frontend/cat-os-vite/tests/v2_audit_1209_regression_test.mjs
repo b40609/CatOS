@@ -483,3 +483,116 @@ test('M4 行為驗證：sessionStorage 快照保留時間戳，超過 2 個輪�
   assert.ok(!recoveredHtml.includes('v2-equity-error-alert'), '恢復連線後錯誤橫幅應自動清除');
   assert.ok(!recoveredHtml.includes('舊快照'), '恢復連線後不再標示舊快照');
 });
+
+test('M4 R1 安全回歸：F5 水合舊快照後，首個 HTTP 200 單獨翻轉 scheduler.thread_alive=false 必更新記憶體資料並觸發 pf-scheduler 告警，且後續 HTTP 304 沿用同一物件參考', async () => {
+  const storeMod = await server.ssrLoadModule('/src/state/instancesStore.ts');
+  const pfDashMod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
+
+  globalThis.sessionStorage.clear();
+  storeMod.invalidateInstancesCache();
+
+  const aliveState = buildPortfolioFixture();
+  const stoppedSchedState = buildPortfolioFixture({
+    scheduler: {
+      ...aliveState.scheduler,
+      thread_alive: false,
+    },
+  });
+
+  // 1) F5 由 sessionStorage 水合 60 秒前的舊快照（當時 scheduler.thread_alive = true）
+  const storageKey = 'catos:swr:v1:portfolio:instances';
+  const oldTs = Date.now() - 60_000;
+  globalThis.sessionStorage.setItem(
+    storageKey,
+    JSON.stringify({ v: 1, ts: oldTs, data: aliveState }),
+  );
+  const hydrated = storeMod.hydrateLiveInstancesFromStorage();
+  assert.equal(hydrated.fetchedAt, oldTs);
+  assert.equal(hydrated.hydratedFromCache, true);
+  assert.equal(hydrated.data.scheduler.thread_alive, true);
+  assert.equal(
+    pfDashMod.derivePortfolioFreshness({
+      hasData: true,
+      error: hydrated.error,
+      fetchedAt: hydrated.fetchedAt,
+      hydratedFromCache: hydrated.hydratedFromCache,
+    }).isStale,
+    true,
+  );
+
+  // 2) 首個 HTTP 200 僅翻轉 scheduler.thread_alive = false（其餘欄位皆不變）
+  let currentEtag = 'W/"sched-dead-v2"';
+  fetchHandler = async (_input, init) => {
+    const inm = init?.headers?.['If-None-Match'] ?? init?.headers?.['if-none-match'] ?? null;
+    if (inm === currentEtag) {
+      return new Response(null, { status: 304, headers: { ETag: currentEtag } });
+    }
+    return new Response(JSON.stringify(stoppedSchedState), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', ETag: currentEtag },
+    });
+  };
+
+  await storeMod.refreshLiveInstances(true);
+  const after200 = storeMod.getLiveSnapshot();
+  assert.equal(
+    after200.data.scheduler.thread_alive,
+    false,
+    'HTTP 200 回報 scheduler.thread_alive=false 時，記憶體 data 必須立即更新，絕不可保留舊快照',
+  );
+  assert.equal(after200.hydratedFromCache, false);
+  assert.ok(after200.fetchedAt > oldTs, '成功取得新 200 後 fetchedAt 應推進至最新時間');
+  assert.equal(
+    pfDashMod.derivePortfolioFreshness({
+      hasData: true,
+      error: after200.error,
+      fetchedAt: after200.fetchedAt,
+      hydratedFromCache: after200.hydratedFromCache,
+    }).isStale,
+    false,
+  );
+  const actionIds = pfDashMod.portfolioActionItems(after200.data).map((a) => a.id);
+  assert.ok(
+    actionIds.includes('pf-scheduler'),
+    `排程執行緒停止後必須立即產出 pf-scheduler 安全告警，實際為：${JSON.stringify(actionIds)}`,
+  );
+
+  // 3) 緊接著下一輪輪詢收到 HTTP 304 Not Modified，必須沿用同一份已驗證 data 物件參考（零無謂重繪）
+  const validatedRef = after200.data;
+  await storeMod.refreshLiveInstances(true);
+  assert.equal(
+    storeMod.getLiveSnapshot().data,
+    validatedRef,
+    'HTTP 304 應維持同一份已驗證的 data 物件參考',
+  );
+
+  // 4) 確定性指紋對物件 key 插入順序免疫，但對深層任一欄位（如 inst.last_run.ok）敏感
+  const reordered = {
+    live_locked: aliveState.live_locked,
+    ...aliveState,
+    scheduler: {
+      thread_alive: aliveState.scheduler.thread_alive,
+      enabled: aliveState.scheduler.enabled,
+      next_run_at: aliveState.scheduler.next_run_at,
+      daily_run_time_taipei: aliveState.scheduler.daily_run_time_taipei,
+    },
+  };
+  assert.equal(
+    storeMod.computeInstancesFingerprint(aliveState),
+    storeMod.computeInstancesFingerprint(reordered),
+    '相同內容不同鍵順序之物件應產生相同指紋',
+  );
+  const runFailedState = buildPortfolioFixture({
+    instances: [
+      {
+        ...aliveState.instances[0],
+        last_run: { ...aliveState.instances[0].last_run, ok: false, halt_reason: 'unknown_order' },
+      },
+    ],
+  });
+  assert.notEqual(
+    storeMod.computeInstancesFingerprint(aliveState),
+    storeMod.computeInstancesFingerprint(runFailedState),
+    '深層策略執行失敗狀態翻轉必須改變指紋',
+  );
+});
