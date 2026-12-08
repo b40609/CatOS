@@ -1102,6 +1102,7 @@ export function V2EquityCard() {
     masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
 
   const isWide = cardW >= 520;
+  const isTightWide = isWide && cardW < 640;
   const isNarrowLeftCol = isWide && cardW < 760;
   const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
@@ -1214,9 +1215,10 @@ export function V2EquityCard() {
       >
         {/* 左欄：純淨無框總權益 ＋ 日損安全墊細條 ＋ 2×2 無盒對齊關鍵指標 */}
         <div
+          data-testid="v2-equity-left"
           className={`${
             isWide
-              ? "col-span-4 flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll"
+              ? `${isTightWide ? "col-span-5" : "col-span-4"} flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll`
               : ""
           } ${
             isMicroH
@@ -1563,7 +1565,7 @@ export function V2EquityCard() {
 
         {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表 */}
         <div
-          className={`${isWide ? "col-span-8" : ""} flex min-h-0 flex-col ${
+          className={`${isWide ? (isTightWide ? "col-span-7" : "col-span-8") : ""} flex min-h-0 flex-col ${
             isMicroH ? "px-3 py-1.5" : isCompactH ? "px-3.5 py-2" : "pl-2 pr-4 pt-2 pb-3.5"
           }`}
         >

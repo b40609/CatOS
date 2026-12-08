@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/utils";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 interface WorkspaceGridProps {
   renderCard: (cardId: CardId) => ReactNode;
@@ -109,14 +110,22 @@ interface UndoCloseSnapshot {
   label: string;
 }
 
-/** 各分割線雙擊還原的預設黃金比例（涵蓋 v2 總覽樹與舊版相容樹） */
+/** 各分割線雙擊還原的預設黃金比例（涵蓋 v2 總覽樹、四象限、展開列與舊版相容樹） */
 const DEFAULT_SPLIT_RATIOS: Record<string, number> = {
   "v2-split-root": 0.46,
   "v2-split-top": 0.62,
   "v2-split-bottom": 0.58,
+  "v2-split-quad-root": 0.5,
+  "v2-split-quad-left": 0.5,
+  "v2-split-quad-right": 0.5,
   "v2-scroll-outer": 0.72,
   "v2-scroll-bottom": 0.5,
-  "split-root": 0.6,
+  "v2-scroll-extra-row": 0.36,
+  "v2-scroll-extra-right": 0.52,
+  "split-root": 0.46,
+  "split-top-tier": 0.62,
+  "split-bottom-tier": 0.58,
+  "split-bottom-left": 0.52,
 };
 
 /** 計算五分區落點並加上 ±3.5% 防抖遲滯帶（源自 FlexLayout + VS Code 邊緣演算法） */
@@ -216,9 +225,11 @@ function EmptyWorkspacePrompt() {
           </p>
         </div>
 
-        {/* 推薦預設排版卡片網格 (4 個主要推薦 + 單卡) */}
+        {/* 推薦預設排版卡片網格 (4 個主要預設佈局) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 w-full mt-1">
-          {RECOMMENDED_PRESETS.filter((p) => p.id !== "empty" && p.id !== "focus_positions").map((preset) => (
+          {RECOMMENDED_PRESETS.filter((p) =>
+            p.id === "tsplit" || p.id === "full9" || p.id === "quad" || p.id === "focus_positions"
+          ).map((preset) => (
             <button
               key={preset.id}
               type="button"
@@ -1248,23 +1259,24 @@ export function WorkspaceGrid({
 
         {/* 滿版專注頂部居中極簡透明灰還原膠囊（絕不遮擋卡片右上分段控制鈕） */}
         {maximizedLeaf && (
-          <button
-            type="button"
-            data-testid="v2-focus-restore-pill"
-            onClick={handleRestoreMaximize}
-            className="pointer-events-auto absolute top-2 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-t1 font-medium text-foreground/90 transition-colors hover:text-foreground cursor-pointer"
-            style={{
-              background: "rgba(20, 22, 28, 0.84)",
-              WebkitBackdropFilter: "blur(16px)",
-              backdropFilter: "blur(16px)",
-              border: "1px solid rgba(255, 255, 255, 0.18)",
-              boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.55)",
-            }}
-            title="雙擊標題列或按 Esc 還原分割檢視"
-          >
-            <Minimize2 className="size-3 opacity-80" />
-            <span>滿版專注 · 雙擊或 Esc 還原</span>
-          </button>
+          <V2Tooltip label="還原分割檢視" desc="也可雙擊標題列還原" shortcut="Esc" side="bottom">
+            <button
+              type="button"
+              data-testid="v2-focus-restore-pill"
+              onClick={handleRestoreMaximize}
+              className="pointer-events-auto absolute top-2 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-t1 font-medium text-foreground/90 transition-colors hover:text-foreground cursor-pointer"
+              style={{
+                background: "rgba(20, 22, 28, 0.84)",
+                WebkitBackdropFilter: "blur(16px)",
+                backdropFilter: "blur(16px)",
+                border: "1px solid rgba(255, 255, 255, 0.18)",
+                boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 8px 24px rgba(0, 0, 0, 0.55)",
+              }}
+            >
+              <Minimize2 className="size-3 opacity-80" />
+              <span>滿版專注 · 雙擊或 Esc 還原</span>
+            </button>
+          </V2Tooltip>
         )}
       </div>
 

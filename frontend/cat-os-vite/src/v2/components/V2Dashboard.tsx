@@ -2,8 +2,12 @@ import { useEffect, useRef } from "react";
 import { WorkspaceGrid } from "@/components/catos/workspace-grid";
 import { WidgetGalleryDrawer } from "@/components/catos/widget-gallery-drawer";
 import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card";
-import { useLayoutStore, type CardId } from "@/state/layoutStore";
-import { getAllCardIds, getAllLeaves } from "@/lib/layout-tree/tree-ops";
+import { useLayoutStore, type CardId, type LayoutPresetId } from "@/state/layoutStore";
+import {
+  collapseTreeToTabbed,
+  expandTabbedTreeToScroll,
+  getAllLeaves,
+} from "@/lib/layout-tree/tree-ops";
 import type { ExtendedSeamStyle } from "@/lib/layout-tree/tree-splitter";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
@@ -11,10 +15,7 @@ import {
   MIN_HEIGHTS_3A,
   MIN_HEIGHTS_3C,
   MIN_HEIGHTS_SHORT_TEST,
-  buildV2SevenCardScrollTree,
-  buildV2SevenCardTabbedTree,
   buildV2Short175Tree,
-  buildV2Standard4Tree,
   useV2LayoutLabStore,
 } from "@/v2/store/v2LayoutLabStore";
 import { V2EnvDataScope } from "./V2EnvDataScope";
@@ -57,12 +58,13 @@ function DashboardWorkspace() {
   const layoutDrawerOpen = useV2WorkspaceStore((s) => s.editMode);
   const setLayoutDrawerOpen = useV2WorkspaceStore((s) => s.setEditMode);
   const setRootNode = useLayoutStore((s) => s.setRootNode);
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
 
   const multiCardMode = useV2LayoutLabStore((s) => s.multiCardMode);
   const setMultiCardMode = useV2LayoutLabStore((s) => s.setMultiCardMode);
   const activeScene = useV2LayoutLabStore((s) => s.activeScene);
   const sceneTick = useV2LayoutLabStore((s) => s.sceneTick);
-  const triggerScene = useV2LayoutLabStore((s) => s.triggerScene);
+  const clearActiveScene = useV2LayoutLabStore((s) => s.clearActiveScene);
 
   const prevModeRef = useRef(multiCardMode);
   const prevSceneTickRef = useRef(0);
@@ -71,51 +73,59 @@ function DashboardWorkspace() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!localStorage.getItem(V2_INIT_FLAG_KEY)) {
-      setRootNode(buildV2Standard4Tree(), true);
+      applyLayoutPreset("tsplit", { multiCardMode, silent: true });
       try {
         localStorage.setItem(V2_INIT_FLAG_KEY, "1");
       } catch {}
     }
-  }, [setRootNode]);
+  }, [applyLayoutPreset, multiCardMode]);
 
-  // 快捷場景（4卡 / 7卡全開 / 拉矮壓測）同步套用到 3A 或 3C 分割樹
+  // 快捷場景（含 URL query ?scene=4cards|7cards|short175）同步套用
   useEffect(() => {
     if (sceneTick === prevSceneTickRef.current) return;
     prevSceneTickRef.current = sceneTick;
 
     if (activeScene === "4cards") {
-      setRootNode(buildV2Standard4Tree(), true);
+      applyLayoutPreset("tsplit", { multiCardMode, silent: true });
     } else if (activeScene === "short175") {
       setRootNode(buildV2Short175Tree(), true);
     } else if (activeScene === "7cards") {
-      setRootNode(
-        multiCardMode === "3C" ? buildV2SevenCardScrollTree() : buildV2SevenCardTabbedTree(),
-        true
-      );
+      applyLayoutPreset("full9", { multiCardMode, silent: true });
     }
-  }, [sceneTick, activeScene, multiCardMode, setRootNode]);
+  }, [sceneTick, activeScene, multiCardMode, applyLayoutPreset, setRootNode]);
 
-  // 切換 3A（一屏分頁）↔ 3C（舒展捲動）時，智慧轉換 6–7 卡結構
+  // 切換 3A（分頁疊合）↔ 3C（展開捲動）時，完全依據目前真實分割樹無損轉換，不拿過時 scene 覆寫單卡或自訂佈局
   useEffect(() => {
     const prev = prevModeRef.current;
     prevModeRef.current = multiCardMode;
     if (prev === multiCardMode) return;
 
     const currentTree = useLayoutStore.getState().rootNode;
+    if (!currentTree) return;
     const leaves = getAllLeaves(currentTree);
     const hasTabs = leaves.some((l) => l.tabs && l.tabs.length > 1);
-    const allIds = getAllCardIds(currentTree);
 
     if (multiCardMode === "3C") {
-      if (hasTabs || activeScene === "7cards" || allIds.length >= 6) {
-        setRootNode(buildV2SevenCardScrollTree(), true);
+      if (hasTabs) {
+        const expanded = expandTabbedTreeToScroll(currentTree);
+        if (expanded && expanded !== currentTree) {
+          setRootNode(expanded, true);
+        }
       }
     } else {
-      if (activeScene === "7cards" || (!hasTabs && allIds.length >= 6)) {
-        setRootNode(buildV2SevenCardTabbedTree(), true);
+      if (leaves.length > 4) {
+        const collapsed = collapseTreeToTabbed(currentTree);
+        if (collapsed && collapsed !== currentTree) {
+          setRootNode(collapsed, true);
+        }
       }
     }
-  }, [multiCardMode, activeScene, setRootNode]);
+  }, [multiCardMode, setRootNode]);
+
+  const handleApplyPreset = (presetId: LayoutPresetId) => {
+    clearActiveScene();
+    applyLayoutPreset(presetId, { multiCardMode });
+  };
 
   // 快捷鍵 Alt+M / Alt+W 開啟看板排版與卡片庫抽屜
   useEffect(() => {
@@ -158,13 +168,14 @@ function DashboardWorkspace() {
         enableTabStacking={multiCardMode === "3A"}
       />
 
-      {/* 版面與卡片配置抽屜：含 3A 一屏分頁 / 3C 舒展捲動雙模式切換、快速 4/7 卡場景與卡片開關 */}
+      {/* 版面與卡片配置抽屜：含 3A 分頁疊合 / 3C 展開捲動切換、預設佈局、自訂工作區與卡片開關 */}
       <WidgetGalleryDrawer
         isOpen={layoutDrawerOpen}
         onClose={() => setLayoutDrawerOpen(false)}
         multiCardMode={multiCardMode}
         onChangeMultiCardMode={setMultiCardMode}
-        onApplyQuickScene={(sc) => triggerScene(sc)}
+        onApplyPreset={handleApplyPreset}
+        onApplyQuickScene={(sc) => handleApplyPreset(sc === "7cards" ? "full9" : "tsplit")}
       />
     </div>
   );

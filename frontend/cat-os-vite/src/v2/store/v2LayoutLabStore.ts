@@ -5,8 +5,8 @@ import type { CardId } from "@/state/layoutStore";
 /** 多卡工作區顯示策略（已移除 3B Dockview，並存 3A 一屏分頁與 3C 舒展捲動） */
 export type MultiCardMode = "3A" | "3C";
 
-/** 一鍵快捷場景（含 short175 供自動化壓測） */
-export type WorkspaceScenePreset = "4cards" | "7cards" | "short175";
+/** 一鍵快捷場景（含 short175 供自動化壓測，custom 代表已切換至預設佈局或自訂排版） */
+export type WorkspaceScenePreset = "4cards" | "7cards" | "short175" | "custom";
 
 const STORAGE_KEY = "catos_v2_workspace_mode_v1";
 
@@ -238,6 +238,7 @@ interface V2LayoutLabState {
   sceneTick: number;
   setMultiCardMode: (v: MultiCardMode) => void;
   triggerScene: (scene: WorkspaceScenePreset) => void;
+  clearActiveScene: () => void;
 }
 
 const initialQuery = readQueryOverrides();
@@ -254,5 +255,9 @@ export const useV2LayoutLabStore = create<V2LayoutLabState>((set) => ({
 
   triggerScene: (activeScene) => {
     set((s) => ({ activeScene, sceneTick: s.sceneTick + 1 }));
+  },
+
+  clearActiveScene: () => {
+    set((s) => (s.activeScene === "custom" ? s : { activeScene: "custom" }));
   },
 }));

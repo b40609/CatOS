@@ -69,13 +69,22 @@ function isSameAsDefault(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
     cfg.borderOpacity === SWISS_NOIR_DEFAULT.borderOpacity &&
     cfg.shadowDepth === SWISS_NOIR_DEFAULT.shadowDepth &&
     cfg.wallpaper === SWISS_NOIR_DEFAULT.wallpaper &&
+    cfg.wallpaperUrl === SWISS_NOIR_DEFAULT.wallpaperUrl &&
+    cfg.wallpaperOpacity === SWISS_NOIR_DEFAULT.wallpaperOpacity &&
+    cfg.wallpaperBlur === SWISS_NOIR_DEFAULT.wallpaperBlur &&
     cfg.accentHue === SWISS_NOIR_DEFAULT.accentHue &&
     cfg.accentSat === SWISS_NOIR_DEFAULT.accentSat &&
     cfg.accentLight === SWISS_NOIR_DEFAULT.accentLight &&
     cfg.tintStrength === SWISS_NOIR_DEFAULT.tintStrength &&
+    cfg.accentOnSidebar === SWISS_NOIR_DEFAULT.accentOnSidebar &&
+    cfg.accentOnCardGlow === SWISS_NOIR_DEFAULT.accentOnCardGlow &&
     cfg.fontFamily === SWISS_NOIR_DEFAULT.fontFamily &&
     cfg.fontScale === SWISS_NOIR_DEFAULT.fontScale &&
+    cfg.monoTracking === SWISS_NOIR_DEFAULT.monoTracking &&
+    cfg.contrastBoost === SWISS_NOIR_DEFAULT.contrastBoost &&
     cfg.cardRadius === SWISS_NOIR_DEFAULT.cardRadius &&
+    cfg.density === SWISS_NOIR_DEFAULT.density &&
+    cfg.motionScale === SWISS_NOIR_DEFAULT.motionScale &&
     cfg.colorConvention === SWISS_NOIR_DEFAULT.colorConvention &&
     cfg.language === SWISS_NOIR_DEFAULT.language
   );
