@@ -23,13 +23,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useRouter } from "@/lib/router";
-import {
-  useV2WorkspaceStore,
-  type V2AppearanceMode,
-} from "@/v2/store/v2WorkspaceStore";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { BUILTIN_PROFILES, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { usePresence } from "@/v2/hooks/usePresence";
-import { APPEARANCE_MODE_META } from "./AppearanceControls";
 
 interface CommandItem {
   id: string;
@@ -56,7 +52,6 @@ export function V2CommandPalette() {
   const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const setNotificationsOpen = useV2WorkspaceStore((s) => s.setNotificationsOpen);
   const setEditMode = useV2WorkspaceStore((s) => s.setEditMode);
-  const setAppearanceMode = useV2WorkspaceStore((s) => s.setAppearanceMode);
   const applyProfile = useV2ThemeStore((s) => s.applyProfile);
 
   const { navigate, path } = useRouter();
@@ -80,20 +75,6 @@ export function V2CommandPalette() {
       navigate(to);
     };
 
-    const pickMode = (mode: V2AppearanceMode) => () => {
-      setOpen(false);
-      setAppearanceMode(mode);
-      const meta = APPEARANCE_MODE_META[mode];
-      if (mode === "D") {
-        navigate("/settings");
-      } else if (mode === "C") {
-        openSettingsModal("surface");
-      } else {
-        setPersonalizationOpen(true);
-      }
-      toast(`已切換至模式 ${mode}：${meta.name}`, { duration: 1800 });
-    };
-
     const navItems: CommandItem[] = [
       { id: "nav-home", group: "頁面導覽", label: "帳戶總覽", keywords: "home overview dashboard 首頁 總覽", icon: LayoutDashboard, action: go("/") },
       { id: "nav-perf", group: "頁面導覽", label: "交易績效", keywords: "performance pnl review 績效 損益", icon: CalendarDays, action: go("/performance") },
@@ -110,12 +91,23 @@ export function V2CommandPalette() {
 
     const actionItems: CommandItem[] = [
       {
+        id: "act-appearance",
+        group: "系統操作",
+        label: "開啟外觀個人化（可拖曳浮動窗）",
+        keywords: "appearance theme floating 外觀 個人化 浮動窗 顏色 玻璃",
+        icon: SlidersHorizontal,
+        action: () => {
+          setOpen(false);
+          setPersonalizationOpen(true);
+        },
+      },
+      {
         id: "act-settings",
         group: "系統操作",
-        label: "開啟設定中心",
+        label: "開啟設定中心（置中雙欄）",
         shortcut: "Ctrl+,",
-        keywords: "settings appearance theme 設定 外觀",
-        icon: SlidersHorizontal,
+        keywords: "settings appearance theme risk 設定 外觀 風控",
+        icon: Settings,
         action: () => {
           setOpen(false);
           openSettingsModal("surface");
@@ -184,16 +176,6 @@ export function V2CommandPalette() {
       },
     ];
 
-    const modeItems: CommandItem[] = (["A", "B", "C", "D"] as const).map((m) => ({
-      id: `mode-${m}`,
-      group: "外觀視窗模式（試用比較）",
-      label: `模式 ${m}：${APPEARANCE_MODE_META[m].name}`,
-      hint: APPEARANCE_MODE_META[m].desc,
-      keywords: `mode ${m} appearance popover floating modal settings 外觀 模式`,
-      icon: SlidersHorizontal,
-      action: pickMode(m),
-    }));
-
     const presetItems: CommandItem[] = BUILTIN_PROFILES.map((p) => ({
       id: `preset-${p.id}`,
       group: "快速切換外觀場景",
@@ -208,13 +190,12 @@ export function V2CommandPalette() {
       },
     }));
 
-    return [...actionItems, ...navItems, ...modeItems, ...presetItems];
+    return [...actionItems, ...navItems, ...presetItems];
   }, [
     applyProfile,
     navigate,
     openSettingsModal,
     path,
-    setAppearanceMode,
     setEditMode,
     setEnvMode,
     setNotificationsOpen,

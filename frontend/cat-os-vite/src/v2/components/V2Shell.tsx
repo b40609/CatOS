@@ -23,7 +23,6 @@ import { PersonalizationDrawer } from "./PersonalizationDrawer";
 import { V2NotificationCenter } from "./V2NotificationCenter";
 import { V2CommandPalette } from "./V2CommandPalette";
 import { V2IconButton, V2Tooltip } from "./V2Tooltip";
-import { APPEARANCE_MODE_META } from "./AppearanceControls";
 
 interface V2ShellProps {
   children: ReactNode;
@@ -45,12 +44,10 @@ export function V2Shell({ children }: V2ShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuPresence = usePresence(mobileMenuOpen, 180);
 
-  const appearanceMode = useV2WorkspaceStore((s) => s.appearanceMode);
   const editMode = useV2WorkspaceStore((s) => s.editMode);
   const setEditMode = useV2WorkspaceStore((s) => s.setEditMode);
   const personalizationOpen = useV2WorkspaceStore((s) => s.personalizationOpen);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
-  const settingsModalOpen = useV2WorkspaceStore((s) => s.settingsModalOpen);
   const setSettingsModalOpen = useV2WorkspaceStore((s) => s.setSettingsModalOpen);
   const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const notificationsOpen = useV2WorkspaceStore((s) => s.notificationsOpen);
@@ -63,6 +60,7 @@ export function V2Shell({ children }: V2ShellProps) {
   const isZh = themeCfg.language !== "en";
   const isDashboard = path === "/";
   const isDesktopDashboard = isDashboard && !isMobile;
+  const isFloatingSidebar = !isMobile && themeCfg.sidebarStyle === "floating";
 
   // 切換頁時自動關閉手機側選單
   useEffect(() => {
@@ -84,10 +82,7 @@ export function V2Shell({ children }: V2ShellProps) {
       if (mod && e.key === ",") {
         e.preventDefault();
         const st = useV2WorkspaceStore.getState();
-        if (st.appearanceMode === "D") {
-          st.closeAllOverlays();
-          navigate("/settings");
-        } else if (st.settingsModalOpen) {
+        if (st.settingsModalOpen) {
           setSettingsModalOpen(false);
         } else {
           openSettingsModal("surface");
@@ -147,23 +142,10 @@ export function V2Shell({ children }: V2ShellProps) {
   ]);
 
   const handleAppearanceTrigger = () => {
-    if (appearanceMode === "D") {
-      useV2WorkspaceStore.getState().closeAllOverlays();
-      navigate("/settings");
-      return;
-    }
-    if (appearanceMode === "C") {
-      if (settingsModalOpen) setSettingsModalOpen(false);
-      else openSettingsModal("surface");
-      return;
-    }
     setPersonalizationOpen(!personalizationOpen);
   };
 
-  const appearanceActive =
-    (appearanceMode === "D" && path === "/settings") ||
-    (appearanceMode === "C" && settingsModalOpen) ||
-    ((appearanceMode === "A" || appearanceMode === "B") && personalizationOpen);
+  const appearanceActive = personalizationOpen;
 
   return (
     <div
@@ -220,9 +202,13 @@ export function V2Shell({ children }: V2ShellProps) {
         />
       )}
 
-      {/* 桌機左側邊欄 */}
+      {/* 桌機左側邊欄（A1 無縫純黑 / A2 6px 縫隙圓角浮島卡） */}
       {!isMobile && (
-        <div className="v2-sidebar-shell relative z-10 h-full shrink-0">
+        <div
+          className={`v2-sidebar-shell relative z-10 h-full shrink-0 ${
+            isFloatingSidebar ? "p-1.5 pr-0" : ""
+          }`}
+        >
           <V2Sidebar />
         </div>
       )}
@@ -239,7 +225,7 @@ export function V2Shell({ children }: V2ShellProps) {
             data-state={mobileMenuPresence.state}
             className="v2-drawer-left-surface relative z-10 h-full"
           >
-            <V2Sidebar onNavigate={() => setMobileMenuOpen(false)} />
+            <V2Sidebar inDrawer onNavigate={() => setMobileMenuOpen(false)} />
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -255,23 +241,29 @@ export function V2Shell({ children }: V2ShellProps) {
 
       {/* 右側主區 */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 極簡頂欄：左環境膠囊＋搜尋指令；右統一純 Icon 工具群 */}
+        {/* 極簡頂欄：與側欄頂部 h-12 齊高、全 9px 精密圓角、零老派十字切線 */}
         <header
-          className="v2-topbar flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-5"
+          className={`v2-topbar flex h-12 shrink-0 items-center justify-between gap-2 ${
+            isFloatingSidebar ? "px-2 sm:px-2.5 pt-1" : "px-3 sm:px-4"
+          }`}
           style={{
-            background: "var(--v2-shell-topbar-bg, var(--v2-bg))",
-            WebkitBackdropFilter: "var(--v2-shell-chrome-blur, none)",
-            backdropFilter: "var(--v2-shell-chrome-blur, none)",
-            borderBottom: "1px solid var(--v2-border)",
+            background: isFloatingSidebar
+              ? "transparent"
+              : "var(--v2-shell-topbar-bg, var(--v2-bg))",
+            WebkitBackdropFilter: isFloatingSidebar ? "none" : "var(--v2-shell-chrome-blur, none)",
+            backdropFilter: isFloatingSidebar ? "none" : "var(--v2-shell-chrome-blur, none)",
+            borderBottom: isFloatingSidebar
+              ? "1px solid transparent"
+              : "1px solid rgba(255, 255, 255, 0.045)",
           }}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             {isMobile && (
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="開啟導覽選單"
-                className="grid size-9 shrink-0 place-items-center rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
+                className="grid size-8.5 shrink-0 place-items-center rounded-[9px] text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer"
               >
                 <Menu className="size-5" />
               </button>
@@ -284,19 +276,19 @@ export function V2Shell({ children }: V2ShellProps) {
                   type="button"
                   onClick={() => setCommandPaletteOpen(true)}
                   aria-label="快速搜尋與指令"
-                  className="hidden md:inline-flex h-8 w-48 lg:w-56 items-center gap-2 rounded-full px-3 text-t2 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+                  className="hidden md:inline-flex h-8 w-48 lg:w-56 items-center gap-2 rounded-[9px] px-2.5 text-t2 text-muted-foreground transition-colors hover:text-foreground hover:bg-white/[0.055] cursor-pointer"
                   style={{
-                    background: "rgba(255,255,255,0.035)",
-                    border: "1px solid var(--v2-border)",
+                    background: "rgba(255, 255, 255, 0.03)",
+                    border: "1px solid rgba(255, 255, 255, 0.065)",
                   }}
                 >
-                  <Search className="size-3.5 shrink-0" />
+                  <Search className="size-3.5 shrink-0 opacity-75" />
                   <span className="flex-1 truncate text-left">
                     {isZh ? "搜尋頁面或指令…" : "Search…"}
                   </span>
                   <kbd
-                    className="v2-num rounded px-1.5 py-0.5 text-t1 text-muted-foreground"
-                    style={{ background: "rgba(255,255,255,0.06)" }}
+                    className="v2-num rounded-[5px] px-1.5 py-0.5 text-t1 text-muted-foreground"
+                    style={{ background: "rgba(255, 255, 255, 0.065)" }}
                   >
                     Ctrl+K
                   </kbd>
@@ -348,14 +340,13 @@ export function V2Shell({ children }: V2ShellProps) {
               )}
             </V2IconButton>
 
-            {/* 外觀與設定（手機底欄已內建外觀入口，桌機置於頂欄） */}
+            {/* 外觀個人化（定案 B：無暗幕可拖曳浮動工具窗；Ctrl+, 開 C 置中設定中心） */}
             {!isMobile && (
               <V2IconButton
                 data-appearance-trigger
                 active={appearanceActive}
-                tooltip={isZh ? `外觀設定（模式 ${appearanceMode}）` : `Appearance (Mode ${appearanceMode})`}
-                tooltipDesc={APPEARANCE_MODE_META[appearanceMode].name}
-                shortcut="Ctrl+,"
+                tooltip={isZh ? "外觀個人化" : "Appearance"}
+                tooltipDesc={isZh ? "可拖曳無暗幕工具窗 · 可一鍵展開為設定中心" : "Draggable floating window"}
                 onClick={handleAppearanceTrigger}
                 className="v2-icon-hover"
               >

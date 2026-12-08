@@ -5,7 +5,9 @@ import {
   Eye,
   GripHorizontal,
   Layers,
+  Maximize2,
   Palette,
+  PictureInPicture2,
   RotateCcw,
   Server,
   SlidersHorizontal,
@@ -20,18 +22,13 @@ import {
 } from "@/v2/store/v2ThemeStore";
 import {
   useV2WorkspaceStore,
-  type V2AppearanceMode,
   type V2SettingsTab,
 } from "@/v2/store/v2WorkspaceStore";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useRouter } from "@/lib/router";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2IconButton, V2Tooltip } from "./V2Tooltip";
 import {
-  APPEARANCE_MODE_META,
-  AppearanceModeSwitcher,
   FullAppearanceTabContent,
-  QuickAppearanceControls,
   type AppearanceTab,
 } from "./AppearanceControls";
 import { SystemSettingsContent } from "./SystemSettingsContent";
@@ -64,6 +61,7 @@ const SETTINGS_NAV: ReadonlyArray<{
 function isSameAsDefault(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
   return (
     cfg.material === SWISS_NOIR_DEFAULT.material &&
+    cfg.sidebarStyle === SWISS_NOIR_DEFAULT.sidebarStyle &&
     cfg.bgLightness === SWISS_NOIR_DEFAULT.bgLightness &&
     cfg.cardElevation === SWISS_NOIR_DEFAULT.cardElevation &&
     cfg.cardOpacity === SWISS_NOIR_DEFAULT.cardOpacity &&
@@ -71,7 +69,6 @@ function isSameAsDefault(cfg: typeof SWISS_NOIR_DEFAULT): boolean {
     cfg.borderOpacity === SWISS_NOIR_DEFAULT.borderOpacity &&
     cfg.shadowDepth === SWISS_NOIR_DEFAULT.shadowDepth &&
     cfg.wallpaper === SWISS_NOIR_DEFAULT.wallpaper &&
-    cfg.sidebarStyle === SWISS_NOIR_DEFAULT.sidebarStyle &&
     cfg.accentHue === SWISS_NOIR_DEFAULT.accentHue &&
     cfg.accentSat === SWISS_NOIR_DEFAULT.accentSat &&
     cfg.accentLight === SWISS_NOIR_DEFAULT.accentLight &&
@@ -93,18 +90,14 @@ function isSafeExternalTarget(target: Node | null): boolean {
 }
 
 /**
- * 統一外觀與系統設定中樞（支援 4 種呼叫模式即時切換試用：A / B / C / D）
- * - A: 右上無暗幕控制中心 Popover ＋ 置中雙欄設定窗 (Ctrl+,)
- * - B: 可拖曳無暗幕浮動工具窗（Figma / Blender 檢視器）
- * - C: 統一置中雙欄設定視窗（拖滑桿自動透視背景）
- * - D: 整合進 /settings 獨立全頁
+ * 定案版 B + C 融合外觀與設定系統：
+ * - 右上外觀 Icon → B（可拖曳無暗幕浮動工具窗，底層 100% 原亮度、點空白或 Esc 秒關）
+ * - 左下設定中心 / Ctrl+, → C（置中雙欄設定視窗，含系統與風控，拖滑桿自動透明透視背景）
+ * - 兩者右上角提供純 Icon 一鍵無縫互轉，並保持目前停駐分頁不跳動
  */
 export function PersonalizationDrawer() {
   const isMobile = useIsMobile();
-  const { navigate } = useRouter();
 
-  const appearanceMode = useV2WorkspaceStore((s) => s.appearanceMode);
-  const setAppearanceMode = useV2WorkspaceStore((s) => s.setAppearanceMode);
   const personalizationOpen = useV2WorkspaceStore((s) => s.personalizationOpen);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
   const settingsModalOpen = useV2WorkspaceStore((s) => s.settingsModalOpen);
@@ -117,11 +110,13 @@ export function PersonalizationDrawer() {
   const isZh = config.language !== "en";
   const isDefault = useMemo(() => isSameAsDefault(config), [config]);
 
-  const [tab, setTab] = useState<AppearanceTab>("surface");
+  const activeAppearanceTab: AppearanceTab =
+    settingsTab === "system" ? "surface" : settingsTab;
+
   const [comparingDefault, setComparingDefault] = useState(false);
   const [sliderPeeking, setSliderPeeking] = useState(false);
 
-  // 模式 B 可拖曳浮動窗座標（相對於預設右上角偏移）
+  // B 可拖曳浮動窗偏移量
   const [floatOffset, setFloatOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const draggingFloatRef = useRef<{
     startX: number;
@@ -131,18 +126,12 @@ export function PersonalizationDrawer() {
   } | null>(null);
   const [isDraggingFloat, setIsDraggingFloat] = useState(false);
 
-  const popoverRef = useRef<HTMLDivElement>(null);
   const floatingRef = useRef<HTMLDivElement>(null);
 
-  // 各容器實際開啟狀態
-  const showQuickPopover = !isMobile && personalizationOpen && appearanceMode === "A";
-  const showFloatingWindow = !isMobile && personalizationOpen && appearanceMode === "B";
-  const showCenterModal =
-    !isMobile &&
-    (settingsModalOpen || (personalizationOpen && appearanceMode === "C"));
+  const showFloatingWindow = !isMobile && personalizationOpen;
+  const showCenterModal = !isMobile && settingsModalOpen;
   const showMobileSheet = isMobile && (personalizationOpen || settingsModalOpen);
 
-  const quickPresence = usePresence(showQuickPopover, 160);
   const floatPresence = usePresence(showFloatingWindow, 160);
   const modalPresence = usePresence(showCenterModal, 180);
   const sheetPresence = usePresence(showMobileSheet, 200);
@@ -168,47 +157,40 @@ export function PersonalizationDrawer() {
     });
   };
 
-  const handleSelectMode = (next: V2AppearanceMode) => {
-    setAppearanceMode(next);
-    const meta = APPEARANCE_MODE_META[next];
-    if (next === "D") {
-      setPersonalizationOpen(false);
-      setSettingsModalOpen(false);
-      navigate("/settings");
-    } else if (next === "C") {
-      openSettingsModal(settingsTab === "system" ? "surface" : settingsTab);
-    } else {
-      setSettingsModalOpen(false);
-      setPersonalizationOpen(true);
-    }
-    toast(`已切換至模式 ${next}：${meta.name}`, { duration: 1800 });
+  // B → C：展開為置中雙欄設定中心（停留在目前外觀分頁）
+  const morphToCenterModal = () => {
+    openSettingsModal(activeAppearanceTab);
   };
 
-  // 模式 A（Popover）與模式 B（浮動窗）的無暗幕點空白秒關
+  // C → B：縮成可拖曳浮動工具窗（停留在目前外觀分頁）
+  const morphToFloatingWindow = () => {
+    if (settingsTab === "system") {
+      setSettingsTab("surface");
+    }
+    setPersonalizationOpen(true);
+  };
+
+  // B（無暗幕可拖曳浮動窗）點外部空白處秒關
   useEffect(() => {
-    if (!showQuickPopover && !showFloatingWindow) return;
+    if (!showFloatingWindow) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (isSafeExternalTarget(target)) return;
-      if (showQuickPopover && popoverRef.current && !popoverRef.current.contains(target)) {
-        setPersonalizationOpen(false);
-      }
-      if (showFloatingWindow && floatingRef.current && !floatingRef.current.contains(target)) {
+      if (floatingRef.current && !floatingRef.current.contains(target)) {
         setPersonalizationOpen(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [showQuickPopover, showFloatingWindow, setPersonalizationOpen]);
+  }, [showFloatingWindow, setPersonalizationOpen]);
 
-  // 關閉浮動窗時重設偏移免得跑出視窗
+  // 關閉浮動窗時重設位置，避免下次打開跑偏
   useEffect(() => {
     if (!showFloatingWindow) {
       setFloatOffset({ x: 0, y: 0 });
     }
   }, [showFloatingWindow]);
 
-  // 模式 B 標題列拖曳手勢
   const onFloatHeaderDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
@@ -245,12 +227,21 @@ export function PersonalizationDrawer() {
     } catch {}
   };
 
-  // 共用純 Icon 動作列（按住對比 / 回復預設 / 關閉）
-  const renderActionIcons = (onClose: () => void, showPeekHint = false) => (
+  const renderActionIcons = ({
+    onClose,
+    showPeekHint = false,
+    morphButton,
+  }: {
+    onClose: () => void;
+    showPeekHint?: boolean;
+    morphButton?: React.ReactNode;
+  }) => (
     <div className="flex items-center gap-0.5 shrink-0">
+      {morphButton}
+
       <V2Tooltip
         label={isZh ? "按住對比預設" : "Hold to compare"}
-        desc={showPeekHint ? "放開即恢復，按住可同時透視背景" : "放開即恢復目前外觀"}
+        desc={showPeekHint ? "放開恢復，按住可同時透視背景" : "放開即恢復目前外觀"}
         side="bottom"
       >
         <button
@@ -260,7 +251,7 @@ export function PersonalizationDrawer() {
           onPointerUp={endCompareDefault}
           onPointerLeave={endCompareDefault}
           onPointerCancel={endCompareDefault}
-          className="grid size-7 place-items-center rounded-md transition-colors cursor-pointer select-none"
+          className="grid size-7 place-items-center rounded-md transition-colors cursor-pointer select-none v2-icon-hover"
           style={{
             border: comparingDefault ? "1px solid var(--v2-accent)" : "1px solid transparent",
             background: comparingDefault ? "var(--v2-accent-soft)" : "transparent",
@@ -299,53 +290,12 @@ export function PersonalizationDrawer() {
 
   return createPortal(
     <>
-      {/* ==================== 模式 A：右上無暗幕控制中心 Popover ==================== */}
-      {quickPresence.mounted && (
-        <div
-          ref={popoverRef}
-          role="dialog"
-          aria-label={isZh ? "外觀快調" : "Quick Appearance"}
-          data-state={quickPresence.state}
-          data-testid="appearance-popover-A"
-          className="v2-popover-surface fixed right-4 top-[58px] z-[92] flex w-[356px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-76px)] flex-col overflow-hidden rounded-xl"
-          style={{
-            background: "color-mix(in srgb, var(--v2-popover) 95%, transparent)",
-            backdropFilter: "blur(24px)",
-            WebkitBackdropFilter: "blur(24px)",
-            border: "1px solid var(--v2-border-strong)",
-            boxShadow: "0 20px 56px rgba(0, 0, 0, 0.78)",
-          }}
-        >
-          <div
-            className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5"
-            style={{ borderBottom: "1px solid var(--v2-border)" }}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <SlidersHorizontal className="size-3.5 shrink-0" style={{ color: "var(--v2-accent)" }} />
-              <span className="text-t3 font-semibold text-foreground truncate">
-                {isZh ? "外觀快調" : "Appearance"}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <AppearanceModeSwitcher onSelectMode={handleSelectMode} compact />
-              {renderActionIcons(() => setPersonalizationOpen(false))}
-            </div>
-          </div>
-
-          <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3.5 py-3.5">
-            <QuickAppearanceControls
-              onOpenFullSettings={() => openSettingsModal("surface")}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* ==================== 模式 B：可拖曳無暗幕浮動工具窗 ==================== */}
+      {/* ==================== B：可拖曳無暗幕浮動工具窗 ==================== */}
       {floatPresence.mounted && (
         <div
           ref={floatingRef}
           role="dialog"
-          aria-label={isZh ? "外觀工具窗" : "Appearance Inspector"}
+          aria-label={isZh ? "外觀個人化" : "Appearance"}
           data-state={floatPresence.state}
           data-testid="appearance-floating-B"
           className="v2-floating-surface fixed right-4 top-[60px] z-[92] flex w-[412px] max-w-[calc(100vw-24px)] h-[min(78dvh,640px)] flex-col overflow-hidden rounded-xl"
@@ -379,13 +329,25 @@ export function PersonalizationDrawer() {
                 {isZh ? "外觀個人化" : "Appearance"}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <AppearanceModeSwitcher onSelectMode={handleSelectMode} compact />
-              {renderActionIcons(() => setPersonalizationOpen(false))}
-            </div>
+
+            {renderActionIcons({
+              onClose: () => setPersonalizationOpen(false),
+              morphButton: (
+                <V2IconButton
+                  size="sm"
+                  data-testid="morph-to-center-modal"
+                  tooltip={isZh ? "展開為設定中心" : "Expand to Settings"}
+                  shortcut="Ctrl+,"
+                  onClick={morphToCenterModal}
+                  className="v2-icon-hover"
+                >
+                  <Maximize2 className="size-3.5" />
+                </V2IconButton>
+              ),
+            })}
           </div>
 
-          {/* 4 分頁膠囊 */}
+          {/* 4 分頁 */}
           <div
             className="grid shrink-0 grid-cols-4 px-3 pt-1"
             style={{ borderBottom: "1px solid var(--v2-border)" }}
@@ -393,14 +355,14 @@ export function PersonalizationDrawer() {
           >
             {APPEARANCE_TABS.map((item) => {
               const Icon = item.icon;
-              const active = tab === item.id;
+              const active = activeAppearanceTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setTab(item.id)}
+                  onClick={() => setSettingsTab(item.id)}
                   className="relative flex items-center justify-center gap-1.5 py-2 text-t2 font-medium transition-colors cursor-pointer"
                   style={{ color: active ? "var(--v2-fg)" : "var(--v2-muted)" }}
                 >
@@ -418,27 +380,23 @@ export function PersonalizationDrawer() {
           </div>
 
           <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-4 py-4">
-            <FullAppearanceTabContent tab={tab} />
+            <FullAppearanceTabContent tab={activeAppearanceTab} />
           </div>
         </div>
       )}
 
-      {/* ==================== 模式 C（及模式 A 進階）：統一置中雙欄設定視窗 ==================== */}
+      {/* ==================== C：統一置中雙欄設定視窗（拖滑桿自動透視背景） ==================== */}
       {modalPresence.mounted && (
         <div
           className="fixed inset-0 z-[94] flex items-center justify-center p-4 sm:p-6"
           role="dialog"
           aria-modal="true"
-          aria-label={isZh ? "系統與外觀設定" : "Settings"}
+          aria-label={isZh ? "設定中心" : "Settings"}
           data-testid="settings-center-modal"
         >
-          {/* 點擊窗外空白處立即關閉；拖動滑桿透視預覽時自動隱去暗幕 */}
           <div
             data-state={modalPresence.state}
-            onClick={() => {
-              setSettingsModalOpen(false);
-              setPersonalizationOpen(false);
-            }}
+            onClick={() => setSettingsModalOpen(false)}
             className="v2-backdrop fixed inset-0 cursor-pointer"
             style={{
               background: isPeekingModal ? "rgba(0,0,0,0)" : "rgba(0,0,0,0.58)",
@@ -517,13 +475,23 @@ export function PersonalizationDrawer() {
                     return found ? (isZh ? found.labelZh : found.labelEn) : "設定";
                   })()}
                 </h2>
-                <div className="flex items-center gap-2 shrink-0">
-                  <AppearanceModeSwitcher onSelectMode={handleSelectMode} compact />
-                  {renderActionIcons(() => {
-                    setSettingsModalOpen(false);
-                    setPersonalizationOpen(false);
-                  }, true)}
-                </div>
+
+                {renderActionIcons({
+                  onClose: () => setSettingsModalOpen(false),
+                  showPeekHint: true,
+                  morphButton: (
+                    <V2IconButton
+                      size="sm"
+                      data-testid="morph-to-floating-window"
+                      tooltip={isZh ? "縮成浮動工具窗" : "Switch to Floating Window"}
+                      tooltipDesc={isZh ? "無暗幕、可自由拖移位置" : "Draggable, no backdrop"}
+                      onClick={morphToFloatingWindow}
+                      className="v2-icon-hover"
+                    >
+                      <PictureInPicture2 className="size-3.5" />
+                    </V2IconButton>
+                  ),
+                })}
               </div>
 
               <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4">
@@ -575,9 +543,11 @@ export function PersonalizationDrawer() {
               <span className="text-sm font-semibold text-foreground">
                 {isZh ? "外觀個人化" : "Appearance"}
               </span>
-              {renderActionIcons(() => {
-                setPersonalizationOpen(false);
-                setSettingsModalOpen(false);
+              {renderActionIcons({
+                onClose: () => {
+                  setPersonalizationOpen(false);
+                  setSettingsModalOpen(false);
+                },
               })}
             </div>
 
@@ -588,14 +558,14 @@ export function PersonalizationDrawer() {
             >
               {APPEARANCE_TABS.map((item) => {
                 const Icon = item.icon;
-                const active = tab === item.id;
+                const active = activeAppearanceTab === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     role="tab"
                     aria-selected={active}
-                    onClick={() => setTab(item.id)}
+                    onClick={() => setSettingsTab(item.id)}
                     className="relative flex items-center justify-center gap-1 py-2 text-t2 font-medium"
                     style={{ color: active ? "var(--v2-fg)" : "var(--v2-muted)" }}
                   >
@@ -613,7 +583,7 @@ export function PersonalizationDrawer() {
             </div>
 
             <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-4 py-4">
-              <FullAppearanceTabContent tab={tab} />
+              <FullAppearanceTabContent tab={activeAppearanceTab} />
             </div>
           </div>
         </div>

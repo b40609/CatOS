@@ -2,15 +2,6 @@ import { create } from "zustand";
 
 export type V2EnvMode = "local" | "demo" | "live";
 
-/**
- * 外觀與設定的 4 種呼叫模式（使用者可即時切換試用比較）：
- * - A: 右上無暗幕快調 Popover（控制中心）＋ 統一置中雙欄設定窗 (Ctrl+,)
- * - B: 可拖曳無暗幕浮動工具窗（Figma / Blender 檢視器風格）
- * - C: 統一置中雙欄設定視窗（拖動滑桿時自動透視預覽）
- * - D: 整合進 /settings 獨立全頁設定（取消浮層）
- */
-export type V2AppearanceMode = "A" | "B" | "C" | "D";
-
 export type V2SettingsTab = "color" | "surface" | "type" | "profiles" | "system";
 
 export type V2CardId =
@@ -123,14 +114,6 @@ const STORAGE_ENV = "catos_v2_env_mode_v1";
 const STORAGE_SIDEBAR = "catos_v2_sidebar_v1";
 const STORAGE_LAYOUT = "catos_v2_layout_v1";
 const STORAGE_SAVED_LAYOUTS = "catos_v2_saved_layouts_v1";
-const STORAGE_APPEARANCE_MODE = "catos_v2_appearance_mode_v1";
-
-function loadAppearanceMode(): V2AppearanceMode {
-  if (typeof window === "undefined") return "A";
-  const v = localStorage.getItem(STORAGE_APPEARANCE_MODE);
-  if (v === "A" || v === "B" || v === "C" || v === "D") return v;
-  return "A";
-}
 
 interface SidebarPersist {
   collapsed: boolean;
@@ -262,9 +245,7 @@ interface V2WorkspaceStore {
   exportLayoutSnapshot: () => string;
   importLayoutSnapshot: (snapshot: string) => void;
 
-  /** 浮層與設定呼叫模式（全站單一互斥管理） */
-  appearanceMode: V2AppearanceMode;
-  setAppearanceMode: (mode: V2AppearanceMode) => void;
+  /** 浮層單一互斥管理（外觀浮動窗 B / 設定中心 C / 通知 / 版面 / 命令面板） */
   personalizationOpen: boolean;
   setPersonalizationOpen: (open: boolean) => void;
   settingsModalOpen: boolean;
@@ -449,16 +430,6 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
       saveLayoutItems(next);
       set({ layoutItems: next, activeLayoutId: null });
     } catch {}
-  },
-
-  appearanceMode: loadAppearanceMode(),
-  setAppearanceMode: (appearanceMode) => {
-    if (typeof window !== "undefined") {
-      try {
-        localStorage.setItem(STORAGE_APPEARANCE_MODE, appearanceMode);
-      } catch {}
-    }
-    set({ appearanceMode });
   },
 
   personalizationOpen: false,

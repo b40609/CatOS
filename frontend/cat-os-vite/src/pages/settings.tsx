@@ -5,6 +5,7 @@ import {
   Eye,
   Layers,
   Palette,
+  PictureInPicture2,
   RotateCcw,
   Server,
   Sparkles,
@@ -18,14 +19,9 @@ import {
 } from "@/v2/store/v2ThemeStore";
 import {
   useV2WorkspaceStore,
-  type V2AppearanceMode,
   type V2SettingsTab,
 } from "@/v2/store/v2WorkspaceStore";
-import {
-  APPEARANCE_MODE_META,
-  AppearanceModeSwitcher,
-  FullAppearanceTabContent,
-} from "@/v2/components/AppearanceControls";
+import { FullAppearanceTabContent } from "@/v2/components/AppearanceControls";
 import { SystemSettingsContent } from "@/v2/components/SystemSettingsContent";
 import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 
@@ -54,29 +50,15 @@ const NAV_ITEMS: ReadonlyArray<{
 
 function SettingsPage() {
   const { config, update, resetDefault } = useV2ThemeStore();
-  const setAppearanceMode = useV2WorkspaceStore((s) => s.setAppearanceMode);
   const setPersonalizationOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
-  const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
   const [tab, setTab] = useState<V2SettingsTab>("profiles");
   const [comparing, setComparing] = useState(false);
 
   const isZh = config.language !== "en";
 
-  const handleSelectMode = (next: V2AppearanceMode) => {
-    setAppearanceMode(next);
-    const meta = APPEARANCE_MODE_META[next];
-    if (next === "C") {
-      openSettingsModal(tab);
-    } else if (next === "A" || next === "B") {
-      setPersonalizationOpen(true);
-    }
-    toast(`已切換至模式 ${next}：${meta.name}`, { duration: 1800 });
-  };
-
   return (
     <AppShell>
       <div className="mx-auto max-w-[1040px] space-y-4">
-        {/* 頂部精簡標頭：含 4 模式切換＋對比／回復純 Icon */}
         <div
           className="flex flex-wrap items-center justify-between gap-3 pb-3"
           style={{ borderBottom: "1px solid var(--v2-border)" }}
@@ -85,11 +67,15 @@ function SettingsPage() {
             {isZh ? "系統與外觀設定" : "Settings"}
           </h1>
 
-          <div className="flex items-center gap-2">
-            <span className="hidden sm:inline text-t1 text-muted-foreground">
-              呼叫模式
-            </span>
-            <AppearanceModeSwitcher onSelectMode={handleSelectMode} />
+          <div className="flex items-center gap-1.5">
+            <V2IconButton
+              tooltip={isZh ? "開啟浮動外觀工具窗" : "Open Floating Inspector"}
+              onClick={() => setPersonalizationOpen(true)}
+              className="v2-icon-hover"
+              style={{ border: "1px solid var(--v2-border)" }}
+            >
+              <PictureInPicture2 className="size-3.5" />
+            </V2IconButton>
 
             <V2Tooltip label={isZh ? "按住對比預設外觀" : "Hold to compare"} side="bottom">
               <button
@@ -109,7 +95,7 @@ function SettingsPage() {
                     applyV2ThemeToDom(config);
                   }
                 }}
-                className="grid size-8 place-items-center rounded-lg transition-colors cursor-pointer"
+                className="grid size-8 place-items-center rounded-lg transition-colors cursor-pointer v2-icon-hover"
                 style={{
                   border: comparing ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
                   background: comparing ? "var(--v2-accent-soft)" : "transparent",
@@ -140,7 +126,6 @@ function SettingsPage() {
           </div>
         </div>
 
-        {/* 雙欄設定主體（模式 D 原生體驗，手機自動收成頂部橫向頁籤） */}
         <div className="grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-5 items-start">
           <nav
             aria-label="設定分類"
