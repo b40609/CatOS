@@ -57,9 +57,9 @@ export const V2_CARD_REGISTRY: Record<V2CardId, V2CardMeta> = {
   },
   strategies: {
     id: "strategies",
-    titleZh: "策略與持倉",
-    titleEn: "Strategies & Positions",
-    descZh: "策略實例運行狀態、跨策略持倉拆帳與委託單明細",
+    titleZh: "Bot 交易員與持倉",
+    titleEn: "Bot Traders & Positions",
+    descZh: "多 Bot 交易員名冊、策略指派、跨 Bot 持倉拆帳與委託單明細",
     defaultColSpan: 7,
     defaultHeight: 430,
     minColSpan: 4,

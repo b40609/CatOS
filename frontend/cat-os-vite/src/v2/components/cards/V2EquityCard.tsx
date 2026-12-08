@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Crosshair, Eye, EyeOff, Shield } from "lucide-react";
+import { Eye, EyeOff, X } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { usePortfolioDashboard } from "@/state/dashboardData";
 import {
   STRATEGY_SHORT_NAME,
+  coinOf,
   fmtPct,
   fmtUsdt,
   portfolioEquityCurve,
@@ -15,11 +16,9 @@ import { fetchLiveCandles, type ProCandleBar } from "@/adapters/pro-analytics-ad
 import { formatClock, formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
-import {
-  CompareSymbolPicker,
-  pickColorForOverlay,
-  type OverlaySymbolItem,
-} from "./CompareSymbolPicker";
+import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { pickColorForOverlay, type OverlaySymbolItem } from "./CompareSymbolPicker";
+import { ChartLayersPopover, type ChartLayerFlags } from "./ChartLayersPopover";
 
 type RangeKey = "24H" | "7D" | "30D" | "ALL";
 
@@ -35,17 +34,26 @@ interface PlotPoint {
   v: number;
 }
 
-/** 依主曲線實際涵蓋時間跨度選擇 OKX 最高解析度 K 線週期，徹底避免 4H 粗糙鋸齒 */
+interface FillDot {
+  id: string;
+  idx: number;
+  t: number;
+  side: "buy" | "sell";
+  label: string;
+  priceText: string;
+}
+
+/** 依主曲線實際涵蓋時間跨度選擇 OKX 最高解析度 K 線週期 */
 function pickOptimalInterval(spanMs: number): "5m" | "15m" | "1H" | "4H" | "1D" {
   const hours = spanMs / 3600_000;
-  if (hours <= 24) return "5m"; // 300 根 = 25 小時
-  if (hours <= 74) return "15m"; // 300 根 = 75 小時（完美涵蓋 2~3 天高精度曲線）
-  if (hours <= 295) return "1H"; // 300 根 = 12.5 天
-  if (hours <= 1180) return "4H"; // 300 根 = 50 天
+  if (hours <= 24) return "5m";
+  if (hours <= 74) return "15m";
+  if (hours <= 295) return "1H";
+  if (hours <= 1180) return "4H";
   return "1D";
 }
 
-/** 精準時間軸內插並以主曲線起點 t[0] 處插值價作為 0.00% 基準，零斷層零鋸齒 */
+/** 精準時間軸內插並以主曲線起點 t[0] 處插值價作為 0.00% 基準 */
 function interpolateSeriesPct(baseTimes: number[], raw: PlotPoint[]): Array<number | null> {
   if (raw.length < 2 || baseTimes.length === 0) return baseTimes.map(() => null);
   const sorted = [...raw].sort((a, b) => a.t - b.t);
@@ -79,8 +87,11 @@ function interpolateSeriesPct(baseTimes: number[], raw: PlotPoint[]): Array<numb
   });
 }
 
-/** 對過密點列做保峰谷抽稀，保持圖形極度銳利流暢 */
-function downsamplePreservingExtrema<T extends { t: number; v: number }>(pts: T[], maxPts: number): T[] {
+/** 對過密點列做保峰谷抽稀 */
+function downsamplePreservingExtrema<T extends { t: number; v: number }>(
+  pts: T[],
+  maxPts: number
+): T[] {
   if (pts.length <= maxPts) return pts;
   const step = pts.length / (maxPts / 2);
   const out: T[] = [pts[0]];
@@ -112,7 +123,9 @@ function resolveTagCollisions(
   maxY: number,
   gap = 18
 ) {
-  const sorted = [...tags].sort((a, b) => a.y - b.y).map((t) => ({ ...t, py: Math.max(minY, Math.min(maxY, t.y)) }));
+  const sorted = [...tags]
+    .sort((a, b) => a.y - b.y)
+    .map((t) => ({ ...t, py: Math.max(minY, Math.min(maxY, t.y)) }));
   for (let i = 1; i < sorted.length; i++) {
     if (sorted[i].py - sorted[i - 1].py < gap) {
       sorted[i].py = sorted[i - 1].py + gap;
@@ -131,12 +144,31 @@ function resolveTagCollisions(
   return sorted;
 }
 
+function findNearestIndex(times: number[], targetT: number): number {
+  let lo = 0;
+  let hi = times.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (times[mid] < targetT) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(times[lo - 1] - targetT) < Math.abs(times[lo] - targetT)) {
+    return lo - 1;
+  }
+  return lo;
+}
+
+const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
+  showRiskLines: true,
+  showDrawdown: false,
+  showHwm: false,
+  showFills: false,
+  showAlpha: false,
+  logScale: false,
+};
+
 /**
- * 需求 4：帳戶權益進階卡片（像素級 1:1 高精密對比引擎）
- * - 1:1 真實像素繪圖（徹底淘汰 preserveAspectRatio="none" 拉伸變形）
- * - 全幣種可搜尋疊加選單（支援 OKX 全 500+ 幣種 + 依曲線跨度自動抓 5m/15m/1H 細膩 K 線）
- * - TradingView 風格雙向十字準星、Y/X 軸浮動讀值膠囊、防重疊右側末端標籤與毛玻璃懸停明細卡
- * - 可視化風控安全線（日切基準 / Soft / Hard）＋ 多策略同步疊加／單獨聚焦
+ * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
 export function V2EquityCard() {
   const pf = usePortfolioDashboard();
@@ -147,6 +179,7 @@ export function V2EquityCard() {
   const risk = useCatStore((s) => s.risk);
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
+  const rosterBots = useV2BotRosterStore((s) => s.bots);
 
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
@@ -156,7 +189,9 @@ export function V2EquityCard() {
   const [range, setRange] = useState<RangeKey>("ALL");
   const [overlays, setOverlays] = useState<OverlaySymbolItem[]>([]);
   const [strategyOverlays, setStrategyOverlays] = useState<string[]>([]);
-  const [showRiskLines, setShowRiskLines] = useState(true);
+  const [flags, setFlags] = useState<ChartLayerFlags>(DEFAULT_LAYER_FLAGS);
+  const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
+  const [isolatedLayerId, setIsolatedLayerId] = useState<string | null>(null);
   const [masked, setMasked] = useState(false);
 
   // 高精度滑鼠十字準星狀態
@@ -171,7 +206,7 @@ export function V2EquityCard() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const [cardW, setCardW] = useState(720);
-  const [chartSize, setChartSize] = useState({ w: 540, h: 220 });
+  const [chartSize, setChartSize] = useState({ w: 540, h: 250 });
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -189,13 +224,21 @@ export function V2EquityCard() {
     const ro = new ResizeObserver((entries) => {
       for (const e of entries) {
         const w = Math.max(240, Math.floor(e.contentRect.width));
-        const h = Math.max(150, Math.floor(e.contentRect.height));
+        const h = Math.max(170, Math.floor(e.contentRect.height));
         setChartSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const botByStrategy = useMemo(() => {
+    const m = new Map<string, (typeof rosterBots)[number]>();
+    for (const b of rosterBots) {
+      if (b.strategyId) m.set(b.strategyId, b);
+    }
+    return m;
+  }, [rosterBots]);
 
   // 1. 帳戶主曲線
   const rawAccountCurve: PlotPoint[] = useMemo(() => {
@@ -207,16 +250,21 @@ export function V2EquityCard() {
     }
     const runId = bots[0]?.current_run_id ?? null;
     return StateAdapter.equityCurve(events, runId)
-      .filter((p): p is typeof p & { time_ms: number } => typeof p.time_ms === "number" && Number.isFinite(p.time_ms))
+      .filter(
+        (p): p is typeof p & { time_ms: number } =>
+          typeof p.time_ms === "number" && Number.isFinite(p.time_ms)
+      )
       .map((p) => ({ t: p.time_ms, v: toPlotNumber(p.equity) }))
       .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
   }, [pf, pfData, bots, events]);
 
-  // 2. 單策略聚焦曲線
+  // 2. 單策略 / Bot 聚焦曲線
   const focusedInstance = useMemo(() => {
     if (!pfData || !focusedStrategyId) return null;
     return pfData.instances.find((i) => i.strategy_id === focusedStrategyId) ?? null;
   }, [pfData, focusedStrategyId]);
+
+  const focusedBot = focusedInstance ? botByStrategy.get(focusedInstance.strategy_id) ?? null : null;
 
   const rawPrimaryCurve: PlotPoint[] = useMemo(() => {
     if (focusedInstance && focusedInstance.pnl_curve?.length >= 2) {
@@ -227,7 +275,7 @@ export function V2EquityCard() {
     return rawAccountCurve;
   }, [focusedInstance, rawAccountCurve]);
 
-  // 3. 週期篩選 + 保極值抽稀（點數上限 320，既保留細節又絲滑流暢）
+  // 3. 週期篩選 + 保極值抽稀
   const primaryCurve = useMemo(() => {
     if (rawPrimaryCurve.length < 2) return rawPrimaryCurve;
     const span = RANGE_MS[range];
@@ -241,10 +289,12 @@ export function V2EquityCard() {
   }, [rawPrimaryCurve, range]);
 
   const actualSpanMs =
-    primaryCurve.length >= 2 ? primaryCurve[primaryCurve.length - 1].t - primaryCurve[0].t : 24 * 3600_000;
+    primaryCurve.length >= 2
+      ? primaryCurve[primaryCurve.length - 1].t - primaryCurve[0].t
+      : 24 * 3600_000;
   const optimalInterval = pickOptimalInterval(actualSpanMs);
 
-  // 依「實際曲線時間跨度」自動抓取最高精細度 K 線（例如 2 天自動抓 15m，24H 自動抓 5m！）
+  // 依曲線實際時間跨度自動抓取最高解析度 K 線
   useEffect(() => {
     let alive = true;
     for (const item of overlays) {
@@ -284,7 +334,17 @@ export function V2EquityCard() {
     };
   }, [overlays, optimalInterval, candleCache]);
 
-  const compareMode = overlays.length > 0 || (strategyOverlays.length > 0 && !focusedInstance);
+  const visibleOverlays = useMemo(
+    () => overlays.filter((o) => !hiddenLayerIds.has(o.instId)),
+    [overlays, hiddenLayerIds]
+  );
+  const visibleStrategyOverlays = useMemo(
+    () => strategyOverlays.filter((sid) => !hiddenLayerIds.has(`bot:${sid}`)),
+    [strategyOverlays, hiddenLayerIds]
+  );
+
+  const compareMode =
+    visibleOverlays.length > 0 || (visibleStrategyOverlays.length > 0 && !focusedInstance);
 
   // 帳本摘要數值
   const headlineEquity = useMemo(() => {
@@ -330,9 +390,43 @@ export function V2EquityCard() {
     return primaryCurve.map((p) => ((p.v - base) / denom) * 100);
   }, [primaryCurve, compareMode, fig]);
 
+  // 水下回撤序列（% <= 0）＋ MaxDD 位置
+  const { drawdownValues, maxDdPct, maxDdIdx } = useMemo(() => {
+    if (primaryCurve.length < 2) {
+      return { drawdownValues: [] as number[], maxDdPct: 0, maxDdIdx: 0 };
+    }
+    const baseCapital = Math.max(1, fig?.equity ?? Math.abs(primaryCurve[0].v) ?? 10000);
+    let peak = primaryCurve[0].v;
+    let worst = 0;
+    let worstIdx = 0;
+    const dds = primaryCurve.map((pt, idx) => {
+      if (pt.v > peak) peak = pt.v;
+      const denom = focusedInstance ? baseCapital : Math.max(1, Math.abs(peak));
+      const dd = ((pt.v - peak) / denom) * 100;
+      const clamped = Math.min(0, Number.isFinite(dd) ? dd : 0);
+      if (clamped < worst) {
+        worst = clamped;
+        worstIdx = idx;
+      }
+      return clamped;
+    });
+    return { drawdownValues: dds, maxDdPct: worst, maxDdIdx: worstIdx };
+  }, [primaryCurve, fig, focusedInstance]);
+
+  // 歷史高點線（HWM）序列
+  const hwmValues = useMemo(() => {
+    if (!flags.showHwm || hiddenLayerIds.has("layer:hwm") || primaryValues.length < 2) return [];
+    let peak = -Infinity;
+    return primaryValues.map((v) => {
+      if (v > peak) peak = v;
+      return peak;
+    });
+  }, [flags.showHwm, hiddenLayerIds, primaryValues]);
+
+  // 市場基準疊加序列
   const benchmarkSeries = useMemo(() => {
     if (!compareMode || times.length < 2) return [];
-    return overlays
+    return visibleOverlays
       .map((item) => {
         const bars = candleCache[`${item.instId}:${optimalInterval}`];
         if (!bars?.length) return null;
@@ -345,12 +439,13 @@ export function V2EquityCard() {
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [compareMode, overlays, candleCache, optimalInterval, times]);
+  }, [compareMode, visibleOverlays, candleCache, optimalInterval, times]);
 
+  // Bot / 策略曲線疊加序列
   const strategySeries = useMemo(() => {
     if (!compareMode || !pfData || times.length < 2) return [];
     const acctBase = fig?.equity && fig.equity > 0 ? fig.equity : 10000;
-    return strategyOverlays
+    return visibleStrategyOverlays
       .map((sid) => {
         const inst = pfData.instances.find((x) => x.strategy_id === sid);
         if (!inst || !inst.pnl_curve?.length) return null;
@@ -365,18 +460,90 @@ export function V2EquityCard() {
           while (ptr + 1 < sorted.length && sorted[ptr + 1].t <= t) ptr++;
           return ((sorted[ptr].v - firstVal) / acctBase) * 100;
         });
+        const bot = botByStrategy.get(sid);
         return {
-          id: sid,
-          label: STRATEGY_SHORT_NAME[sid] ?? inst.label,
-          color: STRATEGY_COLOR[sid] ?? "#989286",
+          id: `bot:${sid}`,
+          sid,
+          label: bot?.name ?? STRATEGY_SHORT_NAME[sid] ?? inst.label,
+          color: bot?.color ?? STRATEGY_COLOR[sid] ?? "#989286",
           values: vals,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [compareMode, pfData, strategyOverlays, times, fig]);
+  }, [compareMode, pfData, visibleStrategyOverlays, times, fig, botByStrategy]);
 
-  // 計算 Y 軸上下界
-  const { yMin, yMax, riskLines } = useMemo(() => {
+  // 超額報酬線（Alpha = 帳戶報酬% - 第一個市場基準報酬%）
+  const alphaSeries = useMemo(() => {
+    if (
+      !flags.showAlpha ||
+      hiddenLayerIds.has("layer:alpha") ||
+      !compareMode ||
+      benchmarkSeries.length === 0
+    ) {
+      return null;
+    }
+    const bench = benchmarkSeries[0];
+    const vals = primaryValues.map((pv, i) => {
+      const bv = bench.values[i];
+      if (bv === null || bv === undefined || !Number.isFinite(bv)) return null;
+      return pv - bv;
+    });
+    return {
+      id: "layer:alpha",
+      label: `Alpha vs ${bench.label}`,
+      color: "#4CC3D1",
+      values: vals,
+    };
+  }, [flags.showAlpha, hiddenLayerIds, compareMode, benchmarkSeries, primaryValues]);
+
+  // 真實買賣成交打點（Fill Markers）
+  const fillDots = useMemo<FillDot[]>(() => {
+    if (!flags.showFills || hiddenLayerIds.has("layer:fills") || times.length < 2) return [];
+    const minT = times[0];
+    const maxT = times[times.length - 1];
+    const out: FillDot[] = [];
+
+    if (pf && pfData?.recent_orders?.length) {
+      for (const ord of pfData.recent_orders) {
+        const st = (ord.state ?? "").toLowerCase();
+        if (st && !st.includes("fill")) continue;
+        const t = Date.parse(ord.ts_utc);
+        if (!Number.isFinite(t) || t < minT || t > maxT) continue;
+        const sideLower = (ord.side ?? "").toLowerCase();
+        const side: "buy" | "sell" =
+          sideLower.includes("sell") || sideLower.includes("short") ? "sell" : "buy";
+        out.push({
+          id: ord.cl_ord_id || `${t}-${ord.inst_id}`,
+          idx: findNearestIndex(times, t),
+          t,
+          side,
+          label: `${side === "buy" ? "買入" : "賣出"} ${coinOf(ord.inst_id)}`,
+          priceText: ord.avg_px ? `@ ${ord.avg_px}` : "",
+        });
+      }
+    } else if (!pf && events.length > 0) {
+      for (const ev of events) {
+        if (ev.kind !== "fill") continue;
+        const t = ev.synthetic_time_ms ?? ev.wall_time_ms ?? NaN;
+        if (!Number.isFinite(t) || t < minT || t > maxT) continue;
+        const payload = (ev.payload ?? {}) as Record<string, unknown>;
+        const sideLower = String(payload.side ?? "").toLowerCase();
+        const side: "buy" | "sell" = sideLower.includes("sell") ? "sell" : "buy";
+        out.push({
+          id: `ev-${ev.seq ?? t}`,
+          idx: findNearestIndex(times, t),
+          t,
+          side,
+          label: `${side === "buy" ? "買入" : "賣出"} ${String(payload.symbol ?? "合約")}`,
+          priceText: payload.price ? `@ ${String(payload.price)}` : "",
+        });
+      }
+    }
+    return out.slice(-48);
+  }, [flags.showFills, hiddenLayerIds, times, pf, pfData, events]);
+
+  // 計算 Y 軸上下界與對數座標資格
+  const { yMin, yMax, riskLines, useLogY } = useMemo(() => {
     const allVals: number[] = [...primaryValues];
     for (const s of benchmarkSeries) {
       for (const v of s.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
@@ -384,28 +551,54 @@ export function V2EquityCard() {
     for (const s of strategySeries) {
       for (const v of s.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
     }
+    if (alphaSeries) {
+      for (const v of alphaSeries.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
+    }
 
     const rLines: Array<{ label: string; yVal: number; color: string; dashed?: boolean }> = [];
-    if (showRiskLines && !focusedInstance) {
+    if (flags.showRiskLines && !hiddenLayerIds.has("layer:risk") && !focusedInstance) {
       if (compareMode) {
         rLines.push({ label: "0%", yVal: 0, color: "rgba(244,236,220,0.28)", dashed: true });
         const minPrimary = allVals.length ? Math.min(...allVals) : 0;
         if (minPrimary <= -2.5) {
-          rLines.push({ label: `Soft -${softLimitPct}%`, yVal: -softLimitPct, color: "#E0A84B", dashed: true });
+          rLines.push({
+            label: `Soft -${softLimitPct}%`,
+            yVal: -softLimitPct,
+            color: "#E0A84B",
+            dashed: true,
+          });
         }
         if (minPrimary <= -(hardLimitPct * 0.55)) {
-          rLines.push({ label: `Hard -${hardLimitPct}%`, yVal: -hardLimitPct, color: "#D95360", dashed: false });
+          rLines.push({
+            label: `Hard -${hardLimitPct}%`,
+            yVal: -hardLimitPct,
+            color: "#D95360",
+            dashed: false,
+          });
         }
       } else if (dayBaseline && dayBaseline > 0) {
-        rLines.push({ label: "日切基準", yVal: dayBaseline, color: "rgba(244,236,220,0.32)", dashed: true });
-        const softVal = dayBaseline * (1 - softLimitPct / 100);
-        const hardVal = dayBaseline * (1 - hardLimitPct / 100);
-        rLines.push({ label: `Soft -${softLimitPct}%`, yVal: softVal, color: "#E0A84B", dashed: true });
-        rLines.push({ label: `Hard -${hardLimitPct}%`, yVal: hardVal, color: "#D95360", dashed: false });
+        rLines.push({
+          label: "日切基準",
+          yVal: dayBaseline,
+          color: "rgba(244,236,220,0.32)",
+          dashed: true,
+        });
+        rLines.push({
+          label: `Soft -${softLimitPct}%`,
+          yVal: dayBaseline * (1 - softLimitPct / 100),
+          color: "#E0A84B",
+          dashed: true,
+        });
+        rLines.push({
+          label: `Hard -${hardLimitPct}%`,
+          yVal: dayBaseline * (1 - hardLimitPct / 100),
+          color: "#D95360",
+          dashed: false,
+        });
       }
     }
 
-    if (allVals.length === 0) return { yMin: 0, yMax: 1, riskLines: rLines };
+    if (allVals.length === 0) return { yMin: 0, yMax: 1, riskLines: rLines, useLogY: false };
     let lo = Math.min(...allVals);
     let hi = Math.max(...allVals);
     const spanRaw = Math.max(hi - lo, Math.abs(hi) * 0.004, compareMode ? 0.4 : 20);
@@ -416,12 +609,18 @@ export function V2EquityCard() {
       }
     }
     const pad = Math.max((hi - lo) * 0.14, compareMode ? 0.2 : 10);
-    return { yMin: lo - pad, yMax: hi + pad, riskLines: rLines };
+    const finLo = lo - pad;
+    const finHi = hi + pad;
+    const canLog = flags.logScale && !compareMode && finLo > 0 && finHi > finLo;
+    return { yMin: finLo, yMax: finHi, riskLines: rLines, useLogY: canLog };
   }, [
     primaryValues,
     benchmarkSeries,
     strategySeries,
-    showRiskLines,
+    alphaSeries,
+    flags.showRiskLines,
+    flags.logScale,
+    hiddenLayerIds,
     focusedInstance,
     compareMode,
     dayBaseline,
@@ -429,20 +628,38 @@ export function V2EquityCard() {
     hardLimitPct,
   ]);
 
-  // 1:1 像素級座標系統（完全不拉伸！）
+  // 1:1 像素級雙窗格幾何（主圖 + 選配水下回撤副圖）
+  const showDdPane = flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2;
   const W = chartSize.w;
   const H = chartSize.h;
   const padL = 6;
-  const padR = compareMode ? 78 : 62;
-  const padT = 12;
-  const padB = 22;
+  const padR = compareMode ? 78 : 64;
+  const padT = 10;
+  const padB = 20;
   const plotW = Math.max(80, W - padL - padR);
-  const plotH = Math.max(80, H - padT - padB);
+  const availH = Math.max(100, H - padT - padB);
+  const paneGap = showDdPane ? 12 : 0;
+  const ddH = showDdPane ? Math.max(48, Math.round((availH - paneGap) * 0.3)) : 0;
+  const plotH = Math.max(68, availH - ddH - paneGap);
+  const ddTop = padT + plotH + paneGap;
 
   const toX = (i: number) =>
     primaryValues.length <= 1 ? padL : padL + (i / (primaryValues.length - 1)) * plotW;
-  const toY = (v: number) =>
-    padT + (1 - (v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH;
+
+  const toY = (v: number) => {
+    if (useLogY && v > 0) {
+      const logMin = Math.log(yMin);
+      const logMax = Math.log(yMax);
+      return padT + (1 - (Math.log(v) - logMin) / Math.max(1e-9, logMax - logMin)) * plotH;
+    }
+    return padT + (1 - (v - yMin) / Math.max(1e-9, yMax - yMin)) * plotH;
+  };
+
+  const ddFloor = Math.min(-0.5, maxDdPct * 1.25);
+  const toDdY = (ddVal: number) => {
+    const ratio = Math.max(0, Math.min(1, ddVal / ddFloor));
+    return ddTop + ratio * ddH;
+  };
 
   const buildPath = (vals: Array<number | null>) => {
     let d = "";
@@ -465,24 +682,49 @@ export function V2EquityCard() {
       ? `${mainLineD} L${toX(primaryValues.length - 1).toFixed(2)} ${(padT + plotH).toFixed(2)} L${toX(0).toFixed(2)} ${(padT + plotH).toFixed(2)} Z`
       : "";
 
+  const hwmPathD = hwmValues.length >= 2 ? buildPath(hwmValues) : "";
+
+  const ddLineD = useMemo(() => {
+    if (!showDdPane) return "";
+    let d = "";
+    for (let i = 0; i < drawdownValues.length; i++) {
+      d += `${i === 0 ? "M" : "L"}${toX(i).toFixed(2)} ${toDdY(drawdownValues[i]).toFixed(2)}`;
+    }
+    return d;
+  }, [showDdPane, drawdownValues, plotW, ddTop, ddH, ddFloor]);
+
+  const ddAreaD =
+    showDdPane && ddLineD
+      ? `${ddLineD} L${toX(drawdownValues.length - 1).toFixed(2)} ${ddTop.toFixed(2)} L${toX(0).toFixed(2)} ${ddTop.toFixed(2)} Z`
+      : "";
+
   const firstVal = primaryValues.length ? primaryValues[0] : null;
   const lastVal = primaryValues.length ? primaryValues[primaryValues.length - 1] : null;
   const isPositiveTrend = firstVal !== null && lastVal !== null ? lastVal >= firstVal : true;
-  const mainStroke = focusedInstance
+  const mainStroke = focusedBot
+    ? focusedBot.color
+    : focusedInstance
     ? STRATEGY_COLOR[focusedInstance.strategy_id] ?? "var(--v2-accent)"
     : isPositiveTrend
     ? "var(--v2-accent)"
     : "var(--v2-down)";
 
-  // 右側末端即時標籤（含防碰撞自動排距）
+  // 懸停圖層膠囊獨立高亮（Isolate）透明度計算
+  const seriesOpacity = (layerId: string, baseOpacity = 1) => {
+    if (!isolatedLayerId) return baseOpacity;
+    return isolatedLayerId === layerId ? 1 : 0.16;
+  };
+
+  // 右側末端防撞標籤
   const endTags = useMemo(() => {
     if (primaryValues.length < 2) return [];
-    const list: Array<{ id: string; label: string; valueText: string; y: number; color: string }> = [];
+    const list: Array<{ id: string; label: string; valueText: string; y: number; color: string }> =
+      [];
     const lastMain = primaryValues[primaryValues.length - 1];
     if (Number.isFinite(lastMain)) {
       list.push({
         id: "__main__",
-        label: focusedInstance ? "策略" : "帳戶",
+        label: focusedBot?.name ?? (focusedInstance ? "策略" : "帳戶"),
         valueText: compareMode
           ? `${lastMain >= 0 ? "+" : ""}${lastMain.toFixed(2)}%`
           : masked
@@ -510,19 +752,50 @@ export function V2EquityCard() {
         if (lv !== null && lv !== undefined && Number.isFinite(lv)) {
           list.push({
             id: ss.id,
-            label: ss.label.slice(0, 3),
+            label: ss.label.slice(0, 4),
             valueText: `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%`,
             y: toY(lv),
             color: ss.color,
           });
         }
       }
+      if (alphaSeries) {
+        const lv = alphaSeries.values[alphaSeries.values.length - 1];
+        if (lv !== null && lv !== undefined && Number.isFinite(lv)) {
+          list.push({
+            id: alphaSeries.id,
+            label: "α",
+            valueText: `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%`,
+            y: toY(lv),
+            color: alphaSeries.color,
+          });
+        }
+      }
     }
     return resolveTagCollisions(list, padT + 8, padT + plotH - 8, 18);
-  }, [primaryValues, benchmarkSeries, strategySeries, compareMode, focusedInstance, masked, mainStroke, yMin, yMax, plotH]);
+  }, [
+    primaryValues,
+    benchmarkSeries,
+    strategySeries,
+    alphaSeries,
+    compareMode,
+    focusedBot,
+    focusedInstance,
+    masked,
+    mainStroke,
+    yMin,
+    yMax,
+    plotH,
+    useLogY,
+  ]);
 
-  const activeIdx = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < primaryCurve.length ? hoverIdx : null;
+  const activeIdx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < primaryCurve.length ? hoverIdx : null;
   const activePoint = activeIdx !== null ? primaryCurve[activeIdx] : null;
+  const nearbyFills = useMemo(() => {
+    if (activeIdx === null || fillDots.length === 0) return [];
+    return fillDots.filter((f) => Math.abs(f.idx - activeIdx) <= 2);
+  }, [activeIdx, fillDots]);
 
   const handleToggleOverlay = (instId: string, base: string) => {
     setOverlays((prev) => {
@@ -538,8 +811,146 @@ export function V2EquityCard() {
       setFocusedStrategyId(null);
       return;
     }
-    setStrategyOverlays((prev) => (prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid]));
+    setStrategyOverlays((prev) =>
+      prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid]
+    );
   };
+
+  const toggleHideLayer = (id: string) => {
+    setHiddenLayerIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleResetLayers = () => {
+    setOverlays([]);
+    setStrategyOverlays([]);
+    setFocusedStrategyId(null);
+    setFlags(DEFAULT_LAYER_FLAGS);
+    setHiddenLayerIds(new Set());
+    setIsolatedLayerId(null);
+  };
+
+  // 圖層計數（給統一「圖層」按鈕顯示）
+  const activeLayerCount =
+    overlays.length +
+    strategyOverlays.length +
+    (flags.showRiskLines ? 1 : 0) +
+    (flags.showDrawdown ? 1 : 0) +
+    (flags.showHwm ? 1 : 0) +
+    (flags.showFills ? 1 : 0) +
+    (flags.showAlpha && overlays.length > 0 ? 1 : 0) +
+    (flags.logScale ? 1 : 0);
+
+  // On-Chart Layer HUD 膠囊清單
+  const hudLayers = useMemo(() => {
+    const items: Array<{
+      id: string;
+      label: string;
+      color: string;
+      valueText?: string;
+      loading?: boolean;
+      error?: string;
+      onRemove: () => void;
+    }> = [];
+
+    for (const o of overlays) {
+      const bs = benchmarkSeries.find((x) => x.id === o.instId);
+      const lv = bs?.values[bs.values.length - 1];
+      items.push({
+        id: o.instId,
+        label: o.base,
+        color: o.color,
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        loading: loadingIds.has(o.instId),
+        error: errorByInst[o.instId],
+        onRemove: () => handleToggleOverlay(o.instId, o.base),
+      });
+    }
+
+    for (const sid of strategyOverlays) {
+      const bot = botByStrategy.get(sid);
+      const ss = strategySeries.find((x) => x.sid === sid);
+      const lv = ss?.values[ss.values.length - 1];
+      items.push({
+        id: `bot:${sid}`,
+        label: bot?.name ?? STRATEGY_SHORT_NAME[sid] ?? sid,
+        color: bot?.color ?? STRATEGY_COLOR[sid] ?? "#989286",
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        onRemove: () => toggleStrategyOverlay(sid),
+      });
+    }
+
+    if (flags.showDrawdown) {
+      items.push({
+        id: "layer:dd",
+        label: "回撤",
+        color: "#D95360",
+        valueText: `${maxDdPct.toFixed(2)}%`,
+        onRemove: () => setFlags((f) => ({ ...f, showDrawdown: false })),
+      });
+    }
+
+    if (flags.showHwm) {
+      items.push({
+        id: "layer:hwm",
+        label: "HWM",
+        color: "#C8A96E",
+        onRemove: () => setFlags((f) => ({ ...f, showHwm: false })),
+      });
+    }
+
+    if (flags.showFills) {
+      items.push({
+        id: "layer:fills",
+        label: "成交",
+        color: "#35B37E",
+        valueText: `${fillDots.length}`,
+        onRemove: () => setFlags((f) => ({ ...f, showFills: false })),
+      });
+    }
+
+    if (flags.showAlpha && overlays.length > 0) {
+      const lv = alphaSeries?.values[alphaSeries.values.length - 1];
+      items.push({
+        id: "layer:alpha",
+        label: `Alpha vs ${overlays[0].base}`,
+        color: "#4CC3D1",
+        valueText:
+          lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
+        onRemove: () => setFlags((f) => ({ ...f, showAlpha: false })),
+      });
+    }
+
+    if (flags.logScale && !compareMode) {
+      items.push({
+        id: "layer:log",
+        label: "對數軸",
+        color: "#9E8CE8",
+        onRemove: () => setFlags((f) => ({ ...f, logScale: false })),
+      });
+    }
+
+    return items;
+  }, [
+    overlays,
+    benchmarkSeries,
+    loadingIds,
+    errorByInst,
+    strategyOverlays,
+    botByStrategy,
+    strategySeries,
+    flags,
+    maxDdPct,
+    fillDots.length,
+    alphaSeries,
+    compareMode,
+  ]);
 
   const maskMoney = (v: number | null, sign = false) =>
     masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
@@ -549,7 +960,7 @@ export function V2EquityCard() {
   const lossUsedRatio =
     dayPct !== null && dayPct < 0 ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100) : 0;
 
-  // X 軸等距 5 個刻度
+  // X 軸等距刻度
   const xTicks = useMemo(() => {
     if (times.length < 2) return [];
     const count = plotW >= 420 ? 5 : 3;
@@ -563,9 +974,22 @@ export function V2EquityCard() {
     return out;
   }, [times, plotW, multiDay]);
 
+  // 主圖 Y 軸刻度
+  const yTickValues = useMemo(() => {
+    const fracs = [0, 0.25, 0.5, 0.75, 1];
+    return fracs.map((frac) => {
+      if (useLogY) {
+        const logMin = Math.log(yMin);
+        const logMax = Math.log(yMax);
+        return { frac, val: Math.exp(logMax - frac * (logMax - logMin)) };
+      }
+      return { frac, val: yMax - frac * (yMax - yMin) };
+    });
+  }, [yMin, yMax, useLogY]);
+
   return (
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
-      {/* 卡片標頭（拖曳空白區換位分裂；按鈕均不觸發拖曳） */}
+      {/* 卡片標頭：極簡純淨（僅週期切換 ＋ 單一統一「圖層」入口） */}
       <div
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
@@ -573,7 +997,7 @@ export function V2EquityCard() {
         <div className="flex items-center gap-2 min-w-0">
           <h3 className="text-t4 font-semibold text-foreground truncate">
             {focusedInstance
-              ? `${STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
+              ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
               : isZh
               ? "帳戶權益與走勢"
               : "Account Equity"}
@@ -581,6 +1005,7 @@ export function V2EquityCard() {
           {focusedInstance && (
             <button
               type="button"
+              data-no-drag
               onClick={() => setFocusedStrategyId(null)}
               className="rounded px-1.5 py-0.5 text-t1 font-medium cursor-pointer"
               style={{ background: "var(--v2-accent-soft)", color: "var(--v2-accent)" }}
@@ -590,8 +1015,7 @@ export function V2EquityCard() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 週期底線切換 */}
+        <div className="flex items-center gap-2" data-no-drag>
           <div className="flex items-center gap-1" role="tablist" aria-label="權益週期">
             {(["24H", "7D", "30D", "ALL"] as RangeKey[]).map((r) => {
               const on = range === r;
@@ -617,38 +1041,29 @@ export function V2EquityCard() {
 
           <span className="h-3.5 w-[1px]" style={{ background: "var(--v2-border-strong)" }} />
 
-          {/* 全幣種可搜尋疊加選單 */}
-          <CompareSymbolPicker
-            selected={overlays}
-            loadingIds={loadingIds}
-            errorByInst={errorByInst}
-            onToggle={handleToggleOverlay}
-            onClearAll={() => setOverlays([])}
+          <ChartLayersPopover
+            overlays={overlays}
+            onToggleOverlay={handleToggleOverlay}
+            instances={pfData?.instances ?? []}
+            strategyOverlays={strategyOverlays}
+            focusedStrategyId={focusedStrategyId}
+            onToggleStrategyOverlay={toggleStrategyOverlay}
+            onFocusStrategy={setFocusedStrategyId}
+            flags={flags}
+            onUpdateFlags={(patch) => setFlags((prev) => ({ ...prev, ...patch }))}
+            onResetAll={handleResetLayers}
+            activeCount={activeLayerCount}
           />
-
-          {/* 風控安全線切換 */}
-          <button
-            type="button"
-            onClick={() => setShowRiskLines((v) => !v)}
-            title="切換可視化風控安全線（日切基準 / Soft / Hard）"
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1 transition-colors cursor-pointer"
-            style={{
-              border: showRiskLines ? "1px solid var(--v2-accent-ring)" : "1px solid var(--v2-border)",
-              background: showRiskLines ? "var(--v2-accent-soft)" : "transparent",
-              color: showRiskLines ? "var(--v2-accent)" : "var(--v2-muted)",
-            }}
-          >
-            <Shield className="size-3" />
-            <span>風控線</span>
-          </button>
         </div>
       </div>
 
       {/* 主體 */}
       <div
-        className={`flex-1 min-h-0 grid ${isWide ? "grid-cols-12" : "grid-cols-1 overflow-y-auto v2-scroll"}`}
+        className={`flex-1 min-h-0 grid ${
+          isWide ? "grid-cols-12" : "grid-cols-1 overflow-y-auto v2-scroll"
+        }`}
       >
-        {/* 左欄：瑞士私行純線帳本 */}
+        {/* 左欄：瑞士私行純線帳本（移除與右卡重疊之「可用保證金」） */}
         <div
           className={`${isWide ? "col-span-4 flex flex-col justify-between" : ""} p-4 space-y-3`}
           style={
@@ -661,7 +1076,7 @@ export function V2EquityCard() {
             <div className="flex items-center justify-between gap-2">
               <span className="text-t2 text-muted-foreground">
                 {focusedInstance
-                  ? "策略累計損益"
+                  ? "Bot 累計損益"
                   : pf?.showcase
                   ? "OKX 實盤預覽（示範假資料）"
                   : pf
@@ -688,7 +1103,11 @@ export function V2EquityCard() {
                 className="v2-num font-semibold"
                 style={{
                   color:
-                    dayPnl === null ? "var(--v2-muted)" : dayPnl >= 0 ? "var(--v2-up)" : "var(--v2-down)",
+                    dayPnl === null
+                      ? "var(--v2-muted)"
+                      : dayPnl >= 0
+                      ? "var(--v2-up)"
+                      : "var(--v2-down)",
                 }}
               >
                 {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
@@ -696,7 +1115,7 @@ export function V2EquityCard() {
             </div>
           </div>
 
-          {/* 日損風控安全墊 */}
+          {/* 日損風控安全墊（專責當日回撤警戒，與資金結構正交） */}
           <div className="space-y-1.5 pt-2" style={{ borderTop: "1px solid var(--v2-border)" }}>
             <div className="flex items-center justify-between text-t1">
               <span className="text-muted-foreground">日損風控安全墊</span>
@@ -717,18 +1136,29 @@ export function V2EquityCard() {
                 style={{
                   width: `${Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)}%`,
                   background:
-                    lossUsedRatio >= 85 ? "var(--v2-down)" : lossUsedRatio >= 50 ? "var(--v2-warn)" : "var(--v2-up)",
+                    lossUsedRatio >= 85
+                      ? "var(--v2-down)"
+                      : lossUsedRatio >= 50
+                      ? "var(--v2-warn)"
+                      : "var(--v2-up)",
                 }}
               />
             </div>
             <div className="flex items-center justify-between text-t1 text-muted-foreground v2-num">
-              <span>{dayPct !== null && dayPct >= 0 ? "今日正收益 · 安全" : `已消耗 ${lossUsedRatio.toFixed(0)}%`}</span>
+              <span>
+                {dayPct !== null && dayPct >= 0
+                  ? "今日正收益 · 安全"
+                  : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
+              </span>
               <span>基準 {maskMoney(dayBaseline)}</span>
             </div>
           </div>
 
-          {/* 4 行極簡髮絲帳本 */}
-          <div className="space-y-1.5 pt-2 text-t2" style={{ borderTop: "1px solid var(--v2-border)" }}>
+          {/* 4 行極簡髮絲帳本（零重複資訊） */}
+          <div
+            className="space-y-1.5 pt-2 text-t2"
+            style={{ borderTop: "1px solid var(--v2-border)" }}
+          >
             <div className="flex justify-between">
               <span className="text-muted-foreground">未實現盈虧</span>
               <span
@@ -744,22 +1174,36 @@ export function V2EquityCard() {
               >
                 {pf
                   ? maskMoney(fig?.upl ?? null, true)
-                  : maskMoney(summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null, true)}
+                  : maskMoney(
+                      summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
+                      true
+                    )}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">{pf ? "可用保證金" : "已實現損益"}</span>
+              <span className="text-muted-foreground">
+                {pf ? "有效槓桿" : "已實現損益"}
+              </span>
               <span className="v2-num text-foreground">
                 {pf
-                  ? maskMoney(fig?.availUsdt ?? null)
-                  : maskMoney(summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null, true)}
+                  ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                    ? `${fig.effectiveLeverage.toFixed(2)}x`
+                    : "—"
+                  : maskMoney(
+                      summary?.realized_pnl ? toPlotNumber(summary.realized_pnl) : null,
+                      true
+                    )}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">有效槓桿</span>
+              <span className="text-muted-foreground">
+                {pf ? "執行委託 / 保護單" : "有效槓桿"}
+              </span>
               <span className="v2-num text-foreground">
-                {fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
-                  ? `${fig.effectiveLeverage.toFixed(2)}x`
+                {pf
+                  ? `${fig?.ordersCount ?? 0} 筆 · ${fig?.algoOrderCount ?? 0} 保護`
+                  : summary?.effective_leverage
+                  ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
                   : "—"}
               </span>
             </div>
@@ -772,66 +1216,89 @@ export function V2EquityCard() {
           </div>
         </div>
 
-        {/* 右欄：1:1 真實像素高精密互動圖表 */}
+        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表（移除底部多餘策略列） */}
         <div className={`${isWide ? "col-span-8" : ""} flex min-h-0 flex-col p-3.5`}>
-          {/* 精簡圖例列（零廢話，只顯示有效數據） */}
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-t1 min-h-[18px]">
-            <div className="flex flex-wrap items-center gap-3 v2-num">
+          {/* On-Chart Layer HUD（懸停膠囊獨立高亮，附眼眸顯隱與移除鍵） */}
+          <div
+            className="mb-1.5 flex flex-wrap items-center gap-1.5 min-h-[22px] text-t1"
+            data-no-drag
+          >
+            {/* 主曲線狀態膠囊 */}
+            <span
+              onMouseEnter={() => setIsolatedLayerId("__main__")}
+              onMouseLeave={() => setIsolatedLayerId(null)}
+              className="v2-num inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 cursor-default transition-opacity"
+              style={{
+                border: `1px solid ${mainStroke}55`,
+                background: `${mainStroke}14`,
+                color: "var(--v2-fg)",
+                opacity: isolatedLayerId && isolatedLayerId !== "__main__" ? 0.45 : 1,
+              }}
+            >
+              <span className="h-[2px] w-2.5 rounded-full" style={{ background: mainStroke }} />
+              <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶")}</span>
               {!compareMode && firstVal !== null && lastVal !== null && Math.abs(firstVal) > 1e-6 && (
                 <span style={{ color: isPositiveTrend ? "var(--v2-up)" : "var(--v2-down)" }}>
-                  {range} {((lastVal - firstVal) / Math.abs(firstVal)) * 100 >= 0 ? "+" : ""}
+                  {((lastVal - firstVal) / Math.abs(firstVal)) * 100 >= 0 ? "+" : ""}
                   {(((lastVal - firstVal) / Math.abs(firstVal)) * 100).toFixed(2)}%
                 </span>
               )}
-              {compareMode && (
-                <>
-                  <span className="inline-flex items-center gap-1.5 text-foreground">
-                    <span className="h-[2px] w-3 rounded-full" style={{ background: mainStroke }} />
-                    <span>帳戶</span>
-                    {lastVal !== null && (
-                      <span style={{ color: lastVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
-                        {lastVal >= 0 ? "+" : ""}
-                        {lastVal.toFixed(2)}%
-                      </span>
-                    )}
-                  </span>
-                  {benchmarkSeries.map((bs) => {
-                    const lv = bs.values[bs.values.length - 1];
-                    return (
-                      <span key={bs.id} className="inline-flex items-center gap-1.5" style={{ color: bs.color }}>
-                        <span className="h-[2px] w-3 rounded-full" style={{ background: bs.color }} />
-                        <span>{bs.label}</span>
-                        {lv !== null && lv !== undefined && (
-                          <span>
-                            {lv >= 0 ? "+" : ""}
-                            {lv.toFixed(2)}%
-                          </span>
-                        )}
-                      </span>
-                    );
-                  })}
-                  {strategySeries.map((ss) => {
-                    const lv = ss.values[ss.values.length - 1];
-                    return (
-                      <span key={ss.id} className="inline-flex items-center gap-1.5" style={{ color: ss.color }}>
-                        <span className="h-[2px] w-3 rounded-full" style={{ background: ss.color }} />
-                        <span>{ss.label}</span>
-                        {lv !== null && lv !== undefined && (
-                          <span>
-                            {lv >= 0 ? "+" : ""}
-                            {lv.toFixed(2)}%
-                          </span>
-                        )}
-                      </span>
-                    );
-                  })}
-                </>
+              {compareMode && lastVal !== null && (
+                <span style={{ color: lastVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
+                  {lastVal >= 0 ? "+" : ""}
+                  {lastVal.toFixed(2)}%
+                </span>
               )}
-            </div>
+            </span>
+
+            {/* 各啟用圖層膠囊（懸停獨立高亮、單擊眼眸暫隱、× 移除） */}
+            {hudLayers.map((layer) => {
+              const hidden = hiddenLayerIds.has(layer.id);
+              return (
+                <span
+                  key={layer.id}
+                  onMouseEnter={() => !hidden && setIsolatedLayerId(layer.id)}
+                  onMouseLeave={() => setIsolatedLayerId(null)}
+                  title={layer.error ? `載入異常：${layer.error}` : `${layer.label}（懸停獨立高亮）`}
+                  className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
+                  style={{
+                    border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
+                    background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
+                    color: layer.error ? "var(--v2-down)" : layer.color,
+                    opacity: hidden ? 0.4 : 1,
+                  }}
+                >
+                  <span
+                    className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
+                    style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
+                  />
+                  <span className={hidden ? "line-through" : ""}>{layer.label}</span>
+                  {layer.valueText && !hidden && (
+                    <span className="opacity-90">{layer.valueText}</span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => toggleHideLayer(layer.id)}
+                    aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
+                    className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={layer.onRemove}
+                    aria-label={`移除圖層 ${layer.label}`}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
 
-          {/* 像素級 SVG 畫布容器 */}
-          <div ref={chartBoxRef} className="relative flex-1 min-h-[175px] w-full overflow-hidden">
+          {/* 像素級雙窗格 SVG 畫布容器 */}
+          <div ref={chartBoxRef} className="relative flex-1 min-h-[190px] w-full overflow-hidden">
             {primaryCurve.length < 2 ? (
               <div className="grid h-full place-items-center text-t2 text-muted-foreground">
                 {pf?.loading ? "正在載入權益曲線…" : "目前區間尚無足夠權益快照點"}
@@ -862,11 +1329,14 @@ export function V2EquityCard() {
                       <stop offset="85%" stopColor={mainStroke} stopOpacity="0.02" />
                       <stop offset="100%" stopColor={mainStroke} stopOpacity="0.0" />
                     </linearGradient>
+                    <linearGradient id="v2DdGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#D95360" stopOpacity="0.06" />
+                      <stop offset="100%" stopColor="#D95360" stopOpacity="0.34" />
+                    </linearGradient>
                   </defs>
 
-                  {/* 水平細格線 + 1:1 銳利 Y 軸刻度 */}
-                  {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-                    const val = yMax - frac * (yMax - yMin);
+                  {/* 主圖水平細格線 + 1:1 銳利 Y 軸刻度 */}
+                  {yTickValues.map(({ frac, val }) => {
                     const y = Math.round(padT + frac * plotH) + 0.5;
                     return (
                       <g key={frac}>
@@ -895,7 +1365,7 @@ export function V2EquityCard() {
                     );
                   })}
 
-                  {/* 垂直極淡時間參考線 + X 軸等距時間標籤 */}
+                  {/* 垂直時間參考線（貫穿主圖＋回撤副圖）+ 底部 X 軸時間刻度 */}
                   {xTicks.map((tk, idx) => (
                     <g key={idx}>
                       {idx > 0 && idx < xTicks.length - 1 && (
@@ -903,15 +1373,17 @@ export function V2EquityCard() {
                           x1={Math.round(tk.x) + 0.5}
                           x2={Math.round(tk.x) + 0.5}
                           y1={padT}
-                          y2={padT + plotH}
+                          y2={showDdPane ? ddTop + ddH : padT + plotH}
                           stroke="rgba(244,236,220,0.035)"
                           strokeWidth="1"
                         />
                       )}
                       <text
                         x={tk.x}
-                        y={H - 5}
-                        textAnchor={idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"}
+                        y={H - 4}
+                        textAnchor={
+                          idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"
+                        }
                         fill="var(--v2-dim)"
                         fontSize="10"
                         fontFamily="var(--v2-font-mono)"
@@ -950,55 +1422,105 @@ export function V2EquityCard() {
                   })}
 
                   {/* 非比較模式下的柔和漸層底色 */}
-                  {mainAreaD && <path d={mainAreaD} fill="url(#v2EqGradSharp)" />}
+                  {mainAreaD && (
+                    <path
+                      d={mainAreaD}
+                      fill="url(#v2EqGradSharp)"
+                      opacity={seriesOpacity("__main__", 1)}
+                    />
+                  )}
 
-                  {/* 疊加幣種（乾淨實線，高辨識度無粗糙虛線） */}
+                  {/* 歷史高點線（High-Water Mark） */}
+                  {hwmPathD && (
+                    <path
+                      d={hwmPathD}
+                      fill="none"
+                      stroke="#C8A96E"
+                      strokeWidth="1.2"
+                      strokeDasharray="3 3"
+                      opacity={seriesOpacity("layer:hwm", 0.65)}
+                    />
+                  )}
+
+                  {/* 疊加幣種（高解析度乾淨實線） */}
                   {benchmarkSeries.map((bs) => (
                     <path
                       key={bs.id}
                       d={buildPath(bs.values)}
                       fill="none"
                       stroke={bs.color}
-                      strokeWidth="1.6"
+                      strokeWidth={isolatedLayerId === bs.id ? 2.2 : 1.6}
                       strokeLinejoin="round"
                       strokeLinecap="round"
-                      opacity="0.92"
+                      opacity={seriesOpacity(bs.id, 0.92)}
                     />
                   ))}
 
-                  {/* 疊加策略曲線 */}
+                  {/* 疊加 Bot / 策略曲線 */}
                   {strategySeries.map((ss) => (
                     <path
                       key={ss.id}
                       d={buildPath(ss.values)}
                       fill="none"
                       stroke={ss.color}
-                      strokeWidth="1.45"
+                      strokeWidth={isolatedLayerId === ss.id ? 2.1 : 1.5}
                       strokeLinejoin="round"
                       strokeLinecap="round"
-                      opacity="0.88"
+                      opacity={seriesOpacity(ss.id, 0.88)}
                     />
                   ))}
 
-                  {/* 主曲線（帳戶權益 / 聚焦策略） */}
+                  {/* 超額報酬線（Alpha Spread） */}
+                  {alphaSeries && (
+                    <path
+                      d={buildPath(alphaSeries.values)}
+                      fill="none"
+                      stroke={alphaSeries.color}
+                      strokeWidth={isolatedLayerId === alphaSeries.id ? 2.1 : 1.5}
+                      strokeDasharray="5 3"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      opacity={seriesOpacity(alphaSeries.id, 0.92)}
+                    />
+                  )}
+
+                  {/* 主曲線（帳戶權益 / 聚焦 Bot） */}
                   <path
                     d={mainLineD}
                     fill="none"
                     stroke={mainStroke}
-                    strokeWidth="2"
+                    strokeWidth={isolatedLayerId === "__main__" ? 2.5 : 2}
                     strokeLinejoin="round"
                     strokeLinecap="round"
+                    opacity={seriesOpacity("__main__", 1)}
                   />
 
-                  {/* 右側末端色點與防撞現值膠囊（TradingView 同款即時定位） */}
-                  {endTags.map((tg) => (
-                    <g key={tg.id}>
-                      <circle
-                        cx={toX(primaryValues.length - 1)}
-                        cy={tg.y}
-                        r="3"
-                        fill={tg.color}
+                  {/* 買賣成交打點（Fill Markers） */}
+                  {fillDots.map((dot) => {
+                    const v = primaryValues[dot.idx];
+                    if (v === undefined || !Number.isFinite(v)) return null;
+                    const cx = toX(dot.idx);
+                    const cy = toY(v);
+                    const isBuy = dot.side === "buy";
+                    const pts = isBuy
+                      ? `${cx},${cy - 6} ${cx - 4.5},${cy + 2} ${cx + 4.5},${cy + 2}`
+                      : `${cx},${cy + 6} ${cx - 4.5},${cy - 2} ${cx + 4.5},${cy - 2}`;
+                    return (
+                      <polygon
+                        key={dot.id}
+                        points={pts}
+                        fill={isBuy ? "#35B37E" : "#D95360"}
+                        stroke="#090A0D"
+                        strokeWidth="1"
+                        opacity={seriesOpacity("layer:fills", 0.95)}
                       />
+                    );
+                  })}
+
+                  {/* 右側末端防撞標籤 */}
+                  {endTags.map((tg) => (
+                    <g key={tg.id} opacity={seriesOpacity(tg.id, 1)}>
+                      <circle cx={toX(primaryValues.length - 1)} cy={tg.y} r="3" fill={tg.color} />
                       <rect
                         x={padL + plotW + 4}
                         y={tg.py - 8}
@@ -1021,20 +1543,87 @@ export function V2EquityCard() {
                     </g>
                   ))}
 
-                  {/* TradingView 雙向十字準星 + 曲線交點光點 + 座標軸膠囊 */}
+                  {/* 水下回撤副圖（Underwater Drawdown Sub-pane） */}
+                  {showDdPane && (
+                    <g opacity={seriesOpacity("layer:dd", 1)}>
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={Math.round(ddTop) + 0.5}
+                        y2={Math.round(ddTop) + 0.5}
+                        stroke="rgba(244,236,220,0.14)"
+                        strokeWidth="1"
+                      />
+                      <line
+                        x1={padL}
+                        x2={padL + plotW}
+                        y1={Math.round(ddTop + ddH) + 0.5}
+                        y2={Math.round(ddTop + ddH) + 0.5}
+                        stroke="rgba(244,236,220,0.06)"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={padL + 2}
+                        y={ddTop - 3}
+                        fill="var(--v2-dim)"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        DRAWDOWN · MaxDD {maxDdPct.toFixed(2)}%
+                      </text>
+                      <text
+                        x={padL + plotW + 8}
+                        y={ddTop + 8}
+                        fill="var(--v2-dim)"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        0%
+                      </text>
+                      <text
+                        x={padL + plotW + 8}
+                        y={ddTop + ddH}
+                        fill="#D95360"
+                        fontSize="9.5"
+                        fontFamily="var(--v2-font-mono)"
+                      >
+                        {ddFloor.toFixed(1)}%
+                      </text>
+                      {ddAreaD && <path d={ddAreaD} fill="url(#v2DdGrad)" />}
+                      {ddLineD && (
+                        <path
+                          d={ddLineD}
+                          fill="none"
+                          stroke="#D95360"
+                          strokeWidth="1.35"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {maxDdPct < -0.05 && (
+                        <circle
+                          cx={toX(maxDdIdx)}
+                          cy={toDdY(maxDdPct)}
+                          r="3"
+                          fill="#D95360"
+                          stroke="#090A0D"
+                          strokeWidth="1"
+                        />
+                      )}
+                    </g>
+                  )}
+
+                  {/* TradingView 貫穿式雙向十字準星 + 交點高亮 */}
                   {activeIdx !== null && activePoint && primaryValues[activeIdx] !== undefined && (
                     <g>
-                      {/* 垂直準星 */}
                       <line
                         x1={Math.round(toX(activeIdx)) + 0.5}
                         x2={Math.round(toX(activeIdx)) + 0.5}
                         y1={padT}
-                        y2={padT + plotH}
+                        y2={showDdPane ? ddTop + ddH : padT + plotH}
                         stroke="rgba(244,236,220,0.3)"
                         strokeWidth="1"
                         strokeDasharray="3 3"
                       />
-                      {/* 水平準星（鎖定在主曲線當前數值高度） */}
                       <line
                         x1={padL}
                         x2={padL + plotW}
@@ -1044,7 +1633,6 @@ export function V2EquityCard() {
                         strokeWidth="1"
                         strokeDasharray="3 3"
                       />
-                      {/* 各疊加曲線上的即時高亮點 */}
                       {benchmarkSeries.map((bs) => {
                         const bv = bs.values[activeIdx];
                         if (bv === null || bv === undefined) return null;
@@ -1075,7 +1663,16 @@ export function V2EquityCard() {
                           />
                         );
                       })}
-                      {/* 主曲線即時高亮點 */}
+                      {showDdPane && drawdownValues[activeIdx] !== undefined && (
+                        <circle
+                          cx={toX(activeIdx)}
+                          cy={toDdY(drawdownValues[activeIdx])}
+                          r="3.2"
+                          fill="var(--v2-bg)"
+                          stroke="#D95360"
+                          strokeWidth="2"
+                        />
+                      )}
                       <circle
                         cx={toX(activeIdx)}
                         cy={toY(primaryValues[activeIdx])}
@@ -1091,7 +1688,7 @@ export function V2EquityCard() {
                           <g>
                             <rect
                               x={tx - 44}
-                              y={H - 17}
+                              y={H - 16}
                               width={88}
                               height={15}
                               rx="3"
@@ -1101,7 +1698,7 @@ export function V2EquityCard() {
                             />
                             <text
                               x={tx}
-                              y={H - 6}
+                              y={H - 5}
                               textAnchor="middle"
                               fill="var(--v2-fg)"
                               fontSize="9.5"
@@ -1116,132 +1713,121 @@ export function V2EquityCard() {
                   )}
                 </svg>
 
-                {/* 智慧防撞浮動 Glass Tooltip（懸停時同框顯示帳戶、疊加幣種與超額 Alpha） */}
-                {activeIdx !== null && activePoint && hoverClient && primaryValues[activeIdx] !== undefined && (
-                  <div
-                    className="pointer-events-none absolute z-20 min-w-[172px] rounded-md px-3 py-2 text-t1"
-                    style={{
-                      top: `${Math.max(6, Math.min(H - 110, hoverClient.y - 16))}px`,
-                      left:
-                        hoverClient.x > plotW * 0.56
-                          ? `${Math.max(8, hoverClient.x - 196)}px`
-                          : `${Math.min(plotW - 180, hoverClient.x + 14)}px`,
-                      background: "color-mix(in srgb, var(--v2-popover) 92%, transparent)",
-                      backdropFilter: "blur(14px)",
-                      WebkitBackdropFilter: "blur(14px)",
-                      border: "1px solid var(--v2-border-strong)",
-                      boxShadow: "0 8px 28px rgba(0,0,0,0.68)",
-                    }}
-                  >
-                    <div className="v2-num text-muted-foreground mb-1 pb-1" style={{ borderBottom: "1px solid var(--v2-border)" }}>
-                      {formatDateTime(activePoint.t)}
-                    </div>
-                    <div className="space-y-1 v2-num">
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="inline-flex items-center gap-1.5 text-foreground">
-                          <span className="size-1.5 rounded-full" style={{ background: mainStroke }} />
-                          <span>{focusedInstance ? "聚焦策略" : "帳戶權益"}</span>
-                        </span>
-                        <span className="font-semibold text-foreground">
-                          {compareMode
-                            ? `${primaryValues[activeIdx] >= 0 ? "+" : ""}${primaryValues[activeIdx].toFixed(2)}%`
-                            : maskMoney(primaryValues[activeIdx])}
-                        </span>
+                {/* 浮動 Glass Tooltip（同框顯示主曲線、疊加基準、Bot、Alpha、即時回撤與成交明細） */}
+                {activeIdx !== null &&
+                  activePoint &&
+                  hoverClient &&
+                  primaryValues[activeIdx] !== undefined && (
+                    <div
+                      className="pointer-events-none absolute z-20 min-w-[184px] rounded-md px-3 py-2 text-t1"
+                      style={{
+                        top: `${Math.max(6, Math.min(H - 125, hoverClient.y - 16))}px`,
+                        left:
+                          hoverClient.x > plotW * 0.55
+                            ? `${Math.max(8, hoverClient.x - 208)}px`
+                            : `${Math.min(plotW - 190, hoverClient.x + 14)}px`,
+                        background: "color-mix(in srgb, var(--v2-popover) 92%, transparent)",
+                        backdropFilter: "blur(14px)",
+                        WebkitBackdropFilter: "blur(14px)",
+                        border: "1px solid var(--v2-border-strong)",
+                        boxShadow: "0 8px 28px rgba(0,0,0,0.68)",
+                      }}
+                    >
+                      <div
+                        className="v2-num text-muted-foreground mb-1 pb-1"
+                        style={{ borderBottom: "1px solid var(--v2-border)" }}
+                      >
+                        {formatDateTime(activePoint.t)}
                       </div>
-                      {benchmarkSeries.map((bs) => {
-                        const bv = bs.values[activeIdx];
-                        if (bv === null || bv === undefined) return null;
-                        const alpha = primaryValues[activeIdx] - bv;
-                        return (
-                          <div key={bs.id} className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1.5" style={{ color: bs.color }}>
-                              <span className="size-1.5 rounded-full" style={{ background: bs.color }} />
-                              <span>{bs.label}</span>
+                      <div className="space-y-1 v2-num">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="inline-flex items-center gap-1.5 text-foreground">
+                            <span className="size-1.5 rounded-full" style={{ background: mainStroke }} />
+                            <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶權益")}</span>
+                          </span>
+                          <span className="font-semibold text-foreground">
+                            {compareMode
+                              ? `${primaryValues[activeIdx] >= 0 ? "+" : ""}${primaryValues[activeIdx].toFixed(2)}%`
+                              : maskMoney(primaryValues[activeIdx])}
+                          </span>
+                        </div>
+
+                        {showDdPane && drawdownValues[activeIdx] !== undefined && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="inline-flex items-center gap-1.5" style={{ color: "#D95360" }}>
+                              <span className="size-1.5 rounded-full" style={{ background: "#D95360" }} />
+                              <span>當下回撤</span>
                             </span>
-                            <span style={{ color: bs.color }}>
-                              {bv >= 0 ? "+" : ""}
-                              {bv.toFixed(2)}%
-                              <span className="ml-1 text-muted-foreground">
-                                (α{alpha >= 0 ? "+" : ""}
-                                {alpha.toFixed(1)}%)
+                            <span style={{ color: "#D95360" }}>
+                              {drawdownValues[activeIdx].toFixed(2)}%
+                            </span>
+                          </div>
+                        )}
+
+                        {benchmarkSeries.map((bs) => {
+                          const bv = bs.values[activeIdx];
+                          if (bv === null || bv === undefined) return null;
+                          const alpha = primaryValues[activeIdx] - bv;
+                          return (
+                            <div key={bs.id} className="flex items-center justify-between gap-3">
+                              <span className="inline-flex items-center gap-1.5" style={{ color: bs.color }}>
+                                <span className="size-1.5 rounded-full" style={{ background: bs.color }} />
+                                <span>{bs.label}</span>
                               </span>
-                            </span>
+                              <span style={{ color: bs.color }}>
+                                {bv >= 0 ? "+" : ""}
+                                {bv.toFixed(2)}%
+                                <span className="ml-1 text-muted-foreground">
+                                  (α{alpha >= 0 ? "+" : ""}
+                                  {alpha.toFixed(1)}%)
+                                </span>
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {strategySeries.map((ss) => {
+                          const sv = ss.values[activeIdx];
+                          if (sv === null || sv === undefined) return null;
+                          return (
+                            <div key={ss.id} className="flex items-center justify-between gap-3">
+                              <span className="inline-flex items-center gap-1.5" style={{ color: ss.color }}>
+                                <span className="size-1.5 rounded-full" style={{ background: ss.color }} />
+                                <span>{ss.label}</span>
+                              </span>
+                              <span style={{ color: ss.color }}>
+                                {sv >= 0 ? "+" : ""}
+                                {sv.toFixed(2)}%
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {nearbyFills.length > 0 && (
+                          <div
+                            className="mt-1 pt-1 space-y-0.5"
+                            style={{ borderTop: "1px solid var(--v2-border)" }}
+                          >
+                            {nearbyFills.slice(0, 3).map((f) => (
+                              <div
+                                key={f.id}
+                                className="flex items-center justify-between gap-2"
+                                style={{ color: f.side === "buy" ? "var(--v2-up)" : "var(--v2-down)" }}
+                              >
+                                <span>
+                                  {f.side === "buy" ? "▲" : "▼"} {f.label}
+                                </span>
+                                <span className="text-muted-foreground">{f.priceText}</span>
+                              </div>
+                            ))}
                           </div>
-                        );
-                      })}
-                      {strategySeries.map((ss) => {
-                        const sv = ss.values[activeIdx];
-                        if (sv === null || sv === undefined) return null;
-                        return (
-                          <div key={ss.id} className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1.5" style={{ color: ss.color }}>
-                              <span className="size-1.5 rounded-full" style={{ background: ss.color }} />
-                              <span>{ss.label}</span>
-                            </span>
-                            <span style={{ color: ss.color }}>
-                              {sv >= 0 ? "+" : ""}
-                              {sv.toFixed(2)}%
-                            </span>
-                          </div>
-                        );
-                      })}
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
               </>
             )}
           </div>
-
-          {/* 底部：多策略同步顯示 / 聚焦控制列 */}
-          {pfData && pfData.instances.length > 0 && (
-            <div
-              className="mt-1.5 flex flex-wrap items-center gap-1.5 pt-2"
-              style={{ borderTop: "1px solid var(--v2-border)" }}
-            >
-              <span className="text-t1 text-muted-foreground mr-1">策略曲線：</span>
-              {pfData.instances.map((inst) => {
-                const sid = inst.strategy_id;
-                const color = STRATEGY_COLOR[sid] ?? "#989286";
-                const overlaid = strategyOverlays.includes(sid);
-                const focused = focusedStrategyId === sid;
-                return (
-                  <div
-                    key={sid}
-                    className="inline-flex items-center rounded overflow-hidden"
-                    style={{
-                      border: focused
-                        ? `1px solid ${color}`
-                        : overlaid
-                        ? `1px solid ${color}88`
-                        : "1px solid var(--v2-border)",
-                      background: focused ? `${color}24` : overlaid ? `${color}12` : "transparent",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleStrategyOverlay(sid)}
-                      title="單擊：同步疊加至主圖表"
-                      className="inline-flex items-center gap-1.5 px-2 py-0.5 text-t1 transition-colors cursor-pointer"
-                      style={{ color: focused || overlaid ? "var(--v2-fg)" : "var(--v2-muted)" }}
-                    >
-                      <span className="size-1.5 rounded-full" style={{ background: color }} />
-                      <span>{STRATEGY_SHORT_NAME[sid] ?? inst.label}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFocusedStrategyId(focused ? null : sid)}
-                      title={focused ? "取消單獨聚焦" : "單獨聚焦此策略曲線"}
-                      aria-label={`聚焦 ${STRATEGY_SHORT_NAME[sid] ?? inst.label}`}
-                      className="px-1.5 py-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
-                      style={{ borderLeft: "1px solid var(--v2-border)" }}
-                    >
-                      <Crosshair className="size-3" style={{ color: focused ? color : undefined }} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
       </div>
     </div>
