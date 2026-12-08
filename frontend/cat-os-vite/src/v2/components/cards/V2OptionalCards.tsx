@@ -54,22 +54,21 @@ export function V2MarketPulseCard() {
     <div ref={ref} className="flex h-full min-h-0 flex-col">
       <div
         className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
-        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
-        <h3 className="text-t4 font-semibold text-foreground">合約行情費率</h3>
+        <h3 className="text-sm font-semibold text-foreground tracking-tight">合約行情費率</h3>
         <button
           type="button"
           data-no-drag
           onClick={() => navigate("/radar")}
-          className="inline-flex items-center gap-1 text-t1 text-muted-foreground hover:text-foreground cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
         >
           <span>完整雷達</span>
           <ArrowUpRight className="size-3.5" />
         </button>
       </div>
-      <div className="v2-scroll flex-1 min-h-0 overflow-y-auto divide-y" style={{ borderColor: "var(--v2-inner-border, var(--v2-border))" }}>
+      <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3.5 pb-3 pt-1 space-y-1">
         {loading ? (
           <div className="p-6 text-center text-t2 text-muted-foreground">讀取 OKX 公開行情…</div>
         ) : rows.length === 0 ? (
@@ -80,10 +79,10 @@ export function V2MarketPulseCard() {
             return (
               <div
                 key={r.symbol}
-                className={`flex items-center justify-between text-t2 ${
-                  isCompactH ? "px-3 py-1" : "px-4 py-2"
+                className={`flex items-center justify-between rounded-xl text-t2 hover:bg-white/[0.045] transition-colors ${
+                  isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
                 }`}
-                style={{ borderColor: "var(--v2-inner-border, var(--v2-border))" }}
+                style={{ background: "rgba(255, 255, 255, 0.022)" }}
               >
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-foreground">{r.base}</span>
@@ -94,13 +93,16 @@ export function V2MarketPulseCard() {
                       : "—"}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 v2-num">
-                  <span className="text-foreground">
+                <div className="flex items-center gap-2.5 v2-num">
+                  <span className="text-foreground font-medium">
                     ${r.last.toLocaleString("en-US", { maximumFractionDigits: r.last < 10 ? 4 : 2 })}
                   </span>
                   <span
-                    className="w-16 text-right font-semibold"
-                    style={{ color: up ? "var(--v2-up)" : "var(--v2-down)" }}
+                    className="w-16 rounded-md px-1.5 py-0.5 text-center text-t1 font-semibold"
+                    style={{
+                      background: up ? "var(--v2-up-soft)" : "var(--v2-down-soft)",
+                      color: up ? "var(--v2-up)" : "var(--v2-down)",
+                    }}
                   >
                     {up ? "+" : ""}
                     {r.change_24h_pct.toFixed(2)}%
@@ -133,16 +135,15 @@ export function V2RiskGuardCard() {
     <div ref={ref} className="flex h-full min-h-0 flex-col">
       <div
         className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
-        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
-        <h3 className="text-t4 font-semibold text-foreground">帳戶風控系統</h3>
+        <h3 className="text-sm font-semibold text-foreground tracking-tight">帳戶風控系統</h3>
         <button
           type="button"
           data-no-drag
           onClick={() => navigate("/risk")}
-          className="inline-flex items-center gap-1 text-t1 text-muted-foreground hover:text-foreground cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
         >
           <span>風控管理</span>
           <ArrowUpRight className="size-3.5" />
@@ -150,51 +151,61 @@ export function V2RiskGuardCard() {
       </div>
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto text-t2 ${
-          isCompactH ? "p-2.5 space-y-2" : "p-4 space-y-2.5"
+          isCompactH ? "px-3.5 pb-3 pt-1 space-y-2" : "px-4 pb-4 pt-1.5 space-y-3"
         }`}
       >
         <div
-          className={`flex items-center justify-between rounded-md ${
-            isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5"
+          className={`v2-ambient-tile flex items-center justify-between ${
+            isCompactH ? "px-3 py-2" : "px-4 py-3"
           }`}
-          style={{
-            border: killed ? "1px solid rgba(217,83,96,0.45)" : "1px solid var(--v2-inner-border, var(--v2-border))",
-            background: killed ? "var(--v2-down-soft)" : "var(--v2-bg)",
-          }}
+          data-tone={killed ? "down" : "up"}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             {killed ? (
-              <ShieldAlert className="size-4" style={{ color: "var(--v2-down)" }} />
+              <ShieldAlert className="size-4.5" style={{ color: "var(--v2-down)" }} />
             ) : (
-              <ShieldCheck className="size-4" style={{ color: "var(--v2-up)" }} />
+              <ShieldCheck className="size-4.5" style={{ color: "var(--v2-up)" }} />
             )}
-            <span className="font-medium text-foreground">共用 Kill-Switch</span>
+            <span className="font-semibold text-foreground">共用 Kill-Switch</span>
           </div>
-          <span className="v2-num font-semibold" style={{ color: killed ? "var(--v2-down)" : "var(--v2-up)" }}>
+          <span
+            className="v2-num rounded-md px-2 py-0.5 text-t1 font-semibold"
+            style={{
+              background: killed ? "var(--v2-down-soft)" : "var(--v2-up-soft)",
+              color: killed ? "var(--v2-down)" : "var(--v2-up)",
+            }}
+          >
             {killed ? "已觸發鎖定" : "正常待命"}
           </span>
         </div>
 
-        <div className={isCompactH ? "grid grid-cols-2 gap-x-4 gap-y-1.5 pt-0.5 text-t1" : "space-y-2 pt-1"}>
-          <div className="flex justify-between gap-2">
-            <span className="text-muted-foreground">災難日損門檻</span>
-            <span className="v2-num text-foreground">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+            <div className="text-t1 text-muted-foreground">災難日損門檻</div>
+            <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
               {latched ? "已鎖定" : `-${fmtPct(fig?.disasterPct ?? 10, { digits: 0 })}`}
-            </span>
+            </div>
           </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-muted-foreground">單幣方向曝險</span>
-            <span className="v2-num text-foreground">{fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "50%"}</span>
+          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+            <div className="text-t1 text-muted-foreground">單幣方向曝險</div>
+            <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
+              {fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "50%"}
+            </div>
           </div>
-          <div className="flex justify-between gap-2">
-            <span className="text-muted-foreground">合約槓桿倍數</span>
-            <span className="v2-num text-foreground">{fig?.contractLeverage ? `${fig.contractLeverage}x` : "—"}</span>
+          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+            <div className="text-t1 text-muted-foreground">合約槓桿倍數</div>
+            <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
+              {fig?.contractLeverage ? `${fig.contractLeverage}x` : "—"}
+            </div>
           </div>
-          <div className="flex justify-between items-center gap-2">
-            <span className="text-muted-foreground">OKX 實盤通道</span>
-            <span className="inline-flex items-center gap-1 v2-num" style={{ color: "var(--v2-down)" }}>
-              <Lock className="size-3" /> 硬鎖
-            </span>
+          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+            <div className="text-t1 text-muted-foreground">OKX 實盤通道</div>
+            <div
+              className="mt-0.5 inline-flex items-center gap-1 v2-num text-t3 font-semibold"
+              style={{ color: "var(--v2-down)" }}
+            >
+              <Lock className="size-3" /> 程式層硬鎖
+            </div>
           </div>
         </div>
       </div>

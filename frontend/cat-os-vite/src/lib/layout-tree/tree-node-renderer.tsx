@@ -35,12 +35,14 @@ export function TreeNodeRenderer(props: TreeNodeRendererProps) {
   const { node } = props;
   const storeSeamStyle = useLayoutStore((s) => s.seamStyle);
   const effectiveSeam: ExtendedSeamStyle = props.seamOverride ?? storeSeamStyle;
-  // 像素級精準接縫：seamless 1px (0.5*2) / micro 3px (1.5*2) / compact 8px (4*2) / floating 10px (5*2)
+  // 像素級精準接縫：seamless 1px (0.5*2) / micro 6px (3*2) / obsidian 10px (5*2) / compact 8px (4*2) / floating 10px (5*2)
   const gapOffset =
     effectiveSeam === "seamless"
       ? 0.5
       : effectiveSeam === "micro"
-      ? 1.5
+      ? 3
+      : effectiveSeam === "obsidian"
+      ? 5
       : effectiveSeam === "compact"
       ? 4
       : 5;
@@ -280,7 +282,8 @@ function LeafCardPane({
       className={cn(
         "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none",
         seamStyle === "seamless" && "rounded-none border-0 shadow-none",
-        seamStyle === "micro" && "rounded-[4px] border border-white/[0.07]",
+        seamStyle === "micro" && "rounded-[12px] border border-white/[0.07]",
+        seamStyle === "obsidian" && "rounded-[16px] border border-white/[0.07]",
         seamStyle === "compact" && "rounded-[6px] border border-white/[0.07]",
         seamStyle === "floating" && "rounded-[6px] border border-white/[0.08]",
         !isResizing && "transition-all duration-200",
@@ -289,18 +292,18 @@ function LeafCardPane({
         isTabDropPreview && "ring-2 ring-inset ring-primary/85"
       )}
     >
-      {/* 3A 同格頁籤堆疊列（Tab Stack）：僅當多卡疊入同一窗格時呈現，支援單擊切換、拖出拆窗、一鍵拆開與疊入新卡 */}
+      {/* 3A 同格頁籤堆疊列（Tab Stack）：黑曜石柔和頂欄，支援單擊切換、拖出拆窗、一鍵拆開與疊入新卡 */}
       {enableTabStacking && tabList && (
         <div
           data-testid={`leaf-tabbar-${leaf.id}`}
           data-no-drag
-          className="relative flex h-8 shrink-0 items-stretch justify-between overflow-x-auto no-scrollbar select-none"
+          className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none"
           style={{
-            background: "var(--v2-sidebar, #060709)",
-            borderBottom: "1px solid var(--v2-border)",
+            background: "rgba(255, 255, 255, 0.022)",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.045)",
           }}
         >
-          <div className="flex items-stretch min-w-0">
+          <div className="flex items-center gap-1 min-w-0">
             {tabList.map((tid) => {
               const active = tid === cardId;
               const label = CARD_TITLES[tid]?.zh ?? tid;
@@ -313,19 +316,13 @@ function LeafCardPane({
                   onPointerDown={(e) => handleTabPointerDown(tid, e)}
                   onClick={() => onSwitchTab?.(leaf.id, tid)}
                   title="點擊切換頁籤 · 拖曳至邊緣拆出獨立窗格"
-                  className="group/tab relative flex items-center gap-1.5 px-3 text-t1 font-medium transition-colors cursor-pointer shrink-0"
+                  className="group/tab relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium transition-all cursor-pointer shrink-0"
                   style={{
-                    background: active ? "var(--v2-surface)" : "transparent",
+                    background: active ? "rgba(255, 255, 255, 0.09)" : "transparent",
                     color: active ? "var(--v2-fg)" : "var(--v2-muted)",
-                    borderRight: "1px solid var(--v2-border)",
+                    boxShadow: active ? "inset 0 1px 0 rgba(255,255,255,0.08)" : undefined,
                   }}
                 >
-                  {active && (
-                    <span
-                      className="absolute top-0 right-0 left-0 h-[1.5px]"
-                      style={{ background: "var(--v2-accent)" }}
-                    />
-                  )}
                   <span className="truncate max-w-[140px]">{label}</span>
 
                   {/* 一鍵拆出獨立窗格 */}

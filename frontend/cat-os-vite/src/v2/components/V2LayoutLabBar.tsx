@@ -10,9 +10,9 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 
 const SEAM_OPTIONS: Array<{ id: SeamAxisVersion; short: string; tip: string }> = [
-  { id: "1A", short: "1A 無縫", tip: "0px 貼邊＋共享 1px 暗線＋4px 透明浮動 Sash（VS Code / Bloomberg）" },
-  { id: "1B", short: "1B 微隙", tip: "4px 外框＋3px 暗溝槽＋4px 微圓角（Hyperliquid / Binance Pro）" },
-  { id: "legacy", short: "現行", tip: "舊版 12–16px 外距＋8px 溝槽懸浮卡片（對照組）" },
+  { id: "1A", short: "1A 1px", tip: "0px 貼邊＋共享 1px 低對比暗線（VS Code / Bloomberg 一體式）" },
+  { id: "1B", short: "1B 6px", tip: "6px 緊湊外框＋6px 純黑呼吸縫＋12px 精工圓角＋頂部微光邊" },
+  { id: "1C", short: "1C 曜石", tip: "10px 緊湊外框＋10px 純黑溝槽＋16px 溫潤大圓角＋黑曜石微漸層與玻璃折光高光" },
 ];
 
 const SCALE_OPTIONS: Array<{ id: ScaleAxisVersion; short: string; tip: string }> = [
@@ -346,10 +346,10 @@ export function V2LayoutLabBar() {
           </div>
           <div className="space-y-1.5 text-t1 text-muted-foreground leading-relaxed">
             <p>
-              <strong className="text-foreground">軸 1 邊縫：</strong>
-              <code>1A 無縫</code> 0px 貼邊＋共享 1px 暗線＋4px 透明 Sash；
-              <code>1B 微隙</code> 4px 外框＋3px 溝槽＋4px 微圓角；
-              <code>現行</code> 舊 8px 懸浮卡片對照。
+              <strong className="text-foreground">軸 1 邊縫與質感：</strong>
+              <code>1A 1px</code> 0px 貼邊共享 1px 暗線；
+              <code>1B 6px</code> 6px 緊湊純黑縫＋12px 圓角；
+              <code>1C 曜石</code> 10px 緊湊外框與純黑呼吸縫＋16px 溫潤大圓角＋黑曜石頂部折光高光（對標並超越參考質感）。
             </p>
             <p>
               <strong className="text-foreground">軸 2 縮放：</strong>

@@ -9,39 +9,39 @@
 :root {
   color-scheme: dark;
 
-  /* 核心表面與層級（純黑畫布 + 暖炭黑微差層次 + 香檳金單一輔色） */
+  /* 核心表面與層級（純黑深空畫布 + 純淨冷中性黑曜石石墨面 + 香檳金單一輔色） */
   --v2-bg: #000000;
-  --v2-sidebar: #060709;
-  --v2-surface: #0b0c0f;
-  --v2-surface-alpha: 0.96;
-  --v2-surface-raised: #12141a;
-  --v2-popover: #0e1015;
-  --v2-border-alpha: 0.09;
-  --v2-border: rgba(244, 236, 220, 0.09);
-  --v2-inner-border: rgba(244, 236, 220, 0.055);
-  --v2-border-strong: rgba(244, 236, 220, 0.18);
+  --v2-sidebar: #06070a;
+  --v2-surface: #0d0f14;
+  --v2-surface-alpha: 1;
+  --v2-surface-raised: #14171f;
+  --v2-popover: #11141b;
+  --v2-border-alpha: 0.07;
+  --v2-border: rgba(255, 255, 255, 0.07);
+  --v2-inner-border: rgba(255, 255, 255, 0.048);
+  --v2-border-strong: rgba(255, 255, 255, 0.14);
 
-  /* 文字系統（瑞士私行暖象牙白 + 低疲勞暖灰） */
-  --v2-fg: #f5f2eb;
-  --v2-muted: #989286;
-  --v2-dim: #666157;
+  /* 文字系統（高對比清透象牙純白 + 現代中性冷灰） */
+  --v2-fg: #f5f7fa;
+  --v2-muted: #8e95a3;
+  --v2-dim: #5c6270;
 
-  /* 輔色（預設香檳金 #C8A96E，由個人化 HSL 滑桿即時寫入） */
+  /* 輔色（溫潤香檳金 #D4B272） */
   --v2-accent-h: 39;
-  --v2-accent-s: 46%;
-  --v2-accent-l: 61%;
-  --v2-accent: #c8a96e;
+  --v2-accent-s: 52%;
+  --v2-accent-l: 64%;
+  --v2-accent: #d4b272;
   --v2-accent-ink: #0a0907;
-  --v2-accent-soft: rgba(200, 169, 110, 0.14);
-  --v2-accent-ring: rgba(200, 169, 110, 0.42);
+  --v2-accent-soft: rgba(212, 178, 114, 0.14);
+  --v2-accent-ring: rgba(212, 178, 114, 0.38);
 
-  /* 交易語意色（低飽和金融標準，與輔色完全正交） */
-  --v2-up: #35b37e;
-  --v2-up-soft: rgba(53, 179, 126, 0.13);
-  --v2-down: #d95360;
-  --v2-down-soft: rgba(217, 83, 96, 0.14);
-  --v2-warn: #e0a84b;
-  --v2-info: #689ee0;
+  /* 交易語意色（清透飽滿現代暗黑金融色） */
+  --v2-up: #24c98b;
+  --v2-up-soft: rgba(36, 201, 139, 0.14);
+  --v2-down: #f05a67;
+  --v2-down-soft: rgba(240, 90, 103, 0.14);
+  --v2-warn: #ebb052;
+  --v2-info: #62a0ea;
 
   /* 字體、縮放、圓角、密度、材質光學（皆由個人化高精度滑桿寫入） */
   --v2-font-sans: "IBM Plex Sans", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -303,48 +303,110 @@ body.v2-body {
   display: none;
 }
 
-/* 原版二元切分樹工作區套用軸 1 三種外框與接縫風格（解除舊 !important 鎖死） */
-.v2-workspace-host [data-leaf-id] {
-  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--v2-glass-blur));
-  -webkit-backdrop-filter: blur(var(--v2-glass-blur));
+/* ===== 黑曜石高定質感元件原語（對標並超越現代旗艦暗黑終端） ===== */
+.v2-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.045);
+}
+.v2-seg-btn {
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: var(--text-t1);
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--v2-muted);
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.v2-seg-btn:hover {
+  color: var(--v2-fg);
+}
+.v2-seg-btn[data-active="true"] {
+  background: rgba(255, 255, 255, 0.105);
+  color: var(--v2-fg);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
-/* 1A：VS Code / Allotment / Bloomberg 貼邊一體式（0px 外距、0px 圓角、相鄰面板共享 1px 低對比暗線＋弱化內線） */
+/* 內嵌環境光英雄子卡（對標參考圖左上跟單高手微光面板，克制高級零俗豔） */
+.v2-ambient-tile {
+  position: relative;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.068);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.015) 100%);
+  overflow: hidden;
+}
+.v2-ambient-tile[data-tone="up"] {
+  background:
+    radial-gradient(110% 95% at 92% 6%, rgba(36, 201, 139, 0.15) 0%, rgba(36, 201, 139, 0.03) 48%, transparent 78%),
+    linear-gradient(160deg, rgba(24, 30, 32, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
+  border-color: rgba(36, 201, 139, 0.18);
+}
+.v2-ambient-tile[data-tone="down"] {
+  background:
+    radial-gradient(110% 95% at 92% 6%, rgba(240, 90, 103, 0.15) 0%, rgba(240, 90, 103, 0.03) 48%, transparent 78%),
+    linear-gradient(160deg, rgba(31, 22, 26, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
+  border-color: rgba(240, 90, 103, 0.18);
+}
+.v2-ambient-tile[data-tone="accent"] {
+  background:
+    radial-gradient(110% 95% at 92% 6%, rgba(212, 178, 114, 0.14) 0%, rgba(212, 178, 114, 0.025) 48%, transparent 78%),
+    linear-gradient(160deg, rgba(28, 26, 22, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
+  border-color: rgba(212, 178, 114, 0.2);
+}
+
+/* 原版二元切分樹工作區套用軸 1 三種外框與黑曜石光學材質 */
+.v2-workspace-host [data-leaf-id] {
+  background: linear-gradient(180deg, rgba(18, 21, 28, 0.98) 0%, rgba(11, 12, 16, 0.99) 100%);
+  backdrop-filter: blur(var(--v2-glass-blur));
+  -webkit-backdrop-filter: blur(var(--v2-glass-blur));
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+/* 1A：VS Code / Bloomberg 貼邊一體式（0px 外距、0px 圓角、共享 1px 暗線） */
 .v2-workspace-host[data-seam="1A"] [data-leaf-id] {
+  background: linear-gradient(180deg, #101218 0%, #0b0c10 100%) !important;
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
 }
 .v2-workspace-host[data-seam="1A"] {
-  --v2-border: rgba(244, 236, 220, 0.06);
-  --v2-inner-border: rgba(244, 236, 220, 0.045);
+  --v2-border: rgba(255, 255, 255, 0.065);
+  --v2-inner-border: rgba(255, 255, 255, 0.04);
 }
 
-/* 1B：Hyperliquid / Binance Pro 極密微隙（4px 外框、3px 暗溝槽、4px 微圓角、低對比薄邊框） */
+/* 1B：6px 精工呼吸縫（6px 外框、6px 純黑溝槽、12px 圓角、頂部 1px 折光高光） */
 .v2-workspace-host[data-seam="1B"] [data-leaf-id] {
-  border: 1px solid rgba(244, 236, 220, 0.075) !important;
-  border-radius: 4px !important;
-  box-shadow: none !important;
+  background: linear-gradient(180deg, #13161e 0%, #0b0d11 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.068) !important;
+  border-radius: 12px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.5) !important;
 }
 .v2-workspace-host[data-seam="1B"] [data-leaf-id]:hover {
-  border-color: rgba(244, 236, 220, 0.14) !important;
-}
-.v2-workspace-host[data-seam="1B"] {
-  --v2-inner-border: rgba(244, 236, 220, 0.05);
+  border-color: rgba(255, 255, 255, 0.115) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.095), 0 10px 28px rgba(0, 0, 0, 0.6) !important;
 }
 
-/* 現行對照：保留原本 8px 懸浮卡片外觀作現場 A/B 基準 */
-.v2-workspace-host[data-seam="legacy"] [data-leaf-id] {
-  border: 1px solid var(--v2-border) !important;
-  border-radius: var(--v2-radius) !important;
-  box-shadow: var(--v2-card-shadow), var(--v2-card-glow);
+/* 1C：曜石大圓角（10px 外框、10px 純黑溝槽、16px 溫潤大圓角、旗艦光學面板質感） */
+.v2-workspace-host[data-seam="1C"] [data-leaf-id] {
+  background: linear-gradient(180deg, #141720 0%, #0b0c11 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.072) !important;
+  border-radius: 16px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 34px rgba(0, 0, 0, 0.6) !important;
 }
-.v2-workspace-host[data-seam="legacy"] [data-leaf-id]:hover {
-  border-color: var(--v2-border-strong) !important;
+.v2-workspace-host[data-seam="1C"] [data-leaf-id]:hover {
+  border-color: rgba(255, 255, 255, 0.125) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.105), 0 16px 38px rgba(0, 0, 0, 0.68) !important;
 }
 
-/* ===== 軸 3B：Dockview 純黑瑞士私行主題（同步跟隨軸 1 的 1A / 1B / legacy 邊縫風格） ===== */
+/* ===== 軸 3B：Dockview 純黑曜石高定主題（同步跟隨 1A 1px / 1B 6px 12R / 1C 10px 16R） ===== */
 .v2-dockview-host {
   height: 100%;
   width: 100%;
@@ -353,27 +415,27 @@ body.v2-body {
 .v2-dockview-theme {
   color-scheme: dark;
   --dv-paneview-active-outline-color: var(--v2-accent);
-  --dv-group-view-background-color: var(--v2-surface);
-  --dv-tabs-and-actions-container-background-color: #060709;
-  --dv-tabs-and-actions-container-height: 32px;
+  --dv-group-view-background-color: #0d0f14;
+  --dv-tabs-and-actions-container-background-color: rgba(255, 255, 255, 0.02);
+  --dv-tabs-and-actions-container-height: 34px;
   --dv-tabs-and-actions-container-font-size: var(--text-t2);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--v2-surface);
-  --dv-activegroup-hiddenpanel-tab-background-color: #060709;
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--v2-surface);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: #060709;
+  --dv-activegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.055);
+  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+  --dv-inactivegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.04);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
   --dv-activegroup-visiblepanel-tab-color: var(--v2-fg);
   --dv-activegroup-hiddenpanel-tab-color: var(--v2-muted);
   --dv-inactivegroup-visiblepanel-tab-color: var(--v2-fg);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--v2-dim);
-  --dv-tab-divider-color: rgba(244, 236, 220, 0.06);
-  --dv-separator-border: rgba(244, 236, 220, 0.09);
-  --dv-paneview-header-border-color: rgba(244, 236, 220, 0.07);
-  --dv-drag-over-background-color: rgba(200, 169, 110, 0.16);
-  --dv-drag-over-border: 1px solid rgba(200, 169, 110, 0.72);
-  --dv-drag-over-border-color: rgba(200, 169, 110, 0.72);
+  --dv-tab-divider-color: transparent;
+  --dv-separator-border: rgba(255, 255, 255, 0.075);
+  --dv-paneview-header-border-color: rgba(255, 255, 255, 0.06);
+  --dv-drag-over-background-color: rgba(212, 178, 114, 0.14);
+  --dv-drag-over-border: 1.5px solid rgba(212, 178, 114, 0.72);
+  --dv-drag-over-border-color: rgba(212, 178, 114, 0.72);
   --dv-edge-dock-indicator-color: var(--v2-accent);
-  --dv-icon-hover-background-color: rgba(244, 236, 220, 0.09);
-  --dv-tabs-container-scrollbar-color: rgba(244, 236, 220, 0.16);
+  --dv-icon-hover-background-color: rgba(255, 255, 255, 0.09);
+  --dv-tabs-container-scrollbar-color: rgba(255, 255, 255, 0.16);
   --dv-sash-color: transparent;
   --dv-active-sash-color: var(--v2-accent);
   --dv-active-sash-transition-duration: 0.12s;
@@ -386,32 +448,34 @@ body.v2-body {
 }
 .v2-dockview-host[data-seam="1A"] .v2-dockview-theme {
   --dv-border-radius: 0px;
-  --dv-spacing-padding: 0px;
-  --dv-separator-border: rgba(244, 236, 220, 0.085);
+  --dv-separator-border: rgba(255, 255, 255, 0.075);
 }
 .v2-dockview-host[data-seam="1B"] .v2-dockview-theme {
-  --dv-border-radius: 4px;
-  --dv-spacing-padding: 0px;
-  --dv-separator-border: rgba(244, 236, 220, 0.06);
+  --dv-border-radius: 12px;
+  --dv-separator-border: transparent;
   background: var(--v2-bg);
 }
 .v2-dockview-host[data-seam="1B"] .dv-groupview {
-  border: 1px solid rgba(244, 236, 220, 0.08);
-  border-radius: 4px;
+  background: linear-gradient(180deg, #13161e 0%, #0b0d11 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.068);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.5);
   overflow: hidden;
 }
-.v2-dockview-host[data-seam="legacy"] .v2-dockview-theme {
-  --dv-border-radius: var(--v2-radius);
-  --dv-spacing-padding: 0px;
+.v2-dockview-host[data-seam="1C"] .v2-dockview-theme {
+  --dv-border-radius: 16px;
+  --dv-separator-border: transparent;
   background: var(--v2-bg);
 }
-.v2-dockview-host[data-seam="legacy"] .dv-groupview {
-  border: 1px solid var(--v2-border);
-  border-radius: var(--v2-radius);
+.v2-dockview-host[data-seam="1C"] .dv-groupview {
+  background: linear-gradient(180deg, #141720 0%, #0b0c11 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.072);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 34px rgba(0, 0, 0, 0.6);
   overflow: hidden;
 }
 .v2-dockview-theme .dv-tabs-and-actions-container {
-  border-bottom: 1px solid rgba(244, 236, 220, 0.07);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
 }
 .v2-dockview-theme .dv-tab.dv-active-tab {
   position: relative;
@@ -420,18 +484,19 @@ body.v2-body {
   content: "";
   position: absolute;
   top: 0;
-  left: 0;
-  right: 0;
-  height: 1.5px;
+  left: 10px;
+  right: 10px;
+  height: 2px;
+  border-radius: 999px;
   background: var(--v2-accent);
   pointer-events: none;
 }
 .v2-dockview-theme .dv-content-container {
-  background: var(--v2-surface);
+  background: transparent;
   overflow: hidden;
 }
 
-/* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 卡片裡 100% 原汁原味呈現 */
+/* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 黑曜石大圓角卡片裡 100% 原汁原味呈現且自然融入 */
 .v2-audit-preserve {
   height: 100%;
   display: flex;
@@ -441,6 +506,7 @@ body.v2-body {
 .v2-audit-preserve > * {
   height: 100%;
   min-height: 0;
+  background: transparent !important;
 }
 .v2-audit-preserve .tl-main > span:not(.tl-tag) {
   white-space: nowrap;

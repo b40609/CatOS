@@ -183,12 +183,12 @@ export function V2Shell({ children }: V2ShellProps) {
               )}
             </button>
 
-            {/* 個人化工作室入口 */}
+            {/* 外觀個人化入口 */}
             <button
               type="button"
               onClick={() => setPersonalizationOpen(true)}
-              title={isZh ? "個人化環境設定" : "Personalize"}
-              aria-label={isZh ? "個人化環境設定" : "Personalize"}
+              title={isZh ? "外觀個人化" : "Appearance"}
+              aria-label={isZh ? "外觀個人化" : "Appearance"}
               className="grid size-8.5 place-items-center rounded-md text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="size-4" />
@@ -196,7 +196,7 @@ export function V2Shell({ children }: V2ShellProps) {
           </div>
         </header>
 
-        {/* 主內容捲動容器（桌機總覽依軸 1 切換 0px 貼邊 / 4px 微隙 / 現行外距，徹底消除底部黑洞；行動端與子頁維持安全捲動） */}
+        {/* 主內容捲動容器（桌機總覽依軸 1 切換 0px / 6px / 10px 緊湊外框，徹底消除底部黑洞與過寬外圍留白；行動端與子頁維持安全捲動） */}
         <main
           data-seam-axis={isDesktopDashboard ? seamAxis : undefined}
           className={
@@ -204,8 +204,8 @@ export function V2Shell({ children }: V2ShellProps) {
               ? seamAxis === "1A"
                 ? "flex flex-1 min-h-0 flex-col overflow-hidden p-0"
                 : seamAxis === "1B"
-                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-1"
-                : "flex flex-1 min-h-0 flex-col overflow-hidden px-3 py-3 sm:px-5 sm:py-4"
+                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-1.5"
+                : "flex flex-1 min-h-0 flex-col overflow-hidden p-2.5"
               : "v2-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-4"
           }
           style={{
@@ -232,7 +232,7 @@ export function V2Shell({ children }: V2ShellProps) {
                 { to: "/strategies", label: isZh ? "策略" : "Bots", icon: Layers },
                 { to: "/pro-chart", label: isZh ? "圖表" : "Chart", icon: CandlestickChart },
                 { to: "/intel-hub", label: isZh ? "情報" : "Intel", icon: Telescope },
-                { to: "__personalize__", label: isZh ? "設定" : "Prefs", icon: SlidersHorizontal },
+                { to: "__personalize__", label: isZh ? "外觀" : "Look", icon: SlidersHorizontal },
               ] as const
             ).map((item) => {
               const Icon = item.icon;

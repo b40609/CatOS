@@ -123,24 +123,33 @@ export function V2StrategiesCard() {
 
   return (
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
-      {/* 卡片標頭（拖曳空白標題列可即時換位／分裂） */}
+      {/* 卡片標頭：去硬底線，標題帶即時狀態點＋膠囊分段＋溫潤實色主按鈕 */}
       <div
         className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-2"
         }`}
-        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <h3 className="text-t4 font-semibold text-foreground truncate">
+          <h3 className="text-sm font-semibold text-foreground tracking-tight truncate">
             {isZh ? "Bot策略持倉" : "Bot Strategies & Positions"}
           </h3>
-          <span className="v2-num text-t1 text-muted-foreground shrink-0">
+          <span
+            className="v2-num inline-flex items-center gap-1.5 text-t1 font-medium shrink-0"
+            style={{ color: runningCount > 0 ? "var(--v2-up)" : "var(--v2-muted)" }}
+          >
+            <span
+              className="size-1.5 rounded-full"
+              style={{
+                background: runningCount > 0 ? "var(--v2-up)" : "var(--v2-dim)",
+                boxShadow: runningCount > 0 ? "0 0 8px rgba(36, 201, 139, 0.7)" : undefined,
+              }}
+            />
             {runningCount} 運行
           </span>
         </div>
 
         <div className="flex items-center gap-2" data-no-drag>
-          <div className="flex items-center gap-0.5" role="tablist">
+          <div className="v2-seg" role="tablist">
             {(
               [
                 { id: "bots", label: `Bot (${rosterBots.length})` },
@@ -155,17 +164,11 @@ export function V2StrategiesCard() {
                   type="button"
                   role="tab"
                   aria-selected={on}
+                  data-active={on}
                   onClick={() => setSubTab(t.id)}
-                  className="relative px-2 py-1 text-t1 font-medium transition-colors cursor-pointer"
-                  style={{ color: on ? "var(--v2-fg)" : "var(--v2-muted)" }}
+                  className="v2-seg-btn"
                 >
                   {t.label}
-                  {on && (
-                    <span
-                      className="absolute right-1.5 bottom-0 left-1.5 h-[1.5px] rounded-full"
-                      style={{ background: "var(--v2-accent)" }}
-                    />
-                  )}
                 </button>
               );
             })}
@@ -175,23 +178,24 @@ export function V2StrategiesCard() {
             type="button"
             onClick={() => openCreateModal()}
             aria-label="新增 Bot 交易員"
-            className="inline-flex items-center gap-1 rounded px-2 py-1 text-t1 font-medium transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-t1 font-semibold transition-all hover:brightness-110 cursor-pointer"
             style={{
-              border: "1px solid var(--v2-accent-ring)",
-              background: "var(--v2-accent-soft)",
-              color: "var(--v2-accent)",
+              background: "var(--v2-accent)",
+              color: "var(--v2-accent-ink)",
+              boxShadow: "0 2px 10px rgba(212, 178, 114, 0.22)",
             }}
           >
-            <Plus className="size-3" />
+            <Plus className="size-3" strokeWidth={2.4} />
             <span>新增 Bot</span>
           </button>
         </div>
       </div>
 
-      {/* 內容區 */}
+      {/* 內容區：徹底移除 divide-y 表格硬線，改用無硬線圓角呼吸卡片列 */}
       <div
-        className="v2-scroll flex-1 min-h-0 overflow-y-auto divide-y"
-        style={{ borderColor: "var(--v2-border)" }}
+        className={`v2-scroll flex-1 min-h-0 overflow-y-auto ${
+          isCompactH ? "px-3 pb-2 pt-1 space-y-1" : "px-4 pb-3.5 pt-1 space-y-1.5"
+        }`}
       >
         {subTab === "bots" && (
           <>
@@ -236,14 +240,17 @@ export function V2StrategiesCard() {
                   return (
                     <div
                       key={bot.id}
+                      className="rounded-xl overflow-hidden transition-all"
                       style={{
-                        borderColor: "var(--v2-border)",
-                        background: focused ? `${bot.color}12` : "transparent",
+                        background: focused
+                          ? `linear-gradient(90deg, ${bot.color}1C 0%, rgba(255,255,255,0.03) 100%)`
+                          : "rgba(255, 255, 255, 0.024)",
+                        boxShadow: focused ? `inset 0 0 0 1px ${bot.color}44` : undefined,
                       }}
                     >
                       <div
-                        className={`flex items-center gap-2 hover:bg-white/[0.025] transition-colors ${
-                          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5 gap-2.5"
+                        className={`flex items-center gap-2 hover:bg-white/[0.035] transition-colors ${
+                          isCompactH ? "px-2.5 py-1.5" : "px-3.5 py-2.5 gap-3"
                         }`}
                       >
                         <button
@@ -348,9 +355,9 @@ export function V2StrategiesCard() {
                               onClick={() => setFocusedStrategyId(focused ? null : sid)}
                               title={focused ? "取消聚焦" : `於權益圖聚焦 ${bot.name}`}
                               aria-label={`於權益圖聚焦 ${bot.name}`}
-                              className="grid size-7 place-items-center rounded transition-colors cursor-pointer"
+                              className="grid size-7 place-items-center rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer"
                               style={{
-                                border: focused ? `1px solid ${bot.color}` : "1px solid var(--v2-border)",
+                                background: focused ? `${bot.color}22` : "transparent",
                                 color: focused ? bot.color : "var(--v2-muted)",
                               }}
                             >
@@ -363,8 +370,7 @@ export function V2StrategiesCard() {
                             onClick={() => setModalState({ open: true, editingBot: bot })}
                             title={`編輯 ${bot.name}`}
                             aria-label={`編輯 ${bot.name}`}
-                            className="grid size-7 place-items-center rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                            style={{ border: "1px solid var(--v2-border)" }}
+                            className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
                           >
                             <Pencil className="size-3.5" />
                           </button>
@@ -375,8 +381,7 @@ export function V2StrategiesCard() {
                               onClick={() => navigate(`/strategy/${sid}`)}
                               title="開啟策略詳情頁"
                               aria-label={`開啟 ${bot.name} 策略詳情`}
-                              className="grid size-7 place-items-center rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                              style={{ border: "1px solid var(--v2-border)" }}
+                              className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
                               <ArrowUpRight className="size-3.5" />
                             </button>
@@ -533,7 +538,11 @@ export function V2StrategiesCard() {
                 const upl = toPlotNumber(pos.upl_usdt);
                 const ratio = toPlotNumber(pos.upl_ratio) * 100;
                 return (
-                  <div key={row.inst_id} className="px-4 py-2.5 space-y-1.5 hover:bg-white/[0.02]">
+                  <div
+                    key={row.inst_id}
+                    className="rounded-xl px-3.5 py-2.5 space-y-1.5 hover:bg-white/[0.045] transition-colors"
+                    style={{ background: "rgba(255, 255, 255, 0.024)" }}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-t3 font-semibold text-foreground">

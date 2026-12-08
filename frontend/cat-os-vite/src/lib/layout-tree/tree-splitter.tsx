@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import type { SplitDirection } from "./types";
 import { useLayoutStore, type SeamStyle } from "@/state/layoutStore";
 
-export type ExtendedSeamStyle = SeamStyle | "micro";
+export type ExtendedSeamStyle = SeamStyle | "micro" | "obsidian";
 
 interface TreeSplitterProps {
   direction: SplitDirection;
@@ -102,11 +102,17 @@ export function TreeSplitter({
             ? "w-[8px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-1.5 before:z-10"
             : "h-[8px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-1.5 before:z-10"
         ),
-        /* 1B 極密微隙：精準 3px 暗溝槽＋隱藏 7px 透明拖曳熱區 */
+        /* 1B 精工中隙：精準 6px 純黑溝槽＋透明拖曳熱區 */
         seamStyle === "micro" && (
           isRow
-            ? "w-[3px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
-            : "h-[3px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
+            ? "w-[6px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
+            : "h-[6px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
+        ),
+        /* 1C 曜石大圓角：精準 10px 透氣純黑溝槽，平時純淨無雜訊，hover 浮現居中微光導軌 */
+        seamStyle === "obsidian" && (
+          isRow
+            ? "w-[10px] cursor-col-resize self-stretch before:absolute before:inset-y-0 before:-inset-x-[2px] before:z-10"
+            : "h-[10px] cursor-row-resize w-full before:absolute before:inset-x-0 before:-inset-y-[2px] before:z-10"
         ),
         /* 1A VS Code / Allotment 貼邊共享 1px 暗線＋4px 透明浮動 Sash（零版面推擠） */
         seamStyle === "seamless" && (
@@ -135,8 +141,13 @@ export function TreeSplitter({
           ),
           seamStyle === "micro" && (
             isDragging
-              ? cn("bg-primary shadow-[0_0_8px_var(--primary)]", isRow ? "w-[2px]" : "h-[2px]")
-              : cn("bg-transparent group-hover:bg-primary/80", isRow ? "w-[1.5px]" : "h-[1.5px]")
+              ? cn("bg-primary rounded-full shadow-[0_0_8px_var(--primary)]", isRow ? "w-[2px] h-full" : "h-[2px] w-full")
+              : cn("bg-transparent rounded-full group-hover:bg-primary/75", isRow ? "w-[2px] h-16" : "h-[2px] w-16")
+          ),
+          seamStyle === "obsidian" && (
+            isDragging
+              ? cn("bg-primary rounded-full shadow-[0_0_10px_var(--primary)]", isRow ? "w-[2px] h-full" : "h-[2px] w-full")
+              : cn("bg-transparent rounded-full group-hover:bg-primary/75", isRow ? "w-[2px] h-16" : "h-[2px] w-16")
           ),
           seamStyle === "seamless" && (
             isDragging

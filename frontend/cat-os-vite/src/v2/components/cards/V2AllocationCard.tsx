@@ -347,10 +347,10 @@ export function V2AllocationCard() {
         )
     : sideBySide
     ? Math.max(
-        96,
-        Math.min(240, Math.floor(Math.min(Math.max(96, bodySize.h - 18), bodySize.w * 0.44)))
+        82,
+        Math.min(240, Math.floor(Math.min(Math.max(82, bodySize.h - 24), bodySize.w * 0.44)))
       )
-    : Math.max(96, Math.min(190, Math.floor(bodySize.w * 0.54)));
+    : Math.max(84, Math.min(190, Math.floor(bodySize.w * 0.54)));
   const innerCirclePx = (130 / 180) * donutPx;
   const isTinyDonut = donutPx < 112;
   const isMidDonut = donutPx < 152;
@@ -387,17 +387,16 @@ export function V2AllocationCard() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 標頭 + 純三維度切換（拖曳空白標題列可即時換位／分裂） */}
+      {/* 標頭：去硬橫線，改用乾淨留白＋現代膠囊分段控制 */}
       <div
         className={`flex shrink-0 items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-3 py-1.5" : "px-4 py-2.5"
+          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
         }`}
-        style={{ borderBottom: "1px solid var(--v2-inner-border, var(--v2-border))" }}
       >
-        <h3 className="text-t4 font-semibold text-foreground truncate">
+        <h3 className="text-sm font-semibold text-foreground tracking-tight truncate">
           {isZh ? "曝險與配置" : "Exposure & Allocation"}
         </h3>
-        <div className="flex items-center gap-0.5 shrink-0" role="tablist" data-no-drag>
+        <div className="v2-seg shrink-0" role="tablist" data-no-drag>
           {(
             [
               { id: "bot", label: "Bot 交易員" },
@@ -412,21 +411,15 @@ export function V2AllocationCard() {
                 type="button"
                 role="tab"
                 aria-selected={on}
+                data-active={on}
                 onClick={() => {
                   setDim(t.id);
                   setPinnedSliceId(null);
                   setBarHoveredId(null);
                 }}
-                className="relative px-2 py-1 text-t1 font-medium transition-colors cursor-pointer"
-                style={{ color: on ? "var(--v2-fg)" : "var(--v2-muted)" }}
+                className="v2-seg-btn"
               >
                 {t.label}
-                {on && (
-                  <span
-                    className="absolute right-1.5 bottom-0 left-1.5 h-[1.5px] rounded-full"
-                    style={{ background: "var(--v2-accent)" }}
-                  />
-                )}
               </button>
             );
           })}
@@ -438,18 +431,18 @@ export function V2AllocationCard() {
         ref={bodyRef}
         data-scale-tier={isMicroH ? "micro" : isCompactH ? "compact" : "full"}
         className={`v2-scroll flex flex-1 min-h-0 flex-col overflow-y-auto ${
-          isMicroH ? "px-3 py-1" : isCompactH ? "px-3 py-1.5" : "px-4 py-3"
+          isMicroH ? "px-3.5 py-1" : isCompactH ? "px-4 py-1.5" : "px-5 pt-2 pb-4"
         }`}
       >
         <div
           className={`my-auto flex w-full items-center ${
             sideBySide
               ? isMicroH
-                ? "flex-row gap-3"
+                ? "flex-row gap-3.5"
                 : isCompactH
                 ? "flex-row gap-4"
-                : "flex-row gap-5"
-              : "flex-col gap-2.5"
+                : "flex-row gap-6"
+              : "flex-col gap-3"
           }`}
           data-no-drag
         >
@@ -459,13 +452,20 @@ export function V2AllocationCard() {
             style={{ width: donutPx, height: donutPx }}
           >
             <svg viewBox="0 0 180 180" className="size-full -rotate-90">
+              {/* 錶盤深邃內圓底盤＋柔霧外軌 */}
+              <circle
+                cx="90"
+                cy="90"
+                r={R - 11}
+                fill="rgba(0,0,0,0.34)"
+              />
               <circle
                 cx="90"
                 cy="90"
                 r={R}
                 fill="none"
-                stroke="rgba(244,236,220,0.07)"
-                strokeWidth="11"
+                stroke="rgba(255,255,255,0.06)"
+                strokeWidth="12"
               />
               {arcData.map((arc) => {
                 const isActive = activeSlice?.id === arc.id;
@@ -478,13 +478,12 @@ export function V2AllocationCard() {
                     r={R}
                     fill="none"
                     stroke={arc.color}
-                    strokeWidth={isActive ? 14 : 11}
+                    strokeWidth={isActive ? 15 : 12}
                     strokeDasharray={`${arc.len} ${C}`}
                     strokeDashoffset={arc.offset}
                     strokeLinecap="butt"
                     className="transition-all duration-150 cursor-pointer"
-                    opacity={dimmed ? 0.28 : 0.94}
-                    // 僅點擊觸發鎖定／取消，不綁 onMouseEnter，滑鼠進入中心點 %·x·$ 絕不閃爍
+                    opacity={dimmed ? 0.24 : 0.96}
                     onClick={(e) => {
                       e.stopPropagation();
                       handleSliceClick(arc);
@@ -571,9 +570,10 @@ export function V2AllocationCard() {
 
                   {canToggleUnit && !isTinyDonut && (
                     <div
-                      className={`v2-num inline-flex items-center gap-1 text-t1 leading-none ${
-                        isMidDonut ? "mt-0.5" : "mt-1.5"
+                      className={`v2-num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-t1 leading-none ${
+                        isMidDonut ? "mt-1" : "mt-2"
                       }`}
+                      style={{ background: "rgba(255,255,255,0.055)" }}
                       role="group"
                       aria-label="切換圓餅中心單位"
                     >
@@ -610,14 +610,14 @@ export function V2AllocationCard() {
             </div>
           </div>
 
-          {/* 右側／下方水平進度長條圖（2A 極矮自動切 2 欄高密排列，避免溢出；維持 hover 即時預覽） */}
+          {/* 右側／下方無硬線圓角排行條（hover 與選中浮現溫潤玻璃條，對標參考圖質感） */}
           <div
             className={`flex-1 min-w-0 w-full ${
               isMicroH && sideBySide && bodySize.w >= 420
                 ? "grid grid-cols-2 gap-x-2.5 gap-y-1"
                 : isCompactH
-                ? "space-y-0.5"
-                : "space-y-1"
+                ? "space-y-1"
+                : "space-y-1.5"
             }`}
           >
             {arcData.length === 0 ? (
@@ -633,31 +633,34 @@ export function V2AllocationCard() {
                     onMouseEnter={() => setBarHoveredId(arc.id)}
                     onMouseLeave={() => setBarHoveredId(null)}
                     onClick={() => handleSliceClick(arc)}
-                    className={`flex w-full flex-col gap-0.5 rounded-md text-left transition-colors cursor-pointer ${
-                      isMicroH ? "px-1.5 py-0.5" : isCompactH ? "px-1.5 py-0.5" : "px-2 py-1"
+                    className={`flex w-full flex-col gap-1 rounded-xl text-left transition-colors cursor-pointer ${
+                      isMicroH ? "px-2 py-1" : isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
                     }`}
                     style={{
-                      background: isActive ? "rgba(244,236,220,0.065)" : "transparent",
+                      background: isActive ? "rgba(255,255,255,0.065)" : "rgba(255,255,255,0.02)",
                     }}
                   >
                     <div className="flex w-full items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
                           className="size-2 rounded-full shrink-0"
-                          style={{ background: arc.color }}
+                          style={{
+                            background: arc.color,
+                            boxShadow: `0 0 8px ${arc.color}66`,
+                          }}
                         />
                         <span
                           className={`${
                             isMicroH ? "text-t1" : "text-t2"
-                          } font-medium text-foreground truncate`}
+                          } font-semibold text-foreground truncate`}
                         >
                           {arc.label}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0 v2-num">
+                      <div className="flex items-center gap-2 shrink-0 v2-num">
                         {!isMicroH && (
                           <span
-                            className="text-t2"
+                            className="text-t2 font-medium"
                             style={{
                               color: arc.isLoss ? "var(--v2-down)" : "var(--v2-fg)",
                             }}
@@ -676,15 +679,15 @@ export function V2AllocationCard() {
                       </div>
                     </div>
                     <div
-                      className="h-1 w-full overflow-hidden rounded-full"
-                      style={{ background: "rgba(244,236,220,0.08)" }}
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ background: "rgba(255,255,255,0.065)" }}
                     >
                       <div
                         className="h-full rounded-full transition-all duration-200"
                         style={{
                           width: `${barPct}%`,
                           background: arc.color,
-                          opacity: activeSlice && !isActive ? 0.35 : 0.92,
+                          opacity: activeSlice && !isActive ? 0.3 : 0.95,
                         }}
                       />
                     </div>

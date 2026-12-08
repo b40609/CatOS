@@ -32,7 +32,7 @@ const V2_INIT_FLAG_KEY = "catos_v2_binary_tree_init_v1";
 function mapSeamAxisToGridStyle(seam: SeamAxisVersion): ExtendedSeamStyle {
   if (seam === "1A") return "seamless";
   if (seam === "1B") return "micro";
-  return "compact";
+  return "obsidian";
 }
 
 function renderV2Card(cardId: CardId) {

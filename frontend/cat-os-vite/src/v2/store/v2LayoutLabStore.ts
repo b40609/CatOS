@@ -2,8 +2,8 @@ import { create } from "zustand";
 import type { LayoutNode } from "@/lib/layout-tree/types";
 import type { CardId } from "@/state/layoutStore";
 
-/** 軸 1：外框留白與面板接縫風格 */
-export type SeamAxisVersion = "1A" | "1B" | "legacy";
+/** 軸 1：外框留白與面板接縫風格（1A 1px 貼邊 / 1B 6px 精工中隙 / 1C 10px 曜石大圓角） */
+export type SeamAxisVersion = "1A" | "1B" | "1C";
 
 /** 軸 2：卡片隨寬高縮放引擎 */
 export type ScaleAxisVersion = "2A" | "2B";
@@ -14,7 +14,7 @@ export type MultiCardAxisVersion = "3A" | "3B" | "3C";
 /** 一鍵壓測場景 */
 export type LabScenePreset = "4cards" | "7cards" | "short175";
 
-const STORAGE_KEY = "catos_v2_layout_lab_v1";
+const STORAGE_KEY = "catos_v2_layout_lab_v2";
 
 interface PersistedLab {
   seamAxis: SeamAxisVersion;
@@ -23,18 +23,24 @@ interface PersistedLab {
 }
 
 const DEFAULT_LAB: PersistedLab = {
-  seamAxis: "1A",
+  seamAxis: "1C",
   scaleAxis: "2A",
   multiCardAxis: "3A",
 };
+
+function normalizeSeam(v: string | null | undefined): SeamAxisVersion | undefined {
+  if (v === "1A" || v === "1B" || v === "1C") return v;
+  if (v === "legacy") return "1C";
+  return undefined;
+}
 
 function readQueryOverrides(): Partial<PersistedLab> & { scene?: LabScenePreset } {
   if (typeof window === "undefined") return {};
   try {
     const sp = new URLSearchParams(window.location.search);
     const out: Partial<PersistedLab> & { scene?: LabScenePreset } = {};
-    const seam = sp.get("seam");
-    if (seam === "1A" || seam === "1B" || seam === "legacy") out.seamAxis = seam;
+    const seam = normalizeSeam(sp.get("seam"));
+    if (seam) out.seamAxis = seam;
     const scale = sp.get("scale");
     if (scale === "2A" || scale === "2B") out.scaleAxis = scale;
     const multi = sp.get("multi");
@@ -55,9 +61,8 @@ function loadInitialLab(): PersistedLab {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const p = JSON.parse(raw) as Partial<PersistedLab>;
-        if (p.seamAxis === "1A" || p.seamAxis === "1B" || p.seamAxis === "legacy") {
-          base.seamAxis = p.seamAxis;
-        }
+        const seam = normalizeSeam(p.seamAxis);
+        if (seam) base.seamAxis = seam;
         if (p.scaleAxis === "2A" || p.scaleAxis === "2B") {
           base.scaleAxis = p.scaleAxis;
         }

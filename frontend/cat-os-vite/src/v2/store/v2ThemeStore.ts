@@ -70,30 +70,30 @@ export interface V2WorkspaceProfile {
   sidebarSnapshot?: { width: number; collapsed: boolean };
 }
 
-/** 開箱原廠預設：絕對純黑 #000000 + 瑞士私行香檳金 #C8A96E，零花俏干擾 */
+/** 開箱原廠預設：絕對純黑 #000000 + 純淨黑曜石石墨面 + 瑞士香檳金輔色，清透高級零濁感 */
 export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
   material: "oled",
   bgLightness: 0,
-  cardElevation: 5,
-  cardOpacity: 96,
+  cardElevation: 6,
+  cardOpacity: 100,
   glassBlur: 0,
-  borderOpacity: 9,
-  shadowDepth: 0,
+  borderOpacity: 7,
+  shadowDepth: 28,
   wallpaper: "none",
   wallpaperUrl: "",
   wallpaperOpacity: 16,
   wallpaperBlur: 8,
   accentHue: 39,
-  accentSat: 46,
-  accentLight: 61,
-  tintStrength: 18,
-  accentOnSidebar: true,
+  accentSat: 52,
+  accentLight: 64,
+  tintStrength: 4,
+  accentOnSidebar: false,
   accentOnCardGlow: false,
-  fontFamily: "plex",
+  fontFamily: "inter",
   fontScale: 100,
   monoTracking: 0,
   contrastBoost: 100,
-  cardRadius: 8,
+  cardRadius: 16,
   density: 100,
   motionScale: 100,
   colorConvention: "intl",
@@ -103,7 +103,7 @@ export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
 export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   {
     id: "swiss-noir",
-    name: "瑞士私行純黑",
+    name: "純黑標準",
     tag: "預設",
     isBuiltin: true,
     updatedAt: "2026-12-08",
@@ -111,8 +111,8 @@ export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   },
   {
     id: "win11-mica-gold",
-    name: "Win11 雲母流光",
-    tag: "Mica",
+    name: "微透暖金",
+    tag: "微透",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: {
@@ -133,8 +133,8 @@ export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   },
   {
     id: "ios-liquid-glass",
-    name: "iPhone 霧面玻璃",
-    tag: "Acrylic",
+    name: "毛玻璃藍",
+    tag: "毛玻璃",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: {
@@ -159,7 +159,7 @@ export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   },
   {
     id: "compact-desk",
-    name: "高密盯盤終端",
+    name: "高密盯盤",
     tag: "高密",
     isBuiltin: true,
     updatedAt: "2026-12-08",
@@ -182,7 +182,7 @@ export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   },
   {
     id: "private-ledger",
-    name: "私行月報（襯線大字）",
+    name: "舒視閱讀",
     tag: "閱讀",
     isBuiltin: true,
     updatedAt: "2026-12-08",
@@ -285,31 +285,32 @@ const FONT_STACKS: Record<V2FontFamily, { sans: string; display: string }> = {
 export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  // 色調微染（iOS Tinted / Win11 Mica 風格：tintStrength 決定中性表面帶多少輔色色相）
-  const tintSat = Math.round((cfg.tintStrength / 100) * 18);
-  const surfaceHue = tintSat > 1 ? cfg.accentHue : 222;
+  // 純淨黑曜石石墨表面（低色偏冷中性灰階，不發黃混濁；色調微染僅在拉高 tintStrength 時介入）
+  const tintSat = Math.round((cfg.tintStrength / 100) * 14);
+  const surfaceHue = tintSat > 2 ? cfg.accentHue : 225;
+  const baseSat = tintSat > 2 ? tintSat : 9;
 
-  const bgHex = hslToHex(surfaceHue, Math.round(tintSat * 0.6), cfg.bgLightness);
+  const bgHex = hslToHex(surfaceHue, Math.round(tintSat * 0.4), cfg.bgLightness);
   const sidebarHex = hslToHex(
     surfaceHue,
-    cfg.accentOnSidebar ? Math.min(24, tintSat + 4) : Math.round(tintSat * 0.4),
-    Math.min(16, cfg.bgLightness + 2.5)
+    cfg.accentOnSidebar ? Math.min(20, tintSat + 4) : 10,
+    Math.min(14, cfg.bgLightness + 2.8)
   );
-  const surfaceHex = hslToHex(surfaceHue, Math.max(8, tintSat), Math.min(20, cfg.bgLightness + cfg.cardElevation));
-  const raisedHex = hslToHex(surfaceHue, Math.max(8, tintSat), Math.min(24, cfg.bgLightness + cfg.cardElevation + 3.5));
-  const popoverHex = hslToHex(surfaceHue, Math.max(10, tintSat), Math.min(22, cfg.bgLightness + cfg.cardElevation + 1.5));
+  const surfaceHex = hslToHex(surfaceHue, baseSat, Math.min(20, cfg.bgLightness + cfg.cardElevation));
+  const raisedHex = hslToHex(surfaceHue, baseSat + 2, Math.min(24, cfg.bgLightness + cfg.cardElevation + 3.5));
+  const popoverHex = hslToHex(surfaceHue, baseSat + 2, Math.min(22, cfg.bgLightness + cfg.cardElevation + 2));
 
   const accentHex = hslToHex(cfg.accentHue, cfg.accentSat, cfg.accentLight);
-  const accentInk = cfg.accentLight >= 52 ? "#0A0907" : "#F5F2EB";
+  const accentInk = cfg.accentLight >= 52 ? "#0A0907" : "#F5F7FA";
   const effectiveBorderOpacity = Math.min(38, cfg.borderOpacity * (cfg.contrastBoost / 100));
   const borderAlpha = (effectiveBorderOpacity / 100).toFixed(3);
   const borderStrongAlpha = Math.min(0.5, (effectiveBorderOpacity / 100) * 2).toFixed(3);
 
-  // 對比增強影響次要文字亮度（iOS Increase Contrast）
-  const mutedL = Math.max(44, Math.min(78, Math.round(57 * (cfg.contrastBoost / 100))));
-  const dimL = Math.max(30, Math.min(62, Math.round(39 * (cfg.contrastBoost / 100))));
-  const mutedHex = hslToHex(38, 8, mutedL);
-  const dimHex = hslToHex(38, 7, dimL);
+  // 對比增強影響次要文字亮度（純淨中性冷灰，告別混濁暗褐）
+  const mutedL = Math.max(46, Math.min(78, Math.round(60 * (cfg.contrastBoost / 100))));
+  const dimL = Math.max(32, Math.min(62, Math.round(42 * (cfg.contrastBoost / 100))));
+  const mutedHex = hslToHex(220, 7, mutedL);
+  const dimHex = hslToHex(220, 6, dimL);
 
   const effectiveBlur = cfg.material === "oled" ? 0 : cfg.glassBlur;
   const shadowAlpha = ((cfg.shadowDepth / 100) * 0.55).toFixed(2);
@@ -334,8 +335,8 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   );
 
   root.style.setProperty("--v2-border-alpha", borderAlpha);
-  root.style.setProperty("--v2-border", `rgba(244, 236, 220, ${borderAlpha})`);
-  root.style.setProperty("--v2-border-strong", `rgba(244, 236, 220, ${borderStrongAlpha})`);
+  root.style.setProperty("--v2-border", `rgba(255, 255, 255, ${borderAlpha})`);
+  root.style.setProperty("--v2-border-strong", `rgba(255, 255, 255, ${borderStrongAlpha})`);
   root.style.setProperty("--v2-muted", mutedHex);
   root.style.setProperty("--v2-dim", dimHex);
 
@@ -357,21 +358,21 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   root.style.setProperty("--v2-motion-ms", `${Math.round(180 * (cfg.motionScale / 100))}ms`);
 
   if (cfg.colorConvention === "tw") {
-    root.style.setProperty("--v2-up", "#D95360");
-    root.style.setProperty("--v2-up-soft", "rgba(217, 83, 96, 0.14)");
-    root.style.setProperty("--v2-down", "#35B37E");
-    root.style.setProperty("--v2-down-soft", "rgba(53, 179, 126, 0.13)");
+    root.style.setProperty("--v2-up", "#F05A67");
+    root.style.setProperty("--v2-up-soft", "rgba(240, 90, 103, 0.14)");
+    root.style.setProperty("--v2-down", "#24C98B");
+    root.style.setProperty("--v2-down-soft", "rgba(36, 201, 139, 0.14)");
   } else {
-    root.style.setProperty("--v2-up", "#35B37E");
-    root.style.setProperty("--v2-up-soft", "rgba(53, 179, 126, 0.13)");
-    root.style.setProperty("--v2-down", "#D95360");
-    root.style.setProperty("--v2-down-soft", "rgba(217, 83, 96, 0.14)");
+    root.style.setProperty("--v2-up", "#24C98B");
+    root.style.setProperty("--v2-up-soft", "rgba(36, 201, 139, 0.14)");
+    root.style.setProperty("--v2-down", "#F05A67");
+    root.style.setProperty("--v2-down-soft", "rgba(240, 90, 103, 0.14)");
   }
 
   root.lang = cfg.language === "en" ? "en" : "zh-Hant";
 }
 
-const STORAGE_THEME_KEY = "catos_v2_theme_cfg_v2";
+const STORAGE_THEME_KEY = "catos_v2_theme_cfg_v3_obsidian";
 const STORAGE_PROFILES_KEY = "catos_v2_profiles_v2";
 const STORAGE_ACTIVE_PROFILE_KEY = "catos_v2_active_profile_v2";
 

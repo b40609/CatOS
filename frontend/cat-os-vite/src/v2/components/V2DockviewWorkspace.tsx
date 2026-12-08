@@ -291,7 +291,7 @@ function buildDockviewTheme(seamAxis: SeamAxisVersion): DockviewTheme {
     name: `catos-swiss-noir-${seamAxis}`,
     className: "v2-dockview-theme",
     colorScheme: "dark",
-    gap: seamAxis === "1A" ? 0 : seamAxis === "1B" ? 3 : 8,
+    gap: seamAxis === "1A" ? 0 : seamAxis === "1B" ? 6 : 10,
     dndPanelOverlay: "group",
     dndOverlayBorder: "1.5px solid var(--v2-accent)",
     tabAnimation: "smooth",
