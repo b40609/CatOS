@@ -1116,9 +1116,9 @@ def mount_portfolio_routes(
             rec["updated_at"] = now
             save_instances(store, instances)
             store.log_event(
-                "warn",
+                "info",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",
-                {},
+                {"strategy_id": sid, "mode": req.mode},
             )
             needs_run = bool(rec["pending_run"])
             public = _public_instance(sid, rec)

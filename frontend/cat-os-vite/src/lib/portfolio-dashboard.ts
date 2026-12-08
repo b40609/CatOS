@@ -56,6 +56,47 @@ export function fmtPct(value: number | null, opts: { sign?: boolean; digits?: nu
   return `${sign}${rounded.toFixed(digits)}%`;
 }
 
+/** 依價格位階智慧格式化（避免 16 位浮點炸版，低價幣仍保留足夠精度） */
+export function fmtPrice(value: string | number | null | undefined): string | null {
+  const n = typeof value === 'number' ? finite(value) : num(value);
+  if (n === null) return null;
+  const abs = Math.abs(n);
+  if (abs === 0) return '$0';
+  const digits = abs >= 10 ? 2 : abs >= 1 ? 3 : abs >= 0.01 ? 4 : 6;
+  const formatted = abs.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+  return `${n < 0 ? '-' : ''}$${formatted}`;
+}
+
+/** 數量智慧格式化：整數加千分位，小數去尾零並限制最多 4 位小數 */
+export function fmtQty(value: string | number | null | undefined): string | null {
+  const n = typeof value === 'number' ? finite(value) : num(value);
+  if (n === null) return null;
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (Math.abs(abs - Math.round(abs)) < 1e-8) {
+    return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
+  }
+  const maxDigits = abs >= 100 ? 2 : 4;
+  const formatted = abs.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDigits,
+  });
+  return `${sign}${formatted}`;
+}
+
+/** 手續費格式化：極小非零手續費保留 4 位，其餘固定 2 位 */
+export function fmtFee(value: string | number | null | undefined): string | null {
+  const n = typeof value === 'number' ? finite(value) : num(value);
+  if (n === null) return null;
+  const abs = Math.abs(n);
+  if (abs === 0) return '$0.00';
+  const digits = abs < 0.01 ? 4 : 2;
+  return `${n < 0 ? '-' : ''}$${abs.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
 export interface PortfolioFigures {
   /** 帳戶快照時間（ISO）；null 表示還沒有帳戶快照 */
   accountTs: string | null;
@@ -424,10 +465,110 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
 }
 
 /* ------------------------------------------------------------------
- * 事件審計流水：帳本的委託與事件 → 卡片共用的 EventDTO
+ * 事件審計流水：四大策略帳本的委託與系統事件
  * ------------------------------------------------------------------ */
 
+export type PortfolioActivityGroup = 'trade' | 'ops' | 'risk';
+export type ActivityBadgeTone = 'up' | 'down' | 'warn' | 'info' | 'pri' | 'muted';
+export type ActivityValueTone = 'default' | 'up' | 'down' | 'warn' | 'muted';
+
+export interface ActivityDetailField {
+  label: string;
+  value: string;
+  tone?: ActivityValueTone;
+}
+
+export interface PortfolioActivityRow {
+  id: string;
+  tsMs: number;
+  dayKey: string;
+  timeShort: string;
+  timeFull: string;
+  group: PortfolioActivityGroup;
+  isCanceledNoise: boolean;
+  isAlert: boolean;
+  isRecent24h: boolean;
+  badge: string;
+  badgeTone: ActivityBadgeTone;
+  primary: string;
+  secondary: string;
+  chip?: string;
+  isQuiet?: boolean;
+  metricValue: string | null;
+  metricSub?: string | null;
+  metricTone?: ActivityValueTone;
+  details: ActivityDetailField[];
+  sourceRef: string;
+  tooltip: string;
+}
+
+export interface PortfolioActivityFeed {
+  rows: PortfolioActivityRow[];
+  canceledNoiseCount: number;
+  tradeCount: number;
+  opsCount: number;
+  riskCount: number;
+  recentRiskCount: number;
+  /** 本批歷史紀錄中實際成交筆數與累計手續費 */
+  filledCount: number;
+}
+
+const TAIPEI_TZ = 'Asia/Taipei';
+const TAIPEI_PARTS_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: TAIPEI_TZ,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  weekday: 'short',
+  hour12: false,
+});
+
+const WEEKDAY_ZH: Record<string, string> = {
+  Sun: '日',
+  Mon: '一',
+  Tue: '二',
+  Wed: '三',
+  Thu: '四',
+  Fri: '五',
+  Sat: '六',
+};
+
+function taipeiStamp(ms: number) {
+  const parts = TAIPEI_PARTS_FMT.formatToParts(new Date(ms));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  const y = get('year');
+  const m = get('month');
+  const d = get('day');
+  const hh = get('hour');
+  const mm = get('minute');
+  const ss = get('second');
+  const wd = WEEKDAY_ZH[get('weekday')] ?? '';
+  return {
+    dayKey: `${y}-${m}-${d}`,
+    md: `${m}/${d}`,
+    weekday: wd,
+    timeShort: `${hh}:${mm}`,
+    timeFull: `${y}/${m}/${d} ${hh}:${mm}:${ss}`,
+  };
+}
+
+/** 日期分組標題：今天／昨天直接標出，較早日期附星期幾 */
+export function formatTaipeiDayHeader(dayKey: string, nowMs = Date.now()): string {
+  const today = taipeiStamp(nowMs).dayKey;
+  const yesterday = taipeiStamp(nowMs - 86_400_000).dayKey;
+  const parsed = Date.parse(`${dayKey}T04:00:00Z`); // 台北中午 12:00，避免邊界換日
+  const stamp = Number.isFinite(parsed) ? taipeiStamp(parsed) : null;
+  const md = stamp ? stamp.md : dayKey.slice(5).replace('-', '/');
+  if (dayKey === today) return `${md} · 今天`;
+  if (dayKey === yesterday) return `${md} · 昨天`;
+  return stamp?.weekday ? `${md}（${stamp.weekday}）` : md;
+}
+
 const ORDER_STATE_LABEL: Record<string, string> = {
+  FILLED: '已成交',
   REJECTED: '被拒',
   FAILED: '失敗',
   UNKNOWN: '狀態未知',
@@ -437,19 +578,480 @@ const ORDER_STATE_LABEL: Record<string, string> = {
   PARTIALLY_FILLED: '部分成交',
 };
 
-function trimQty(text: string): string {
-  return text.includes('.') ? text.replace(/0+$/, '').replace(/\.$/, '') : text;
+const ORDER_TYPE_LABEL: Record<string, string> = {
+  market: '市價單',
+  post_only: 'Maker 掛單',
+  limit: '限價單',
+  adl: '交易所自動減倉 (ADL)',
+};
+
+const SIGNAL_SOURCE_LABEL: Record<string, string> = {
+  okx_live_refreshed: 'OKX 即時更新',
+  okx_live: 'OKX 即時行情',
+  cache: '本機快取',
+  local: '本機資料',
+};
+
+const LONG_STRATEGY_NAME_SHORT: Array<[string, string]> = [
+  ['BTC 日線多尺度動能 (TSMOM)', 'BTC 日線動能'],
+  ['九幣日線唐奇安集成 (Donchian)', '九幣唐奇安'],
+  ['十幣 14D 七相位跨截面動能', '十幣跨截面'],
+  ['三幣資金費收租 (BTC/DOGE/LINK)', '三幣收租'],
+];
+
+function shortenStrategyName(text: string): string {
+  let out = text.trim();
+  for (const [full, short] of LONG_STRATEGY_NAME_SHORT) {
+    if (out.includes(full)) out = out.replace(full, short);
+  }
+  return out;
+}
+
+function formatHaltReasonShort(reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return '調倉中途停機';
+  const m = /^(unknown_post_only|unknown_market_order):([^:]+):/.exec(trimmed);
+  if (m) {
+    const kind = m[1] === 'unknown_post_only' ? 'Maker 單狀態未知' : '市價單狀態未知';
+    return `${coinOf(m[2])} ${kind}`;
+  }
+  return trimmed.length > 42 ? `${trimmed.slice(0, 42)}…` : trimmed;
+}
+
+function isManualStopTitle(title: string): boolean {
+  return title.startsWith('停止策略：') || title.startsWith('暫停策略：');
 }
 
 function orderTitle(o: DemoOrderRow): string {
   const verb = o.side === 'sell' ? '賣出' : '買入';
   const filled = Number(o.filled_qty) > 0;
-  const qty = filled ? o.filled_qty : o.requested_qty;
-  const px = filled && Number(o.avg_px) > 0 ? ` @ $${trimQty(o.avg_px)}` : '';
+  const qty = fmtQty(filled ? o.filled_qty : o.requested_qty) ?? (filled ? o.filled_qty : o.requested_qty);
+  const pxText = filled && Number(o.avg_px) > 0 ? fmtPrice(o.avg_px) : null;
+  const px = pxText ? ` @ ${pxText}` : '';
   const state = o.state === 'FILLED' ? '' : ` · ${ORDER_STATE_LABEL[o.state] ?? o.state}`;
-  return `${o.inst_id} ${verb} ${trimQty(qty)}${px}${state}`;
+  return `${o.inst_id} ${verb} ${qty}${px}${state}`;
 }
 
+function isZeroCanceledOrder(o: DemoOrderRow): boolean {
+  return (o.state === 'CANCELED' || o.state === 'CANCELLED') && (num(o.filled_qty) ?? 0) <= 0;
+}
+
+function pairCanceledPostOnlyOrders(orders: DemoOrderRow[]): {
+  chasedFillIds: Set<string>;
+  pairedCancelIds: Set<string>;
+} {
+  const chasedFillIds = new Set<string>();
+  const pairedCancelIds = new Set<string>();
+
+  const fills = orders
+    .filter((o) => (o.state === 'FILLED' || o.state === 'PARTIALLY_FILLED') && (num(o.filled_qty) ?? 0) > 0)
+    .map((o) => ({ o, ms: Date.parse(o.ts_utc) }))
+    .filter((x) => Number.isFinite(x.ms));
+
+  for (const cancel of orders) {
+    if (!isZeroCanceledOrder(cancel) || cancel.order_type !== 'post_only') continue;
+    const cancelMs = Date.parse(cancel.ts_utc);
+    if (!Number.isFinite(cancelMs)) continue;
+    const cancelReq = num(cancel.requested_qty);
+    // 同一合約、同方向、同數量（或同批次 tag），且於撤單後 30 秒內市價成交
+    const match = fills.find(({ o, ms }) => {
+      if (chasedFillIds.has(o.cl_ord_id)) return false;
+      if (o.inst_id !== cancel.inst_id || o.side !== cancel.side) return false;
+      const dt = ms - cancelMs;
+      if (dt < -2000 || dt > 30_000) return false;
+      if (cancel.tag && o.tag && cancel.tag !== o.tag) return false;
+      const fillReq = num(o.requested_qty);
+      if (cancelReq !== null && fillReq !== null && Math.abs(cancelReq - fillReq) > 1e-6) return false;
+      return true;
+    });
+    if (match) {
+      chasedFillIds.add(match.o.cl_ord_id);
+      pairedCancelIds.add(cancel.cl_ord_id);
+    }
+  }
+  return { chasedFillIds, pairedCancelIds };
+}
+
+function buildOrderActivityRow(
+  o: DemoOrderRow,
+  nowMs: number,
+  chasedFillIds: Set<string>,
+  pairedCancelIds: Set<string>,
+): PortfolioActivityRow | null {
+  const ms = Date.parse(o.ts_utc);
+  if (!Number.isFinite(ms)) return null;
+  const stamp = taipeiStamp(ms);
+  const coin = coinOf(o.inst_id);
+  const isSell = o.side === 'sell';
+  const verb = isSell ? '賣出' : '買入';
+  const filledQty = num(o.filled_qty) ?? 0;
+  const avgPx = num(o.avg_px) ?? 0;
+  const feeNum = num(o.fee_usdt);
+  const isFilled = filledQty > 0 && (o.state === 'FILLED' || o.state === 'PARTIALLY_FILLED');
+  const isCanceledNoise = isZeroCanceledOrder(o);
+  const isFailed = o.state === 'REJECTED' || o.state === 'FAILED';
+  const isUnknown = o.state === 'UNKNOWN' || o.state === 'SUBMITTING';
+  const isAdl = o.order_type === 'adl';
+  const wasChased = chasedFillIds.has(o.cl_ord_id);
+  const cancelPaired = pairedCancelIds.has(o.cl_ord_id);
+
+  const qtyText = fmtQty(isFilled ? o.filled_qty : o.requested_qty) ?? (isFilled ? o.filled_qty : o.requested_qty);
+  const pxText = isFilled && avgPx > 0 ? fmtPrice(o.avg_px) : null;
+  const notional = isFilled && avgPx > 0 ? filledQty * avgPx : null;
+  const notionalText = fmtUsdt(notional);
+  const feeText = fmtFee(o.fee_usdt);
+
+  let badge = isSell ? '賣出' : '買入';
+  let badgeTone: ActivityBadgeTone = isSell ? 'down' : 'up';
+  let group: PortfolioActivityGroup = 'trade';
+  let isAlert = false;
+  let primary = coin;
+  let secondary = pxText ? `${qtyText} @ ${pxText}` : `${qtyText}`;
+  let chip: string | undefined;
+  let isQuiet = false;
+  let metricValue: string | null = notionalText;
+  let metricSub: string | null = feeNum !== null && feeNum > 0 && feeText ? `費 ${feeText}` : null;
+  let metricTone: ActivityValueTone = 'default';
+
+  if (isAdl) {
+    badge = 'ADL';
+    badgeTone = 'warn';
+    primary = coin;
+    secondary = `${verb}平倉 ${qtyText}${pxText ? ` @ ${pxText}` : ''}`;
+    chip = '強減';
+  } else if (isCanceledNoise) {
+    badge = '撤單';
+    badgeTone = 'muted';
+    isQuiet = true;
+    secondary = `${verb} ${qtyText} · Maker 未成`;
+    metricValue = cancelPaired ? '已追市價' : '0 成交';
+    metricSub = null;
+    metricTone = 'muted';
+  } else if (isFailed || isUnknown) {
+    badge = isFailed ? (o.state === 'REJECTED' ? '被拒' : '失敗') : '未知';
+    badgeTone = isFailed ? 'down' : 'warn';
+    group = 'risk';
+    isAlert = true;
+    secondary = `${verb} ${qtyText}${o.reason && o.reason !== 'filled' ? ` · ${o.reason}` : ''}`;
+    metricValue = ORDER_STATE_LABEL[o.state] ?? o.state;
+    metricSub = null;
+    metricTone = isFailed ? 'down' : 'warn';
+  } else {
+    if (wasChased) chip = '追市價';
+    else if (o.order_type === 'post_only') chip = 'Maker';
+    if (o.state === 'PARTIALLY_FILLED') chip = '部分成交';
+  }
+
+  const execMode = wasChased
+    ? 'Maker 未成 → 市價追單'
+    : ORDER_TYPE_LABEL[o.order_type] ?? o.order_type;
+
+  const details: ActivityDetailField[] = [
+    { label: '合約標的', value: o.inst_id },
+    { label: '委託方向', value: verb, tone: isSell ? 'down' : 'up' },
+    { label: '成交 / 委託量', value: `${fmtQty(o.filled_qty) ?? o.filled_qty} / ${fmtQty(o.requested_qty) ?? o.requested_qty}` },
+    { label: '成交均價', value: pxText ?? '—' },
+    { label: '成交金額', value: notionalText ?? '—' },
+    { label: '手續費', value: feeText ?? '—', tone: feeNum !== null && feeNum > 0 ? 'muted' : 'default' },
+    { label: '執行方式', value: execMode },
+    { label: '委託狀態', value: ORDER_STATE_LABEL[o.state] ?? o.state, tone: isFailed ? 'down' : isUnknown ? 'warn' : 'default' },
+  ];
+  if (o.reason && !['filled', 'canceled', 'cancelled'].includes(o.reason.toLowerCase())) {
+    details.push({ label: '交易所回報', value: o.reason, tone: isFailed ? 'down' : 'muted' });
+  }
+
+  return {
+    id: `ord:${o.cl_ord_id}`,
+    tsMs: ms,
+    dayKey: stamp.dayKey,
+    timeShort: stamp.timeShort,
+    timeFull: stamp.timeFull,
+    group,
+    isCanceledNoise,
+    isAlert,
+    isRecent24h: nowMs - ms <= 86_400_000,
+    badge,
+    badgeTone,
+    primary,
+    secondary,
+    chip,
+    isQuiet,
+    metricValue,
+    metricSub,
+    metricTone,
+    details,
+    sourceRef: `委託 ${o.cl_ord_id.slice(0, 12)} · OKX 模擬盤`,
+    tooltip: `${stamp.timeFull}（台北）· ${o.inst_id} ${verb} ${qtyText}${pxText ? ` @ ${pxText}` : ''}${metricValue ? ` (${metricValue})` : ''}`,
+  };
+}
+
+function buildPortfolioDetailFields(detail: Record<string, unknown>): ActivityDetailField[] {
+  const out: ActivityDetailField[] = [];
+  const push = (label: string, value: string | null | undefined, tone?: ActivityValueTone) => {
+    if (value === null || value === undefined || value === '') return;
+    out.push({ label, value, tone });
+  };
+
+  if (detail.equity_after !== undefined && detail.equity_after !== null) {
+    push('調倉後權益', fmtUsdt(num(String(detail.equity_after))) ?? String(detail.equity_after));
+  }
+  if (typeof detail.halted === 'boolean') {
+    push('執行狀態', detail.halted ? '中途停機' : '正常完成', detail.halted ? 'down' : 'up');
+  }
+  if (typeof detail.halt_reason === 'string' && detail.halt_reason.trim()) {
+    push('中止原因', detail.halt_reason.trim(), 'down');
+  }
+  if (typeof detail.reason === 'string' && detail.reason.trim()) {
+    push('原因說明', detail.reason.trim(), 'warn');
+  }
+  if (typeof detail.signal_as_of_utc === 'string' && detail.signal_as_of_utc) {
+    push('訊號基準日', detail.signal_as_of_utc);
+  }
+  if (typeof detail.signal_source === 'string' && detail.signal_source) {
+    push('行情來源', SIGNAL_SOURCE_LABEL[detail.signal_source] ?? detail.signal_source);
+  }
+  if (typeof detail.disaster_latched === 'boolean') {
+    push('災難日損鎖', detail.disaster_latched ? '已觸發' : '正常', detail.disaster_latched ? 'down' : 'muted');
+  }
+  if (detail.stress_reduce_only === true) {
+    push('壓力只減倉', '已啟用', 'warn');
+  }
+  if (detail.stress_scaled_factor !== null && detail.stress_scaled_factor !== undefined && String(detail.stress_scaled_factor) !== '') {
+    push('壓力縮放係數', String(detail.stress_scaled_factor), 'warn');
+  }
+  if (detail.alloc_pct !== undefined && detail.alloc_pct !== null) {
+    push('資金占比', `${detail.alloc_pct}%`);
+  }
+  if (detail.multiplier !== undefined && detail.multiplier !== null) {
+    push('槓桿倍率', `${detail.multiplier}x`);
+  }
+  if (typeof detail.mode === 'string' && detail.mode) {
+    push('停止模式', detail.mode === 'flatten' ? '停止並平倉' : detail.mode === 'keep' ? '只停止、保留部位' : detail.mode);
+  }
+  if (detail.realized_pnl_usdt !== undefined && detail.realized_pnl_usdt !== null) {
+    const pnl = num(String(detail.realized_pnl_usdt));
+    push('已實現損益', fmtUsdt(pnl, { sign: true }) ?? String(detail.realized_pnl_usdt), pnl !== null && pnl > 0 ? 'up' : pnl !== null && pnl < 0 ? 'down' : 'default');
+  }
+  if (detail.qty_btc !== undefined && detail.qty_btc !== null) {
+    push('補記數量', `${fmtQty(String(detail.qty_btc)) ?? detail.qty_btc} BTC`);
+  }
+  if (detail.avg_px !== undefined && detail.avg_px !== null) {
+    push('補記均價', fmtPrice(String(detail.avg_px)) ?? String(detail.avg_px));
+  }
+  if (typeof detail.ordId === 'string' && detail.ordId) {
+    push('OKX 委託 ID', detail.ordId);
+  }
+  if (typeof detail.billId === 'string' && detail.billId) {
+    push('OKX 帳單 ID', detail.billId);
+  }
+  if (typeof detail.run_key === 'string' && detail.run_key) {
+    push('執行編號', detail.run_key, 'muted');
+  }
+
+  // 未涵蓋的純值欄位做最後兜底，避免遺失未來新增欄位
+  const handled = new Set([
+    'equity_after', 'halted', 'halt_reason', 'reason', 'signal_as_of_utc', 'signal_source',
+    'disaster_latched', 'stress_reduce_only', 'stress_scaled_factor', 'alloc_pct', 'multiplier',
+    'mode', 'realized_pnl_usdt', 'qty_btc', 'avg_px', 'ordId', 'billId', 'run_key', 'strategy_id',
+    'ts_utc', 'fee_usdt', 'backup_path', 'reconciled_at_utc',
+  ]);
+  for (const [k, v] of Object.entries(detail)) {
+    if (handled.has(k) || v === null || v === undefined || typeof v === 'object') continue;
+    push(k, String(v));
+  }
+  return out;
+}
+
+function buildEventActivityRow(e: InstancesResponse['events'][number], nowMs: number): PortfolioActivityRow | null {
+  const ms = Date.parse(e.ts_utc);
+  if (!Number.isFinite(ms)) return null;
+  const stamp = taipeiStamp(ms);
+  const detail = e.detail ?? {};
+  const title = e.title ?? '組合事件';
+  const levelLower = (e.level ?? 'info').toLowerCase();
+  const halted = detail.halted === true;
+  const haltReason = typeof detail.halt_reason === 'string' ? detail.halt_reason : '';
+  const disasterLatched = detail.disaster_latched === true;
+  const stressReduceOnly = detail.stress_reduce_only === true;
+  const manualStop = isManualStopTitle(title);
+
+  const isRiskKeyword = /(日損|Kill-Switch|總開關|風控|門禁|停機|carry_guard)/i.test(title);
+  const isError = levelLower === 'error' || halted;
+  const isTrueWarn = (levelLower === 'warn' || levelLower === 'warning') && !manualStop;
+  const isRisk = isError || isTrueWarn || disasterLatched || stressReduceOnly || isRiskKeyword;
+
+  const equityAfter = detail.equity_after !== undefined && detail.equity_after !== null
+    ? fmtUsdt(num(String(detail.equity_after)))
+    : null;
+
+  let badge = '系統';
+  let badgeTone: ActivityBadgeTone = 'muted';
+  let group: PortfolioActivityGroup = isRisk ? 'risk' : 'ops';
+  let primary = shortenStrategyName(title);
+  let secondary = '';
+  let chip: string | undefined;
+  let isQuiet = false;
+  let metricValue: string | null = equityAfter;
+  let metricSub: string | null = equityAfter ? '權益' : null;
+  let metricTone: ActivityValueTone = 'default';
+
+  const rebalanceMatch = /^OKX Demo (實機調倉|試算演練)(完成|中止)（規劃 (\d+) 筆、送單 (\d+) 筆）$/.exec(title);
+  if (rebalanceMatch) {
+    const [, kindLabel, , plannedStr, sentStr] = rebalanceMatch;
+    const planned = Number(plannedStr);
+    const sent = Number(sentStr);
+    if (halted || isError) {
+      badge = '中止';
+      badgeTone = 'down';
+      group = 'risk';
+      primary = `${kindLabel}中止`;
+      secondary = haltReason ? formatHaltReasonShort(haltReason) : `規劃 ${planned} 筆 · 送單 ${sent} 筆`;
+      metricTone = 'muted';
+    } else if (planned === 0 && sent === 0) {
+      badge = '調倉';
+      badgeTone = 'muted';
+      primary = kindLabel === '試算演練' ? '試算演練' : '每日調倉';
+      secondary = '無需換倉';
+      isQuiet = true;
+      metricTone = 'muted';
+    } else {
+      badge = '調倉';
+      badgeTone = 'info';
+      primary = kindLabel;
+      secondary = `規劃 ${planned} 筆 · 送單 ${sent} 筆`;
+    }
+  } else if (title.startsWith('修改策略參數：')) {
+    const body = title.replace(/^修改策略參數：/, '').replace(/（下次調倉生效）$/, '');
+    badge = '改參';
+    badgeTone = 'muted';
+    primary = shortenStrategyName(body);
+    secondary = '下次調倉生效';
+    if (detail.alloc_pct !== undefined && detail.multiplier !== undefined) {
+      metricValue = `${detail.alloc_pct}% · ${detail.multiplier}x`;
+      metricSub = null;
+    }
+  } else if (title.startsWith('啟用策略：')) {
+    badge = '啟用';
+    badgeTone = 'up';
+    primary = shortenStrategyName(title.replace(/^啟用策略：/, ''));
+    secondary = '啟用策略';
+    if (detail.alloc_pct !== undefined && detail.multiplier !== undefined) {
+      metricValue = `${detail.alloc_pct}% · ${detail.multiplier}x`;
+      metricSub = null;
+    }
+  } else if (title.startsWith('停止策略：')) {
+    const keepPos = title.includes('部位留著');
+    const flattenPos = title.includes('停止並平倉');
+    const body = title.replace(/^停止策略：/, '').replace(/（[^）]*）$/, '');
+    badge = '停止';
+    badgeTone = 'muted';
+    group = 'ops';
+    primary = shortenStrategyName(body);
+    secondary = '停止策略';
+    chip = keepPos ? '保留部位' : flattenPos ? '平倉' : undefined;
+  } else if (title.startsWith('暫停策略：')) {
+    const body = title.replace(/^暫停策略：/, '').replace(/（[^）]*）$/, '');
+    badge = '暫停';
+    badgeTone = 'muted';
+    group = 'ops';
+    primary = shortenStrategyName(body);
+    secondary = '暫停調倉';
+    chip = '保留部位';
+  } else if (title.startsWith('繼續策略：')) {
+    badge = '恢復';
+    badgeTone = 'info';
+    primary = shortenStrategyName(title.replace(/^繼續策略：/, ''));
+    secondary = '恢復排程';
+  } else if (title.includes('對帳')) {
+    badge = '對帳';
+    badgeTone = 'pri';
+    primary = '授權對帳';
+    secondary = title.replace(/^使用者授權對帳：/, '').replace(/OKX 模擬盤\s*/, '').replace(/-USDT-SWAP/g, '');
+    const pnl = detail.realized_pnl_usdt !== undefined ? num(String(detail.realized_pnl_usdt)) : null;
+    if (pnl !== null) {
+      metricValue = fmtUsdt(pnl, { sign: true });
+      metricSub = '已實現';
+      metricTone = pnl > 0 ? 'up' : pnl < 0 ? 'down' : 'default';
+    }
+  } else if (isRisk) {
+    badge = isError ? '錯誤' : '風控';
+    badgeTone = isError ? 'down' : 'warn';
+    primary = shortenStrategyName(title);
+  } else {
+    badge = '系統';
+    badgeTone = 'muted';
+    primary = shortenStrategyName(title);
+  }
+
+  return {
+    id: `ev:${e.id}`,
+    tsMs: ms,
+    dayKey: stamp.dayKey,
+    timeShort: stamp.timeShort,
+    timeFull: stamp.timeFull,
+    group,
+    isCanceledNoise: false,
+    isAlert: isRisk,
+    isRecent24h: nowMs - ms <= 86_400_000,
+    badge,
+    badgeTone,
+    primary,
+    secondary,
+    chip,
+    isQuiet,
+    metricValue,
+    metricSub,
+    metricTone,
+    details: buildPortfolioDetailFields(detail),
+    sourceRef: `事件 #${e.id} · OKX 模擬盤`,
+    tooltip: `${stamp.timeFull}（台北）· ${title}`,
+  };
+}
+
+/** 四大策略總覽帳本活動流（去噪、智慧格式化、精準分類、按時間新到舊） */
+export function portfolioActivityFeed(data: InstancesResponse, nowMs = Date.now()): PortfolioActivityFeed {
+  const orders = data.recent_orders ?? [];
+  const { chasedFillIds, pairedCancelIds } = pairCanceledPostOnlyOrders(orders);
+  const rows: PortfolioActivityRow[] = [];
+
+  for (const o of orders) {
+    const row = buildOrderActivityRow(o, nowMs, chasedFillIds, pairedCancelIds);
+    if (row) rows.push(row);
+  }
+  for (const e of data.events ?? []) {
+    const row = buildEventActivityRow(e, nowMs);
+    if (row) rows.push(row);
+  }
+
+  rows.sort((a, b) => b.tsMs - a.tsMs || b.id.localeCompare(a.id));
+
+  let canceledNoiseCount = 0;
+  let tradeCount = 0;
+  let opsCount = 0;
+  let riskCount = 0;
+  let recentRiskCount = 0;
+  let filledCount = 0;
+
+  for (const r of rows) {
+    if (r.isCanceledNoise) {
+      canceledNoiseCount += 1;
+      continue;
+    }
+    if (r.group === 'trade') {
+      tradeCount += 1;
+      filledCount += 1;
+    } else if (r.group === 'ops') {
+      opsCount += 1;
+    } else if (r.group === 'risk') {
+      riskCount += 1;
+      if (r.isRecent24h) recentRiskCount += 1;
+    }
+  }
+
+  return { rows, canceledNoiseCount, tradeCount, opsCount, riskCount, recentRiskCount, filledCount };
+}
+
+/** 舊介面相容投影（供外部或舊測試使用；同步修正價格精度與手動停止分類） */
 export function portfolioEvents(data: InstancesResponse): EventDTO[] {
   const raw: Array<{ ms: number; ev: Omit<EventDTO, 'seq'> }> = [];
   for (const o of data.recent_orders ?? []) {
@@ -482,7 +1084,8 @@ export function portfolioEvents(data: InstancesResponse): EventDTO[] {
   for (const e of data.events ?? []) {
     const ms = Date.parse(e.ts_utc);
     if (!Number.isFinite(ms)) continue;
-    const level = e.level === 'error' ? 'ERROR' : e.level === 'warn' || e.level === 'warning' ? 'WARN' : 'INFO';
+    const manualStop = isManualStopTitle(e.title ?? '');
+    const level = e.level === 'error' ? 'ERROR' : !manualStop && (e.level === 'warn' || e.level === 'warning') ? 'WARN' : 'INFO';
     raw.push({
       ms,
       ev: {

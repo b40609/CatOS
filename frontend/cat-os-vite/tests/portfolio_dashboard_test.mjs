@@ -94,24 +94,87 @@ test('策略份額價值與待處理事項只從帳本事實推導', async () =>
   assert.ok(ids.includes('pf-account-missing'));
 });
 
-test('委託與事件投影成審計流水，失敗委託標 ERROR', async () => {
+test('委託與事件投影成審計流水，失敗委託標 ERROR 且價格智慧格式化', async () => {
   const mod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
   const data = emptyPortfolio({
     recent_orders: [
       { cl_ord_id: 'a', ts_utc: '2026-12-04T00:05:10Z', inst_id: 'BTC-USDT-SWAP', side: 'sell', order_type: 'market', requested_qty: '1', filled_qty: '0', avg_px: '0', fee_usdt: '0', state: 'REJECTED', reason: 'x' },
-      { cl_ord_id: 'b', ts_utc: '2026-12-04T00:05:00Z', inst_id: 'ETH-USDT-SWAP', side: 'buy', order_type: 'market', requested_qty: '1', filled_qty: '1', avg_px: '3000', fee_usdt: '1.5', state: 'FILLED', reason: 'filled' },
+      { cl_ord_id: 'b', ts_utc: '2026-12-04T00:05:00Z', inst_id: 'ETH-USDT-SWAP', side: 'buy', order_type: 'market', requested_qty: '1', filled_qty: '1', avg_px: '3000.123456789', fee_usdt: '1.5', state: 'FILLED', reason: 'filled' },
     ],
     events: [{ id: 1, ts_utc: '2026-12-04T00:06:00Z', level: 'info', title: '調倉完成', detail: { run_key: 'k' } }],
   });
   const evs = mod.portfolioEvents(data);
   assert.deepEqual(evs.map((e) => e.seq), [1, 2, 3]);
   assert.equal(evs[0].payload.inst_id, 'ETH-USDT-SWAP');
-  assert.equal(evs[0].payload.title, 'ETH-USDT-SWAP 買入 1 @ $3000');
+  assert.equal(evs[0].payload.title, 'ETH-USDT-SWAP 買入 1 @ $3,000.12');
   assert.equal(evs[0].payload.equity, undefined, '組合成交沒有成交後權益，不能顯示成「不適用」欄');
   assert.equal(evs[1].level, 'ERROR');
   assert.equal(evs[1].payload.title, 'BTC-USDT-SWAP 賣出 1 · 被拒');
   assert.equal(evs[2].kind, 'portfolio_event');
   assert.equal(evs[2].payload.title, '調倉完成');
+});
+
+test('方向 A 活動帳本：去噪 Maker 撤單、智慧精度、精準分類與展開明細中文化', async () => {
+  const mod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
+  assert.equal(mod.fmtPrice('415.3194570135746612'), '$415.32');
+  assert.equal(mod.fmtPrice('5.173'), '$5.173');
+  assert.equal(mod.fmtPrice('0.042352380363722'), '$0.0424');
+  assert.equal(mod.fmtPrice('0.1176999934997401'), '$0.1177');
+  assert.equal(mod.fmtPrice('0.00451234'), '$0.004512');
+  assert.equal(mod.fmtQty('127570.00'), '127,570');
+  assert.equal(mod.fmtQty('0.3059'), '0.3059');
+
+  const nowMs = Date.parse('2026-12-08T15:00:00Z');
+  assert.equal(mod.formatTaipeiDayHeader('2026-12-08', nowMs), '12/08 · 今天');
+  assert.equal(mod.formatTaipeiDayHeader('2026-12-07', nowMs), '12/07 · 昨天');
+  assert.match(mod.formatTaipeiDayHeader('2026-12-05', nowMs), /^12\/05（.）$/);
+
+  const data = emptyPortfolio({
+    recent_orders: [
+      { cl_ord_id: 'mkr1', ts_utc: '2026-12-05T15:41:36Z', inst_id: 'BNB-USDT-SWAP', side: 'sell', order_type: 'post_only', requested_qty: '11.05', filled_qty: '0', avg_px: '0', fee_usdt: '0', state: 'CANCELED', reason: 'canceled', tag: 'batch1' },
+      { cl_ord_id: 'chs1', ts_utc: '2026-12-05T15:41:39Z', inst_id: 'BNB-USDT-SWAP', side: 'sell', order_type: 'market', requested_qty: '11.05', filled_qty: '11.05', avg_px: '415.3194570135746612', fee_usdt: '2.29464', state: 'FILLED', reason: 'filled', tag: 'batch1' },
+      { cl_ord_id: 'adl1', ts_utc: '2026-12-04T07:55:08Z', inst_id: 'BTC-USDT-SWAP', side: 'buy', order_type: 'adl', requested_qty: '0.2625', filled_qty: '0.2625', avg_px: '50178.84', fee_usdt: '0', state: 'FILLED', reason: 'filled' },
+    ],
+    events: [
+      { id: 25, ts_utc: '2026-12-04T06:32:17Z', level: 'warn', title: '停止策略：BTC 日線多尺度動能 (TSMOM)（只停止，部位留著）', detail: {} },
+      { id: 10, ts_utc: '2026-12-03T14:25:58Z', level: 'error', title: 'OKX Demo 實機調倉完成（規劃 1 筆、送單 1 筆）', detail: { halted: true, halt_reason: 'unknown_market_order:LINK-USDT-SWAP:mkt123', equity_after: '67796.86', signal_source: 'okx_live_refreshed', signal_as_of_utc: '2026-12-03', run_key: 'dm_1' } },
+      { id: 28, ts_utc: '2026-12-05T15:39:49Z', level: 'info', title: '使用者授權對帳：補記 OKX 模擬盤 BTC-USDT-SWAP ADL 買回平空', detail: { realized_pnl_usdt: '556.34287' } },
+    ],
+  });
+
+  const feed = mod.portfolioActivityFeed(data, nowMs);
+  assert.equal(feed.canceledNoiseCount, 1, '0 成交 Maker 撤單獨立計算為可折疊噪音');
+  assert.equal(feed.tradeCount, 2, '成交數只計實際成交（含 ADL），不灌水撤單');
+  assert.equal(feed.opsCount, 2, '歷史 warn 級手動停止策略與對帳皆歸類為操作');
+  assert.equal(feed.riskCount, 1, '只有真正 halted error 歸入異常與風控');
+  assert.equal(feed.recentRiskCount, 0, '5 天前的歷史異常不應點亮今日 24h 警示燈');
+
+  const bnbFill = feed.rows.find((r) => r.id === 'ord:chs1');
+  assert.equal(bnbFill.primary, 'BNB');
+  assert.equal(bnbFill.secondary, '11.05 @ $415.32');
+  assert.equal(bnbFill.chip, '追市價');
+  assert.equal(bnbFill.metricValue, '$4,589.28');
+  assert.equal(bnbFill.details.find((d) => d.label === '執行方式')?.value, 'Maker 未成 → 市價追單');
+
+  const bnbCancel = feed.rows.find((r) => r.id === 'ord:mkr1');
+  assert.equal(bnbCancel.isCanceledNoise, true);
+  assert.equal(bnbCancel.badge, '撤單');
+  assert.equal(bnbCancel.badgeTone, 'muted');
+  assert.equal(bnbCancel.metricValue, '已追市價');
+
+  const manualStop = feed.rows.find((r) => r.id === 'ev:25');
+  assert.equal(manualStop.group, 'ops');
+  assert.equal(manualStop.isAlert, false);
+  assert.equal(manualStop.chip, '保留部位');
+
+  const halted = feed.rows.find((r) => r.id === 'ev:10');
+  assert.equal(halted.group, 'risk');
+  assert.equal(halted.badge, '中止');
+  assert.equal(halted.primary, '實機調倉中止');
+  assert.equal(halted.secondary, 'LINK 市價單狀態未知');
+  assert.equal(halted.metricValue, '$67,796.86');
+  assert.equal(halted.details.find((d) => d.label === '調倉後權益')?.value, '$67,796.86');
+  assert.equal(halted.details.find((d) => d.label === '執行狀態')?.value, '中途停機');
 });
 
 test('預覽模式擋下所有非 GET 的 /api 請求，GET 與非 API 照常', async () => {

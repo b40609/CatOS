@@ -1170,7 +1170,12 @@ class InstanceApiTests(unittest.TestCase):
             self.assertEqual(done["state"], "stopped")
             self.assertEqual(done["last_qty"], {})
             self.assertEqual(len(done["sessions"]), 1)
-            self.assertIsNotNone(client.get("/api/portfolio/instances").json()["account"])
+            listing = client.get("/api/portfolio/instances").json()
+            self.assertIsNotNone(listing["account"])
+            stop_events = [e for e in listing["events"] if e["title"].startswith("停止策略：")]
+            self.assertEqual(len(stop_events), 2)
+            self.assertTrue(all(e["level"] == "info" for e in stop_events), stop_events)
+            self.assertEqual({e["detail"].get("mode") for e in stop_events}, {"keep", "flatten"})
 
     def test_listing_reports_baseline_and_fee_truth(self):
         """Overview cards must not show the current equity as a day baseline or invent fees (2026-12-04)."""

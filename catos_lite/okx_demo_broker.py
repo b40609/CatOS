@@ -2342,9 +2342,10 @@ def execute_demo_rebalance(
         store.record_order(o)
 
     snap_after = broker.get_snapshot() if not dry_run else snap
+    status_word = "中止" if outcome.halted else "完成"
     store.log_event(
         "error" if outcome.halted else "info",
-        f"OKX Demo {'試算演練' if dry_run else '實機調倉'}完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
+        f"OKX Demo {'試算演練' if dry_run else '實機調倉'}{status_word}（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
         {
             "run_key": run_key,
             "signal_source": market_snap.get("source"),
