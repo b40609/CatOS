@@ -1,0 +1,120 @@
+import React, { Suspense, lazy, useEffect } from "react";
+import { Toaster } from "sonner";
+import { RouterProvider, useRouter } from "@/lib/router";
+import { stateAdapter } from "@/state/stateAdapter";
+import { applyV2ThemeToDom, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { V2Shell } from "@/v2/components/V2Shell";
+import { V2Dashboard } from "@/v2/components/V2Dashboard";
+
+// 既有專業子頁：懶載入掛進 .v2-legacy-host，完全不動舊頁原碼，維持全功能可用
+const BotsPage = lazy(() => import("@/pages/bots").then((m) => ({ default: m.Route.component })));
+const DemoBotPage = lazy(() => import("@/pages/demo-bot").then((m) => ({ default: m.Route.component })));
+const LiveGatePage = lazy(() => import("@/pages/live").then((m) => ({ default: m.Route.component })));
+const RiskPage = lazy(() => import("@/pages/risk").then((m) => ({ default: m.Route.component })));
+const StrategiesPage = lazy(() => import("@/pages/strategies").then((m) => ({ default: m.Route.component })));
+const LogsPage = lazy(() => import("@/pages/logs").then((m) => ({ default: m.Route.component })));
+const SettingsPage = lazy(() => import("@/pages/settings").then((m) => ({ default: m.Route.component })));
+const BacktestPage = lazy(() => import("@/pages/backtest").then((m) => ({ default: m.Route.component })));
+const OptimizationPage = lazy(() => import("@/pages/optimization").then((m) => ({ default: m.Route.component })));
+const ValidationPage = lazy(() => import("@/pages/validation").then((m) => ({ default: m.Route.component })));
+const ReviewPage = lazy(() => import("@/pages/review").then((m) => ({ default: m.Route.component })));
+const ProChartPage = lazy(() => import("@/pages/pro-chart").then((m) => ({ default: m.Route.component })));
+const MarketsPage = lazy(() => import("@/pages/markets").then((m) => ({ default: m.Route.component })));
+const RadarPage = lazy(() => import("@/pages/radar").then((m) => ({ default: m.Route.component })));
+const DerivativesPage = lazy(() => import("@/pages/derivatives").then((m) => ({ default: m.Route.component })));
+const FlowsPage = lazy(() => import("@/pages/flows").then((m) => ({ default: m.Route.component })));
+const UsStocksPage = lazy(() => import("@/pages/us-stocks").then((m) => ({ default: m.Route.component })));
+const MacroPage = lazy(() => import("@/pages/macro").then((m) => ({ default: m.Route.component })));
+const NewsPage = lazy(() => import("@/pages/news").then((m) => ({ default: m.Route.component })));
+const BotStudioPage = lazy(() => import("@/pages/bot-studio").then((m) => ({ default: m.Route.component })));
+const AiLabPage = lazy(() => import("@/pages/ai-lab").then((m) => ({ default: m.Route.component })));
+const ResearchLabPage = lazy(() => import("@/pages/research-lab").then((m) => ({ default: m.Route.component })));
+const AccountPage = lazy(() => import("@/pages/account").then((m) => ({ default: m.Route.component })));
+const StrategyDetailPage = lazy(() => import("@/pages/strategy-detail").then((m) => ({ default: m.Route.component })));
+const IntelHubPage = lazy(() => import("@/pages/intel-hub").then((m) => ({ default: m.Route.component })));
+
+const LEGACY_ROUTES: Record<string, React.ComponentType> = {
+  "/bots": BotsPage,
+  "/demo-bot": DemoBotPage,
+  "/live": LiveGatePage,
+  "/risk": RiskPage,
+  "/strategies": StrategiesPage,
+  "/logs": LogsPage,
+  "/settings": SettingsPage,
+  "/backtest": BacktestPage,
+  "/optimization": OptimizationPage,
+  "/validation": ValidationPage,
+  "/review": ReviewPage,
+  "/pro-chart": ProChartPage,
+  "/markets": MarketsPage,
+  "/radar": RadarPage,
+  "/derivatives": DerivativesPage,
+  "/flows": FlowsPage,
+  "/us-stocks": UsStocksPage,
+  "/macro": MacroPage,
+  "/news": NewsPage,
+  "/bot-studio": BotStudioPage,
+  "/ai-lab": AiLabPage,
+  "/research-lab": ResearchLabPage,
+  "/intel-hub": IntelHubPage,
+  "/account": AccountPage,
+};
+
+function LoadingView() {
+  return (
+    <div className="grid h-64 place-items-center text-t2 text-muted-foreground">
+      <div className="flex items-center gap-2 v2-num">
+        <span className="size-1.5 rounded-full" style={{ background: "var(--v2-accent)" }} />
+        <span>載入模組中…</span>
+      </div>
+    </div>
+  );
+}
+
+function V2RouterView() {
+  const { path } = useRouter();
+  const config = useV2ThemeStore((s) => s.config);
+
+  useEffect(() => {
+    applyV2ThemeToDom(config);
+  }, [config]);
+
+  useEffect(() => {
+    stateAdapter.init().catch(console.error);
+  }, []);
+
+  const LegacyComp =
+    path === "/"
+      ? null
+      : LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
+
+  return (
+    <V2Shell>
+      {LegacyComp ? (
+        <div className="v2-legacy-host">
+          <Suspense fallback={<LoadingView />}>
+            <LegacyComp />
+          </Suspense>
+        </div>
+      ) : (
+        <V2Dashboard />
+      )}
+    </V2Shell>
+  );
+}
+
+export function V2App() {
+  return (
+    <RouterProvider>
+      <V2RouterView />
+      <Toaster
+        theme="dark"
+        position="bottom-right"
+        duration={2400}
+        mobileOffset={{ bottom: "calc(4.5rem + env(safe-area-inset-bottom, 0px))" }}
+      />
+    </RouterProvider>
+  );
+}
+
+export default V2App;
