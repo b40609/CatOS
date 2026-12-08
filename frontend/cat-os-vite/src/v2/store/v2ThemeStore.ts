@@ -4,7 +4,7 @@ export type V2FontFamily = "plex" | "inter" | "swiss-serif" | "jetbrains";
 export type V2ColorConvention = "intl" | "tw";
 export type V2Language = "zh-TW" | "en";
 export type V2SurfaceMaterial = "oled" | "mica" | "acrylic";
-export type V2WallpaperStyle = "none" | "swiss-grid" | "ambient-aura" | "custom-image";
+export type V2WallpaperStyle = "none" | "silver-mist" | "ambient-aura" | "swiss-grid" | "custom-image";
 
 export interface V2ThemeConfig {
   // ---- 1. 材質與畫布（Win11 Mica / Acrylic + iOS Glass + 純黑預設）----
@@ -70,30 +70,30 @@ export interface V2WorkspaceProfile {
   sidebarSnapshot?: { width: number; collapsed: boolean };
 }
 
-/** 開箱原廠預設：絕對純黑 #000000 + 純淨黑曜石石墨面 + 瑞士香檳金輔色，清透高級零濁感 */
+/** 開箱原廠預設：純黑細線（#000000 畫布 ＋ 極致融入純黑卡面 ＋ 淡灰 1px 細線 ＋ 12px 精工圓角，零強制彩光） */
 export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
   material: "oled",
   bgLightness: 0,
-  cardElevation: 6,
+  cardElevation: 2,
   cardOpacity: 100,
   glassBlur: 0,
-  borderOpacity: 7,
-  shadowDepth: 28,
+  borderOpacity: 8.5,
+  shadowDepth: 0,
   wallpaper: "none",
   wallpaperUrl: "",
-  wallpaperOpacity: 16,
-  wallpaperBlur: 8,
+  wallpaperOpacity: 24,
+  wallpaperBlur: 0,
   accentHue: 39,
   accentSat: 52,
   accentLight: 64,
-  tintStrength: 4,
+  tintStrength: 0,
   accentOnSidebar: false,
   accentOnCardGlow: false,
   fontFamily: "inter",
   fontScale: 100,
   monoTracking: 0,
   contrastBoost: 100,
-  cardRadius: 16,
+  cardRadius: 12,
   density: 100,
   motionScale: 100,
   colorConvention: "intl",
@@ -103,102 +103,87 @@ export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
 export const BUILTIN_PROFILES: V2WorkspaceProfile[] = [
   {
     id: "swiss-noir",
-    name: "純黑標準",
+    name: "純黑細線",
     tag: "預設",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: { ...SWISS_NOIR_DEFAULT },
   },
   {
-    id: "win11-mica-gold",
-    name: "微透暖金",
-    tag: "微透",
+    id: "velvet-matte",
+    name: "霧黑絲絨",
+    tag: "霧黑",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: {
       ...SWISS_NOIR_DEFAULT,
-      material: "mica",
-      bgLightness: 2,
-      cardElevation: 6,
-      cardOpacity: 82,
-      glassBlur: 18,
-      borderOpacity: 13,
-      shadowDepth: 35,
-      wallpaper: "ambient-aura",
-      wallpaperOpacity: 24,
-      wallpaperBlur: 14,
-      accentOnCardGlow: true,
+      material: "oled",
+      bgLightness: 0,
+      cardElevation: 5,
+      borderOpacity: 7.5,
+      wallpaper: "none",
       cardRadius: 12,
     },
   },
   {
-    id: "ios-liquid-glass",
-    name: "毛玻璃藍",
-    tag: "毛玻璃",
+    id: "smoked-glass",
+    name: "煙燻玻璃",
+    tag: "玻璃",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: {
       ...SWISS_NOIR_DEFAULT,
       material: "acrylic",
-      bgLightness: 1,
-      cardElevation: 7,
-      cardOpacity: 74,
-      glassBlur: 24,
-      borderOpacity: 16,
-      shadowDepth: 45,
-      wallpaper: "swiss-grid",
-      wallpaperOpacity: 20,
-      wallpaperBlur: 0,
-      accentHue: 210,
-      accentSat: 58,
-      accentLight: 66,
-      tintStrength: 28,
-      fontFamily: "inter",
-      cardRadius: 14,
-    },
-  },
-  {
-    id: "compact-desk",
-    name: "高密盯盤",
-    tag: "高密",
-    isBuiltin: true,
-    updatedAt: "2026-12-08",
-    theme: {
-      ...SWISS_NOIR_DEFAULT,
       bgLightness: 0,
-      cardElevation: 4,
-      borderOpacity: 12,
-      accentHue: 34,
-      accentSat: 62,
-      accentLight: 60,
-      fontFamily: "inter",
-      fontScale: 92,
-      monoTracking: -0.02,
-      contrastBoost: 112,
-      cardRadius: 6,
-      density: 88,
-      motionScale: 50,
+      cardElevation: 3,
+      cardOpacity: 56,
+      glassBlur: 24,
+      borderOpacity: 9,
+      shadowDepth: 25,
+      wallpaper: "silver-mist",
+      wallpaperOpacity: 22,
+      wallpaperBlur: 0,
+      cardRadius: 12,
     },
   },
   {
-    id: "private-ledger",
-    name: "舒視閱讀",
-    tag: "閱讀",
+    id: "ultra-clear-glass",
+    name: "超透冰晶",
+    tag: "超透",
     isBuiltin: true,
     updatedAt: "2026-12-08",
     theme: {
       ...SWISS_NOIR_DEFAULT,
-      bgLightness: 3,
-      cardElevation: 6,
-      borderOpacity: 12,
-      accentHue: 40,
-      accentSat: 44,
-      accentLight: 64,
-      fontFamily: "swiss-serif",
-      fontScale: 108,
-      contrastBoost: 108,
-      cardRadius: 10,
-      density: 108,
+      material: "acrylic",
+      bgLightness: 0,
+      cardElevation: 2,
+      cardOpacity: 8,
+      glassBlur: 28,
+      borderOpacity: 13,
+      shadowDepth: 22,
+      wallpaper: "silver-mist",
+      wallpaperOpacity: 32,
+      wallpaperBlur: 0,
+      cardRadius: 12,
+    },
+  },
+  {
+    id: "borderless-ghost",
+    name: "無框懸浮",
+    tag: "極簡",
+    isBuiltin: true,
+    updatedAt: "2026-12-08",
+    theme: {
+      ...SWISS_NOIR_DEFAULT,
+      material: "mica",
+      bgLightness: 0,
+      cardElevation: 1,
+      cardOpacity: 100,
+      glassBlur: 0,
+      borderOpacity: 3,
+      shadowDepth: 0,
+      wallpaper: "none",
+      cardRadius: 12,
     },
   },
 ];
@@ -312,12 +297,63 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   const mutedHex = hslToHex(220, 7, mutedL);
   const dimHex = hslToHex(220, 6, dimL);
 
-  const effectiveBlur = cfg.material === "oled" ? 0 : cfg.glassBlur;
-  const shadowAlpha = ((cfg.shadowDepth / 100) * 0.55).toFixed(2);
+  const effectiveBlur = cfg.material === "acrylic" ? Math.max(0, cfg.glassBlur) : 0;
+  const shadowAlpha = ((cfg.shadowDepth / 100) * 0.45).toFixed(2);
   const cardShadow =
     cfg.shadowDepth > 0
-      ? `0 ${Math.round(4 + cfg.shadowDepth * 0.16)}px ${Math.round(14 + cfg.shadowDepth * 0.34)}px rgba(0, 0, 0, ${shadowAlpha})`
+      ? `0 ${Math.round(4 + cfg.shadowDepth * 0.14)}px ${Math.round(14 + cfg.shadowDepth * 0.3)}px rgba(0, 0, 0, ${shadowAlpha})`
       : "none";
+
+  // 統一驅動總覽卡片與頂欄／側欄材質（純黑細線→霧黑絲絨滑桿 / 透感玻璃超透→煙燻滑桿 / 無框懸浮，全與背景解耦）
+  const borderNum = Number(borderAlpha);
+  const hoverBorderAlpha = Math.min(0.32, Math.max(0.11, borderNum + 0.065)).toFixed(3);
+  let leafBg = surfaceHex;
+  let leafBgHover = surfaceHex;
+  let leafBlurCss = "none";
+  let leafShadowCss = cardShadow;
+  let chromeTopbarBg = bgHex;
+  let chromeSidebarBg = sidebarHex;
+  let chromeBlurCss = "none";
+
+  if (cfg.material === "oled") {
+    // 黑細線 (cardElevation ~2) → 霧黑絲絨 (cardElevation ~5+) 無段滑桿控制
+    leafBg = surfaceHex;
+    leafBgHover = surfaceHex;
+    const velvetHighlight = cfg.cardElevation >= 4 ? "inset 0 1px 0 rgba(255, 255, 255, 0.035)" : "";
+    const parts = [velvetHighlight, cardShadow !== "none" ? cardShadow : ""].filter(Boolean);
+    leafShadowCss = parts.length ? parts.join(", ") : "none";
+  } else if (cfg.material === "acrylic") {
+    // 玻璃滑桿：cardOpacity 4..24 = 超透液態玻璃漸層；25..88 = 煙燻→深霧半透暗玻璃
+    const op = Math.max(4, Math.min(92, cfg.cardOpacity));
+    if (op <= 24) {
+      const t = (op - 4) / 20;
+      const hi = (0.045 + t * 0.04).toFixed(3);
+      const mid = (0.014 + t * 0.025).toFixed(3);
+      const lo = (0.026 + t * 0.032).toFixed(3);
+      leafBg = `linear-gradient(145deg, rgba(255, 255, 255, ${hi}) 0%, rgba(255, 255, 255, ${mid}) 55%, rgba(255, 255, 255, ${lo}) 100%)`;
+      leafBgHover = leafBg;
+      const rimTop = (0.14 + (1 - t) * 0.05).toFixed(3);
+      leafShadowCss = `inset 0 1px 0 rgba(255, 255, 255, ${rimTop}), inset 1px 0 0 rgba(255, 255, 255, 0.065), 0 8px 30px rgba(0, 0, 0, 0.26)`;
+    } else {
+      const alpha = (op / 100).toFixed(2);
+      leafBg = `rgba(9, 11, 15, ${alpha})`;
+      leafBgHover = leafBg;
+      const rimTop = Math.max(0.05, 0.11 - ((op - 24) / 68) * 0.05).toFixed(3);
+      leafShadowCss = `inset 0 1px 0 rgba(255, 255, 255, ${rimTop}), 0 6px 24px rgba(0, 0, 0, 0.30)`;
+    }
+    const sat = op <= 24 ? 150 : 130;
+    leafBlurCss = effectiveBlur > 0 ? `blur(${effectiveBlur}px) saturate(${sat}%)` : "none";
+    const chromeAlpha = Math.max(0.42, Math.min(0.76, 0.42 + (op / 100) * 0.36)).toFixed(2);
+    chromeTopbarBg = `rgba(6, 8, 12, ${chromeAlpha})`;
+    chromeSidebarBg = `rgba(7, 9, 13, ${chromeAlpha})`;
+    chromeBlurCss = effectiveBlur > 0 ? `blur(${Math.max(12, Math.round(effectiveBlur * 0.85))}px) saturate(135%)` : "none";
+  } else {
+    // 無框懸浮（mica）：卡片感趨近於零，滑鼠移入才浮出淡灰細線
+    const baseWhite = (0.008 + Math.min(0.025, cfg.cardElevation * 0.003)).toFixed(3);
+    leafBg = `rgba(255, 255, 255, ${baseWhite})`;
+    leafBgHover = `rgba(255, 255, 255, ${(Number(baseWhite) + 0.014).toFixed(3)})`;
+    leafShadowCss = "none";
+  }
 
   root.style.setProperty("--v2-bg", bgHex);
   root.style.setProperty("--v2-sidebar", sidebarHex);
@@ -333,6 +369,16 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
       ? `inset 0 1px 0 hsla(${cfg.accentHue}, ${cfg.accentSat}%, ${cfg.accentLight}%, 0.18)`
       : "none"
   );
+
+  root.style.setProperty("--v2-leaf-bg", leafBg);
+  root.style.setProperty("--v2-leaf-bg-hover", leafBgHover);
+  root.style.setProperty("--v2-leaf-border", `rgba(255, 255, 255, ${borderAlpha})`);
+  root.style.setProperty("--v2-leaf-border-hover", `rgba(255, 255, 255, ${hoverBorderAlpha})`);
+  root.style.setProperty("--v2-leaf-blur", leafBlurCss);
+  root.style.setProperty("--v2-leaf-shadow", leafShadowCss);
+  root.style.setProperty("--v2-shell-topbar-bg", chromeTopbarBg);
+  root.style.setProperty("--v2-shell-sidebar-bg", chromeSidebarBg);
+  root.style.setProperty("--v2-shell-chrome-blur", chromeBlurCss);
 
   root.style.setProperty("--v2-border-alpha", borderAlpha);
   root.style.setProperty("--v2-border", `rgba(255, 255, 255, ${borderAlpha})`);
@@ -372,7 +418,7 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   root.lang = cfg.language === "en" ? "en" : "zh-Hant";
 }
 
-const STORAGE_THEME_KEY = "catos_v2_theme_cfg_v3_obsidian";
+const STORAGE_THEME_KEY = "catos_v2_theme_cfg_v4_surface";
 const STORAGE_PROFILES_KEY = "catos_v2_profiles_v2";
 const STORAGE_ACTIVE_PROFILE_KEY = "catos_v2_active_profile_v2";
 

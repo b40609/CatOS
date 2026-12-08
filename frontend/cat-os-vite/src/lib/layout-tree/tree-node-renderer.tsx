@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ReactNode } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Columns2, Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TreeSplitter, type ExtendedSeamStyle } from "./tree-splitter";
@@ -19,8 +19,11 @@ interface TreeNodeRendererProps {
   minColPixel?: number;
   enableTabStacking?: boolean;
   availableCardsToStack?: CardId[];
-  previewTargetLeafId?: string | null;
-  onStartDrag: (sourceLeafId: string, sourceCardId: CardId, e: React.PointerEvent) => void;
+  onStartDrag: (
+    sourceLeafId: string,
+    sourceCardId: CardId,
+    coords?: { clientX: number; clientY: number }
+  ) => void;
   onRatioChange: (splitId: string, ratio: number, persist: boolean) => void;
   onResetSplit: (splitId: string) => void;
   onRemoveLeaf: (leafId: string) => void;
@@ -113,7 +116,6 @@ function LeafCardPane({
   seamOverride,
   enableTabStacking,
   availableCardsToStack,
-  previewTargetLeafId,
   onStartDrag,
   onSwitchTab,
   onCloseTab,
@@ -123,7 +125,9 @@ function LeafCardPane({
 }: LeafCardPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const tabsTrackRef = useRef<HTMLDivElement>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [tabIndicator, setTabIndicator] = useState<{ left: number; width: number } | null>(null);
 
   const storeSeamStyle = useLayoutStore((s) => s.seamStyle);
   const seamStyle: ExtendedSeamStyle = seamOverride ?? storeSeamStyle;
@@ -145,81 +149,22 @@ function LeafCardPane({
     ? leaf.activeTab
     : leaf.cardId) as CardId;
   const isDraggingThis = draggingLeafId === leaf.id;
-  const isTabDropPreview = Boolean(enableTabStacking && previewTargetLeafId === leaf.id);
 
-  // 1. 實時流體落位預演槽 (Live Landing Slot)
-  if (leaf.id.startsWith("preview-slot-")) {
-    const dragPreviewMode = useLayoutStore.getState().dragPreviewMode;
-
-    if (dragPreviewMode === "real-card") {
-      return (
-        <div
-          ref={containerRef}
-          data-leaf-id={leaf.id}
-          data-card-id={leaf.cardId}
-          className={cn(
-            "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface/90 backdrop-blur-md ring-2 ring-primary/80 shadow-[0_0_30px_rgba(232,180,94,0.3)] animate-in zoom-in-95 duration-150 group/card",
-            seamStyle === "seamless" && "rounded-none",
-            seamStyle === "micro" && "rounded-[4px] border border-primary/75",
-            seamStyle === "compact" && "rounded-md border border-primary/75",
-            seamStyle === "floating" && "rounded-xl border border-primary/80"
-          )}
-        >
-          <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-primary to-transparent animate-pulse z-20 pointer-events-none" />
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden [&_.panel]:border-0 [&_.panel]:rounded-none [&_.panel]:bg-transparent [&_.panel]:backdrop-blur-none [&_.panel]:shadow-none">
-            {renderCard(leaf.cardId)}
-          </div>
-        </div>
-      );
+  // 追蹤 3A 作用中頁籤幾何位置，驅動平滑滑動指示器（mui/base-ui Tabs.Indicator 模式）
+  useLayoutEffect(() => {
+    if (!enableTabStacking || !tabList || !tabsTrackRef.current) {
+      setTabIndicator(null);
+      return;
     }
+    const track = tabsTrackRef.current;
+    const activeEl = track.querySelector<HTMLElement>(`[data-testid="leaf-tab-${cardId}"]`);
+    if (!activeEl) return;
+    setTabIndicator({ left: activeEl.offsetLeft, width: activeEl.offsetWidth });
+  }, [enableTabStacking, tabList, cardId]);
 
-    if (dragPreviewMode === "minimal-blueprint") {
-      return (
-        <div
-          ref={containerRef}
-          data-leaf-id={leaf.id}
-          data-card-id={leaf.cardId}
-          className={cn(
-            "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-primary/[0.08] border-2 border-dashed border-primary/70 backdrop-blur-sm animate-in zoom-in-95 duration-150 items-center justify-center select-none",
-            seamStyle === "seamless" && "rounded-none",
-            seamStyle === "micro" && "rounded-[4px]",
-            seamStyle === "compact" && "rounded-md",
-            seamStyle === "floating" && "rounded-xl"
-          )}
-        >
-          <div className="size-2 rounded-full bg-primary/70 animate-ping" />
-        </div>
-      );
-    }
-
-    return (
-      <div
-        ref={containerRef}
-        data-leaf-id={leaf.id}
-        data-card-id={leaf.cardId}
-        className={cn(
-          "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface/80 border border-primary/50 shadow-sm animate-in zoom-in-95 duration-150 select-none",
-          seamStyle === "seamless" && "rounded-none",
-          seamStyle === "micro" && "rounded-[4px]",
-          seamStyle === "compact" && "rounded-md",
-          seamStyle === "floating" && "rounded-xl"
-        )}
-      >
-        <div className="flex items-center justify-between px-3 py-2 bg-secondary/50 border-b border-border/80 shrink-0">
-          <span className="text-t4 font-semibold text-primary">
-            {CARD_TITLES[leaf.cardId]?.zh || leaf.cardId}
-          </span>
-          <span className="text-t2 font-mono text-primary/80">⊞ 就位</span>
-        </div>
-        <div className="flex-1 flex items-center justify-center p-4">
-          <div className="w-16 h-1 bg-primary/20 rounded-full" />
-        </div>
-      </div>
-    );
-  }
-
-  // 2. 一般卡片節點（含 3A 同格頁籤堆疊列）
+  // 標題列 6px 啟動死區門檻（源自 dnd-kit AbstractPointerSensor，杜絕點擊誤觸拖曳）
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button, a, input, select, [role='button'], [data-no-drag]")) {
       return;
     }
@@ -230,17 +175,29 @@ function LeafCardPane({
       return;
     }
 
-    e.preventDefault();
-    try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch {
-      // 容錯略過
-    }
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let started = false;
 
-    onStartDrag(leaf.id, cardId, e);
+    const onMove = (ev: PointerEvent) => {
+      if (started) return;
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 6) {
+        started = true;
+        cleanup();
+        onStartDrag(leaf.id, cardId, { clientX: ev.clientX, clientY: ev.clientY });
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   };
 
-  // 從頁籤列直接按住拖曳單一頁籤（需移動超過 6px 才啟動拖曳，避免影響單擊切換頁籤）
+  // 從頁籤列直接按住拖曳單一頁籤（同樣 6px 啟動死區門檻）
   const handleTabPointerDown = (tabId: CardId, e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button[data-tab-action]")) return;
@@ -253,7 +210,7 @@ function LeafCardPane({
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 6) {
         started = true;
         cleanup();
-        onStartDrag(leaf.id, tabId, e);
+        onStartDrag(leaf.id, tabId, { clientX: ev.clientX, clientY: ev.clientY });
       }
     };
     const cleanup = () => {
@@ -276,6 +233,7 @@ function LeafCardPane({
       data-leaf-id={leaf.id}
       data-card-id={cardId}
       data-has-tabs={enableTabStacking && tabList ? "true" : undefined}
+      data-drag-source={isDraggingThis ? "true" : undefined}
       draggable={false}
       onDragStart={(e) => e.preventDefault()}
       onPointerDown={handlePointerDown}
@@ -286,24 +244,31 @@ function LeafCardPane({
         seamStyle === "obsidian" && "rounded-[16px] border border-white/[0.07]",
         seamStyle === "compact" && "rounded-[6px] border border-white/[0.07]",
         seamStyle === "floating" && "rounded-[6px] border border-white/[0.08]",
-        !isResizing && "transition-all duration-200",
-        isResizing && "pointer-events-none select-none",
-        isDraggingThis && "opacity-35 border-2 border-dashed border-primary/70 ring-1 ring-primary/30",
-        isTabDropPreview && "ring-2 ring-inset ring-primary/85"
+        isResizing && "pointer-events-none select-none"
       )}
     >
-      {/* 3A 同格頁籤堆疊列（Tab Stack）：黑曜石柔和頂欄，支援單擊切換、拖出拆窗、一鍵拆開與疊入新卡 */}
+      {/* 3A 同格頁籤堆疊列（附平滑追蹤指示條，支援單擊切換、6px 拖出拆窗、一鍵拆開與疊入新卡） */}
       {enableTabStacking && tabList && (
         <div
           data-testid={`leaf-tabbar-${leaf.id}`}
           data-no-drag
           className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none"
           style={{
-            background: "rgba(255, 255, 255, 0.022)",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.045)",
+            background: "rgba(255, 255, 255, 0.02)",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.048)",
           }}
         >
-          <div className="flex items-center gap-1 min-w-0">
+          <div ref={tabsTrackRef} className="relative flex h-full items-center gap-1 min-w-0">
+            {tabIndicator && (
+              <span
+                aria-hidden="true"
+                className="v2-tab-indicator"
+                style={{
+                  transform: `translate3d(${tabIndicator.left}px, 0, 0)`,
+                  width: `${tabIndicator.width}px`,
+                }}
+              />
+            )}
             {tabList.map((tid) => {
               const active = tid === cardId;
               const label = CARD_TITLES[tid]?.zh ?? tid;
@@ -315,12 +280,10 @@ function LeafCardPane({
                   data-testid={`leaf-tab-${tid}`}
                   onPointerDown={(e) => handleTabPointerDown(tid, e)}
                   onClick={() => onSwitchTab?.(leaf.id, tid)}
-                  title="點擊切換頁籤 · 拖曳至邊緣拆出獨立窗格"
-                  className="group/tab relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium transition-all cursor-pointer shrink-0"
+                  title="點擊切換頁籤 · 拖曳超過 6px 可拆出或移動至其他窗格"
+                  className="group/tab relative z-10 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium transition-colors cursor-pointer shrink-0"
                   style={{
-                    background: active ? "rgba(255, 255, 255, 0.09)" : "transparent",
                     color: active ? "var(--v2-fg)" : "var(--v2-muted)",
-                    boxShadow: active ? "inset 0 1px 0 rgba(255,255,255,0.08)" : undefined,
                   }}
                 >
                   <span className="truncate max-w-[140px]">{label}</span>
@@ -405,19 +368,6 @@ function LeafCardPane({
               )}
             </div>
           )}
-        </div>
-      )}
-
-      {/* 3A 中央拖曳疊入提示條 */}
-      {isTabDropPreview && (
-        <div
-          className="pointer-events-none absolute top-2 right-2 z-30 rounded px-2 py-0.5 text-t1 font-medium"
-          style={{
-            background: "var(--v2-accent)",
-            color: "var(--v2-accent-ink)",
-          }}
-        >
-          放開即疊入為同格頁籤
         </div>
       )}
 

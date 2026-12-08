@@ -18,8 +18,6 @@ import {
   useV2LayoutLabStore,
 } from "@/v2/store/v2LayoutLabStore";
 import { V2EnvDataScope } from "./V2EnvDataScope";
-import { V2DockviewWorkspace } from "./V2DockviewWorkspace";
-import { V2LayoutLabBar } from "./V2LayoutLabBar";
 import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
 import { V2StrategiesCard } from "./cards/V2StrategiesCard";
@@ -60,15 +58,16 @@ function DashboardWorkspace() {
   const setLayoutDrawerOpen = useV2WorkspaceStore((s) => s.setEditMode);
   const setRootNode = useLayoutStore((s) => s.setRootNode);
 
-  const cardStyle = useV2LayoutLabStore((s) => s.cardStyle);
-  const multiCardAxis = useV2LayoutLabStore((s) => s.multiCardAxis);
+  const multiCardMode = useV2LayoutLabStore((s) => s.multiCardMode);
+  const setMultiCardMode = useV2LayoutLabStore((s) => s.setMultiCardMode);
   const activeScene = useV2LayoutLabStore((s) => s.activeScene);
   const sceneTick = useV2LayoutLabStore((s) => s.sceneTick);
+  const triggerScene = useV2LayoutLabStore((s) => s.triggerScene);
 
-  const prevMultiAxisRef = useRef(multiCardAxis);
+  const prevModeRef = useRef(multiCardMode);
   const prevSceneTickRef = useRef(0);
 
-  // 首次進入 v2 套用乾淨 4 卡二元分割樹；若網址帶入 scene query 則交由下方 sceneTick 接管
+  // 首次進入 v2 套用乾淨 4 卡二元分割樹
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!localStorage.getItem(V2_INIT_FLAG_KEY)) {
@@ -79,11 +78,10 @@ function DashboardWorkspace() {
     }
   }, [setRootNode]);
 
-  // 快捷場景（4卡 / 7卡全開 / 拉矮實測）同步套用到 3A 與 3C 分割樹
+  // 快捷場景（4卡 / 7卡全開 / 拉矮壓測）同步套用到 3A 或 3C 分割樹
   useEffect(() => {
     if (sceneTick === prevSceneTickRef.current) return;
     prevSceneTickRef.current = sceneTick;
-    if (multiCardAxis === "3B") return;
 
     if (activeScene === "4cards") {
       setRootNode(buildV2Standard4Tree(), true);
@@ -91,39 +89,35 @@ function DashboardWorkspace() {
       setRootNode(buildV2Short175Tree(), true);
     } else if (activeScene === "7cards") {
       setRootNode(
-        multiCardAxis === "3C" ? buildV2SevenCardScrollTree() : buildV2SevenCardTabbedTree(),
+        multiCardMode === "3C" ? buildV2SevenCardScrollTree() : buildV2SevenCardTabbedTree(),
         true
       );
     }
-  }, [sceneTick, activeScene, multiCardAxis, setRootNode]);
+  }, [sceneTick, activeScene, multiCardMode, setRootNode]);
 
-  // 切換 3A <-> 3C 時，智慧對齊 7 卡結構（3A 頁籤堆疊 / 3C 展平垂直捲動）
+  // 切換 3A（一屏分頁）↔ 3C（舒展捲動）時，智慧轉換 6–7 卡結構
   useEffect(() => {
-    const prev = prevMultiAxisRef.current;
-    prevMultiAxisRef.current = multiCardAxis;
-    if (prev === multiCardAxis) return;
+    const prev = prevModeRef.current;
+    prevModeRef.current = multiCardMode;
+    if (prev === multiCardMode) return;
 
     const currentTree = useLayoutStore.getState().rootNode;
     const leaves = getAllLeaves(currentTree);
     const hasTabs = leaves.some((l) => l.tabs && l.tabs.length > 1);
     const allIds = getAllCardIds(currentTree);
 
-    if (multiCardAxis === "3C") {
+    if (multiCardMode === "3C") {
       if (hasTabs || activeScene === "7cards" || allIds.length >= 6) {
         setRootNode(buildV2SevenCardScrollTree(), true);
-      } else if (activeScene === "short175") {
-        setRootNode(buildV2Short175Tree(), true);
       }
-    } else if (multiCardAxis === "3A") {
+    } else {
       if (activeScene === "7cards" || (!hasTabs && allIds.length >= 6)) {
         setRootNode(buildV2SevenCardTabbedTree(), true);
-      } else if (activeScene === "short175") {
-        setRootNode(buildV2Short175Tree(), true);
       }
     }
-  }, [multiCardAxis, activeScene, setRootNode]);
+  }, [multiCardMode, activeScene, setRootNode]);
 
-  // 快捷鍵 Alt+M / Alt+W 快速開啟看板排版與卡片庫抽屜
+  // 快捷鍵 Alt+M / Alt+W 開啟看板排版與卡片庫抽屜
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key.toLowerCase() === "m" || e.key.toLowerCase() === "w")) {
@@ -138,7 +132,7 @@ function DashboardWorkspace() {
   const minHeightsOverride =
     activeScene === "short175"
       ? MIN_HEIGHTS_SHORT_TEST
-      : multiCardAxis === "3C"
+      : multiCardMode === "3C"
       ? MIN_HEIGHTS_3C
       : MIN_HEIGHTS_3A;
   const minColPixel = activeScene === "short175" ? 130 : 145;
@@ -148,33 +142,30 @@ function DashboardWorkspace() {
       data-testid="v2-workspace-host"
       data-seam="1B"
       data-scale="2A"
-      data-card-style={cardStyle}
-      data-multi={multiCardAxis}
+      data-multi={multiCardMode}
       className={
         isMobile
           ? "v2-workspace-host w-full min-w-0"
           : "v2-workspace-host flex flex-1 min-h-0 w-full min-w-0 flex-col overflow-hidden"
       }
     >
-      {/* 行動端總覽頂部獨立方案切換條（不擠占 390px 頂欄） */}
-      {isMobile && <V2LayoutLabBar />}
+      <WorkspaceGrid
+        renderCard={renderV2Card}
+        fillContainer={!isMobile}
+        seamOverride={LOCKED_SEAM_STYLE}
+        minHeightsOverride={minHeightsOverride}
+        minColPixel={minColPixel}
+        enableTabStacking={multiCardMode === "3A"}
+      />
 
-      {/* 桌機依軸 3 切換：3B 真實 Dockview 停靠引擎 / 3A 二元分割樹＋同格 Tab Stack / 3C 安全高度垂直捲動畫布 */}
-      {!isMobile && multiCardAxis === "3B" ? (
-        <V2DockviewWorkspace />
-      ) : (
-        <WorkspaceGrid
-          renderCard={renderV2Card}
-          fillContainer={!isMobile}
-          seamOverride={LOCKED_SEAM_STYLE}
-          minHeightsOverride={minHeightsOverride}
-          minColPixel={minColPixel}
-          enableTabStacking={multiCardAxis === "3A"}
-        />
-      )}
-
-      {/* 原版卡片庫與排版設定抽屜：新增/隱藏卡片、拖放加入、儲存與切換自訂命名排版 */}
-      <WidgetGalleryDrawer isOpen={layoutDrawerOpen} onClose={() => setLayoutDrawerOpen(false)} />
+      {/* 版面與卡片配置抽屜：含 3A 一屏分頁 / 3C 舒展捲動雙模式切換、快速 4/7 卡場景與卡片開關 */}
+      <WidgetGalleryDrawer
+        isOpen={layoutDrawerOpen}
+        onClose={() => setLayoutDrawerOpen(false)}
+        multiCardMode={multiCardMode}
+        onChangeMultiCardMode={setMultiCardMode}
+        onApplyQuickScene={(sc) => triggerScene(sc)}
+      />
     </div>
   );
 }

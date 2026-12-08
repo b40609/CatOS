@@ -307,6 +307,7 @@ export function splitLeaf(
     type: "leaf",
     id: targetNode.id,
     cardId: targetNode.cardId,
+    ...(targetNode.tabs ? { tabs: [...targetNode.tabs], activeTab: targetNode.activeTab } : {}),
   };
 
   const newSplit: SplitNode = {

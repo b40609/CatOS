@@ -28,6 +28,10 @@ import { cn } from "@/lib/utils";
 interface WidgetGalleryDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  /** v2 多卡排版策略：3A 一屏分頁 / 3C 舒展捲動 */
+  multiCardMode?: "3A" | "3C";
+  onChangeMultiCardMode?: (mode: "3A" | "3C") => void;
+  onApplyQuickScene?: (scene: "4cards" | "7cards") => void;
 }
 
 const SYSTEM_PRESETS: {
@@ -74,7 +78,13 @@ const SYSTEM_PRESETS: {
  * - 深度整合「工作區設定檔 (Workspaces)」、「版面大卡 (Cards)」與「頂部狀態列 (Header)」
  * - 徹底消除頂部按鈕雙重冗餘，收斂為單一零浪費控制中心
  */
-export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProps) {
+export function WidgetGalleryDrawer({
+  isOpen,
+  onClose,
+  multiCardMode,
+  onChangeMultiCardMode,
+  onApplyQuickScene,
+}: WidgetGalleryDrawerProps) {
   const [activeTab, setActiveTab] = useState<"profiles" | "workspace" | "header">("profiles");
   const [customSymbolInput, setCustomSymbolInput] = useState("");
   const [isSavingNew, setIsSavingNew] = useState(false);
@@ -251,6 +261,89 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
 
         {/* 3. 模組內容區域 */}
         <div className="flex-1 min-h-0 overflow-y-auto px-3 pb-3 space-y-2.5">
+          {/* 多卡排版策略（3A 一屏分頁 ↔ 3C 舒展捲動，兩者皆由使用者自由切換） */}
+          {multiCardMode && onChangeMultiCardMode && activeTab !== "header" && (
+            <div
+              data-testid="drawer-multicard-section"
+              className="rounded-xl p-3 space-y-2.5"
+              style={{
+                background: "rgba(255, 255, 255, 0.025)",
+                border: "1px solid rgba(255, 255, 255, 0.08)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-t2 font-semibold text-foreground">多卡排版模式</span>
+                {onApplyQuickScene && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="drawer-scene-4cards"
+                      onClick={() => onApplyQuickScene("4cards")}
+                      className="rounded-md px-2 py-0.5 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
+                      style={{ border: "1px solid rgba(255,255,255,0.08)" }}
+                    >
+                      標準 4 卡
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="drawer-scene-7cards"
+                      onClick={() => onApplyQuickScene("7cards")}
+                      className="rounded-md px-2 py-0.5 text-t1 text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
+                      style={{ border: "1px solid rgba(255,255,255,0.08)" }}
+                    >
+                      全開 7 卡
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    {
+                      id: "3A" as const,
+                      title: "一屏分頁 (3A)",
+                      desc: "多卡疊入同格頁籤，單屏零捲動",
+                    },
+                    {
+                      id: "3C" as const,
+                      title: "舒展捲動 (3C)",
+                      desc: "全部展開不壓扁，往下平滑捲動",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = multiCardMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`drawer-multi-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => onChangeMultiCardMode(opt.id)}
+                      className="rounded-lg p-2 text-left transition-colors cursor-pointer"
+                      style={{
+                        background: active ? "var(--v2-accent-soft)" : "rgba(255,255,255,0.02)",
+                        border: active
+                          ? "1px solid var(--v2-accent-ring)"
+                          : "1px solid rgba(255,255,255,0.07)",
+                      }}
+                    >
+                      <div
+                        className="text-t2 font-semibold"
+                        style={{ color: active ? "var(--v2-accent)" : "var(--v2-fg)" }}
+                      >
+                        {opt.title}
+                      </div>
+                      <div className="text-t1 text-muted-foreground mt-0.5 leading-snug">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* ================================================= */}
           {/* TAB 1: 工作區設定檔 (Workspaces & Presets) */}
           {/* ================================================= */}

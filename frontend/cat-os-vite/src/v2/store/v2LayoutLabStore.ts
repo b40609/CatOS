@@ -2,46 +2,21 @@ import { create } from "zustand";
 import type { LayoutNode } from "@/lib/layout-tree/types";
 import type { CardId } from "@/state/layoutStore";
 
-/** 軸 1 已正式定案：1B 6px（6px 緊湊外框 ＋ 6px 溝槽 ＋ 12px 精工圓角） */
-export type SeamAxisVersion = "1B";
+/** 多卡工作區顯示策略（已移除 3B Dockview，並存 3A 一屏分頁與 3C 舒展捲動） */
+export type MultiCardMode = "3A" | "3C";
 
-/** 軸 2 已正式定案：2A 自適應（全卡二維寬×高三檔自適應） */
-export type ScaleAxisVersion = "2A";
+/** 一鍵快捷場景（含 short175 供自動化壓測） */
+export type WorkspaceScenePreset = "4cards" | "7cards" | "short175";
 
-/** 卡片表面風格 5 選 1（全部走「輕卡片感／融背景／超透玻璃」路線） */
-export type CardStyleVersion = "S1" | "S2" | "S3" | "S4" | "S5";
+const STORAGE_KEY = "catos_v2_workspace_mode_v1";
 
-/** 軸 3：多卡片（6–7 張全開）工作區架構（待決） */
-export type MultiCardAxisVersion = "3A" | "3B" | "3C";
-
-/** 一鍵壓測場景 */
-export type LabScenePreset = "4cards" | "7cards" | "short175";
-
-const STORAGE_KEY = "catos_v2_layout_lab_v3";
-
-interface PersistedLab {
-  cardStyle: CardStyleVersion;
-  multiCardAxis: MultiCardAxisVersion;
-}
-
-const DEFAULT_LAB: PersistedLab = {
-  cardStyle: "S1",
-  multiCardAxis: "3A",
-};
-
-function isCardStyle(v: string | null | undefined): v is CardStyleVersion {
-  return v === "S1" || v === "S2" || v === "S3" || v === "S4" || v === "S5";
-}
-
-function readQueryOverrides(): Partial<PersistedLab> & { scene?: LabScenePreset } {
+function readQueryOverrides(): { multiCardMode?: MultiCardMode; scene?: WorkspaceScenePreset } {
   if (typeof window === "undefined") return {};
   try {
     const sp = new URLSearchParams(window.location.search);
-    const out: Partial<PersistedLab> & { scene?: LabScenePreset } = {};
-    const card = sp.get("card");
-    if (isCardStyle(card)) out.cardStyle = card;
+    const out: { multiCardMode?: MultiCardMode; scene?: WorkspaceScenePreset } = {};
     const multi = sp.get("multi");
-    if (multi === "3A" || multi === "3B" || multi === "3C") out.multiCardAxis = multi;
+    if (multi === "3A" || multi === "3C") out.multiCardMode = multi;
     const scene = sp.get("scene");
     if (scene === "4cards" || scene === "7cards" || scene === "short175") out.scene = scene;
     return out;
@@ -50,33 +25,24 @@ function readQueryOverrides(): Partial<PersistedLab> & { scene?: LabScenePreset 
   }
 }
 
-function loadInitialLab(): PersistedLab {
+function loadInitialMode(): MultiCardMode {
   const query = readQueryOverrides();
-  let base: PersistedLab = { ...DEFAULT_LAB };
+  if (query.multiCardMode) return query.multiCardMode;
   if (typeof window !== "undefined") {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw) as Partial<PersistedLab>;
-        if (isCardStyle(p.cardStyle)) base.cardStyle = p.cardStyle;
-        if (p.multiCardAxis === "3A" || p.multiCardAxis === "3B" || p.multiCardAxis === "3C") {
-          base.multiCardAxis = p.multiCardAxis;
-        }
-      }
+      if (raw === "3A" || raw === "3C") return raw;
     } catch {
-      // 忽略異常儲存內容
+      // 忽略異常儲存
     }
   }
-  return {
-    cardStyle: query.cardStyle ?? base.cardStyle,
-    multiCardAxis: query.multiCardAxis ?? base.multiCardAxis,
-  };
+  return "3A";
 }
 
-function persistLab(data: PersistedLab) {
+function persistMode(mode: MultiCardMode) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(STORAGE_KEY, mode);
   } catch {
     // 靜默容錯
   }
@@ -134,7 +100,7 @@ export function buildV2Short175Tree(): LayoutNode {
   };
 }
 
-/** 3A 專屬：7 卡核心 4 格＋同格頁籤堆疊 */
+/** 3A 一屏分頁：7 卡核心 4 格＋同格頁籤堆疊 */
 export function buildV2SevenCardTabbedTree(): LayoutNode {
   return {
     id: "v2-split-root",
@@ -146,11 +112,7 @@ export function buildV2SevenCardTabbedTree(): LayoutNode {
       type: "split",
       direction: "row",
       ratio: 0.62,
-      first: {
-        id: "v2-leaf-equity",
-        type: "leaf",
-        cardId: "equity",
-      },
+      first: { id: "v2-leaf-equity", type: "leaf", cardId: "equity" },
       second: {
         id: "v2-leaf-allocation",
         type: "leaf",
@@ -182,7 +144,7 @@ export function buildV2SevenCardTabbedTree(): LayoutNode {
   };
 }
 
-/** 3C 專屬：7 卡全展開安全高度垂直捲動畫布（無頁籤，首屏核心 4 卡佔 72%＋往下平滑捲動看下方 3 卡） */
+/** 3C 舒展捲動：7 卡全展開安全高度垂直捲動畫布（首屏核心 4 卡＋往下平滑捲動看下方 3 卡） */
 export function buildV2SevenCardScrollTree(): LayoutNode {
   return {
     id: "v2-scroll-outer",
@@ -229,7 +191,7 @@ export function buildV2SevenCardScrollTree(): LayoutNode {
   };
 }
 
-/** 3A 合理安全底線最小高度 */
+/** 3A 一屏分頁安全底線最小高度 */
 export const MIN_HEIGHTS_3A: Partial<Record<CardId, number>> = {
   equity: 240,
   allocation: 220,
@@ -244,7 +206,7 @@ export const MIN_HEIGHTS_3A: Partial<Record<CardId, number>> = {
   bot_inspector: 240,
 };
 
-/** 3C 安全高度垂直捲動畫布（4 卡貼滿首屏無捲軸；7 卡時總高 ~1350px，首屏完整 4 卡＋往下平滑捲動看下方 3 卡） */
+/** 3C 舒展捲動畫布最小高度（4 卡貼滿首屏無捲軸；7 卡時總高 ~1350px 往下平滑捲動） */
 export const MIN_HEIGHTS_3C: Partial<Record<CardId, number>> = {
   equity: 450,
   allocation: 450,
@@ -270,50 +232,27 @@ export const MIN_HEIGHTS_SHORT_TEST: Partial<Record<CardId, number>> = {
   strategy_intents: 160,
 };
 
-interface V2LayoutLabState extends PersistedLab {
-  /** 已定案常數：1B 6px + 2A 自適應 */
-  seamAxis: SeamAxisVersion;
-  scaleAxis: ScaleAxisVersion;
-  activeScene: LabScenePreset;
+interface V2LayoutLabState {
+  multiCardMode: MultiCardMode;
+  activeScene: WorkspaceScenePreset;
   sceneTick: number;
-  setCardStyle: (v: CardStyleVersion) => void;
-  setMultiCardAxis: (v: MultiCardAxisVersion) => void;
-  triggerScene: (scene: LabScenePreset) => void;
-  resetDefaults: () => void;
+  setMultiCardMode: (v: MultiCardMode) => void;
+  triggerScene: (scene: WorkspaceScenePreset) => void;
 }
 
-const initialLab = loadInitialLab();
-const initialQueryScene = readQueryOverrides().scene ?? "4cards";
+const initialQuery = readQueryOverrides();
 
-export const useV2LayoutLabStore = create<V2LayoutLabState>((set, get) => ({
-  seamAxis: "1B",
-  scaleAxis: "2A",
-  ...initialLab,
-  activeScene: initialQueryScene,
-  sceneTick: readQueryOverrides().scene ? 1 : 0,
+export const useV2LayoutLabStore = create<V2LayoutLabState>((set) => ({
+  multiCardMode: loadInitialMode(),
+  activeScene: initialQuery.scene ?? "4cards",
+  sceneTick: initialQuery.scene ? 1 : 0,
 
-  setCardStyle: (cardStyle) => {
-    set({ cardStyle });
-    const s = get();
-    persistLab({ cardStyle, multiCardAxis: s.multiCardAxis });
-  },
-
-  setMultiCardAxis: (multiCardAxis) => {
-    set({ multiCardAxis });
-    const s = get();
-    persistLab({ cardStyle: s.cardStyle, multiCardAxis });
+  setMultiCardMode: (multiCardMode) => {
+    persistMode(multiCardMode);
+    set({ multiCardMode });
   },
 
   triggerScene: (activeScene) => {
     set((s) => ({ activeScene, sceneTick: s.sceneTick + 1 }));
-  },
-
-  resetDefaults: () => {
-    persistLab(DEFAULT_LAB);
-    set((s) => ({
-      ...DEFAULT_LAB,
-      activeScene: "4cards",
-      sceneTick: s.sceneTick + 1,
-    }));
   },
 }));

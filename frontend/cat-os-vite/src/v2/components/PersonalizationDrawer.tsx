@@ -39,15 +39,15 @@ import { PrecisionSlider } from "./PrecisionSlider";
 type StudioTab = "surface" | "color" | "type" | "profiles";
 
 const MATERIAL_LABEL_ZH: Record<V2SurfaceMaterial, string> = {
-  oled: "純黑平面",
-  mica: "霧面微透",
-  acrylic: "毛玻璃",
+  oled: "黑細線 / 霧黑",
+  mica: "無框懸浮",
+  acrylic: "透感玻璃",
 };
 
 const MATERIAL_BADGE_ZH: Record<V2SurfaceMaterial, string> = {
-  oled: "純黑",
-  mica: "微透",
-  acrylic: "毛玻璃",
+  oled: "黑細線",
+  mica: "無框",
+  acrylic: "玻璃",
 };
 
 function OsSwitch({
@@ -148,6 +148,16 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
       }}
       aria-label="即時系統外觀縮圖預覽"
     >
+      {cfg.wallpaper === "silver-mist" && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            opacity: Math.min(1, cfg.wallpaperOpacity / 100 + 0.15),
+            background:
+              "radial-gradient(ellipse 65% 55% at 18% 16%, rgba(226, 232, 240, 0.24), transparent 62%), radial-gradient(ellipse 55% 48% at 84% 82%, rgba(203, 213, 225, 0.18), transparent 60%)",
+          }}
+        />
+      )}
       {cfg.wallpaper === "ambient-aura" && (
         <div
           className="absolute inset-0 pointer-events-none"
@@ -353,7 +363,7 @@ export function PersonalizationDrawer() {
     importProfileJson,
   } = useV2ThemeStore();
 
-  const [tab, setTab] = useState<StudioTab>("color");
+  const [tab, setTab] = useState<StudioTab>("surface");
   const [advColorOpen, setAdvColorOpen] = useState(false);
   const [advSurfaceOpen, setAdvSurfaceOpen] = useState(false);
   const [advTypeOpen, setAdvTypeOpen] = useState(false);
@@ -777,17 +787,29 @@ export function PersonalizationDrawer() {
 
           {tab === "surface" && (
             <>
-              {/* 常用在外 1：表面材質 */}
+              {/* 常用在外 1：卡片表面模式（黑細線/霧黑、透感玻璃、無框懸浮 — 皆用下方專屬滑桿無段微調） */}
               <section className="space-y-2.5">
                 <h3 className="text-t3 font-semibold text-foreground">
-                  {isZh ? "卡片表面材質" : "Surface Material"}
+                  {isZh ? "卡片表面風格" : "Card Surface Style"}
                 </h3>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: "oled" as V2SurfaceMaterial, name: isZh ? "純黑平面" : "Flat Black", desc: isZh ? "高對比零干擾" : "Crisp solid" },
-                      { id: "mica" as V2SurfaceMaterial, name: isZh ? "霧面微透" : "Soft Frost", desc: isZh ? "柔和半透明" : "Subtle frost" },
-                      { id: "acrylic" as V2SurfaceMaterial, name: isZh ? "毛玻璃" : "Glass Blur", desc: isZh ? "強模糊通透" : "Deep blur" },
+                      {
+                        id: "oled" as V2SurfaceMaterial,
+                        name: isZh ? "黑細線 / 霧黑" : "Hairline / Velvet",
+                        desc: isZh ? "滑桿調黑度與細線" : "Tunable matte",
+                      },
+                      {
+                        id: "acrylic" as V2SurfaceMaterial,
+                        name: isZh ? "透感玻璃" : "Clear Glass",
+                        desc: isZh ? "滑桿調超透與煙燻" : "Tunable glass",
+                      },
+                      {
+                        id: "mica" as V2SurfaceMaterial,
+                        name: isZh ? "無框懸浮" : "Borderless",
+                        desc: isZh ? "極簡零卡片感" : "Minimal ghost",
+                      },
                     ]
                   ).map((m) => {
                     const on = config.material === m.id;
@@ -795,14 +817,36 @@ export function PersonalizationDrawer() {
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() =>
-                          update({
-                            material: m.id,
-                            glassBlur: m.id === "oled" ? 0 : m.id === "mica" ? 16 : 24,
-                            cardOpacity: m.id === "oled" ? 100 : m.id === "mica" ? 84 : 74,
-                          })
-                        }
-                        className="rounded-md p-2.5 text-left transition-colors cursor-pointer"
+                        data-testid={`surface-material-${m.id}`}
+                        onClick={() => {
+                          if (m.id === "oled") {
+                            update({
+                              material: "oled",
+                              cardElevation: config.cardElevation > 10 ? 2 : Math.max(1, config.cardElevation || 2),
+                              borderOpacity: config.borderOpacity < 5 ? 8.5 : config.borderOpacity,
+                              glassBlur: 0,
+                              cardOpacity: 100,
+                              shadowDepth: 0,
+                            });
+                          } else if (m.id === "acrylic") {
+                            // 切玻璃絕不偷改用戶的背景桌布（完全解耦）
+                            update({
+                              material: "acrylic",
+                              glassBlur: config.glassBlur >= 8 ? config.glassBlur : 24,
+                              cardOpacity: config.cardOpacity > 85 ? 56 : Math.max(6, config.cardOpacity),
+                              borderOpacity: Math.max(8, config.borderOpacity),
+                            });
+                          } else {
+                            update({
+                              material: "mica",
+                              cardElevation: 1,
+                              borderOpacity: 3,
+                              glassBlur: 0,
+                              shadowDepth: 0,
+                            });
+                          }
+                        }}
+                        className="rounded-lg p-2.5 text-left transition-colors cursor-pointer"
                         style={{
                           border: on ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
                           background: on ? "var(--v2-accent-soft)" : "var(--v2-surface)",
@@ -816,19 +860,139 @@ export function PersonalizationDrawer() {
                 </div>
               </section>
 
-              {/* 常用在外 2：核心版面手感 */}
+              {/* 常用在外 2：依所選表面動態呈現的無段微調滑桿 */}
               <section className="space-y-4">
-                <PrecisionSlider
-                  label={isZh ? "卡片不透明度" : "Card Opacity"}
-                  value={config.cardOpacity}
-                  min={50}
-                  max={100}
-                  step={1}
-                  defaultValue={SWISS_NOIR_DEFAULT.cardOpacity}
-                  ticks={[60, 80, 96, 100]}
-                  formatValue={(v) => `${v}%`}
-                  onChange={(v) => update({ cardOpacity: v })}
-                />
+                {config.material === "oled" && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-t1 text-muted-foreground">快速落點</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => update({ cardElevation: 2, borderOpacity: 8.5, shadowDepth: 0 })}
+                          className="rounded-md px-2 py-0.5 text-t1 text-foreground hover:bg-white/[0.08] cursor-pointer"
+                          style={{ border: "1px solid var(--v2-border)" }}
+                        >
+                          純黑細線
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => update({ cardElevation: 5, borderOpacity: 7.5, shadowDepth: 0 })}
+                          className="rounded-md px-2 py-0.5 text-t1 text-foreground hover:bg-white/[0.08] cursor-pointer"
+                          style={{ border: "1px solid var(--v2-border)" }}
+                        >
+                          霧黑絲絨
+                        </button>
+                      </div>
+                    </div>
+
+                    <PrecisionSlider
+                      label={isZh ? "黑度層次（純黑細線 ↔ 霧黑絲絨）" : "Matte Depth (Void ↔ Velvet)"}
+                      value={config.cardElevation}
+                      min={0}
+                      max={10}
+                      step={0.5}
+                      defaultValue={SWISS_NOIR_DEFAULT.cardElevation}
+                      ticks={[0, 2, 5, 8, 10]}
+                      formatValue={(v) =>
+                        v <= 0.5 ? "純黑 0" : v <= 2.5 ? `黑細線 ${v}` : v <= 6 ? `霧黑 ${v}` : `深石墨 ${v}`
+                      }
+                      onChange={(v) => update({ cardElevation: v })}
+                    />
+
+                    <PrecisionSlider
+                      label={isZh ? "淡灰細線透明度" : "Hairline Border Opacity"}
+                      value={config.borderOpacity}
+                      min={0}
+                      max={24}
+                      step={0.5}
+                      defaultValue={SWISS_NOIR_DEFAULT.borderOpacity}
+                      ticks={[0, 4, 8.5, 14, 24]}
+                      formatValue={(v) => (v === 0 ? "無框 0%" : `${v}%`)}
+                      onChange={(v) => update({ borderOpacity: v })}
+                    />
+                  </>
+                )}
+
+                {config.material === "acrylic" && (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-t1 text-muted-foreground">玻璃快速落點（不更動背景）</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="glass-preset-ultra"
+                          onClick={() => update({ cardOpacity: 8, glassBlur: 28, borderOpacity: 13 })}
+                          className="rounded-md px-2 py-0.5 text-t1 text-foreground hover:bg-white/[0.08] cursor-pointer"
+                          style={{ border: "1px solid var(--v2-border)" }}
+                        >
+                          超透玻璃
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="glass-preset-smoked"
+                          onClick={() => update({ cardOpacity: 56, glassBlur: 24, borderOpacity: 9 })}
+                          className="rounded-md px-2 py-0.5 text-t1 text-foreground hover:bg-white/[0.08] cursor-pointer"
+                          style={{ border: "1px solid var(--v2-border)" }}
+                        >
+                          煙燻玻璃
+                        </button>
+                      </div>
+                    </div>
+
+                    <PrecisionSlider
+                      label={isZh ? "玻璃濃度（超透 ↔ 煙燻）" : "Glass Density (Clear ↔ Smoked)"}
+                      value={config.cardOpacity}
+                      min={4}
+                      max={85}
+                      step={1}
+                      defaultValue={56}
+                      ticks={[8, 24, 56, 80]}
+                      formatValue={(v) => (v <= 18 ? `超透 ${v}%` : v <= 64 ? `煙燻 ${v}%` : `深霧 ${v}%`)}
+                      onChange={(v) => update({ cardOpacity: v })}
+                    />
+
+                    <PrecisionSlider
+                      label={isZh ? "毛玻璃模糊強度" : "Backdrop Blur"}
+                      value={config.glassBlur}
+                      min={6}
+                      max={36}
+                      step={1}
+                      defaultValue={24}
+                      ticks={[8, 16, 24, 32]}
+                      formatValue={(v) => `${v}px`}
+                      onChange={(v) => update({ glassBlur: v })}
+                    />
+
+                    <PrecisionSlider
+                      label={isZh ? "折光細邊亮度" : "Glass Rim Opacity"}
+                      value={config.borderOpacity}
+                      min={3}
+                      max={24}
+                      step={0.5}
+                      defaultValue={9}
+                      ticks={[4, 9, 14, 22]}
+                      formatValue={(v) => `${v}%`}
+                      onChange={(v) => update({ borderOpacity: v })}
+                    />
+                  </>
+                )}
+
+                {config.material === "mica" && (
+                  <>
+                    <PrecisionSlider
+                      label={isZh ? "平常細線透明度（移入自動浮現）" : "Idle Border Opacity"}
+                      value={config.borderOpacity}
+                      min={0}
+                      max={14}
+                      step={0.5}
+                      defaultValue={3}
+                      ticks={[0, 3, 7, 12]}
+                      formatValue={(v) => (v === 0 ? "全隱形 0%" : `${v}%`)}
+                      onChange={(v) => update({ borderOpacity: v })}
+                    />
+                  </>
+                )}
 
                 <PrecisionSlider
                   label={isZh ? "卡片圓角半徑" : "Corner Radius"}
@@ -845,18 +1009,23 @@ export function PersonalizationDrawer() {
 
               <div style={{ borderTop: "1px solid var(--v2-border)" }} />
 
-              {/* 常用在外 3：背景樣式 */}
+              {/* 常用在外 3：背景底層（與卡片材質完全解耦：純黑 / 冷銀微光無彩 / 深空極光 / 細格 / 自訂圖片） */}
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-t3 font-semibold text-foreground">{isZh ? "背景底層" : "Background Layer"}</h3>
+                  <div>
+                    <h3 className="text-t3 font-semibold text-foreground">{isZh ? "背景底層" : "Background Layer"}</h3>
+                    <p className="text-t1 text-muted-foreground">
+                      {isZh ? "獨立於卡片材質，玻璃模式可自由配純黑或單色微光" : "Decoupled from card material"}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 text-t1 font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1 text-t1 font-medium cursor-pointer shrink-0"
                     style={{ color: "var(--v2-accent)" }}
                   >
                     <Image className="size-3.5" />
-                    <span>{isZh ? "載入本機圖片" : "Upload"}</span>
+                    <span>{isZh ? "載入圖片" : "Upload"}</span>
                   </button>
                   <input
                     ref={fileInputRef}
@@ -867,13 +1036,14 @@ export function PersonalizationDrawer() {
                   />
                 </div>
 
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-5 gap-1.5">
                   {(
                     [
-                      { id: "none" as V2WallpaperStyle, label: isZh ? "純黑無紋" : "None" },
-                      { id: "ambient-aura" as V2WallpaperStyle, label: isZh ? "極暗光暈" : "Aura" },
-                      { id: "swiss-grid" as V2WallpaperStyle, label: isZh ? "精密細格" : "Grid" },
-                      { id: "custom-image" as V2WallpaperStyle, label: isZh ? "自訂圖片" : "Image" },
+                      { id: "none" as V2WallpaperStyle, label: isZh ? "純黑" : "Black" },
+                      { id: "silver-mist" as V2WallpaperStyle, label: isZh ? "冷銀光" : "Silver" },
+                      { id: "ambient-aura" as V2WallpaperStyle, label: isZh ? "極光" : "Aura" },
+                      { id: "swiss-grid" as V2WallpaperStyle, label: isZh ? "細格" : "Grid" },
+                      { id: "custom-image" as V2WallpaperStyle, label: isZh ? "圖片" : "Image" },
                     ]
                   ).map((wp) => {
                     const on = config.wallpaper === wp.id;
@@ -881,6 +1051,7 @@ export function PersonalizationDrawer() {
                       <button
                         key={wp.id}
                         type="button"
+                        data-testid={`wallpaper-opt-${wp.id}`}
                         onClick={() => update({ wallpaper: wp.id })}
                         className="rounded-md py-1.5 text-t1 font-medium cursor-pointer"
                         style={{

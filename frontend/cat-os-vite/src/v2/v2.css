@@ -44,13 +44,27 @@
   --v2-warn: #ebb052;
   --v2-info: #62a0ea;
 
+  /* 總覽卡片與外框表面動態變數（由 v2ThemeStore 滑桿即時寫入，100% 驅動純黑細線／霧黑／透感玻璃／無框） */
+  --v2-leaf-bg: #050608;
+  --v2-leaf-bg-hover: #050608;
+  --v2-leaf-border: rgba(255, 255, 255, 0.085);
+  --v2-leaf-border-hover: rgba(255, 255, 255, 0.15);
+  --v2-leaf-blur: none;
+  --v2-leaf-shadow: none;
+  --v2-shell-topbar-bg: #000000;
+  --v2-shell-sidebar-bg: #06070a;
+  --v2-shell-chrome-blur: none;
+
+  /* 介面微動效黃金緩動曲線（Emil Kowalski / Apple UI 標準） */
+  --v2-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
   /* 字體、縮放、圓角、密度、材質光學（皆由個人化高精度滑桿寫入） */
   --v2-font-sans: "IBM Plex Sans", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif;
   --v2-font-display: "IBM Plex Sans", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif;
   --v2-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --v2-font-scale: 1;
   --v2-mono-tracking: 0em;
-  --v2-radius: 8px;
+  --v2-radius: 12px;
   --v2-density: 1;
   --v2-glass-blur: 0px;
   --v2-card-shadow: none;
@@ -417,197 +431,89 @@ body.v2-body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
-/* S3／S4 超透玻璃與煙燻玻璃下，側邊欄同步半透毛玻璃化，維持全畫布一體通透 */
-.v2-shell-root[data-shell-card-style="S3"] .v2-sidebar-shell aside {
-  background: rgba(8, 10, 14, 0.44) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(145%);
-  backdrop-filter: blur(24px) saturate(145%);
-  border-right-color: rgba(255, 255, 255, 0.095) !important;
-}
-.v2-shell-root[data-shell-card-style="S4"] .v2-sidebar-shell aside {
-  background: rgba(6, 8, 12, 0.66) !important;
-  -webkit-backdrop-filter: blur(20px) saturate(125%);
-  backdrop-filter: blur(20px) saturate(125%);
-  border-right-color: rgba(255, 255, 255, 0.075) !important;
+/* 側邊欄同步跟隨個人化玻璃／純黑變數 */
+.v2-shell-root .v2-sidebar-shell aside {
+  background: var(--v2-shell-sidebar-bg, var(--v2-sidebar)) !important;
+  -webkit-backdrop-filter: var(--v2-shell-chrome-blur, none);
+  backdrop-filter: var(--v2-shell-chrome-blur, none);
 }
 
-/* ===== 定案 1B 6px 下之 5 種「輕卡片感／融背景／超透玻璃」方案 ===== */
+/* ===== 統一由「外觀個人化」滑桿驅動之總覽卡片表面（黑細線↔霧黑 / 透感玻璃 / 無框懸浮，1B 6px 縫隙） ===== */
 .v2-workspace-host [data-leaf-id] {
-  border-radius: 12px !important;
-  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+  background: var(--v2-leaf-bg) !important;
+  border: 1px solid var(--v2-leaf-border) !important;
+  border-radius: var(--v2-radius, 12px) !important;
+  box-shadow: var(--v2-leaf-shadow, none) !important;
+  -webkit-backdrop-filter: var(--v2-leaf-blur, none) !important;
+  backdrop-filter: var(--v2-leaf-blur, none) !important;
+  transition: border-color 160ms var(--v2-ease-out), background-color 160ms var(--v2-ease-out), opacity 160ms var(--v2-ease-out);
+}
+.v2-workspace-host [data-leaf-id]:hover {
+  background: var(--v2-leaf-bg-hover) !important;
+  border-color: var(--v2-leaf-border-hover) !important;
 }
 
-/* S1 純黑細線融背景（Hairline Void）：近乎純黑融入畫布，僅留極淡冷灰 1px 細線，零厚重陰影 */
-.v2-workspace-host[data-card-style="S1"] [data-leaf-id] {
-  background: #040507 !important;
-  border: 1px solid rgba(255, 255, 255, 0.085) !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-.v2-workspace-host[data-card-style="S1"] [data-leaf-id]:hover {
-  border-color: rgba(255, 255, 255, 0.14) !important;
+/* 拖曳期間：被抓起的原位卡片呈現克制微縮凹槽（非刺眼虛線框），其餘卡片維持靜態不抖動 */
+.v2-workspace-host [data-leaf-id][data-drag-source="true"] {
+  opacity: 0.34 !important;
+  transform: scale(0.988);
+  border-color: rgba(212, 178, 114, 0.32) !important;
+  transition: opacity 140ms var(--v2-ease-out), transform 180ms var(--v2-ease-out), border-color 140ms ease;
 }
 
-/* S2 霧黑絲絨細線（Hairline Velvet）：比純黑高 2.5% 消光深石墨＋極淡細線，溫潤不沉重 */
-.v2-workspace-host[data-card-style="S2"] [data-leaf-id] {
-  background: #08090d !important;
-  border: 1px solid rgba(255, 255, 255, 0.072) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.032) !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-.v2-workspace-host[data-card-style="S2"] [data-leaf-id]:hover {
-  border-color: rgba(255, 255, 255, 0.125) !important;
-}
-
-/* S3 超透液態玻璃（Ultra-Clear Glass）：極低不透明度＋28px 真毛玻璃折射深空微光＋水晶細折光邊 */
-.v2-workspace-host[data-card-style="S3"] [data-leaf-id] {
-  background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.06) 0%,
-    rgba(255, 255, 255, 0.02) 55%,
-    rgba(255, 255, 255, 0.036) 100%
-  ) !important;
-  -webkit-backdrop-filter: blur(28px) saturate(150%) !important;
-  backdrop-filter: blur(28px) saturate(150%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.125) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 1px 0 0 rgba(255, 255, 255, 0.07),
-    0 8px 32px rgba(0, 0, 0, 0.28) !important;
-}
-.v2-workspace-host[data-card-style="S3"] [data-leaf-id]:hover {
-  border-color: rgba(255, 255, 255, 0.19) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    inset 1px 0 0 rgba(255, 255, 255, 0.1),
-    0 10px 36px rgba(0, 0, 0, 0.34) !important;
-}
-
-/* S4 煙燻暗透玻璃（Smoked Glass）：深夜盯盤專用暗色半透毛玻璃，低疲勞又有通透感 */
-.v2-workspace-host[data-card-style="S4"] [data-leaf-id] {
-  background: rgba(9, 11, 15, 0.56) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(130%) !important;
-  backdrop-filter: blur(24px) saturate(130%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.085) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 6px 24px rgba(0, 0, 0, 0.32) !important;
-}
-.v2-workspace-host[data-card-style="S4"] [data-leaf-id]:hover {
-  border-color: rgba(255, 255, 255, 0.135) !important;
-}
-
-/* S5 極簡無框懸浮（Borderless Ghost）：卡片感趨近於零，平常幾乎隱形融入純黑，hover 才浮出細線 */
-.v2-workspace-host[data-card-style="S5"] [data-leaf-id] {
-  background: rgba(255, 255, 255, 0.012) !important;
-  border: 1px solid rgba(255, 255, 255, 0.028) !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-}
-.v2-workspace-host[data-card-style="S5"] [data-leaf-id]:hover {
-  background: rgba(255, 255, 255, 0.022) !important;
-  border-color: rgba(255, 255, 255, 0.11) !important;
-}
-
-/* ===== 軸 3B：Dockview 同步定案 1B 6px 與 5 種輕質感／超透玻璃卡片方案 ===== */
-.v2-dockview-host {
-  height: 100%;
-  width: 100%;
-  position: relative;
-}
-.v2-dockview-theme {
-  color-scheme: dark;
-  --dv-paneview-active-outline-color: var(--v2-accent);
-  --dv-group-view-background-color: transparent;
-  --dv-tabs-and-actions-container-background-color: rgba(255, 255, 255, 0.02);
-  --dv-tabs-and-actions-container-height: 34px;
-  --dv-tabs-and-actions-container-font-size: var(--text-t2);
-  --dv-activegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.06);
-  --dv-activegroup-hiddenpanel-tab-background-color: transparent;
-  --dv-inactivegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.04);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
-  --dv-activegroup-visiblepanel-tab-color: var(--v2-fg);
-  --dv-activegroup-hiddenpanel-tab-color: var(--v2-muted);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--v2-fg);
-  --dv-inactivegroup-hiddenpanel-tab-color: var(--v2-dim);
-  --dv-tab-divider-color: transparent;
-  --dv-separator-border: transparent;
-  --dv-paneview-header-border-color: rgba(255, 255, 255, 0.05);
-  --dv-drag-over-background-color: rgba(212, 178, 114, 0.14);
-  --dv-drag-over-border: 1.5px solid rgba(212, 178, 114, 0.72);
-  --dv-drag-over-border-color: rgba(212, 178, 114, 0.72);
-  --dv-edge-dock-indicator-color: var(--v2-accent);
-  --dv-icon-hover-background-color: rgba(255, 255, 255, 0.09);
-  --dv-tabs-container-scrollbar-color: rgba(255, 255, 255, 0.16);
-  --dv-sash-color: transparent;
-  --dv-active-sash-color: var(--v2-accent);
-  --dv-active-sash-transition-duration: 0.12s;
-  --dv-active-sash-transition-delay: 0.08s;
-  --dv-border-radius: 12px;
-  --dv-spacing-padding: 0px;
-  --dv-tab-border-radius: 0px;
-  --dv-tab-margin: 0px;
-  --dv-overlay-z-index: 60;
-  background: transparent;
-}
-.v2-dockview-host .dv-groupview {
-  border-radius: 12px;
-  overflow: hidden;
-  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
-}
-.v2-dockview-host[data-card-style="S1"] .dv-groupview {
-  background: #040507 !important;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-}
-.v2-dockview-host[data-card-style="S2"] .dv-groupview {
-  background: #08090d !important;
-  border: 1px solid rgba(255, 255, 255, 0.072);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.032);
-}
-.v2-dockview-host[data-card-style="S3"] .dv-groupview {
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 55%, rgba(255, 255, 255, 0.036) 100%) !important;
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  backdrop-filter: blur(28px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.125);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 1px 0 0 rgba(255, 255, 255, 0.07);
-}
-.v2-dockview-host[data-card-style="S4"] .dv-groupview {
-  background: rgba(9, 11, 15, 0.56) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(130%);
-  backdrop-filter: blur(24px) saturate(130%);
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.v2-dockview-host[data-card-style="S5"] .dv-groupview {
-  background: rgba(255, 255, 255, 0.012) !important;
-  border: 1px solid rgba(255, 255, 255, 0.028);
-}
-.v2-dockview-host[data-card-style="S5"] .dv-groupview:hover {
-  border-color: rgba(255, 255, 255, 0.11);
-}
-.v2-dockview-theme .dv-tabs-and-actions-container {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
-}
-.v2-dockview-theme .dv-tab.dv-active-tab {
-  position: relative;
-}
-.v2-dockview-theme .dv-tab.dv-active-tab::before {
-  content: "";
-  position: absolute;
+/* 全域單一水銀變形落點覆蓋層（對標 VS Code / Dockview：輕透清晰不糊底卡、115ms ease-out 平滑變形） */
+.v2-drop-overlay {
+  position: fixed;
   top: 0;
-  left: 10px;
-  right: 10px;
-  height: 2px;
-  border-radius: 999px;
-  background: var(--v2-accent);
+  left: 0;
+  z-index: 90;
   pointer-events: none;
+  border-radius: var(--v2-radius, 12px);
+  background: linear-gradient(145deg, rgba(212, 178, 114, 0.12) 0%, rgba(212, 178, 114, 0.04) 100%);
+  border: 1.5px solid rgba(212, 178, 114, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 210, 0.28),
+    inset 0 0 28px rgba(212, 178, 114, 0.08),
+    0 10px 28px rgba(0, 0, 0, 0.28);
+  transition:
+    transform 115ms var(--v2-ease-out),
+    width 115ms var(--v2-ease-out),
+    height 115ms var(--v2-ease-out),
+    opacity 130ms ease-out;
+  will-change: transform, width, height, opacity;
 }
-.v2-dockview-theme .dv-content-container {
-  background: transparent;
-  overflow: hidden;
+
+/* 1:1 零延遲跟手浮動卡片（TRACK 階段純 transform 直寫，絕不加 transform transition 避免糖漿拖影） */
+.v2-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  border-radius: 12px;
+  background: rgba(14, 16, 22, 0.88);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(212, 178, 114, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 22px 54px rgba(0, 0, 0, 0.68),
+    0 0 0 1px rgba(0, 0, 0, 0.5);
+  will-change: transform;
+}
+
+/* 頁籤切換追蹤滑動指示條（可中斷 CSS transition，對標 mui/base-ui Tabs.Indicator） */
+.v2-tab-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+  transition: transform 180ms var(--v2-ease-out), width 180ms var(--v2-ease-out);
+  will-change: transform, width;
 }
 
 /* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 黑曜石大圓角卡片裡 100% 原汁原味呈現且自然融入 */
