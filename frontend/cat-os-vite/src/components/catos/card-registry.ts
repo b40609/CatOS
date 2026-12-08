@@ -30,8 +30,8 @@ export interface CardMeta {
 export const ALL_CARDS: CardMeta[] = [
   {
     id: "equity",
-    nameZh: "帳戶權益與損益",
-    nameEn: "Equity & Verified Drawdown",
+    nameZh: "帳戶權益",
+    nameEn: "Account Equity",
     category: "資產風控",
     desc: "帳戶權益、風控起算基準、本期 PnL 與權益走勢",
     icon: TrendingUp,
@@ -46,8 +46,8 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "allocation",
-    nameZh: "持倉與額度",
-    nameEn: "Exposure & Multi-View Donut",
+    nameZh: "資金配置總覽",
+    nameEn: "Capital Allocation",
     category: "資產風控",
     desc: "按策略／幣種／多空／損益／保證金 5 視角監控曝險上限，點擊圓環切換 % / x / $",
     icon: PieChart,
@@ -62,12 +62,12 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "bots",
-    nameZh: "策略實例與持倉",
-    nameEn: "Bots & Positions Matrix",
+    nameZh: "Bot策略持倉",
+    nameEn: "Bot Strategies & Positions",
     category: "交易執行",
-    desc: "策略實例、多空持倉、均價／標記價、P6 停損與掛單合一寬表，點擊列展開詳情",
+    desc: "Bot 策略、多空持倉、均價／標記價、P6 停損與掛單合一寬表，點擊列展開詳情",
     icon: Bot,
-    badge: "實例＋持倉合一",
+    badge: "策略＋持倉合一",
     spec: {
       dataFeed: "Supervisor IPC / Positions",
       latency: "500ms 輪詢",
@@ -78,7 +78,7 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "pipeline",
-    nameZh: "策略管線",
+    nameZh: "策略研發進度",
     nameEn: "Strategy Pipeline",
     category: "策略行情",
     desc: "5 階段生命週期軌道（提案 → 研究驗證 → 待核准 → 模擬盤 → 實盤），窄卡自動轉進度條",
@@ -94,10 +94,10 @@ export const ALL_CARDS: CardMeta[] = [
   },
   {
     id: "activity_deck",
-    nameZh: "待處理與事件審計",
-    nameEn: "Action Queue & Audit Log",
+    nameZh: "系統事件日誌",
+    nameEn: "System Event Log",
     category: "日誌審計",
-    desc: "依嚴重度排序的待處理佇列（鎖存／警戒／待核准）與完整事件審計成交流水",
+    desc: "依嚴重度排序的待處理佇列（鎖存／警戒／待核准）與完整系統事件成交流水",
     icon: ScrollText,
     badge: "待處理＋流水",
     spec: {

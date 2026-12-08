@@ -221,7 +221,7 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
       <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
         <CardHeaderTitle
           cardId="pipeline"
-          title="策略管線"
+          title="策略研發進度"
           subtext={
             !isSuperNarrow ? (
               <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">
@@ -259,7 +259,7 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
       <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-white/[0.05] custom-scrollbar pb-2">
         {rows.length === 0 ? (
           <div className="h-full flex items-center justify-center py-8 text-t2 font-sans text-muted-foreground">
-            {signals.loaded ? "尚無策略紀錄" : "讀取策略管線中…"}
+            {signals.loaded ? "尚無策略紀錄" : "讀取策略研發進度中…"}
           </div>
         ) : (
           rows.map((row) => (

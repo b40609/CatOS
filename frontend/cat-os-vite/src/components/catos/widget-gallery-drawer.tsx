@@ -42,7 +42,7 @@ const SYSTEM_PRESETS: {
     name: "標準總覽視圖 (5-Split)",
     tag: "標準配置",
     cardsCount: 5,
-    desc: "帳戶權益＋曝險額度 / 策略實例與持倉＋策略管線＋待處理事件審計",
+    desc: "帳戶權益＋資金配置總覽 / Bot策略持倉＋策略研發進度＋系統事件日誌",
   },
   {
     id: "full9",
@@ -60,10 +60,10 @@ const SYSTEM_PRESETS: {
   },
   {
     id: "focus_positions",
-    name: "策略實例與持倉專注 (Focus)",
+    name: "Bot策略持倉專注 (Focus)",
     tag: "單卡滿版",
     cardsCount: 1,
-    desc: "100% 滿版展示策略實例狀態、持倉部位、在途掛單與交易所風控明細",
+    desc: "100% 滿版展示 Bot 策略狀態、持倉部位、在途掛單與交易所風控明細",
   },
 ];
 

@@ -23,7 +23,7 @@ export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "Dashboard · catOS Quant Terminal" },
-      { name: "description", content: "catOS 系統總覽：帳戶權益、多視角曝險額度、策略實例與持倉、策略管線與待處理事件審計。" },
+      { name: "description", content: "catOS 系統總覽：帳戶權益、資金配置總覽、Bot策略持倉、策略研發進度與系統事件日誌。" },
       { property: "og:title", content: "Dashboard · catOS Quant Terminal" },
       { property: "og:description", content: "Crypto portfolio equity, multi-view exposure, bots & positions, strategy pipeline and action audit log in catOS." },
       { property: "og:type", content: "website" },
