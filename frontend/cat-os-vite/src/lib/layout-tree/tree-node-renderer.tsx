@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Columns2, Plus, X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TreeSplitter, type ExtendedSeamStyle } from "./tree-splitter";
 import {
@@ -10,11 +10,31 @@ import {
 import type { LayoutNode, LeafNode } from "./types";
 import { CardSlotContext } from "./card-slot-context";
 
+/** 上層頁籤列同列即時滑位排序預覽（Chrome / VS Code 級磁吸讓位） */
+export interface TabReorderPreview {
+  leafId: string;
+  draggedCardId: CardId;
+  fromIndex: number;
+  toIndex: number;
+  /** 被拖曳頁籤的總寬度（含 gap px），供鄰居頁籤精準滑讓 */
+  draggedSpanPx: number;
+}
+
+/** 跨窗格拖曳卡片至目標上層頁籤列時的指定插槽預覽 */
+export interface TabInsertPreview {
+  targetLeafId: string;
+  insertIndex: number;
+  /** 相對於目標頁籤軌道左緣的垂直插入線座標 (px) */
+  indicatorX: number;
+}
+
 interface TreeNodeRendererProps {
   node: LayoutNode;
   isResizing: boolean;
   canRemove: boolean;
   draggingLeafId?: string | null;
+  tabReorderPreview?: TabReorderPreview | null;
+  tabInsertPreview?: TabInsertPreview | null;
   seamOverride?: ExtendedSeamStyle;
   minColPixel?: number;
   enableTabStacking?: boolean;
@@ -22,7 +42,7 @@ interface TreeNodeRendererProps {
   onStartDrag: (
     sourceLeafId: string,
     sourceCardId: CardId,
-    coords?: { clientX: number; clientY: number }
+    coords?: { clientX: number; clientY: number; fromTabBar?: boolean }
   ) => void;
   onRatioChange: (splitId: string, ratio: number, persist: boolean) => void;
   onResetSplit: (splitId: string) => void;
@@ -30,7 +50,6 @@ interface TreeNodeRendererProps {
   onSwitchTab?: (leafId: string, cardId: CardId) => void;
   onCloseTab?: (leafId: string, cardId: CardId) => void;
   onAddTab?: (leafId: string, cardId: CardId) => void;
-  onPopOutTab?: (leafId: string, cardId: CardId) => void;
   renderCard: (cardId: CardId) => ReactNode;
 }
 
@@ -113,6 +132,8 @@ function LeafCardPane({
   leaf,
   isResizing,
   draggingLeafId,
+  tabReorderPreview,
+  tabInsertPreview,
   seamOverride,
   enableTabStacking,
   availableCardsToStack,
@@ -120,12 +141,12 @@ function LeafCardPane({
   onSwitchTab,
   onCloseTab,
   onAddTab,
-  onPopOutTab,
   renderCard,
 }: LeafCardPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const tabsTrackRef = useRef<HTMLDivElement>(null);
+  const suppressTabClickUntilRef = useRef<number>(0);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [tabIndicator, setTabIndicator] = useState<{ left: number; width: number } | null>(null);
 
@@ -145,12 +166,15 @@ function LeafCardPane({
   }, [addMenuOpen]);
 
   const tabList = leaf.tabs && leaf.tabs.length > 1 ? leaf.tabs : null;
+  const tabOrderSig = tabList ? tabList.join(",") : "";
   const cardId = (tabList && leaf.activeTab && tabList.includes(leaf.activeTab)
     ? leaf.activeTab
     : leaf.cardId) as CardId;
-  const isDraggingThis = draggingLeafId === leaf.id;
+  const isReorderingHere = tabReorderPreview?.leafId === leaf.id;
+  const isInsertingHere = tabInsertPreview?.targetLeafId === leaf.id;
+  const isDraggingThis = draggingLeafId === leaf.id && !isReorderingHere;
 
-  // 追蹤 3A 作用中頁籤幾何位置，驅動平滑滑動指示器（mui/base-ui Tabs.Indicator 模式）
+  // 追蹤 3A 作用中頁籤幾何位置（含頁籤重排後即時重測），驅動平滑滑動指示器
   useLayoutEffect(() => {
     if (!enableTabStacking || !tabList || !tabsTrackRef.current) {
       setTabIndicator(null);
@@ -160,7 +184,7 @@ function LeafCardPane({
     const activeEl = track.querySelector<HTMLElement>(`[data-testid="leaf-tab-${cardId}"]`);
     if (!activeEl) return;
     setTabIndicator({ left: activeEl.offsetLeft, width: activeEl.offsetWidth });
-  }, [enableTabStacking, tabList, cardId]);
+  }, [enableTabStacking, tabOrderSig, cardId, isReorderingHere]);
 
   // 標題列 6px 啟動死區門檻（源自 dnd-kit AbstractPointerSensor，杜絕點擊誤觸拖曳）
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -197,7 +221,7 @@ function LeafCardPane({
     window.addEventListener("pointercancel", cleanup);
   };
 
-  // 從頁籤列直接按住拖曳單一頁籤（同樣 6px 啟動死區門檻）
+  // 從上層頁籤列直接按住拖曳單一頁籤（6px 啟動死區；留在上層頁籤列＝即時互換排序，拉離＝透明灰拆窗／移動）
   const handleTabPointerDown = (tabId: CardId, e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button[data-tab-action]")) return;
@@ -209,8 +233,13 @@ function LeafCardPane({
       if (started) return;
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 6) {
         started = true;
+        suppressTabClickUntilRef.current = Date.now() + 260;
         cleanup();
-        onStartDrag(leaf.id, tabId, { clientX: ev.clientX, clientY: ev.clientY });
+        onStartDrag(leaf.id, tabId, {
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          fromTabBar: true,
+        });
       }
     };
     const cleanup = () => {
@@ -247,19 +276,29 @@ function LeafCardPane({
         isResizing && "pointer-events-none select-none"
       )}
     >
-      {/* 3A 同格頁籤堆疊列（附平滑追蹤指示條，支援單擊切換、6px 拖出拆窗、一鍵拆開與疊入新卡） */}
+      {/* 3A 上層頁籤列判定區（支援點擊切換、左右拖曳即時滑位互換、跨格指定位置插入與拉離拆窗） */}
       {enableTabStacking && tabList && (
         <div
           data-testid={`leaf-tabbar-${leaf.id}`}
+          data-tabbar-leaf={leaf.id}
+          data-tab-insert-active={isInsertingHere ? "true" : undefined}
           data-no-drag
-          className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none"
+          className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none transition-colors duration-150"
           style={{
-            background: "rgba(255, 255, 255, 0.02)",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.048)",
+            background: isInsertingHere
+              ? "rgba(255, 255, 255, 0.055)"
+              : "rgba(255, 255, 255, 0.02)",
+            borderBottom: isInsertingHere
+              ? "1px solid rgba(255, 255, 255, 0.24)"
+              : "1px solid rgba(255, 255, 255, 0.048)",
           }}
         >
-          <div ref={tabsTrackRef} className="relative flex h-full items-center gap-1 min-w-0">
-            {tabIndicator && (
+          <div
+            ref={tabsTrackRef}
+            data-tab-track={leaf.id}
+            className="relative flex h-full items-center gap-1 min-w-0"
+          >
+            {tabIndicator && !isReorderingHere && (
               <span
                 aria-hidden="true"
                 className="v2-tab-indicator"
@@ -269,41 +308,74 @@ function LeafCardPane({
                 }}
               />
             )}
-            {tabList.map((tid) => {
+
+            {/* 跨格拖入上層頁籤列時的冷銀垂直插入線 */}
+            {isInsertingHere && tabInsertPreview && (
+              <span
+                aria-hidden="true"
+                data-testid={`tab-insert-line-${leaf.id}`}
+                className="pointer-events-none absolute top-1.5 bottom-1.5 z-30 w-[2px] rounded-full transition-transform duration-120 ease-out"
+                style={{
+                  left: 0,
+                  transform: `translate3d(${Math.round(tabInsertPreview.indicatorX)}px, 0, 0)`,
+                  background: "rgba(241, 245, 249, 0.92)",
+                  boxShadow: "0 0 10px rgba(255, 255, 255, 0.45)",
+                }}
+              />
+            )}
+
+            {tabList.map((tid, idx) => {
               const active = tid === cardId;
               const label = CARD_TITLES[tid]?.zh ?? tid;
+              const isDraggedTab = isReorderingHere && tabReorderPreview?.draggedCardId === tid;
+
+              // 計算同列滑位互換時鄰居頁籤的讓位距離
+              let shiftPx = 0;
+              if (isReorderingHere && tabReorderPreview && !isDraggedTab) {
+                const { fromIndex, toIndex, draggedSpanPx } = tabReorderPreview;
+                if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex) {
+                  shiftPx = -draggedSpanPx;
+                } else if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex) {
+                  shiftPx = draggedSpanPx;
+                }
+              }
+
               return (
                 <div
                   key={tid}
                   role="tab"
                   aria-selected={active}
                   data-testid={`leaf-tab-${tid}`}
+                  data-tab-card-id={tid}
+                  data-tab-dragging={isDraggedTab ? "true" : undefined}
                   onPointerDown={(e) => handleTabPointerDown(tid, e)}
-                  onClick={() => onSwitchTab?.(leaf.id, tid)}
-                  title="點擊切換頁籤 · 拖曳超過 6px 可拆出或移動至其他窗格"
-                  className="group/tab relative z-10 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium transition-colors cursor-pointer shrink-0"
+                  onClick={() => {
+                    if (Date.now() < suppressTabClickUntilRef.current) return;
+                    onSwitchTab?.(leaf.id, tid);
+                  }}
+                  title="點擊切換 · 在頁籤列左右拖動可互換順序 · 往下拉離可拆為獨立窗格"
+                  className={cn(
+                    "group/tab relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-t1 font-medium cursor-pointer shrink-0",
+                    isDraggedTab ? "z-30 cursor-grabbing" : "z-10 transition-colors"
+                  )}
                   style={{
-                    color: active ? "var(--v2-fg)" : "var(--v2-muted)",
+                    color: isDraggedTab || active ? "var(--v2-fg)" : "var(--v2-muted)",
+                    ...(isDraggedTab
+                      ? {
+                          background: "rgba(255, 255, 255, 0.14)",
+                          border: "1px solid rgba(255, 255, 255, 0.28)",
+                          boxShadow: "0 6px 18px rgba(0, 0, 0, 0.55)",
+                          willChange: "transform",
+                        }
+                      : isReorderingHere
+                      ? {
+                          transform: `translate3d(${Math.round(shiftPx)}px, 0, 0)`,
+                          transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease",
+                        }
+                      : undefined),
                   }}
                 >
                   <span className="truncate max-w-[140px]">{label}</span>
-
-                  {/* 一鍵拆出獨立窗格 */}
-                  {onPopOutTab && (
-                    <button
-                      type="button"
-                      data-tab-action="popout"
-                      aria-label={`拆出 ${label} 為獨立窗格`}
-                      title="拆出為獨立窗格"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPopOutTab(leaf.id, tid);
-                      }}
-                      className="grid size-4 place-items-center rounded opacity-0 group-hover/tab:opacity-80 hover:!opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
-                    >
-                      <Columns2 className="size-2.5" />
-                    </button>
-                  )}
 
                   {/* 關閉單頁籤 */}
                   {onCloseTab && (
@@ -316,7 +388,7 @@ function LeafCardPane({
                         e.stopPropagation();
                         onCloseTab(leaf.id, tid);
                       }}
-                      className="grid size-4 place-items-center rounded opacity-60 hover:opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
+                      className="grid size-4 place-items-center rounded opacity-45 group-hover/tab:opacity-90 hover:!opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
                     >
                       <X className="size-2.5" />
                     </button>

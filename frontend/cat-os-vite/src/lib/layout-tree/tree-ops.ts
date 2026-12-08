@@ -400,22 +400,57 @@ export function swapLeaves(root: LayoutNode, leafIdA: string, leafIdB: string): 
 
 /**
  * 將卡片作為 Tab 分頁加入目標葉子節點 (Tab Stack / Dock)
+ * - 支援可選 insertIndex，將新分頁精準插入指定順位；若該分頁已存在則原地重排至該順位。
  */
 export function addTabToLeaf(
   root: LayoutNode,
   targetLeafId: string,
-  cardId: CardId
+  cardId: CardId,
+  insertIndex?: number
 ): LayoutNode {
   const next = cloneTree(root);
   const target = findNode(next, targetLeafId);
   if (target && target.type === "leaf") {
-    const existingTabs = target.tabs && target.tabs.length > 0 ? target.tabs : [target.cardId];
-    if (!existingTabs.includes(cardId)) {
+    const existingTabs = target.tabs && target.tabs.length > 0 ? [...target.tabs] : [target.cardId];
+    const withoutCard = existingTabs.filter((id) => id !== cardId);
+    if (typeof insertIndex === "number" && Number.isFinite(insertIndex)) {
+      const clamped = Math.max(0, Math.min(withoutCard.length, Math.round(insertIndex)));
+      withoutCard.splice(clamped, 0, cardId);
+      target.tabs = withoutCard.length > 1 ? withoutCard : undefined;
+    } else if (!existingTabs.includes(cardId)) {
       target.tabs = [...existingTabs, cardId];
     }
     target.activeTab = cardId;
     target.cardId = cardId;
   }
+  return next;
+}
+
+/**
+ * 重排同一葉子節點內的 Tab 分頁順序（支援上層頁籤列左右拖曳互換）
+ */
+export function reorderLeafTabs(
+  root: LayoutNode,
+  leafId: string,
+  movedCardId: CardId,
+  targetIndex: number
+): LayoutNode {
+  const next = cloneTree(root);
+  const target = findNode(next, leafId);
+  if (!target || target.type !== "leaf" || !target.tabs || target.tabs.length < 2) {
+    return root;
+  }
+  const fromIdx = target.tabs.indexOf(movedCardId);
+  if (fromIdx === -1) return root;
+  const clamped = Math.max(0, Math.min(target.tabs.length - 1, Math.round(targetIndex)));
+  if (fromIdx === clamped) return root;
+
+  const updated = [...target.tabs];
+  updated.splice(fromIdx, 1);
+  updated.splice(clamped, 0, movedCardId);
+  target.tabs = updated;
+  target.activeTab = movedCardId;
+  target.cardId = movedCardId;
   return next;
 }
 
@@ -521,10 +556,9 @@ export function moveAndSplit(
   dropPosition: DropPosition,
   newLeafId?: string,
   draggedCardId?: CardId,
-  centerAction: "swap" | "tab" = "swap"
+  centerAction: "swap" | "tab" = "swap",
+  tabInsertIndex?: number
 ): LayoutNode {
-  if (sourceLeafId === targetLeafId) return root;
-
   const isGalleryNew = sourceLeafId.startsWith("gallery-new-");
   const sourceNode = isGalleryNew ? null : (findNode(root, sourceLeafId) as LeafNode | null);
   const sourceCardId: CardId | undefined = isGalleryNew
@@ -535,17 +569,25 @@ export function moveAndSplit(
 
   const sourceHasMultiTabs = Boolean(sourceNode?.tabs && sourceNode.tabs.length > 1);
 
-  // 1. 落點為中央區域 (center)
+  // 同格操作：若來源有多頁籤且拖至自身上下左右邊緣，直接自拆成獨立相鄰窗格（零功能退化）
+  if (sourceLeafId === targetLeafId) {
+    if (!sourceHasMultiTabs || dropPosition === "center") return root;
+    const dir: SplitDirection = dropPosition === "left" || dropPosition === "right" ? "row" : "col";
+    const side: "before" | "after" = dropPosition === "left" || dropPosition === "top" ? "before" : "after";
+    return popOutTabFromLeaf(root, sourceLeafId, sourceCardId, dir, side);
+  }
+
+  // 1. 落點為中央區域 (center) 或跨格上層頁籤列指定索引插入
   if (dropPosition === "center") {
     if (centerAction === "tab") {
       if (isGalleryNew) {
-        return addTabToLeaf(root, targetLeafId, sourceCardId);
+        return addTabToLeaf(root, targetLeafId, sourceCardId, tabInsertIndex);
       }
       const treeAfterPrune = sourceHasMultiTabs
         ? removeTabFromLeaf(root, sourceLeafId, sourceCardId)
         : removeLeaf(root, sourceLeafId);
       if (!treeAfterPrune) return root;
-      return addTabToLeaf(treeAfterPrune, targetLeafId, sourceCardId);
+      return addTabToLeaf(treeAfterPrune, targetLeafId, sourceCardId, tabInsertIndex);
     }
     if (isGalleryNew) {
       return replaceLeafCard(root, targetLeafId, sourceCardId);

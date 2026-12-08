@@ -10,10 +10,14 @@ import {
   countLeaves,
   getAllCardIds,
   moveAndSplit,
-  popOutTabFromLeaf,
+  reorderLeafTabs,
   calculateTreeMinHeight,
 } from "@/lib/layout-tree/tree-ops";
-import { TreeNodeRenderer } from "@/lib/layout-tree/tree-node-renderer";
+import {
+  TreeNodeRenderer,
+  type TabReorderPreview,
+  type TabInsertPreview,
+} from "@/lib/layout-tree/tree-node-renderer";
 import type { ExtendedSeamStyle } from "@/lib/layout-tree/tree-splitter";
 import type { DropPosition } from "@/lib/layout-tree/types";
 import { ALL_CARDS, CARD_DEFAULT_MIN_HEIGHTS } from "./card-registry";
@@ -52,9 +56,29 @@ interface LeafSnapshot {
   rect: DOMRect;
 }
 
+interface TabItemSnapshot {
+  cardId: CardId;
+  index: number;
+  rect: DOMRect;
+  midX: number;
+}
+
+interface TabBarSnapshot {
+  leafId: string;
+  barRect: DOMRect;
+  trackLeft: number;
+  trackWidth: number;
+  tabs: TabItemSnapshot[];
+}
+
 interface DraggingState {
   sourceLeafId: string;
   sourceCardId: CardId;
+  fromTabBar: boolean;
+  sourceTabCount: number;
+  sourceTabIndex: number;
+  sourceTabSpanPx: number;
+  sourceTabRect: DOMRect | null;
   initialX: number;
   initialY: number;
 }
@@ -63,6 +87,8 @@ interface DropTargetState {
   targetLeafId: string;
   targetCardId: CardId;
   pos: DropPosition;
+  /** 是否為同格多頁籤拖向自身邊緣的拆出操作 */
+  isSelfPopOut?: boolean;
   /** 落點覆蓋層精準視口矩形（扣除內縮留邊） */
   box: { left: number; top: number; width: number; height: number };
 }
@@ -114,7 +140,17 @@ function computeOverlayBox(
   }
 }
 
-function dropActionMeta(pos: DropPosition, enableTabStacking: boolean) {
+function dropActionMeta(
+  pos: DropPosition,
+  enableTabStacking: boolean,
+  isSelfPopOut = false
+) {
+  if (isSelfPopOut) {
+    if (pos === "left") return { label: "拆出至左側獨立窗格", Icon: PanelLeft };
+    if (pos === "right") return { label: "拆出至右側獨立窗格", Icon: PanelRight };
+    if (pos === "top") return { label: "拆出至上方獨立窗格", Icon: PanelTop };
+    return { label: "拆出至下方獨立窗格", Icon: PanelBottom };
+  }
   if (pos === "center") {
     return enableTabStacking
       ? { label: "疊入同格頁籤", Icon: Layers }
@@ -225,13 +261,19 @@ export function WorkspaceGrid({
   const [isResizing, setIsResizing] = useState(false);
   const isMobile = useIsMobile();
 
-  // 業界級拖曳系統（凍結分割樹 ＋ 水銀平滑覆蓋層 ＋ 1:1 GPU 跟手浮卡 ＋ 放手 FLIP 動畫）
+  // 業界級拖曳系統（上層頁籤列排序互換 ＋ 跨格頁籤列指定位置插入 ＋ 透明灰水銀覆蓋層 ＋ 1:1 GPU 跟手浮卡 ＋ FLIP 落位）
   const [draggingInfo, setDraggingInfo] = useState<DraggingState | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTargetState | null>(null);
+  const [tabReorderPreview, setTabReorderPreview] = useState<TabReorderPreview | null>(null);
+  const [tabInsertPreview, setTabInsertPreview] = useState<TabInsertPreview | null>(null);
 
   const ghostRef = useRef<HTMLDivElement>(null);
+  const draggedTabElRef = useRef<HTMLElement | null>(null);
   const leafSnapshotsRef = useRef<LeafSnapshot[]>([]);
+  const tabBarSnapshotsRef = useRef<TabBarSnapshot[]>([]);
   const currentHoverRef = useRef<DropTargetState | null>(null);
+  const tabReorderRef = useRef<TabReorderPreview | null>(null);
+  const tabInsertRef = useRef<TabInsertPreview | null>(null);
   const pointerPosRef = useRef<{
     x: number;
     y: number;
@@ -362,9 +404,13 @@ export function WorkspaceGrid({
     updateSplitRatio(splitId, splitId === "split-root" ? 0.6 : 0.5, true);
   };
 
-  // 開始拖曳卡片（由 6px 死區門檻通過後或卡片庫抽屜觸發）
+  // 開始拖曳卡片或頁籤（由 6px 死區門檻通過後或卡片庫抽屜觸發）
   const handleStartDrag = useCallback(
-    (sourceLeafId: string, sourceCardId: CardId, coords?: { clientX: number; clientY: number }) => {
+    (
+      sourceLeafId: string,
+      sourceCardId: CardId,
+      coords?: { clientX: number; clientY: number; fromTabBar?: boolean }
+    ) => {
       const snapshots: LeafSnapshot[] = [];
       document.querySelectorAll<HTMLElement>("[data-leaf-id][data-card-id]").forEach((el) => {
         const id = el.getAttribute("data-leaf-id");
@@ -378,13 +424,97 @@ export function WorkspaceGrid({
         }
       });
 
+      const barSnapshots: TabBarSnapshot[] = [];
+      document.querySelectorAll<HTMLElement>("[data-tabbar-leaf]").forEach((barEl) => {
+        const leafId = barEl.getAttribute("data-tabbar-leaf");
+        if (!leafId) return;
+        const barRect = barEl.getBoundingClientRect();
+        const trackEl = barEl.querySelector<HTMLElement>(`[data-tab-track="${leafId}"]`);
+        const trackRect = trackEl ? trackEl.getBoundingClientRect() : barRect;
+        const tabs: TabItemSnapshot[] = [];
+        barEl.querySelectorAll<HTMLElement>("[data-tab-card-id]").forEach((tEl, index) => {
+          const cid = tEl.getAttribute("data-tab-card-id") as CardId | null;
+          if (!cid) return;
+          const tRect = tEl.getBoundingClientRect();
+          tabs.push({
+            cardId: cid,
+            index,
+            rect: tRect,
+            midX: tRect.left + tRect.width / 2,
+          });
+        });
+        if (tabs.length > 0) {
+          barSnapshots.push({
+            leafId,
+            barRect,
+            trackLeft: trackRect.left,
+            trackWidth: trackRect.width,
+            tabs,
+          });
+        }
+      });
+
       const initX = coords?.clientX ?? window.innerWidth / 2;
       const initY = coords?.clientY ?? window.innerHeight / 2;
+      const fromTabBar = Boolean(coords?.fromTabBar);
+
+      const srcBar = barSnapshots.find((b) => b.leafId === sourceLeafId) ?? null;
+      const srcTab = srcBar?.tabs.find((t) => t.cardId === sourceCardId) ?? null;
+      const sourceTabCount = srcBar?.tabs.length ?? 1;
+      const sourceTabIndex = srcTab?.index ?? -1;
+      const sourceTabSpanPx = srcTab ? Math.round(srcTab.rect.width + 4) : 0;
+      const sourceTabRect = srcTab?.rect ?? null;
+
+      draggedTabElRef.current =
+        fromTabBar && srcTab
+          ? document.querySelector<HTMLElement>(
+              `[data-leaf-id="${sourceLeafId}"] [data-testid="leaf-tab-${sourceCardId}"]`
+            )
+          : null;
+
       leafSnapshotsRef.current = snapshots;
+      tabBarSnapshotsRef.current = barSnapshots;
       currentHoverRef.current = null;
+      tabInsertRef.current = null;
       pointerPosRef.current = { x: initX, y: initY, lastX: initX, tilt: 0, rafId: null };
       setDropTarget(null);
-      setDraggingInfo({ sourceLeafId, sourceCardId, initialX: initX, initialY: initY });
+      setTabInsertPreview(null);
+
+      // 若從上層頁籤列起手且仍在頁籤列判定區內，立即進入同列即時滑位排序模式（不閃現大浮卡）
+      const startInReorderZone =
+        fromTabBar &&
+        srcBar !== null &&
+        sourceTabIndex >= 0 &&
+        sourceTabCount > 1 &&
+        initY >= srcBar.barRect.top - 26 &&
+        initY <= srcBar.barRect.bottom + 26;
+
+      if (startInReorderZone) {
+        const initReorder: TabReorderPreview = {
+          leafId: sourceLeafId,
+          draggedCardId: sourceCardId,
+          fromIndex: sourceTabIndex,
+          toIndex: sourceTabIndex,
+          draggedSpanPx: sourceTabSpanPx,
+        };
+        tabReorderRef.current = initReorder;
+        setTabReorderPreview(initReorder);
+      } else {
+        tabReorderRef.current = null;
+        setTabReorderPreview(null);
+      }
+
+      setDraggingInfo({
+        sourceLeafId,
+        sourceCardId,
+        fromTabBar,
+        sourceTabCount,
+        sourceTabIndex,
+        sourceTabSpanPx,
+        sourceTabRect,
+        initialX: initX,
+        initialY: initY,
+      });
     },
     []
   );
@@ -411,31 +541,68 @@ export function WorkspaceGrid({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "grabbing";
 
-    // 首幀立即定位浮動跟手卡片（含視口邊界夾限）
-    const clampGhostCoords = (cx: number, cy: number) => ({
-      gx: Math.round(Math.max(8, Math.min(window.innerWidth - 232, cx - 110))),
-      gy: Math.round(Math.max(8, Math.min(window.innerHeight - 60, cy - 22))),
+    // 首幀立即定位浮動跟手卡片（含視口邊界夾限；命中目標上層頁籤列時浮卡微下移，絕不遮擋頁籤文字與垂直插入線）
+    const clampGhostCoords = (cx: number, cy: number, offsetBelowTabBar = false) => ({
+      gx: Math.round(Math.max(8, Math.min(window.innerWidth - 232, cx - 112))),
+      gy: Math.round(
+        Math.max(8, Math.min(window.innerHeight - 60, offsetBelowTabBar ? cy + 18 : cy - 22))
+      ),
     });
     if (ghostRef.current) {
       const { gx, gy } = clampGhostCoords(draggingInfo.initialX, draggingInfo.initialY);
       ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
     }
 
-    const updateGhostPosition = () => {
+    const srcBarSnapshot = draggingInfo.fromTabBar
+      ? tabBarSnapshotsRef.current.find((b) => b.leafId === draggingInfo.sourceLeafId) ?? null
+      : null;
+
+    const resetDraggedTabTransform = () => {
+      if (draggedTabElRef.current) {
+        draggedTabElRef.current.style.transform = "";
+      }
+    };
+
+    const updateVisualPosition = () => {
       pointerPosRef.current.rafId = null;
+      const st = pointerPosRef.current;
+
+      // 模式 A：上層頁籤列同列即時排序 → 1:1 橫向滑動頁籤本體（夾限在頁籤軌道內）
+      if (tabReorderRef.current && srcBarSnapshot && draggingInfo.sourceTabRect) {
+        const tabEl = draggedTabElRef.current;
+        if (tabEl) {
+          const rawDx = st.x - draggingInfo.initialX;
+          const minDx = srcBarSnapshot.trackLeft - draggingInfo.sourceTabRect.left - 2;
+          const maxDx =
+            srcBarSnapshot.trackLeft +
+            srcBarSnapshot.trackWidth -
+            draggingInfo.sourceTabRect.right +
+            2;
+          const clampedDx = Math.max(minDx, Math.min(maxDx, rawDx));
+          tabEl.style.transform = `translate3d(${Math.round(clampedDx)}px, 0, 0)`;
+        }
+        // 同步靜默更新隱藏中的大浮卡位置，確保一拉離頁籤列就地無縫接手不瞬移
+        if (ghostRef.current) {
+          const { gx, gy } = clampGhostCoords(st.x, st.y, tabInsertRef.current !== null);
+          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
+        }
+        st.lastX = st.x;
+        st.tilt = 0;
+        return;
+      }
+
+      // 模式 B：跨窗格／拆窗跟手大浮卡（純 GPU transform ＋ 停駐回正傾角）
       const el = ghostRef.current;
       if (!el) return;
-      const st = pointerPosRef.current;
       const vx = st.x - st.lastX;
       st.lastX = st.x;
       const targetTilt = Math.max(-2.2, Math.min(2.2, vx * 0.14));
       st.tilt = Math.abs(vx) > 0.25 ? st.tilt * 0.5 + targetTilt * 0.5 : st.tilt * 0.72;
       if (Math.abs(st.tilt) < 0.05) st.tilt = 0;
-      const { gx, gy } = clampGhostCoords(st.x, st.y);
+      const { gx, gy } = clampGhostCoords(st.x, st.y, tabInsertRef.current !== null);
       el.style.transform = `translate3d(${gx}px, ${gy}px, 0) rotate(${st.tilt.toFixed(2)}deg) scale(1.02)`;
-      // 滑鼠停駐時以阻尼平滑回正傾角，避免卡在斜角
       if (st.tilt !== 0) {
-        st.rafId = requestAnimationFrame(updateGhostPosition);
+        st.rafId = requestAnimationFrame(updateVisualPosition);
       }
     };
 
@@ -448,10 +615,135 @@ export function WorkspaceGrid({
       pointerPosRef.current.x = clientX;
       pointerPosRef.current.y = clientY;
       if (pointerPosRef.current.rafId === null) {
-        pointerPosRef.current.rafId = requestAnimationFrame(updateGhostPosition);
+        pointerPosRef.current.rafId = requestAnimationFrame(updateVisualPosition);
       }
 
-      // 命中檢測（僅讀快取 rect，零 DOM reflow）
+      // 優先判定 1：來源同格「上層頁籤列互換區」（Chrome 級即時滑位，不跳大灰框）
+      if (
+        currentDrag.fromTabBar &&
+        srcBarSnapshot &&
+        currentDrag.sourceTabIndex >= 0 &&
+        currentDrag.sourceTabCount > 1 &&
+        currentDrag.sourceTabRect
+      ) {
+        const { barRect } = srcBarSnapshot;
+        const inSourceTabZone =
+          clientY >= barRect.top - 26 &&
+          clientY <= barRect.bottom + 26 &&
+          clientX >= barRect.left - 24 &&
+          clientX <= barRect.right + 24;
+
+        if (inSourceTabZone) {
+          if (currentHoverRef.current !== null) {
+            currentHoverRef.current = null;
+            setDropTarget(null);
+          }
+          if (tabInsertRef.current !== null) {
+            tabInsertRef.current = null;
+            setTabInsertPreview(null);
+          }
+
+          const dx = clientX - currentDrag.initialX;
+          const dragCenterX =
+            currentDrag.sourceTabRect.left + dx + currentDrag.sourceTabRect.width / 2;
+          const fromIdx = currentDrag.sourceTabIndex;
+          let toIdx = fromIdx;
+          if (dx < 0) {
+            for (let i = fromIdx - 1; i >= 0; i--) {
+              if (dragCenterX < srcBarSnapshot.tabs[i].midX) toIdx = i;
+            }
+          } else if (dx > 0) {
+            for (let i = fromIdx + 1; i < srcBarSnapshot.tabs.length; i++) {
+              if (dragCenterX > srcBarSnapshot.tabs[i].midX) toIdx = i;
+            }
+          }
+
+          if (
+            !tabReorderRef.current ||
+            tabReorderRef.current.toIndex !== toIdx
+          ) {
+            const nextReorder: TabReorderPreview = {
+              leafId: currentDrag.sourceLeafId,
+              draggedCardId: currentDrag.sourceCardId,
+              fromIndex: fromIdx,
+              toIndex: toIdx,
+              draggedSpanPx: currentDrag.sourceTabSpanPx,
+            };
+            tabReorderRef.current = nextReorder;
+            setTabReorderPreview(nextReorder);
+          }
+          return;
+        }
+
+        // 已拉離上層頁籤列 → 立刻清掉頁籤 inline transform 並無縫轉為跨窗格／自拆模式
+        if (tabReorderRef.current !== null) {
+          resetDraggedTabTransform();
+          tabReorderRef.current = null;
+          setTabReorderPreview(null);
+        }
+      }
+
+      // 優先判定 2：跨窗格「目標上層頁籤列指定位置插入區」（顯示冷銀垂直插入線）
+      if (enableTabStacking) {
+        let hitBar: TabBarSnapshot | null = null;
+        for (const bar of tabBarSnapshotsRef.current) {
+          if (bar.leafId === currentDrag.sourceLeafId) continue;
+          if (
+            clientX >= bar.barRect.left &&
+            clientX <= bar.barRect.right &&
+            clientY >= bar.barRect.top - 8 &&
+            clientY <= bar.barRect.bottom + 8
+          ) {
+            hitBar = bar;
+            break;
+          }
+        }
+
+        if (hitBar) {
+          if (currentHoverRef.current !== null) {
+            currentHoverRef.current = null;
+            setDropTarget(null);
+          }
+
+          let insertIndex = hitBar.tabs.length;
+          let indicatorX =
+            hitBar.tabs.length > 0
+              ? hitBar.tabs[hitBar.tabs.length - 1].rect.right - hitBar.trackLeft + 2
+              : 0;
+          for (let i = 0; i < hitBar.tabs.length; i++) {
+            if (clientX < hitBar.tabs[i].midX) {
+              insertIndex = i;
+              indicatorX =
+                i === 0
+                  ? Math.max(0, hitBar.tabs[0].rect.left - hitBar.trackLeft - 2)
+                  : (hitBar.tabs[i - 1].rect.right + hitBar.tabs[i].rect.left) / 2 -
+                    hitBar.trackLeft;
+              break;
+            }
+          }
+
+          if (
+            tabInsertRef.current?.targetLeafId !== hitBar.leafId ||
+            tabInsertRef.current?.insertIndex !== insertIndex
+          ) {
+            const nextInsert: TabInsertPreview = {
+              targetLeafId: hitBar.leafId,
+              insertIndex,
+              indicatorX,
+            };
+            tabInsertRef.current = nextInsert;
+            setTabInsertPreview(nextInsert);
+          }
+          return;
+        }
+
+        if (tabInsertRef.current !== null) {
+          tabInsertRef.current = null;
+          setTabInsertPreview(null);
+        }
+      }
+
+      // 優先判定 3：窗格本體五區分割／疊入（含同格多頁籤往下拉至自身四邊緣自拆）
       let hitSnapshot: LeafSnapshot | null = null;
       for (const snap of leafSnapshotsRef.current) {
         const { rect } = snap;
@@ -466,7 +758,16 @@ export function WorkspaceGrid({
         }
       }
 
-      if (!hitSnapshot || hitSnapshot.id === currentDrag.sourceLeafId) {
+      if (!hitSnapshot) {
+        if (currentHoverRef.current !== null) {
+          currentHoverRef.current = null;
+          setDropTarget(null);
+        }
+        return;
+      }
+
+      const isSelfLeaf = hitSnapshot.id === currentDrag.sourceLeafId;
+      if (isSelfLeaf && !(currentDrag.fromTabBar && currentDrag.sourceTabCount > 1)) {
         if (currentHoverRef.current !== null) {
           currentHoverRef.current = null;
           setDropTarget(null);
@@ -475,15 +776,29 @@ export function WorkspaceGrid({
       }
 
       const rect = hitSnapshot.rect;
+      // 若目標／來源有上層頁籤列，計算本體區相對座標避開頁籤列高度讓四邊更均衡
+      const hitBarForBody = tabBarSnapshotsRef.current.find((b) => b.leafId === hitSnapshot.id);
+      const bodyTop = hitBarForBody ? hitBarForBody.barRect.bottom : rect.top;
+      const bodyHeight = Math.max(1, rect.bottom - bodyTop);
       const relX = (clientX - rect.left) / Math.max(1, rect.width);
-      const relY = (clientY - rect.top) / Math.max(1, rect.height);
+      const relY = Math.max(0, Math.min(1, (clientY - bodyTop) / bodyHeight));
       const prevPos =
         currentHoverRef.current?.targetLeafId === hitSnapshot.id ? currentHoverRef.current.pos : null;
       const pos = resolveDropZoneWithHysteresis(relX, relY, prevPos);
 
+      // 自己這一格只允許四邊緣拆出；落回自身中央表示維持原狀取消
+      if (isSelfLeaf && pos === "center") {
+        if (currentHoverRef.current !== null) {
+          currentHoverRef.current = null;
+          setDropTarget(null);
+        }
+        return;
+      }
+
       if (
         currentHoverRef.current?.targetLeafId === hitSnapshot.id &&
-        currentHoverRef.current?.pos === pos
+        currentHoverRef.current?.pos === pos &&
+        Boolean(currentHoverRef.current?.isSelfPopOut) === isSelfLeaf
       ) {
         return;
       }
@@ -492,6 +807,7 @@ export function WorkspaceGrid({
         targetLeafId: hitSnapshot.id,
         targetCardId: hitSnapshot.cardId,
         pos,
+        isSelfPopOut: isSelfLeaf,
         box: computeOverlayBox(rect, pos),
       };
       currentHoverRef.current = nextTarget;
@@ -503,18 +819,53 @@ export function WorkspaceGrid({
         cancelAnimationFrame(pointerPosRef.current.rafId);
         pointerPosRef.current.rafId = null;
       }
+      resetDraggedTabTransform();
+      draggedTabElRef.current = null;
       document.body.style.cursor = prevCursor;
       setDraggingInfo(null);
       setDropTarget(null);
+      setTabReorderPreview(null);
+      setTabInsertPreview(null);
       currentHoverRef.current = null;
+      tabReorderRef.current = null;
+      tabInsertRef.current = null;
       leafSnapshotsRef.current = [];
+      tabBarSnapshotsRef.current = [];
     };
 
     const handlePointerUp = () => {
       const currentDrag = draggingInfoRef.current;
+      const reorder = tabReorderRef.current;
+      const insert = tabInsertRef.current;
       const target = currentHoverRef.current;
 
-      if (target && currentDrag && rootNodeRef.current) {
+      if (reorder && currentDrag && rootNodeRef.current) {
+        resetDraggedTabTransform();
+        if (reorder.toIndex !== reorder.fromIndex) {
+          const nextTree = reorderLeafTabs(
+            rootNodeRef.current,
+            reorder.leafId,
+            reorder.draggedCardId,
+            reorder.toIndex
+          );
+          setRootNode(nextTree, true);
+          showToast("已交換頁籤順序");
+        }
+      } else if (insert && currentDrag && rootNodeRef.current) {
+        captureCardRects(currentDrag.sourceCardId);
+        const nextTree = moveAndSplit(
+          rootNodeRef.current,
+          currentDrag.sourceLeafId,
+          insert.targetLeafId,
+          "center",
+          undefined,
+          currentDrag.sourceCardId,
+          "tab",
+          insert.insertIndex
+        );
+        setRootNode(nextTree, true);
+        showToast("已插入指定頁籤位置");
+      } else if (target && currentDrag && rootNodeRef.current) {
         // 提交前執行 FLIP First 快照，讓放手瞬間所有卡片平滑滑動縮放到新槽位
         captureCardRects(currentDrag.sourceCardId);
         const nextTree = moveAndSplit(
@@ -527,7 +878,9 @@ export function WorkspaceGrid({
           enableTabStacking ? "tab" : "swap"
         );
         setRootNode(nextTree, true);
-        if (target.pos === "center") {
+        if (target.isSelfPopOut) {
+          showToast("已拆出為獨立窗格");
+        } else if (target.pos === "center") {
           showToast(enableTabStacking ? "已疊入同格頁籤" : "已完成卡片對調換位 ⇄");
         }
       }
@@ -553,6 +906,7 @@ export function WorkspaceGrid({
         cancelAnimationFrame(pointerPosRef.current.rafId);
         pointerPosRef.current.rafId = null;
       }
+      resetDraggedTabTransform();
       document.body.style.cursor = prevCursor;
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
@@ -575,18 +929,6 @@ export function WorkspaceGrid({
   const availableCardsToStack = useMemo(
     () => ALL_CARDS.map((c) => c.id).filter((id) => !mountedCardIds.includes(id)),
     [mountedCardIds]
-  );
-
-  const handlePopOutTab = useCallback(
-    (leafId: string, cardId: CardId) => {
-      const cur = rootNodeRef.current;
-      if (!cur) return;
-      captureCardRects(cardId);
-      const next = popOutTabFromLeaf(cur, leafId, cardId, "row", "after");
-      setRootNode(next, true);
-      showToast("已將頁籤拆出為獨立窗格");
-    },
-    [setRootNode, showToast, captureCardRects]
   );
 
   // 行動端（< 768px）：結構性改為全寬垂直卡片流，並展開所有頁籤卡片，避免桌機左右分割擠壓裁切
@@ -635,14 +977,17 @@ export function WorkspaceGrid({
         draggingInfo ? "select-none" : "select-text"
       )}
     >
-      {/* 平鋪樹狀工作區：正常貼合 100% 視窗高度，讓使用者拖拉比例 1:1 跟手；多層極限堆疊或 3C 安全捲動時真正撐開高度供平滑縱向捲動 */}
+      {/* 平鋪樹狀工作區：正常貼合 100% 視窗高度，拖曳進行中暫停底層卡片滑鼠事件避免觸發圖表十字線干擾 */}
       <div
         ref={containerRef}
         style={{
           minHeight: requiredCanvasHeight > 0 ? `max(100%, ${requiredCanvasHeight}px)` : "100%",
           height: requiredCanvasHeight > 0 ? `max(100%, ${requiredCanvasHeight}px)` : "100%",
         }}
-        className="relative flex flex-col min-w-0 w-full shrink-0"
+        className={cn(
+          "relative flex flex-col min-w-0 w-full shrink-0",
+          draggingInfo && "pointer-events-none"
+        )}
       >
         {displayTree ? (
           <TreeNodeRenderer
@@ -650,6 +995,8 @@ export function WorkspaceGrid({
             isResizing={isResizing}
             canRemove={canRemove}
             draggingLeafId={draggingInfo?.sourceLeafId ?? null}
+            tabReorderPreview={tabReorderPreview}
+            tabInsertPreview={tabInsertPreview}
             seamOverride={seamOverride}
             minColPixel={minColPixel}
             enableTabStacking={enableTabStacking}
@@ -661,7 +1008,6 @@ export function WorkspaceGrid({
             onSwitchTab={switchLeafTabNode}
             onCloseTab={removeTabFromLeafNode}
             onAddTab={addTabToLeafNode}
-            onPopOutTab={handlePopOutTab}
             renderCard={renderCard}
           />
         ) : (
@@ -669,7 +1015,7 @@ export function WorkspaceGrid({
         )}
       </div>
 
-      {/* Portal 1：全域單一水銀變形落點覆蓋層（拖曳不改 DOM 樹，單一框連續平滑滑動變形） */}
+      {/* Portal 1：全域單一高透透明灰水銀覆蓋層（同列頁籤排序或目標頁籤列插入時隱藏） */}
       {draggingInfo &&
         typeof document !== "undefined" &&
         createPortal(
@@ -684,29 +1030,52 @@ export function WorkspaceGrid({
                   : `translate3d(${Math.round(draggingInfo.initialX - 60)}px, ${Math.round(draggingInfo.initialY - 20)}px, 0)`,
                 width: dropTarget ? `${Math.round(dropTarget.box.width)}px` : "120px",
                 height: dropTarget ? `${Math.round(dropTarget.box.height)}px` : "40px",
-                opacity: dropTarget ? 1 : 0,
+                opacity: dropTarget && !tabReorderPreview && !tabInsertPreview ? 1 : 0,
               }}
             />
 
-            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（純 transform 直寫，集中呈現目標動作避免與覆蓋層撞字） */}
+            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（純淨透明灰質感；同列頁籤排序時靜默隱藏） */}
             <div
               ref={ghostRef}
               data-testid="v2-drag-ghost"
               className="v2-drag-ghost flex w-[224px] items-center justify-between gap-2 px-3.5 py-2.5 select-none"
+              style={{
+                opacity: tabReorderPreview ? 0 : 1,
+                transition: "opacity 110ms ease-out",
+              }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <GripHorizontal className="size-3.5 shrink-0" style={{ color: "var(--v2-accent)" }} />
+                <GripHorizontal
+                  className="size-3.5 shrink-0"
+                  style={{ color: "rgba(255, 255, 255, 0.62)" }}
+                />
                 <div className="min-w-0">
                   <div className="text-t2 font-semibold text-foreground truncate">
                     {CARD_TITLES[draggingInfo.sourceCardId]?.zh ?? draggingInfo.sourceCardId}
                   </div>
                   <div
                     className="flex items-center gap-1 text-t1 truncate"
-                    style={{ color: dropTarget ? "var(--v2-accent)" : "var(--v2-muted)" }}
+                    style={{
+                      color:
+                        tabInsertPreview || dropTarget
+                          ? "rgba(241, 245, 249, 0.88)"
+                          : "rgba(148, 163, 184, 0.72)",
+                    }}
                   >
-                    {dropTarget ? (
+                    {tabInsertPreview ? (
+                      <>
+                        <Layers className="size-3 shrink-0" />
+                        <span className="truncate">
+                          插入頁籤列 · 第 {tabInsertPreview.insertIndex + 1} 位
+                        </span>
+                      </>
+                    ) : dropTarget ? (
                       (() => {
-                        const { label, Icon } = dropActionMeta(dropTarget.pos, enableTabStacking);
+                        const { label, Icon } = dropActionMeta(
+                          dropTarget.pos,
+                          enableTabStacking,
+                          Boolean(dropTarget.isSelfPopOut)
+                        );
                         return (
                           <>
                             <Icon className="size-3 shrink-0" />
@@ -715,14 +1084,27 @@ export function WorkspaceGrid({
                         );
                       })()
                     ) : (
-                      <span className="truncate">拖移至其他卡片邊緣或中央</span>
+                      <span className="truncate">
+                        {draggingInfo.fromTabBar
+                          ? "拖至邊緣拆出 · 拖回頁籤列互換"
+                          : "拖移至其他卡片邊緣或中央"}
+                      </span>
                     )}
                   </div>
                 </div>
               </div>
               <span
                 className="size-2 rounded-full shrink-0"
-                style={{ background: dropTarget ? "var(--v2-accent)" : "rgba(255,255,255,0.28)" }}
+                style={{
+                  background:
+                    tabInsertPreview || dropTarget
+                      ? "rgba(255, 255, 255, 0.86)"
+                      : "rgba(255, 255, 255, 0.24)",
+                  boxShadow:
+                    tabInsertPreview || dropTarget
+                      ? "0 0 8px rgba(255, 255, 255, 0.35)"
+                      : "none",
+                }}
               />
             </div>
           </>,
