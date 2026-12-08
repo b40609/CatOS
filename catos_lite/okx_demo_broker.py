@@ -2618,13 +2618,16 @@ def _resolve_not_found_order(
     not_found_reason: str,
     cancel_resting: bool = False,
     record: bool = True,
+    canceled_out: list[OrderResult] | None = None,
 ) -> OrderResult | None:
-    """RT-2: deterministically close out a SUBMITTING/UNKNOWN order after OKX explicitly reports 51603.
+    """RT-2 / P2-1: deterministically close out a SUBMITTING/UNKNOWN/LIVE order after OKX reports not-found.
 
-    Double-checks /trade/orders-pending and /trade/fills so an eventual-consistency lag on /trade/order
-    can never drop a resting order or an already executed fill. Requires ``age_s >= min_age_s`` before
-    declaring zero-fill cancelation (in-flight wire grace), without a 2-day upper ceiling because /trade/order
-    itself answered HTTP 200 51603 rather than 50013 busy.
+    PARTIAL orders are intentionally excluded by callers so known partial fills on expired history are never
+    auto-closed without operator review. Double-checks /trade/orders-pending and /trade/fills so an
+    eventual-consistency lag on /trade/order can never drop a resting order or an already executed fill.
+    Requires ``age_s >= min_age_s`` before declaring zero-fill cancelation (in-flight wire / fill propagation
+    grace), without a 2-day upper ceiling because /trade/order itself answered HTTP 200 not-found rather than
+    50013 busy.
     """
     iid = item["inst_id"]
     cid = item["cl_ord_id"]
@@ -2642,6 +2645,8 @@ def _resolve_not_found_order(
                 if cancel_resting and record:
                     c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
                     if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                        if canceled_out is not None:
+                            canceled_out.append(c_res)
                         return c_res
                 return None
             if len(pending) >= FILLS_PAGE_LIMIT:
@@ -2670,7 +2675,7 @@ def _resolve_not_found_order(
                 )
             if age_s < min_age_s:
                 return None
-            if size == ZERO and len(fills) >= FILLS_PAGE_LIMIT and item.get("state") == "UNKNOWN":
+            if len(fills) >= FILLS_PAGE_LIMIT and item.get("state") in ("UNKNOWN", "LIVE"):
                 return None
             return OrderResult(
                 cid,
@@ -2748,6 +2753,26 @@ def reconcile_unresolved_demo_orders(
         elif projected is not None:
             projected.append(res)
 
+    def _log_orphan_canceled(iid: str, cid: str, c_res: OrderResult, floor_qty: Decimal = ZERO) -> None:
+        if not record:
+            return
+        eff_qty = max(floor_qty, c_res.filled_qty)
+        with store._connect() as conn:
+            row = conn.execute("SELECT filled_qty FROM demo_orders WHERE cl_ord_id = ?", (cid,)).fetchone()
+            if row is not None:
+                eff_qty = max(eff_qty, _dec(row["filled_qty"], ZERO))
+        store.log_event(
+            "warn",
+            f"預檢自動撤銷殘留掛單：{iid}:{cid} -> {c_res.state}",
+            {
+                "kind": "orphan_order_canceled",
+                "inst_id": iid,
+                "cl_ord_id": cid,
+                "terminal_state": c_res.state,
+                "filled_qty": _fmt_dec(eff_qty),
+            },
+        )
+
     for item in store.get_unresolved_orders():
         cid = item["cl_ord_id"]
         iid = item["inst_id"]
@@ -2763,9 +2788,10 @@ def reconcile_unresolved_demo_orders(
                     OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
                 )
                 continue
-            if _is_order_not_found_error(exc) and item["state"] in ("SUBMITTING", "UNKNOWN"):
+            if _is_order_not_found_error(exc) and item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
                 min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
                 nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
+                canceled_out: list[OrderResult] = []
                 resolved = _resolve_not_found_order(
                     broker,
                     item,
@@ -2773,14 +2799,20 @@ def reconcile_unresolved_demo_orders(
                     not_found_reason=nf_reason,
                     cancel_resting=cancel_resting,
                     record=record,
+                    canceled_out=canceled_out,
                 )
                 if resolved is not None:
                     _rec(resolved)
+                    if canceled_out:
+                        _log_orphan_canceled(iid, cid, resolved)
                     continue
+                still_unresolved.append(f"{iid}:{cid}")
+                continue
             if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
                 c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
                 if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
                     _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
                     continue
             if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
@@ -2791,28 +2823,46 @@ def reconcile_unresolved_demo_orders(
                 c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
                 if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
                     _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
                     continue
             if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
-        if q_res.reason == "order_not_found" and permission_rejected:
-            # OKX refused with 50124 (no permission for this market) and has no record of the order
-            _rec(
-                OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
-            )
-            continue
-        if q_res.reason == "order_not_found" and item["state"] == "UNKNOWN":
-            if _record_from_fills(broker, store, item, record=record, projected=projected):
+        if q_res.reason == "order_not_found":
+            if permission_rejected:
+                # OKX refused with 50124 (no permission for this market) and has no record of the order
+                _rec(
+                    OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
+                )
                 continue
-            # Keep the original submit error in the ledger; still unresolved
-            still_unresolved.append(f"{iid}:{cid}(UNKNOWN)")
-            continue
-        if q_res.reason == "order_not_found" and item["state"] == "SUBMITTING":
-            # Definite confirmation that write-ahead intent never reached OKX matching engine
-            _rec(
-                OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "CANCELED", reason="intent_never_landed")
-            )
+            if item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
+                min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
+                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
+                canceled_out_nf: list[OrderResult] = []
+                resolved_nf = _resolve_not_found_order(
+                    broker,
+                    item,
+                    min_age_s=min_age,
+                    not_found_reason=nf_reason,
+                    cancel_resting=cancel_resting,
+                    record=record,
+                    canceled_out=canceled_out_nf,
+                )
+                if resolved_nf is not None:
+                    _rec(resolved_nf)
+                    if canceled_out_nf:
+                        _log_orphan_canceled(iid, cid, resolved_nf)
+                    continue
+                still_unresolved.append(f"{iid}:{cid}({item['state']})")
+                continue
+            if cancel_resting and record and item["state"] == "PARTIAL":
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
+                    continue
+            still_unresolved.append(f"{iid}:{cid}({item['state']})")
             continue
         _rec(q_res)
         if q_res.state not in ("FILLED", "CANCELED", "REJECTED"):
@@ -2820,17 +2870,7 @@ def reconcile_unresolved_demo_orders(
                 c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
                 if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
                     _rec(c_res)
-                    store.log_event(
-                        "warn",
-                        f"預檢自動撤銷殘留掛單：{iid}:{cid} -> {c_res.state}",
-                        {
-                            "kind": "orphan_order_canceled",
-                            "inst_id": iid,
-                            "cl_ord_id": cid,
-                            "terminal_state": c_res.state,
-                            "filled_qty": _fmt_dec(max(q_res.filled_qty, c_res.filled_qty)),
-                        },
-                    )
+                    _log_orphan_canceled(iid, cid, c_res, floor_qty=q_res.filled_qty)
                     continue
             still_unresolved.append(f"{iid}:{cid}({q_res.state})")
     return still_unresolved
