@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { useCatStore } from "@/state/catStore";
 import { useOverviewSignals } from "@/lib/overview-signals";
 import { isOperatorStop } from "@/lib/status-truth";
@@ -220,8 +221,9 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
   return (
     <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
       <div
+        data-card-subbar="true"
         className={cn(
-          "flex items-center justify-between border-b border-white/[0.06] shrink-0 gap-2",
+          "flex items-center justify-between border-b border-white/[0.045] shrink-0 gap-2 cursor-grab active:cursor-grabbing",
           isFlat ? "px-3 h-8" : "px-4 h-10"
         )}
       >
@@ -269,16 +271,15 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
           </div>
         ) : (
           rows.map((row) => (
-            <div
-              key={row.id}
-              onClick={() => navigate(row.route)}
-              title={row.detail}
-              className={cn(
-                "px-4 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
-                isFlat ? "py-2" : "py-3",
-                isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2.5" : cn("grid gap-3", gridColsClass)
-              )}
-            >
+            <V2Tooltip key={row.id} label={row.detail} disabled={!row.detail} side="top">
+              <div
+                onClick={() => navigate(row.route)}
+                className={cn(
+                  "px-4 hover:bg-white/[0.03] transition-colors cursor-pointer items-center group",
+                  isFlat ? "py-2" : "py-3",
+                  isNarrow ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2.5" : cn("grid gap-3", gridColsClass)
+                )}
+              >
               <div className="min-w-0">
                 <div className="text-t3 font-medium text-foreground group-hover:text-primary transition-colors break-words leading-tight font-sans">
                   {row.name}
@@ -340,12 +341,11 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
                   <ChevronRight className="size-3.5 text-muted-foreground/35 group-hover:text-primary transition-colors justify-self-end" />
                 </>
               )}
-            </div>
+              </div>
+            </V2Tooltip>
           ))
         )}
       </div>
-
-      <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-surface/90 to-transparent" />
     </div>
   );
 }

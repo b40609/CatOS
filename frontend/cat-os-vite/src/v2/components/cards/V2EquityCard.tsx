@@ -1222,7 +1222,7 @@ export function V2EquityCard() {
             isMicroH
               ? "px-4 py-1.5 gap-1.5"
               : isCompactH
-              ? "px-4 py-2 gap-2"
+              ? "px-4 py-1.5 gap-1.5"
               : "pl-5 pr-4 pt-2.5 pb-4 gap-3.5"
           }`}
         >
@@ -1273,15 +1273,15 @@ export function V2EquityCard() {
               <>
                 <div
                   className={`v2-num v2-display font-bold tracking-tight text-foreground leading-none ${
-                    isCompactH ? "mt-1.5 text-xl" : "mt-2 text-2xl xl:text-3xl"
+                    isCompactH ? "mt-1 text-xl" : "mt-2 text-2xl xl:text-3xl"
                   }`}
                 >
                   {maskMoney(headlineEquity, Boolean(focusedInstance))}
                 </div>
 
-                <div className="mt-2 flex items-center gap-2 flex-wrap">
+                <div className={`${isCompactH ? "mt-1" : "mt-2"} flex items-center gap-1.5 flex-wrap`}>
                   <span
-                    className="v2-num inline-flex items-center gap-1 text-t2 font-semibold"
+                    className="v2-num inline-flex items-center gap-1 text-t2 font-semibold whitespace-nowrap"
                     style={{
                       color:
                         dayPnl === null
@@ -1294,9 +1294,11 @@ export function V2EquityCard() {
                     <span>{maskMoney(dayPnl, true)}</span>
                     <span>({fmtPct(dayPct, { sign: true }) ?? "—"})</span>
                   </span>
-                  <span className="text-t1 text-muted-foreground">
-                    {isZh ? "今日損益" : "Today"}
-                  </span>
+                  {!(isCompactH && isNarrowLeftCol) && (
+                    <span className="text-t1 text-muted-foreground whitespace-nowrap">
+                      {isZh ? "今日損益" : "Today"}
+                    </span>
+                  )}
                 </div>
               </>
             )}
@@ -1304,23 +1306,27 @@ export function V2EquityCard() {
             {/* 精簡資金結構比例條（歸位至總權益正下方：一眼看總額與停泊分布） */}
             {!focusedInstance && structureSegments.length > 0 && (
               <div
-                className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-2 space-y-1" : "mt-3 space-y-1.5"}`}
+                className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-1.5 space-y-1" : "mt-3 space-y-1.5"}`}
                 data-testid="v2-equity-structure-bar"
               >
                 <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.06]">
                   {structureSegments.map((seg) => (
-                    <div
+                    <V2Tooltip
                       key={seg.id}
-                      onMouseEnter={() => setHoveredScale(seg.id)}
-                      onMouseLeave={() => setHoveredScale(null)}
-                      style={{
-                        width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
-                        background: seg.color,
-                        opacity: hoveredScale && hoveredScale !== seg.id ? 0.35 : 0.95,
-                      }}
-                      className="h-full rounded-full transition-opacity cursor-pointer"
-                      title={`${seg.label}: ${masked ? "••••" : fmtUsdt(seg.value) ?? "—"} (${seg.pct.toFixed(1)}%)`}
-                    />
+                      label={`${seg.label}: ${masked ? "••••" : fmtUsdt(seg.value) ?? "—"} (${seg.pct.toFixed(1)}%)`}
+                      side="top"
+                    >
+                      <div
+                        onMouseEnter={() => setHoveredScale(seg.id)}
+                        onMouseLeave={() => setHoveredScale(null)}
+                        style={{
+                          width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
+                          background: seg.color,
+                          opacity: hoveredScale && hoveredScale !== seg.id ? 0.35 : 0.95,
+                        }}
+                        className="h-full rounded-full transition-opacity cursor-pointer"
+                      />
+                    </V2Tooltip>
                   ))}
                 </div>
                 <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground v2-num">
@@ -1339,9 +1345,15 @@ export function V2EquityCard() {
                       </span>
                     </>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 w-full">
-                      {structureSegments.slice(0, isMicroH ? 3 : 4).map((seg) => (
-                        <span key={seg.id} className="inline-flex items-center gap-1">
+                    <div
+                      className={`flex items-center w-full ${
+                        isCompactH && isNarrowLeftCol
+                          ? "flex-nowrap gap-x-2 overflow-hidden"
+                          : "flex-wrap gap-x-2.5 gap-y-0.5"
+                      }`}
+                    >
+                      {structureSegments.slice(0, isMicroH || (isCompactH && isNarrowLeftCol) ? 3 : 4).map((seg) => (
+                        <span key={seg.id} className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
                           <span
                             className="size-1.5 rounded-full shrink-0"
                             style={{ background: seg.color }}
@@ -1446,7 +1458,7 @@ export function V2EquityCard() {
               {/* 2×2 無盒純文字統計網格（零灰方塊、右欄微加寬讓累計費/資費不截斷） */}
               <div
                 className={`grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] border-t border-white/[0.06] ${
-                  isCompactH ? "pt-2 gap-x-2.5 gap-y-1.5" : "pt-3 gap-x-3 gap-y-2.5"
+                  isCompactH ? "pt-1.5 gap-x-2.5 gap-y-1" : "pt-3 gap-x-3 gap-y-2.5"
                 }`}
               >
                 <div className="min-w-0">
@@ -1596,50 +1608,54 @@ export function V2EquityCard() {
               const hidden = hiddenLayerIds.has(layer.id);
               const canIsolate = !hidden && layer.isolatable !== false;
               return (
-                <span
+                <V2Tooltip
                   key={layer.id}
-                  onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
-                  onMouseLeave={() => setIsolatedLayerId(null)}
-                  title={
+                  label={
                     layer.error
                       ? `載入異常：${layer.error}`
                       : canIsolate
                       ? `${layer.label}（懸停獨立高亮）`
                       : layer.label
                   }
-                  className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
-                  style={{
-                    border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
-                    background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
-                    color: layer.error ? "var(--v2-down)" : layer.color,
-                    opacity: hidden ? 0.4 : 1,
-                  }}
+                  side="bottom"
                 >
                   <span
-                    className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
-                    style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
-                  />
-                  <span className={hidden ? "line-through" : ""}>{layer.label}</span>
-                  {layer.valueText && !hidden && (
-                    <span className="opacity-90">{layer.valueText}</span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => toggleHideLayer(layer.id)}
-                    aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
-                    className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                    onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
+                    onMouseLeave={() => setIsolatedLayerId(null)}
+                    className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
+                    style={{
+                      border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
+                      background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
+                      color: layer.error ? "var(--v2-down)" : layer.color,
+                      opacity: hidden ? 0.4 : 1,
+                    }}
                   >
-                    {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={layer.onRemove}
-                    aria-label={`移除圖層 ${layer.label}`}
-                    className="opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    <X className="size-2.5" />
-                  </button>
-                </span>
+                    <span
+                      className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
+                      style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
+                    />
+                    <span className={hidden ? "line-through" : ""}>{layer.label}</span>
+                    {layer.valueText && !hidden && (
+                      <span className="opacity-90">{layer.valueText}</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleHideLayer(layer.id)}
+                      aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
+                      className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={layer.onRemove}
+                      aria-label={`移除圖層 ${layer.label}`}
+                      className="opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="size-2.5" />
+                    </button>
+                  </span>
+                </V2Tooltip>
               );
             })}
           </div>

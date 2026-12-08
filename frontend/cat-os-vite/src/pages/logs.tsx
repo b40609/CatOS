@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { MAX_STORED_EVENTS, useCatStore } from "@/state/catStore";
 import type { EventDTO, EventLevel } from "@/contracts";
 import { formatClock, formatDateTime, shortId } from "@/lib/format";
@@ -123,9 +124,11 @@ export function LogsContent() {
         meta={
           <div className="flex items-center gap-2">
             <PulseBeacon size={5} variant={connection.status === "ok" ? "up" : "warn"} />
-            <span className="label-xs" title={`前端最多保留最近 ${MAX_STORED_EVENTS} 筆`}>
-              {visible.length} / {events.length} lines
-            </span>
+            <V2Tooltip label={`前端最多保留最近 ${MAX_STORED_EVENTS} 筆`} side="bottom">
+              <span className="label-xs">
+                {visible.length} / {events.length} lines
+              </span>
+            </V2Tooltip>
             {eventsOmitted > 0 && (
               <span className="font-mono text-t2 text-warn">後端緩衝已略過 {eventsOmitted} 筆</span>
             )}
@@ -167,26 +170,28 @@ export function LogsContent() {
             {visible.map(({ ev, title }) => {
               const trade = ev.category === "ORDER";
               return (
-                <div
+                <V2Tooltip
                   key={ev.seq}
-                  className="slide-in-row flex items-baseline gap-3 py-px"
-                  title={`seq ${ev.seq} · run ${ev.run_id} · ${ev.bot_id}${ev.synthetic_time_ms ? ` · 合成時間 ${formatDateTime(ev.synthetic_time_ms)}` : ""}`}
+                  label={`seq ${ev.seq} · run ${ev.run_id} · ${ev.bot_id}${ev.synthetic_time_ms ? ` · 合成時間 ${formatDateTime(ev.synthetic_time_ms)}` : ""}`}
+                  side="top"
                 >
-                  <span className="shrink-0 text-muted-foreground/70">{formatClock(ev.wall_time_ms)}</span>
-                  <span
-                    className={cn(
-                      "shrink-0 border px-1.5 text-t2 tracking-[0.14em]",
-                      trade ? TRADE_STYLE : LEVEL_STYLE[ev.level],
-                    )}
-                  >
-                    {trade ? "TRADE" : ev.level}
-                  </span>
-                  <span className="shrink-0 text-gold-dim">[{ev.category.toLowerCase()}]</span>
-                  <span className="text-foreground/85">{title}</span>
-                  <span className="ml-auto shrink-0 text-muted-foreground/50">
-                    #{ev.seq} · {shortId(ev.run_id)}
-                  </span>
-                </div>
+                  <div className="slide-in-row flex items-baseline gap-3 py-px">
+                    <span className="shrink-0 text-muted-foreground/70">{formatClock(ev.wall_time_ms)}</span>
+                    <span
+                      className={cn(
+                        "shrink-0 border px-1.5 text-t2 tracking-[0.14em]",
+                        trade ? TRADE_STYLE : LEVEL_STYLE[ev.level],
+                      )}
+                    >
+                      {trade ? "TRADE" : ev.level}
+                    </span>
+                    <span className="shrink-0 text-gold-dim">[{ev.category.toLowerCase()}]</span>
+                    <span className="text-foreground/85">{title}</span>
+                    <span className="ml-auto shrink-0 text-muted-foreground/50">
+                      #{ev.seq} · {shortId(ev.run_id)}
+                    </span>
+                  </div>
+                </V2Tooltip>
               );
             })}
             {visible.length === 0 && (

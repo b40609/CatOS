@@ -73,7 +73,7 @@ export interface V2WorkspaceProfile {
   sidebarSnapshot?: { width: number; collapsed: boolean };
 }
 
-/** 開箱原廠預設：純黑細線（#000000 畫布 ＋ 極致融入純黑卡面 ＋ 淡灰 1px 細線 ＋ 12px 精工圓角，零強制彩光） */
+/** 開箱原廠預設：純黑細線（#000000 畫布 ＋ A2 圓角浮島側欄 ＋ 極致融入純黑卡面 ＋ 淡灰 1px 細線 ＋ 12px 精工圓角，零強制彩光） */
 export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
   material: "oled",
   bgLightness: 0,
@@ -86,7 +86,7 @@ export const SWISS_NOIR_DEFAULT: V2ThemeConfig = {
   wallpaperUrl: "",
   wallpaperOpacity: 24,
   wallpaperBlur: 0,
-  sidebarStyle: "seamless",
+  sidebarStyle: "floating",
   accentHue: 39,
   accentSat: 52,
   accentLight: 64,
@@ -424,14 +424,28 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
 const STORAGE_THEME_KEY = "catos_v2_theme_cfg_v4_surface";
 const STORAGE_PROFILES_KEY = "catos_v2_profiles_v2";
 const STORAGE_ACTIVE_PROFILE_KEY = "catos_v2_active_profile_v2";
+const STORAGE_SIDEBAR_MIGRATED_KEY = "catos_v2_sidebar_default_a2_v1";
 
 function loadInitialTheme(): V2ThemeConfig {
   if (typeof window === "undefined") return { ...SWISS_NOIR_DEFAULT };
   try {
     const raw = localStorage.getItem(STORAGE_THEME_KEY);
-    if (!raw) return { ...SWISS_NOIR_DEFAULT };
+    const migrated = localStorage.getItem(STORAGE_SIDEBAR_MIGRATED_KEY) === "1";
+    if (!raw) {
+      if (!migrated) localStorage.setItem(STORAGE_SIDEBAR_MIGRATED_KEY, "1");
+      return { ...SWISS_NOIR_DEFAULT };
+    }
     const parsed = JSON.parse(raw) as Partial<V2ThemeConfig>;
-    return { ...SWISS_NOIR_DEFAULT, ...parsed };
+    const merged: V2ThemeConfig = { ...SWISS_NOIR_DEFAULT, ...parsed };
+    // 一次性預設升級：原預設為 A1 seamless，切換為 A2 floating 浮島卡片後保留其他自訂，之後完全尊重使用者手動切換 A1/A2
+    if (!migrated) {
+      if (!parsed.sidebarStyle || parsed.sidebarStyle === "seamless") {
+        merged.sidebarStyle = "floating";
+        localStorage.setItem(STORAGE_THEME_KEY, JSON.stringify(merged));
+      }
+      localStorage.setItem(STORAGE_SIDEBAR_MIGRATED_KEY, "1");
+    }
+    return merged;
   } catch {
     return { ...SWISS_NOIR_DEFAULT };
   }
@@ -473,13 +487,28 @@ interface V2ThemeStore {
 
 const initialConfig = loadInitialTheme();
 const initialCustom = loadCustomProfiles();
-const initialActiveId =
-  typeof window !== "undefined" ? localStorage.getItem(STORAGE_ACTIVE_PROFILE_KEY) ?? "swiss-noir" : "swiss-noir";
+const initialActiveId: string | null = (() => {
+  if (typeof window === "undefined") return "swiss-noir";
+  try {
+    const storedActive = localStorage.getItem(STORAGE_ACTIVE_PROFILE_KEY);
+    if (storedActive) {
+      const valid =
+        BUILTIN_PROFILES.some((p) => p.id === storedActive) ||
+        initialCustom.some((p) => p.id === storedActive);
+      return valid ? storedActive : null;
+    }
+    // 只有在尚未存過任何自訂設定時，預設選中 swiss-noir；若使用者已手動微調並清空 activeProfileId，重整後不假打勾
+    return localStorage.getItem(STORAGE_THEME_KEY) ? null : "swiss-noir";
+  } catch {
+    return "swiss-noir";
+  }
+})();
 
 function persistConfig(cfg: V2ThemeConfig, activeId: string | null) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_THEME_KEY, JSON.stringify(cfg));
+    localStorage.setItem(STORAGE_SIDEBAR_MIGRATED_KEY, "1");
     if (activeId) localStorage.setItem(STORAGE_ACTIVE_PROFILE_KEY, activeId);
     else localStorage.removeItem(STORAGE_ACTIVE_PROFILE_KEY);
   } catch {}
@@ -558,16 +587,22 @@ export const useV2ThemeStore = create<V2ThemeStore>((set, get) => ({
         : p
     );
     persistProfiles(nextList);
+    persistConfig(get().config, id);
     set({ customProfiles: nextList, activeProfileId: id });
   },
 
   deleteProfile: (id) => {
-    const nextList = get().customProfiles.filter((p) => p.id !== id);
+    const state = get();
+    const nextList = state.customProfiles.filter((p) => p.id !== id);
+    const nextActiveId = state.activeProfileId === id ? null : state.activeProfileId;
     persistProfiles(nextList);
-    set((s) => ({
+    if (state.activeProfileId === id) {
+      persistConfig(state.config, null);
+    }
+    set({
       customProfiles: nextList,
-      activeProfileId: s.activeProfileId === id ? null : s.activeProfileId,
-    }));
+      activeProfileId: nextActiveId,
+    });
   },
 
   restoreProfile: (profile) => {

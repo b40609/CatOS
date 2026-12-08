@@ -224,10 +224,14 @@ export function V2Sidebar({
       style={{
         width: `${currentWidth}px`,
         background: isFloating ? "var(--v2-leaf-bg)" : "var(--v2-shell-sidebar-bg, var(--v2-bg))",
-        border: isFloating ? "1px solid var(--v2-leaf-border)" : undefined,
-        borderRight: isFloating ? undefined : "1px solid rgba(255, 255, 255, 0.045)",
-        borderRadius: isFloating ? "var(--v2-radius, 12px)" : undefined,
-        boxShadow: isFloating ? "var(--v2-leaf-shadow, none)" : undefined,
+        borderTop: isFloating ? "1px solid var(--v2-leaf-border)" : "none",
+        borderRight: isFloating
+          ? "1px solid var(--v2-leaf-border)"
+          : "1px solid rgba(255, 255, 255, 0.045)",
+        borderBottom: isFloating ? "1px solid var(--v2-leaf-border)" : "none",
+        borderLeft: isFloating ? "1px solid var(--v2-leaf-border)" : "none",
+        borderRadius: isFloating ? "var(--v2-radius, 12px)" : "0px",
+        boxShadow: isFloating ? "var(--v2-leaf-shadow, none)" : "none",
         WebkitBackdropFilter: isFloating
           ? "var(--v2-leaf-blur, none)"
           : "var(--v2-shell-chrome-blur, none)",

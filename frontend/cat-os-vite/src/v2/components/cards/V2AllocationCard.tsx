@@ -648,74 +648,78 @@ export function V2AllocationCard() {
                 const isActive = activeSlice?.id === arc.id;
                 const barPct = Math.max(0, Math.min(100, arc.share * 100));
                 return (
-                  <button
+                  <V2Tooltip
                     key={arc.id}
-                    type="button"
-                    onMouseEnter={() => setBarHoveredId(arc.id)}
-                    onMouseLeave={() => setBarHoveredId(null)}
-                    onClick={() => handleSliceClick(arc)}
-                    title={`${arc.label} · ${arc.exactValue ?? arc.displayValue} (${Math.round(
+                    label={`${arc.label} · ${arc.exactValue ?? arc.displayValue} (${Math.round(
                       barPct
                     )}%)`}
-                    className={`flex w-full flex-col gap-1 rounded-lg text-left transition-colors cursor-pointer ${
-                      isMicroH ? "px-1.5 py-1" : isCompactH ? "px-2 py-1.5" : "px-2 py-2"
-                    }`}
-                    style={{
-                      background: isActive ? "rgba(255,255,255,0.055)" : "transparent",
-                    }}
+                    side="left"
                   >
-                    <div className="flex w-full items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="size-2 rounded-full shrink-0"
-                          style={{
-                            background: arc.color,
-                            boxShadow: `0 0 8px ${arc.color}66`,
-                          }}
-                        />
-                        <span
-                          className={`${
-                            isMicroH ? "text-t1" : "text-t2"
-                          } font-semibold text-foreground truncate`}
-                        >
-                          {arc.label}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0 v2-num">
-                        {!isMicroH && (
+                    <button
+                      type="button"
+                      onMouseEnter={() => setBarHoveredId(arc.id)}
+                      onMouseLeave={() => setBarHoveredId(null)}
+                      onClick={() => handleSliceClick(arc)}
+                      className={`flex w-full flex-col gap-1 rounded-lg text-left transition-colors cursor-pointer ${
+                        isMicroH ? "px-1.5 py-1" : isCompactH ? "px-2 py-1.5" : "px-2 py-2"
+                      }`}
+                      style={{
+                        background: isActive ? "rgba(255,255,255,0.055)" : "transparent",
+                      }}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className="text-t2 font-medium"
+                            className="size-2 rounded-full shrink-0"
                             style={{
-                              color: arc.isLoss ? "var(--v2-down)" : "var(--v2-fg)",
+                              background: arc.color,
+                              boxShadow: `0 0 8px ${arc.color}66`,
+                            }}
+                          />
+                          <span
+                            className={`${
+                              isMicroH ? "text-t1" : "text-t2"
+                            } font-semibold text-foreground truncate`}
+                          >
+                            {arc.label}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 v2-num">
+                          {!isMicroH && (
+                            <span
+                              className="text-t2 font-medium"
+                              style={{
+                                color: arc.isLoss ? "var(--v2-down)" : "var(--v2-fg)",
+                              }}
+                            >
+                              {arc.displayValue}
+                            </span>
+                          )}
+                          <span
+                            className={`${isMicroH ? "min-w-[26px]" : "min-w-[28px]"} text-right text-t1 font-semibold`}
+                            style={{
+                              color: arc.nearLimit ? "var(--v2-warn)" : "var(--v2-muted)",
                             }}
                           >
-                            {arc.displayValue}
+                            {Math.round(barPct)}%
                           </span>
-                        )}
-                        <span
-                          className={`${isMicroH ? "min-w-[26px]" : "min-w-[28px]"} text-right text-t1 font-semibold`}
-                          style={{
-                            color: arc.nearLimit ? "var(--v2-warn)" : "var(--v2-muted)",
-                          }}
-                        >
-                          {Math.round(barPct)}%
-                        </span>
+                        </div>
                       </div>
-                    </div>
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ background: "rgba(255,255,255,0.065)" }}
-                    >
                       <div
-                        className="h-full rounded-full transition-all duration-200"
-                        style={{
-                          width: `${barPct}%`,
-                          background: arc.color,
-                          opacity: activeSlice && !isActive ? 0.3 : 0.95,
-                        }}
-                      />
-                    </div>
-                  </button>
+                        className="h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ background: "rgba(255,255,255,0.065)" }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all duration-200"
+                          style={{
+                            width: `${barPct}%`,
+                            background: arc.color,
+                            opacity: activeSlice && !isActive ? 0.3 : 0.95,
+                          }}
+                        />
+                      </div>
+                    </button>
+                  </V2Tooltip>
                 );
               })
             )}

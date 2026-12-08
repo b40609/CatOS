@@ -4,6 +4,7 @@ import { Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/catos/shell";
 import { CatModuleHeader, CatSubTabs, PlannedModulePanel } from "@/components/catos/cat-subtabs";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/copy")({
@@ -244,14 +245,16 @@ function CopyMirrorPage() {
                         <div className="flex items-center gap-3 font-mono text-t2">
                           <span className="text-foreground/85">上限 {d.allocPct}% · 單筆 {d.maxOrderUsdt} U</span>
                           <span className="rounded border border-border px-1.5 py-0.5 text-t1 text-muted-foreground">待接引擎</span>
-                          <button
-                            type="button"
-                            title="刪除此規則草稿"
-                            onClick={() => removeDraft(d.id)}
-                            className="grid size-7 place-items-center rounded border border-border text-muted-foreground hover:border-bad/50 hover:text-bad cursor-pointer"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          <V2Tooltip label="刪除此規則草稿" side="left">
+                            <button
+                              type="button"
+                              aria-label="刪除此規則草稿"
+                              onClick={() => removeDraft(d.id)}
+                              className="grid size-7 place-items-center rounded border border-border text-muted-foreground hover:border-bad/50 hover:text-bad cursor-pointer"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </V2Tooltip>
                         </div>
                       </div>
                     ))}

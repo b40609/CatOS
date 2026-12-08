@@ -24,6 +24,7 @@ import {
   type V2WallpaperStyle,
 } from "@/v2/store/v2ThemeStore";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { useLayoutStore } from "@/state/layoutStore";
 import type { LayoutNode } from "@/lib/layout-tree/types";
 import { PrecisionSlider } from "./PrecisionSlider";
@@ -211,6 +212,7 @@ export function FullAppearanceTabContent({
     try {
       const parsed = JSON.parse(snapshot) as LayoutNode | null;
       if (parsed && (parsed.type === "split" || parsed.type === "leaf")) {
+        useV2LayoutLabStore.getState().clearActiveScene();
         useLayoutStore.getState().setRootNode(parsed, true);
       }
     } catch {}
@@ -505,14 +507,16 @@ export function FullAppearanceTabContent({
             {(
               [
                 {
-                  id: "seamless" as V2SidebarStyle,
-                  name: isZh ? "A1 無縫純黑" : "A1 Seamless",
-                  desc: isZh ? "融入純黑畫布、零十字硬線" : "Blends into pure canvas",
-                },
-                {
                   id: "floating" as V2SidebarStyle,
                   name: isZh ? "A2 浮島卡片" : "A2 Floating Card",
                   desc: isZh ? "12px 圓角同源卡、同步玻璃" : "Matches bento cards & glass",
+                  isDefault: true,
+                },
+                {
+                  id: "seamless" as V2SidebarStyle,
+                  name: isZh ? "A1 無縫純黑" : "A1 Seamless",
+                  desc: isZh ? "融入純黑畫布、零十字硬線" : "Blends into pure canvas",
+                  isDefault: false,
                 },
               ] as const
             ).map((s) => {
@@ -529,11 +533,24 @@ export function FullAppearanceTabContent({
                     background: on ? "var(--v2-accent-soft)" : "var(--v2-surface)",
                   }}
                 >
-                  <div
-                    className="text-t2 font-semibold"
-                    style={{ color: on ? "var(--v2-accent)" : "var(--v2-fg)" }}
-                  >
-                    {s.name}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span
+                      className="text-t2 font-semibold truncate"
+                      style={{ color: on ? "var(--v2-accent)" : "var(--v2-fg)" }}
+                    >
+                      {s.name}
+                    </span>
+                    {s.isDefault && (
+                      <span
+                        className="shrink-0 rounded px-1.5 py-0.5 text-t1 leading-none"
+                        style={{
+                          background: on ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.06)",
+                          color: on ? "var(--v2-accent)" : "var(--v2-muted)",
+                        }}
+                      >
+                        {isZh ? "預設" : "Default"}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-0.5 text-t1 text-muted-foreground">{s.desc}</div>
                 </button>
