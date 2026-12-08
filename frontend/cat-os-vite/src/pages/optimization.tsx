@@ -8,6 +8,7 @@ Loader2,
   AlertCircle,
 } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
@@ -118,12 +119,18 @@ function OptimizationPage() {
       <PageHead
         code="RESEARCH // OPTIMIZATION"
         title="參數優化中心"
-        desc="Optuna TPE 貝氏最佳化 · 樣本內回測評估 · 目標 return_pct 最大化 · 績效以 Decimal 計算"
+        desc="Optuna 貝氏搜尋 · 樣本內回測與 Decimal 精算"
         right={
-          <div className="flex items-center gap-2">
-            {/* 頂部操作按鈕 */}
-            
-
+          <div className="flex items-center gap-1.5">
+            <V2IconButton
+              size="sm"
+              tooltip="重新整理優化清單"
+              onClick={fetchRealData}
+              className="v2-icon-hover"
+              style={{ border: "1px solid var(--v2-border)" }}
+            >
+              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            </V2IconButton>
             <Button
               size="sm"
               disabled={!version || loading || isBusy || version.restart_required}
@@ -131,7 +138,7 @@ function OptimizationPage() {
               className="h-7 text-xs bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
             >
               {isBusy ? <Loader2 className="size-3.5 mr-1 animate-spin" /> : <Sparkles className="size-3.5 mr-1" />}
-              {isBusy ? "後端計算中..." : "發起優化任務"}
+              {isBusy ? "計算中" : "發起優化"}
             </Button>
           </div>
         }
@@ -172,14 +179,14 @@ function OptimizationPage() {
               <Panel
                 title="歷史優化任務"
                 meta={
-                  <Button
-                    variant="ghost"
+                  <V2IconButton
                     size="sm"
+                    tooltip="重新整理"
                     onClick={fetchRealData}
-                    className="h-6 px-2 text-t2 font-mono text-muted-foreground hover:text-foreground"
+                    className="v2-icon-hover"
                   >
-                    <RefreshCw className={cn("size-3 mr-1", loading && "animate-spin")} /> 刷新
-                  </Button>
+                    <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                  </V2IconButton>
                 }
               >
                 {optRuns.length === 0 ? (
@@ -438,7 +445,9 @@ function OptimizationPage() {
               <Label className="text-t2 text-muted-foreground">搜尋範圍（最小值 · 最大值 · 步進）</Label>
               {(strategy ? paramSpecs(strategy) : []).map((spec) => (
                 <div key={spec.name} className="grid grid-cols-[5.5rem_1fr_1fr_1fr] items-center gap-2">
-                  <span className="text-t2 text-muted-foreground truncate" title={spec.name}>{paramLabel(spec.name)}</span>
+                  <V2Tooltip label={spec.name} side="top">
+                    <span className="text-t2 text-muted-foreground truncate">{paramLabel(spec.name)}</span>
+                  </V2Tooltip>
                   {(["low", "high", "step"] as const).map((key) => (
                     <Input
                       key={key}

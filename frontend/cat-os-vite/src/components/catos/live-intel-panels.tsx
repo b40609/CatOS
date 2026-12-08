@@ -15,6 +15,7 @@ import type {
   LiveUsStocksResponse,
 } from "@/adapters/pro-analytics-adapter";
 import { cn } from "@/lib/utils";
+import { V2IconButton } from "@/v2/components/V2Tooltip";
 
 function fmtSigned(v: number | null | undefined, digits = 2, suffix = "") {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
@@ -86,15 +87,16 @@ function StatusBanner({
         </div>
         <div className="flex items-center gap-2">
           {extra}
-          <button
-            type="button"
+          <V2IconButton
+            size="sm"
+            tooltip="重新整理即時情報"
             onClick={onRefresh}
             disabled={loading}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 text-t1 text-foreground/90 hover:bg-white/[0.08] disabled:opacity-50 cursor-pointer"
+            className="v2-icon-hover"
+            style={{ border: "1px solid var(--v2-border)" }}
           >
-            <RefreshCw className={cn("size-3", loading && "animate-spin")} />
-            <span>立即刷新</span>
-          </button>
+            <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+          </V2IconButton>
         </div>
       </div>
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from "recharts";
 import { Cpu, Layers, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
 import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
 import { useInstances, useSingleBot } from "@/components/catos/instance-widgets";
@@ -56,7 +57,9 @@ function Row({ label, value, title }: { label: string; value: string; title?: st
   return (
     <div className="flex items-start justify-between gap-3 border-b border-border/60 py-1.5 text-xs last:border-0">
       <dt className="num shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="num min-w-0 break-all text-right text-primary" title={title}>{value}</dd>
+      <V2Tooltip label={title ?? ""} disabled={!title} side="top">
+        <dd className="num min-w-0 break-all text-right text-primary">{value}</dd>
+      </V2Tooltip>
     </div>
   );
 }
@@ -258,7 +261,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
       <PageHead
         code="module / strategy-center"
         title="策略中心"
-        desc="四大策略各自獨立啟停 · manifest 登錄策略載入前核對來源 sha256"
+        desc="獨立策略啟停與來源雜湊驗證"
         right={
           <span className="num text-t3 text-muted-foreground">
             登錄 <span className="text-primary font-semibold">{strategies.length}</span> · 綁定 Bot{" "}
@@ -510,9 +513,11 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
 
                     <div className="mt-3 border-t border-white/[0.06] pt-2.5 text-t2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="num min-w-0 break-words text-muted-foreground" title={specs.map((p) => `${p.name}:${p.min}~${p.max}`).join(", ")}>
-                          參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
-                        </span>
+                        <V2Tooltip label={specs.map((p) => `${p.name}: ${p.min}~${p.max}`).join(", ")} disabled={specs.length === 0} side="top">
+                          <span className="num min-w-0 break-words text-muted-foreground">
+                            參數：{specs.map((p) => paramLabel(p.name)).join(" / ") || "無"} · 預熱 {paramLabel(item.warmup.covers)}
+                          </span>
+                        </V2Tooltip>
                         <div className="flex shrink-0 items-center gap-2">
                           <Link
                             to="/backtest"

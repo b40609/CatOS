@@ -26,6 +26,7 @@ import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2EnvDataScope } from "@/v2/components/V2EnvDataScope";
+import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import {
   buildDailyPerformance,
   normalizeDemoOrders,
@@ -862,13 +863,14 @@ function PerformanceInner() {
                         >
                           {Number.isFinite(pnl) ? fmtUsdt(pnl, { sign: true }) : "—"}
                         </td>
-                        <td
-                          className="px-4 py-3 text-right v2-num text-t1 text-muted-foreground whitespace-nowrap"
-                          title={hc?.cagr_4y ?? undefined}
-                        >
-                          {hc
-                            ? `${(hc.cagr_4y ?? "—").split(/[（(]/)[0].trim()} / ${hc.mdd ?? "—"} / ${hc.sharpe ?? "—"}`
-                            : "—"}
+                        <td className="px-4 py-3 text-right v2-num text-t1 text-muted-foreground whitespace-nowrap">
+                          <V2Tooltip label={hc?.cagr_4y ?? ""} disabled={!hc?.cagr_4y} side="top">
+                            <span>
+                              {hc
+                                ? `${(hc.cagr_4y ?? "—").split(/[（(]/)[0].trim()} / ${hc.mdd ?? "—"} / ${hc.sharpe ?? "—"}`
+                                : "—"}
+                            </span>
+                          </V2Tooltip>
                         </td>
                       </tr>
                     );
@@ -1119,26 +1121,32 @@ function PerformanceInner() {
                       }
 
                       return (
-                        <div
+                        <V2Tooltip
                           key={`${wIdx}-${bIdx}`}
-                          title={
+                          label={cell ? `週${wLabel} ${bLabel}` : ""}
+                          desc={
                             cell
-                              ? `週${wLabel} ${bLabel}｜損益 ${fmtUsdt(cell.pnlDelta, { sign: true }) ?? "$0"}｜委託 ${cell.fills} 筆`
+                              ? `損益 ${fmtUsdt(cell.pnlDelta, { sign: true }) ?? "$0"} · 委託 ${cell.fills} 筆`
                               : undefined
                           }
-                          className="flex h-10 items-center justify-center rounded-md text-t1 transition-colors"
-                          style={{
-                            background: bg,
-                            border: "1px solid var(--v2-border)",
-                            color: hasVal ? "var(--v2-fg)" : "var(--v2-dim)",
-                          }}
+                          disabled={!cell}
+                          side="top"
                         >
-                          {!hasVal || !cell
-                            ? "·"
-                            : heatMode === "pnl"
-                            ? fmtUsdt(cell.pnlDelta, { sign: true, digits: 0 })
-                            : `${cell.fills}`}
-                        </div>
+                          <div
+                            className="flex h-10 items-center justify-center rounded-md text-t1 transition-colors"
+                            style={{
+                              background: bg,
+                              border: "1px solid var(--v2-border)",
+                              color: hasVal ? "var(--v2-fg)" : "var(--v2-dim)",
+                            }}
+                          >
+                            {!hasVal || !cell
+                              ? "·"
+                              : heatMode === "pnl"
+                              ? fmtUsdt(cell.pnlDelta, { sign: true, digits: 0 })
+                              : `${cell.fills}`}
+                          </div>
+                        </V2Tooltip>
                       );
                     })}
                   </div>
@@ -1147,7 +1155,6 @@ function PerformanceInner() {
 
               <div className="flex items-center justify-between text-t1 text-muted-foreground pt-2" style={{ borderTop: "1px solid var(--v2-border)" }}>
                 <span>08-16 亞洲盤 · 16-20 歐盤 · 20-04 美盤</span>
-                <span>滑過格塊看完整數值</span>
               </div>
             </div>
           </div>

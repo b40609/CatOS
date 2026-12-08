@@ -3,6 +3,7 @@ import { useEffect, useState, type ChangeEvent } from "react";
 import { Loader2, RefreshCw, AlertCircle, Route as RouteIcon, Layers } from "lucide-react";
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } from "recharts";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import { QuantLabSubNav } from "@/components/catos/section-subnav";
 import { Button } from "@/components/ui/button";
 import {
@@ -365,17 +366,28 @@ function ValidationPage() {
       <PageHead
         code="RESEARCH // WALK-FORWARD"
         title="滾動驗證"
-        desc="訓練窗穩定區選參 · 獨立樣本外視窗 · 分環境歸屬 · 嚴格 Decimal 核心"
+        desc="穩定區選參 · 獨立樣本外視窗驗證"
         right={
-          <Button
-            size="sm"
-            disabled={!version || !catalog || loading || isBusy || version.restart_required}
-            onClick={openSubmit}
-            className="h-7 text-xs bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
-          >
-            {isBusy ? <Loader2 className="size-3.5 mr-1 animate-spin" /> : <RouteIcon className="size-3.5 mr-1" />}
-            {isBusy ? "後端計算中..." : "發起滾動驗證"}
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <V2IconButton
+              size="sm"
+              tooltip="重新整理驗證清單"
+              onClick={fetchRealData}
+              className="v2-icon-hover"
+              style={{ border: "1px solid var(--v2-border)" }}
+            >
+              <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+            </V2IconButton>
+            <Button
+              size="sm"
+              disabled={!version || !catalog || loading || isBusy || version.restart_required}
+              onClick={openSubmit}
+              className="h-7 text-xs bg-primary text-primary-foreground hover:bg-primary/90 font-medium cursor-pointer"
+            >
+              {isBusy ? <Loader2 className="size-3.5 mr-1 animate-spin" /> : <RouteIcon className="size-3.5 mr-1" />}
+              {isBusy ? "計算中" : "發起驗證"}
+            </Button>
+          </div>
         }
       />
 
@@ -408,14 +420,14 @@ function ValidationPage() {
             <Panel
               title="歷史驗證任務"
               meta={
-                <Button
-                  variant="ghost"
+                <V2IconButton
                   size="sm"
+                  tooltip="重新整理"
                   onClick={fetchRealData}
-                  className="h-6 px-2 text-t2 font-mono text-muted-foreground hover:text-foreground"
+                  className="v2-icon-hover"
                 >
-                  <RefreshCw className={cn("size-3 mr-1", loading && "animate-spin")} /> 刷新
-                </Button>
+                  <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
+                </V2IconButton>
               }
             >
               {runs.length === 0 ? (
@@ -669,7 +681,9 @@ function ValidationPage() {
                 </Label>
                 {paramSpecs(strategy).map((spec) => (
                   <div key={spec.name} className="grid grid-cols-[5.5rem_1fr_1fr_1fr] items-center gap-2">
-                    <span className="text-t2 text-muted-foreground truncate" title={spec.name}>{paramLabel(spec.name)}</span>
+                    <V2Tooltip label={spec.name} side="top">
+                      <span className="text-t2 text-muted-foreground truncate">{paramLabel(spec.name)}</span>
+                    </V2Tooltip>
                     <Input type="number" min={spec.min} max={spec.max} aria-label={`${paramLabel(spec.name)}最小值`}
                            value={form.axes[spec.name]?.low ?? 0} onChange={axisField(spec.name, "low")}
                            className="h-8 font-mono text-xs bg-background" />

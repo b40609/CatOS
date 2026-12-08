@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppShell } from "@/components/catos/shell";
+import { V2IconButton } from "@/v2/components/V2Tooltip";
 import {
   fetchLiveCandles,
   fetchProCandles,
@@ -745,34 +746,36 @@ function ProChartPage() {
                     {st.labelZh}
                   </button>
                 ))}
-                <button
-                  type="button"
+                <V2IconButton
+                  size="sm"
+                  tooltip="重新載入圖表"
                   onClick={() => reloadData(true)}
                   aria-label="重新載入圖表"
-                  className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
+                  className="v2-icon-hover shrink-0"
                 >
                   <RefreshCw className={cn("size-3.5", loading && "animate-spin")} />
-                </button>
+                </V2IconButton>
               </div>
             </div>
 
-            {/* 熱門指標組合展開列 */}
-            {showBundleDrawer && (
-              <div className="grid grid-cols-2 gap-2 border-b border-white/[0.07] bg-black/30 p-3 sm:grid-cols-3 lg:grid-cols-6">
-                {INDICATOR_BUNDLES.map((b) => {
-                  const selected = b.id === bundleId;
-                  return (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        setBundleId(b.id);
-                        setShowBundleDrawer(false);
-                      }}
-                      className={cn(
-                        "rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
-                        selected
-                          ? "border-primary/70 bg-primary/[0.10]"
+            {/* 熱門指標組合平滑展開列 */}
+            <div className="v2-accordion" data-open={showBundleDrawer ? "true" : "false"}>
+              <div className="v2-accordion-inner">
+                <div className="grid grid-cols-2 gap-2 border-b border-white/[0.07] bg-black/30 p-3 sm:grid-cols-3 lg:grid-cols-6">
+                  {INDICATOR_BUNDLES.map((b) => {
+                    const selected = b.id === bundleId;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          setBundleId(b.id);
+                          setShowBundleDrawer(false);
+                        }}
+                        className={cn(
+                          "rounded-xl border p-2.5 text-left transition-colors cursor-pointer",
+                          selected
+                            ? "border-primary/70 bg-primary/[0.10]"
                           : "border-white/[0.08] bg-white/[0.02] hover:bg-white/[0.05]"
                       )}
                     >
@@ -781,8 +784,9 @@ function ProChartPage() {
                     </button>
                   );
                 })}
+                </div>
               </div>
-            )}
+            </div>
 
             {/* KLineChart v10 容器 */}
             <div className="relative h-[460px] sm:h-[520px] xl:h-auto xl:min-h-[520px] xl:flex-1 w-full bg-background/40">

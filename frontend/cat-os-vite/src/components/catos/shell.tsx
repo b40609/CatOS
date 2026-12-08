@@ -987,7 +987,6 @@ function LegacyAppShellImpl({ children, dashboardTools }: { children: ReactNode;
 
 export function PageHead({
   title,
-  code,
   desc,
   right,
 }: {
@@ -1000,17 +999,17 @@ export function PageHead({
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 panel px-4 py-2.5 text-xs">
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span className="font-mono text-t1 font-semibold uppercase tracking-wider text-primary bg-primary/12 rounded-md px-2 py-0.5 shrink-0">
-          {code}
-        </span>
-        <span className="font-semibold text-foreground text-sm truncate">
+    <div
+      className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5 pb-2.5"
+      style={{ borderBottom: "1px solid var(--v2-border, var(--border))" }}
+    >
+      <div className="flex items-baseline gap-2.5 min-w-0">
+        <h1 className="text-base font-semibold tracking-tight text-foreground truncate">
           {title}
-        </span>
+        </h1>
         {desc && (
           <span className="text-t2 text-muted-foreground hidden md:inline truncate">
-            · {desc}
+            {desc}
           </span>
         )}
       </div>

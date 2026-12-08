@@ -41,6 +41,8 @@ import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from 
 import { formatDateTime, formatDecimal, shortId } from "@/lib/format";
 import { paramLabel } from "@/lib/research-strategies";
 import { cn } from "@/lib/utils";
+import { usePresence } from "@/v2/hooks/usePresence";
+import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 
 const DISASTER_STOP_OPTIONS = [
   { pct: "5", label: "5%" },
@@ -249,7 +251,9 @@ export function DemoDeployDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, submitting, stoppingRun, onClose]);
 
-  if (!open) return null;
+  const { mounted, state: drawerState } = usePresence(open, 180);
+
+  if (!mounted) return null;
 
   const expectedWord = preflight?.confirm_word ?? catalog?.confirm_word ?? "啟動模擬盤";
   const planMatchesForm = Boolean(
@@ -361,35 +365,52 @@ export function DemoDeployDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end"
       role="dialog"
       aria-modal="true"
       aria-label="在 OKX 模擬盤啟用策略"
       data-testid="demo-deploy-drawer"
     >
       {/* Form drawer intentionally does NOT close on backdrop click (mobile-web UX guardrail). */}
-      <div className="flex h-[100dvh] w-full max-w-[640px] flex-col border-l border-white/[0.09] bg-[#0c0c0f] text-foreground shadow-2xl">
+      <div
+        data-state={drawerState}
+        className="v2-backdrop fixed inset-0 bg-black/68 backdrop-blur-[3px]"
+      />
+      <div
+        data-state={drawerState}
+        style={{
+          background: "color-mix(in srgb, var(--v2-popover, #11141b) 97%, transparent)",
+          backdropFilter: "blur(24px)",
+          WebkitBackdropFilter: "blur(24px)",
+          borderLeft: "1px solid var(--v2-border-strong, rgba(255,255,255,0.12))",
+          transform: drawerState === "open" ? "translateX(0)" : "translateX(24px)",
+          opacity: drawerState === "open" ? 1 : 0,
+          transition: "transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out",
+        }}
+        className="relative z-10 flex h-[100dvh] w-full max-w-[640px] flex-col text-foreground shadow-2xl"
+      >
         {/* Header */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold tracking-tight text-foreground">
               {started ? "模擬盤 Bot 啟動狀態" : "啟用 OKX 模擬盤策略"}
             </h2>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+            <p className="mt-0.5 truncate text-t2 text-muted-foreground">
               {started
-                ? "僅連 OKX 模擬盤 · 畫面自動同步預熱與運行狀態"
-                : "讀懂策略行為、模擬資金與風控，親自確認後直接啟動（不觸碰實盤）"}
+                ? "僅連 OKX 模擬盤 · 自動同步預熱與運行狀態"
+                : "核對策略、模擬資金與風控後啟動（不觸碰實盤）"}
             </p>
           </div>
-          <button
-            type="button"
+          <V2IconButton
+            tooltip="關閉"
+            shortcut="Esc"
             onClick={onClose}
             disabled={submitting || stoppingRun}
             aria-label="關閉視窗"
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground disabled:opacity-40 cursor-pointer"
+            className="v2-icon-hover shrink-0"
           >
             <X className="size-4" />
-          </button>
+          </V2IconButton>
         </header>
 
         {/* Scrollable body */}
@@ -680,25 +701,29 @@ export function DemoDeployDrawer({
                     <ChevronDown className={cn("size-3.5 transition-transform", showAdvancedParams && "rotate-180")} />
                     <span>進階：調整策略參數與預熱根數（目前預熱 {profile.warmup_bars} 根）</span>
                   </button>
-                  {showAdvancedParams && (
-                    <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                      {selectedStrategy.parameters.map((spec) => (
-                        <label key={spec.name} className="space-y-1 text-t2">
-                          <span className="block truncate text-muted-foreground" title={`${spec.name} (${spec.min}~${spec.max})`}>
-                            {paramLabel(spec.name)}
-                          </span>
-                          <input
-                            type="number"
-                            min={spec.min}
-                            max={spec.max}
-                            value={profile.parameters[spec.name] ?? spec.min}
-                            onChange={(e) => updateParam(spec.name, e.target.value)}
-                            className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#141418] px-2.5 font-mono text-base text-foreground sm:min-h-[38px] sm:text-sm"
-                          />
-                        </label>
-                      ))}
+                  <div className="v2-accordion" data-open={showAdvancedParams ? "true" : "false"}>
+                    <div className="v2-accordion-inner">
+                      <div className="mt-2.5 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                        {selectedStrategy.parameters.map((spec) => (
+                          <label key={spec.name} className="space-y-1 text-t2">
+                            <V2Tooltip label={`${spec.name} (${spec.min} ~ ${spec.max})`} side="top">
+                              <span className="block truncate text-muted-foreground">
+                                {paramLabel(spec.name)}
+                              </span>
+                            </V2Tooltip>
+                            <input
+                              type="number"
+                              min={spec.min}
+                              max={spec.max}
+                              value={profile.parameters[spec.name] ?? spec.min}
+                              onChange={(e) => updateParam(spec.name, e.target.value)}
+                              className="min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#141418] px-2.5 font-mono text-base text-foreground sm:min-h-[38px] sm:text-sm"
+                            />
+                          </label>
+                        ))}
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               </section>
 
