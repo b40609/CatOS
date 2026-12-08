@@ -512,6 +512,11 @@ class DailyLossInvariantTests(unittest.TestCase):
     # 每個 UTC 日的觀測時刻：台北換日是 UTC 16:00（前一秒與整點都打），UTC 的午夜不是換日
     CLOCK = ((0, 0, 0), (15, 59, 59), (16, 0, 0), (20, 30, 0), (23, 59, 59))
     FLAGS = ("disaster_latched", "newly_latched", "hard_latched", "newly_hard_latched")
+    # 每條路徑先照劇本走，之後才隨機：差一點不能鎖、剛好踩線就要鎖；另一條一次跌穿兩條線
+    SCRIPTS = (
+        ("calm", "soft-", "calm", "soft", "calm", "hard-", "calm", "hard", "calm", "deep"),
+        ("calm", "calm", "hard+"),
+    )
 
     def test_r6_baseline_and_latches_follow_the_reference_model_across_taipei_midnights(self):
         rnd = random.Random(SEED + 61)
@@ -520,25 +525,31 @@ class DailyLossInvariantTests(unittest.TestCase):
         for path, (soft, hard) in enumerate(((D(20), D(30)), (D(10), D(15)))):
             store = _open_store(self, td / f"p{path}")
             ref = _RefDailyLoss(soft, hard)
-            # 跌幅候選：平常小波動；偶爾剛好踩線、差一點、越線
-            near = [soft / 100 - D("0.0001"), soft / 100, soft / 100 + D("0.0001"),
-                    hard / 100 - D("0.0001"), hard / 100, hard / 100 + D("0.0001"), D("0.5")]
+            eps = D("0.0001")
+            levels = {
+                "soft-": soft / 100 - eps, "soft": soft / 100, "soft+": soft / 100 + eps,
+                "hard-": hard / 100 - eps, "hard": hard / 100, "hard+": hard / 100 + eps, "deep": D("0.5"),
+            }
+            script = list(self.SCRIPTS[path])
             calm = [D("-0.04"), D("-0.01"), ZERO, D("0.01"), D("0.03"), D("0.05")]
             step = 0
             for day in range(5):
                 for h, m, s in self.CLOCK:
                     now = datetime(2026, 12, 7 + day, h, m, s, tzinfo=UTC)
                     step += 1
+                    scripted = False
                     if ref.day_of(now) != ref.day:
                         equity = D(rnd.randint(50, 300) * 100)  # 新的一天第一筆：整百，之後的跌幅才能剛好踩線
                     else:
-                        drop = rnd.choice(near) if rnd.random() < (0.1 if day < 2 else 0.4) else rnd.choice(calm)
+                        scripted = bool(script)
+                        token = script.pop(0) if script else rnd.choice(["calm", "calm", *levels])
+                        drop = rnd.choice(calm) if token == "calm" else levels[token]
                         equity = ref.base * (D(1) - drop)
                     if rnd.random() < 0.25:  # 重啟：鎖存與基準都要從磁碟接回來
                         store = odb.DemoExecutionStore(td / f"p{path}")
                         fired["restart"] += 1
                     kw = {"disaster_daily_loss_pct": soft, "now_utc": now, "hard_daily_loss_pct": hard}
-                    peek = store.peek_risk_state(equity, **kw) if step % 3 == 0 else None
+                    peek = store.peek_risk_state(equity, **kw) if scripted or step % 5 == 0 else None
                     got = store.get_or_update_risk_state(equity, **kw)
                     want = ref.observe(equity, now)
                     fired["soft"] += want["newly_latched"]
@@ -554,8 +565,7 @@ class DailyLossInvariantTests(unittest.TestCase):
                             self.assertEqual(peek["dd_pct"], got["dd_pct"])
                             for flag in self.FLAGS:
                                 self.assertEqual(peek[flag], got[flag], f"peek {flag}")
-        self.assertGreaterEqual(fired["soft"], 2)
-        self.assertGreaterEqual(fired["hard"], 2)
+        self.assertEqual((fired["soft"], fired["hard"]), (2, 2), "兩條路徑各鎖一次軟線、一次硬線，之後不再重複觸發")
         self.assertGreater(fired["restart"], 5)
         self.assertGreater(fired["peek"], 10)
 
