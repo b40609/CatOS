@@ -1,11 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, X } from "lucide-react";
+import { AlertTriangle, Eye, EyeOff, RefreshCw, WifiOff, X } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { usePortfolioDashboard } from "@/state/dashboardData";
+import { useNow } from "@/state/instancesStore";
 import {
   STRATEGY_SHORT_NAME,
   coinOf,
+  derivePortfolioFreshness,
   fmtPct,
   fmtUsdt,
   portfolioEquityCurve,
@@ -172,13 +174,36 @@ const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
 /**
  * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
+function formatLimitPctClean(pct: number): string {
+  const rounded = Math.round(pct * 100) / 100;
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
 export const V2EquityCard = memo(function V2EquityCard() {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
+  const nowMs = useNow(5_000);
+  const freshness = useMemo(
+    () =>
+      pf
+        ? derivePortfolioFreshness({
+            fetchedAt: pf.fetchedAt,
+            error: pf.error,
+            loading: pf.loading,
+            showcase: pf.showcase,
+            hydratedFromCache: pf.hydratedFromCache,
+            pollMs: pf.pollMs,
+            nowMs,
+            hasData: Boolean(pfData),
+          })
+        : null,
+    [pf, pfData, nowMs]
+  );
 
   const summary = useCatStore((s) => s.summary);
   const risk = useCatStore((s) => s.risk);
+  const killSwitch = useCatStore((s) => s.killSwitch);
   const bots = useCatStore((s) => s.bots);
   const positions = useCatStore((s) => s.positions);
   const events = useCatStore((s) => s.events);
@@ -442,8 +467,24 @@ export const V2EquityCard = memo(function V2EquityCard() {
     return Number.isFinite(v) ? v : null;
   }, [pf, fig, risk, summary]);
 
-  const softLimitPct = 5;
-  const hardLimitPct = fig?.disasterPct && fig.disasterPct > 0 ? fig.disasterPct : 10;
+  // 組合帳戶只有單一帳戶級災難日損門檻（disaster_daily_loss_pct），沒有 Soft，缺值顯示「門檻未知」、絕不退回 10%
+  const { softLimitPct, hardLimitPct } = useMemo(() => {
+    if (pf) {
+      const d = fig?.disasterPct;
+      return {
+        softLimitPct: null as number | null,
+        hardLimitPct: d !== null && d !== undefined && Number.isFinite(d) && d > 0 ? d : null,
+      };
+    }
+    const limits = risk?.limits ?? killSwitch?.default_limits ?? null;
+    const sRaw = limits?.soft_loss ? toPlotNumber(limits.soft_loss) : NaN;
+    const hRaw = limits?.hard_loss ? toPlotNumber(limits.hard_loss) : NaN;
+    const sPct =
+      Number.isFinite(sRaw) && sRaw > 0 ? (sRaw <= 1 ? sRaw * 100 : sRaw) : null;
+    const hPct =
+      Number.isFinite(hRaw) && hRaw > 0 ? (hRaw <= 1 ? hRaw * 100 : hRaw) : null;
+    return { softLimitPct: sPct, hardLimitPct: hPct };
+  }, [pf, fig?.disasterPct, risk?.limits, killSwitch?.default_limits]);
 
   // 時間軸與繪圖序列
   const times = useMemo(() => primaryCurve.map((p) => p.t), [primaryCurve]);
@@ -622,21 +663,22 @@ export const V2EquityCard = memo(function V2EquityCard() {
     }
 
     const rLines: Array<{ label: string; yVal: number; color: string; dashed?: boolean }> = [];
+    const hardLinePrefix = pf ? "災難" : "Hard";
     if (flags.showRiskLines && !hiddenLayerIds.has("layer:risk") && !focusedInstance) {
       if (compareMode) {
         rLines.push({ label: "0%", yVal: 0, color: "rgba(244,236,220,0.28)", dashed: true });
         const minPrimary = allVals.length ? Math.min(...allVals) : 0;
-        if (minPrimary <= -2.5) {
+        if (softLimitPct !== null && minPrimary <= -2.5) {
           rLines.push({
-            label: `Soft -${softLimitPct}%`,
+            label: `Soft -${formatLimitPctClean(softLimitPct)}`,
             yVal: -softLimitPct,
             color: "#E0A84B",
             dashed: true,
           });
         }
-        if (minPrimary <= -(hardLimitPct * 0.55)) {
+        if (hardLimitPct !== null && minPrimary <= -(hardLimitPct * 0.55)) {
           rLines.push({
-            label: `Hard -${hardLimitPct}%`,
+            label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
             yVal: -hardLimitPct,
             color: "#D95360",
             dashed: false,
@@ -649,18 +691,22 @@ export const V2EquityCard = memo(function V2EquityCard() {
           color: "rgba(244,236,220,0.32)",
           dashed: true,
         });
-        rLines.push({
-          label: `Soft -${softLimitPct}%`,
-          yVal: dayBaseline * (1 - softLimitPct / 100),
-          color: "#E0A84B",
-          dashed: true,
-        });
-        rLines.push({
-          label: `Hard -${hardLimitPct}%`,
-          yVal: dayBaseline * (1 - hardLimitPct / 100),
-          color: "#D95360",
-          dashed: false,
-        });
+        if (softLimitPct !== null) {
+          rLines.push({
+            label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+            yVal: dayBaseline * (1 - softLimitPct / 100),
+            color: "#E0A84B",
+            dashed: true,
+          });
+        }
+        if (hardLimitPct !== null) {
+          rLines.push({
+            label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
+            yVal: dayBaseline * (1 - hardLimitPct / 100),
+            color: "#D95360",
+            dashed: false,
+          });
+        }
       }
     }
 
@@ -690,6 +736,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
     focusedInstance,
     compareMode,
     dayBaseline,
+    pf,
     softLimitPct,
     hardLimitPct,
   ]);
@@ -1093,7 +1140,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const isNarrowLeftCol = isWide && cardW < 760;
   const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
-    dayPct !== null && dayPct < 0 ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100) : 0;
+    hardLimitPct !== null && hardLimitPct > 0 && dayPct !== null && dayPct < 0
+      ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100)
+      : null;
 
   // X 軸等距刻度
   const xTicks = useMemo(() => {
@@ -1158,6 +1207,24 @@ export const V2EquityCard = memo(function V2EquityCard() {
               返回全帳戶
             </button>
           )}
+          {freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel && (
+            <button
+              type="button"
+              data-no-drag
+              data-testid="v2-equity-freshness-badge"
+              onClick={() => pf?.reload()}
+              title={freshness.alertMessage ?? freshness.badgeLabel}
+              className="v2-num inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+              style={{
+                background: freshness.isOffline ? "var(--v2-down-soft)" : "var(--v2-warn-soft, rgba(224,168,75,0.16))",
+                border: `1px solid ${freshness.isOffline ? "rgba(217,83,96,0.4)" : "rgba(224,168,75,0.4)"}`,
+                color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+              }}
+            >
+              {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
+              <span>{freshness.badgeLabel}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2" data-no-drag>
@@ -1190,9 +1257,40 @@ export const V2EquityCard = memo(function V2EquityCard() {
             onUpdateFlags={handleUpdateFlags}
             onResetAll={handleResetLayers}
             activeCount={activeLayerCount}
+            isPortfolio={Boolean(pf)}
           />
         </div>
       </div>
+
+      {/* 後端斷線或超過 2 個輪詢週期未更新警示橫幅（即使 sessionStorage 有舊快照也強制提示，絕不偽裝即時） */}
+      {freshness?.alertMessage && (
+        <div
+          role={freshness.isOffline ? "alert" : "status"}
+          data-testid="v2-equity-error-alert"
+          className="mx-4 mb-1 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
+          style={{
+            background: freshness.isOffline ? "rgba(217, 83, 96, 0.12)" : "rgba(224, 168, 75, 0.12)",
+            border: `1px solid ${freshness.isOffline ? "rgba(217, 83, 96, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
+            color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+          }}
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            {freshness.isOffline ? <WifiOff className="size-3.5 shrink-0" /> : <AlertTriangle className="size-3.5 shrink-0" />}
+            <span className="v2-num">{freshness.alertMessage}</span>
+          </span>
+          {pf && !pf.showcase && (
+            <button
+              type="button"
+              onClick={() => pf.reload()}
+              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 hover:bg-white/[0.08]"
+              style={{ border: "1px solid currentColor" }}
+            >
+              <RefreshCw className="size-3" />
+              <span>重新同步</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 主體（零內盒、零厚重灰方塊，直接於透明／純黑／玻璃卡面以留白與字級分層） */}
       <div
@@ -1224,7 +1322,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   : pf?.showcase
                   ? "OKX 實盤預覽（示範）"
                   : pf
-                  ? "模擬盤總權益（USDT）"
+                  ? freshness?.isOffline || freshness?.isStale
+                    ? "模擬盤總權益（USDT · 舊快照）"
+                    : "模擬盤總權益（USDT）"
                   : "本機模擬權益（USDT）"}
               </span>
               <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
@@ -1378,21 +1478,32 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 className="shrink-0 font-medium"
                 style={{
                   color:
-                    lossUsedRatio >= 85
+                    (pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
+                    (lossUsedRatio !== null && lossUsedRatio >= 85)
                       ? "var(--v2-down)"
-                      : lossUsedRatio >= 50
+                      : lossUsedRatio !== null && lossUsedRatio >= 50
                       ? "var(--v2-warn)"
+                      : hardLimitPct === null || dayPct === null
+                      ? "var(--v2-muted)"
                       : "var(--v2-up)",
                 }}
               >
-                {dayPct !== null && dayPct >= 0
+                {pf && pfData?.kill_switch_engaged
+                  ? "Kill-Switch 鎖定"
+                  : pf && pfData?.disaster_latched
+                  ? "災難日損鎖定"
+                  : hardLimitPct === null
+                  ? "門檻未知"
+                  : dayPct === null
+                  ? "基準未建立"
+                  : dayPct >= 0
                   ? "風控安全"
-                  : `日損耗 ${lossUsedRatio.toFixed(0)}%`}
+                  : `日損耗 ${(lossUsedRatio ?? 0).toFixed(0)}%`}
               </span>
             </div>
           ) : (
             <>
-              {/* 日損風控安全墊（純淨無盒，僅保留細進度條與極淡上分隔線） */}
+              {/* 日損風控安全墊（純淨無盒，組合帳戶僅呈現實際災難日損門檻，絕不硬寫假 Soft -5% 或退回 10%） */}
               <div
                 className={`border-t border-white/[0.06] ${
                   isCompactH ? "pt-1.5 space-y-1" : "pt-3 space-y-1.5"
@@ -1402,28 +1513,44 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   <span className="text-muted-foreground font-medium whitespace-nowrap truncate">
                     {isNarrowLeftCol ? "日損安全墊" : "日損風控安全墊"}
                   </span>
-                  <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
-                    {isNarrowLeftCol
-                      ? `-${softLimitPct}% / -${hardLimitPct}%`
-                      : `Soft -${softLimitPct}% · Hard -${hardLimitPct}%`}
+                  <span
+                    data-testid="v2-equity-risk-limit"
+                    className="v2-num text-muted-foreground whitespace-nowrap shrink-0"
+                  >
+                    {hardLimitPct === null
+                      ? "門檻未知"
+                      : softLimitPct !== null
+                      ? isNarrowLeftCol
+                        ? `-${formatLimitPctClean(softLimitPct)} / -${formatLimitPctClean(hardLimitPct)}`
+                        : `Soft -${formatLimitPctClean(softLimitPct)} · Hard -${formatLimitPctClean(hardLimitPct)}`
+                      : isNarrowLeftCol
+                      ? `災難 -${formatLimitPctClean(hardLimitPct)}`
+                      : `災難日損 -${formatLimitPctClean(hardLimitPct)}`}
                   </span>
                 </div>
                 <div
                   className="relative h-1.5 w-full rounded-full overflow-hidden"
                   style={{ background: "rgba(255,255,255,0.08)" }}
                 >
-                  <span
-                    className="absolute top-0 bottom-0 w-[1.5px] z-10"
-                    style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "var(--v2-warn)" }}
-                  />
+                  {softLimitPct !== null && hardLimitPct !== null && hardLimitPct > 0 && (
+                    <span
+                      data-testid="v2-equity-soft-tick"
+                      className="absolute top-0 bottom-0 w-[1.5px] z-10"
+                      style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "var(--v2-warn)" }}
+                    />
+                  )}
                   <div
                     className="h-full rounded-full transition-all duration-300"
                     style={{
-                      width: `${Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)}%`,
+                      width: `${
+                        lossUsedRatio !== null
+                          ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)
+                          : 0
+                      }%`,
                       background:
-                        lossUsedRatio >= 85
+                        (lossUsedRatio ?? 0) >= 85
                           ? "var(--v2-down)"
-                          : lossUsedRatio >= 50
+                          : (lossUsedRatio ?? 0) >= 50
                           ? "var(--v2-warn)"
                           : "var(--v2-up)",
                     }}
@@ -1432,13 +1559,28 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 <div className="flex items-center justify-between gap-1.5 text-t1 text-muted-foreground v2-num min-w-0">
                   <span
                     className="whitespace-nowrap truncate"
-                    style={{ color: dayPct !== null && dayPct >= 0 ? "var(--v2-up)" : undefined }}
+                    style={{
+                      color:
+                        pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                          ? "var(--v2-down)"
+                          : hardLimitPct !== null && dayPct !== null && dayPct >= 0
+                          ? "var(--v2-up)"
+                          : undefined,
+                    }}
                   >
-                    {dayPct !== null && dayPct >= 0
+                    {pf && pfData?.kill_switch_engaged
+                      ? "Kill-Switch 已鎖定"
+                      : pf && pfData?.disaster_latched
+                      ? "災難日損已鎖定"
+                      : hardLimitPct === null
+                      ? "門檻未知"
+                      : dayPct === null
+                      ? "基準未建立"
+                      : dayPct >= 0
                       ? isNarrowLeftCol
                         ? "正收益 · 安全"
                         : "今日正收益 · 安全"
-                      : `已消耗 ${lossUsedRatio.toFixed(0)}%`}
+                      : `已消耗 ${(lossUsedRatio ?? 0).toFixed(0)}%`}
                   </span>
                   <span className="whitespace-nowrap shrink-0">基準 {maskMoney(dayBaseline)}</span>
                 </div>
@@ -1490,24 +1632,35 @@ export const V2EquityCard = memo(function V2EquityCard() {
 
                 <div className="min-w-0">
                   <div className="text-t1 text-muted-foreground truncate">
-                    {pf ? "委託 / 保護單" : "有效槓桿"}
+                    {pf ? "掛單 / 保護單" : "有效槓桿"}
                   </div>
                   <V2Tooltip
                     label={
                       pf
-                        ? `委託 ${fig?.ordersCount ?? 0} 筆 · 保護單 ${fig?.algoOrderCount ?? 0} 筆`
+                        ? fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined
+                          ? `現行掛單 ${fig.pendingOrderCount} 筆 · 保護單 ${fig.algoOrderCount ?? 0} 筆${
+                              fig.ordersCount !== null ? `（累計委託 ${fig.ordersCount} 筆）` : ""
+                            }`
+                          : "尚未取得帳戶掛單與保護單快照"
                         : ""
                     }
                     disabled={!pf}
                     side="top"
                   >
-                    <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap">
+                    <div
+                      data-testid="v2-equity-pending-orders"
+                      className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap"
+                    >
                       {pf ? (
-                        <>
-                          <span>{fig?.ordersCount ?? 0}</span>
-                          <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
-                          <span>{fig?.algoOrderCount ?? 0}</span>
-                        </>
+                        fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined ? (
+                          <>
+                            <span>{fig.pendingOrderCount}</span>
+                            <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
+                            <span>{fig.algoOrderCount ?? 0}</span>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground font-normal">—</span>
+                        )
                       ) : summary?.effective_leverage ? (
                         `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
                       ) : (
@@ -1657,8 +1810,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
             className={`relative flex-1 w-full overflow-hidden ${isWide ? "min-h-0" : "min-h-[200px]"}`}
           >
             {primaryCurve.length < 2 ? (
-              <div className="grid h-full place-items-center text-t2 text-muted-foreground">
-                {pf?.loading ? "正在載入權益曲線…" : "目前區間尚無足夠權益快照點"}
+              <div className="grid h-full place-items-center text-t2 text-muted-foreground px-4 text-center">
+                {pf?.loading
+                  ? "正在載入權益曲線…"
+                  : pf?.error
+                  ? `連線中斷：${pf.error}`
+                  : "目前區間尚無足夠權益快照點"}
               </div>
             ) : (
               <>

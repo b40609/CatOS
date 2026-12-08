@@ -423,7 +423,7 @@ export function SystemSettingsContent({
               <MetricRow
                 label="目前組合檔位"
                 value={presetMeta ? presetMeta.label : pfCfg.preset_id}
-                hint="欲調整倍率檔位、占比或風控參數，請至「策略中心」預覽並套用"
+                hint="欲調整各策略獨立啟停、資金配比或倍率，請至「策略中心」操作"
               />
               <MetricRow
                 label="保證金模式與交易所槓桿"
@@ -498,13 +498,13 @@ export function SystemSettingsContent({
             <button
               type="button"
               onClick={() => {
-                setPendingStrategyTab("portfolio");
+                setPendingStrategyTab("catalog");
                 goTo("/strategies");
               }}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-t2 font-medium transition-colors hover:bg-white/[0.06] cursor-pointer"
               style={{ border: "1px solid var(--v2-border)", color: "var(--v2-muted)" }}
             >
-              <span>前往策略中心調整組合參數</span>
+              <span>前往策略中心管理獨立策略</span>
               <ArrowUpRight className="size-3.5" />
             </button>
           </div>
@@ -749,7 +749,7 @@ export function SystemSettingsContent({
             <button
               type="button"
               onClick={() => {
-                setPendingStrategyTab("portfolio");
+                setPendingStrategyTab("catalog");
                 goTo("/strategies");
               }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-t1 font-medium transition-colors hover:bg-white/[0.06] cursor-pointer"

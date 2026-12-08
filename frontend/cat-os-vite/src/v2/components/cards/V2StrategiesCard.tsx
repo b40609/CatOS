@@ -1,13 +1,15 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronRight, Crosshair, Pencil, Plus } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, ChevronDown, ChevronRight, Crosshair, Pencil, Plus, WifiOff } from "lucide-react";
 import { useRouter } from "@/lib/router";
 import { prefetchRoute } from "@/lib/route-prefetch";
 import { useStableSize } from "@/lib/sidebar-motion";
 import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
+import { useNow } from "@/state/instancesStore";
 import {
   STRATEGY_SHORT_NAME,
   coinOf,
+  derivePortfolioFreshness,
   fmtUsdt,
   heldRows,
   strategyLegs,
@@ -41,6 +43,23 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const { navigate } = useRouter();
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
+  const nowMs = useNow(5_000);
+  const freshness = useMemo(
+    () =>
+      pf
+        ? derivePortfolioFreshness({
+            fetchedAt: pf.fetchedAt,
+            error: pf.error,
+            loading: pf.loading,
+            showcase: pf.showcase,
+            hydratedFromCache: pf.hydratedFromCache,
+            pollMs: pf.pollMs,
+            nowMs,
+            hasData: Boolean(pfData),
+          })
+        : null,
+    [pf, pfData, nowMs]
+  );
 
   const localBots = useCatStore((s) => s.bots);
   const positions = useCatStore((s) => s.positions);
@@ -133,17 +152,51 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
           </h3>
           <span
             className="v2-num inline-flex items-center gap-1.5 text-t1 font-medium shrink-0"
-            style={{ color: runningCount > 0 ? "var(--v2-up)" : "var(--v2-muted)" }}
+            style={{
+              color: freshness?.isOffline
+                ? "var(--v2-down)"
+                : freshness?.isStale
+                ? "var(--v2-warn)"
+                : runningCount > 0
+                ? "var(--v2-up)"
+                : "var(--v2-muted)",
+            }}
           >
             <span
               className="size-1.5 rounded-full"
               style={{
-                background: runningCount > 0 ? "var(--v2-up)" : "var(--v2-dim)",
-                boxShadow: runningCount > 0 ? "0 0 8px rgba(36, 201, 139, 0.7)" : undefined,
+                background: freshness?.isOffline
+                  ? "var(--v2-down)"
+                  : freshness?.isStale
+                  ? "var(--v2-warn)"
+                  : runningCount > 0
+                  ? "var(--v2-up)"
+                  : "var(--v2-dim)",
+                boxShadow:
+                  !freshness?.isOffline && !freshness?.isStale && runningCount > 0
+                    ? "0 0 8px rgba(36, 201, 139, 0.7)"
+                    : undefined,
               }}
             />
             {runningCount} 運行
           </span>
+          {freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel && (
+            <button
+              type="button"
+              data-no-drag
+              data-testid="v2-strategies-freshness-badge"
+              onClick={() => pf?.reload()}
+              title={freshness.alertMessage ?? freshness.badgeLabel}
+              className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1 font-medium cursor-pointer shrink-0"
+              style={{
+                background: freshness.isOffline ? "var(--v2-down-soft)" : "rgba(224,168,75,0.16)",
+                color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+              }}
+            >
+              {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
+              <span>{freshness.badgeLabel}</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2" data-no-drag>
@@ -196,11 +249,25 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
           isCompactH ? "px-3 pb-2 pt-0.5 space-y-0.5" : "px-3.5 pb-3 pt-1 space-y-0.5"
         }`}
       >
+        {pfData && freshness?.alertMessage && (
+          <div
+            role={freshness.isOffline ? "alert" : "status"}
+            data-testid="v2-strategies-error-alert"
+            className="mb-1 flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
+            style={{
+              background: freshness.isOffline ? "rgba(217, 83, 96, 0.12)" : "rgba(224, 168, 75, 0.12)",
+              border: `1px solid ${freshness.isOffline ? "rgba(217, 83, 96, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
+              color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+            }}
+          >
+            <span className="v2-num truncate">{freshness.alertMessage}</span>
+          </div>
+        )}
         {subTab === "bots" && (
           <>
             {pf && !pfData ? (
-              <div className="p-6 text-center text-t2 text-muted-foreground">
-                {pf.loading ? "正在載入交易員與策略實例…" : pf.error ?? "尚無策略資料"}
+              <div className="p-6 text-center text-t2 text-muted-foreground" role={pf.error ? "alert" : undefined}>
+                {pf.loading ? "正在載入交易員與策略實例…" : pf.error ? `連線中斷：${pf.error}` : "尚無策略資料"}
               </div>
             ) : (
               <>

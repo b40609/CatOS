@@ -14,6 +14,9 @@ export interface PortfolioDashboard {
   data: InstancesResponse | null;
   error: string | null;
   loading: boolean;
+  fetchedAt?: number | null;
+  hydratedFromCache?: boolean;
+  pollMs?: number;
   reload: () => void;
   showcase: boolean;
   envLabel: string;
@@ -29,17 +32,20 @@ export function PortfolioDashboardProvider({ children, pollMs = 15000 }: { child
 }
 
 function PortfolioDashboardProviderInner({ children, pollMs = 15000 }: { children: ReactNode; pollMs?: number }) {
-  const { data, error, loading, reload, showcase } = useInstances(pollMs);
+  const { data, error, loading, fetchedAt, hydratedFromCache, reload, showcase } = useInstances(pollMs);
   const value = useMemo<PortfolioDashboard>(
     () => ({
       data,
       error,
       loading,
+      fetchedAt,
+      hydratedFromCache,
+      pollMs,
       reload: () => void reload(),
       showcase,
       envLabel: showcase ? '預覽資料（非真實帳本）' : PORTFOLIO_ENV_LABEL,
     }),
-    [data, error, loading, reload, showcase],
+    [data, error, loading, fetchedAt, hydratedFromCache, pollMs, reload, showcase],
   );
   return <PortfolioDashboardContext.Provider value={value}>{children}</PortfolioDashboardContext.Provider>;
 }
@@ -64,6 +70,9 @@ export function StaticPortfolioDashboardProvider({
       data,
       error: null,
       loading: false,
+      fetchedAt: null,
+      hydratedFromCache: false,
+      pollMs: 15000,
       reload: () => {},
       showcase: true,
       envLabel,

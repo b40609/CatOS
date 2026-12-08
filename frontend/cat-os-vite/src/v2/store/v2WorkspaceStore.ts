@@ -14,6 +14,15 @@ export type V2SettingsTab = "connection" | "risk" | "ops" | "mcp" | "appearance"
 
 export type V2AppearanceSubTab = "color" | "surface" | "type" | "profiles";
 
+export type V2StrategyTab = "catalog" | "demo" | "local";
+export type V2StrategyTabInput = V2StrategyTab | "portfolio";
+
+export function resolveStrategyTab(input?: V2StrategyTabInput | string | null): V2StrategyTab | null {
+  if (!input) return null;
+  if (input === "demo" || input === "local") return input;
+  return "catalog";
+}
+
 /** 向下相容舊呼叫端傳入之分頁鍵值 */
 export type V2SettingsTabInput = V2SettingsTab | V2AppearanceSubTab | "system";
 
@@ -92,9 +101,9 @@ interface V2WorkspaceStore {
   focusedStrategyId: string | null;
   setFocusedStrategyId: (id: string | null) => void;
 
-  /** 跨頁導航至策略中心時的指定分頁（消費後即清空） */
-  pendingStrategyTab: "catalog" | "portfolio" | "demo" | "local" | null;
-  setPendingStrategyTab: (tab: "catalog" | "portfolio" | "demo" | "local" | null) => void;
+  /** 跨頁導航至策略中心時的指定分頁（消費後即清空；舊 "portfolio" 自動收斂回 "catalog"） */
+  pendingStrategyTab: V2StrategyTab | null;
+  setPendingStrategyTab: (tab: V2StrategyTabInput | null) => void;
 
   /** 側邊欄 */
   sidebarCollapsed: boolean;
@@ -151,7 +160,8 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
   setFocusedStrategyId: (id) => set({ focusedStrategyId: id }),
 
   pendingStrategyTab: null,
-  setPendingStrategyTab: (pendingStrategyTab) => set({ pendingStrategyTab }),
+  setPendingStrategyTab: (pendingStrategyTab) =>
+    set({ pendingStrategyTab: resolveStrategyTab(pendingStrategyTab) }),
 
   sidebarCollapsed: initSidebar.collapsed,
   sidebarWidth: initSidebar.width,

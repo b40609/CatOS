@@ -25,47 +25,41 @@ import type { DemoBotRunSummaryDTO } from "@/contracts";
 
 // ------------------------------------------------------------------ shared live instances store
 
-interface LiveInstancesSnapshot {
+export interface LiveInstancesSnapshot {
   data: InstancesResponse | null;
   error: string | null;
   loading: boolean;
+  fetchedAt: number | null;
+  hydratedFromCache: boolean;
 }
 
-const INSTANCES_PERSIST_KEY = "portfolio:instances";
+export const INSTANCES_PERSIST_KEY = "portfolio:instances";
+export const DEFAULT_INSTANCES_POLL_MS = 15_000;
 const MIN_REVALIDATE_MS = 4_000;
 
+function canonicalizeValue(val: unknown): unknown {
+  if (val === null || typeof val !== "object") return val;
+  if (Array.isArray(val)) return val.map(canonicalizeValue);
+  const obj = val as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    const v = obj[k];
+    if (v !== undefined) {
+      out[k] = canonicalizeValue(v);
+    }
+  }
+  return out;
+}
+
+/**
+ * 完整確定性指紋（涵蓋 InstancesResponse 全部欄位與巢狀結構，且對物件鍵順序免疫）：
+ * - 確保 HTTP 200 回應中任何安全／排程／風控／持倉／歸屬／事件欄位（如 scheduler.thread_alive）翻轉時，
+ *   100% 替換記憶體快照並觸發告警投影，絕不把舊快照標成最新。
+ * - 真正 HTTP 304 Not Modified 由物件參考相等（res === liveSnapshot.data）O(1) 短路。
+ */
 export function computeInstancesFingerprint(res: InstancesResponse): string {
-  const acc = res.account;
-  const instSig = res.instances
-    .map((i) => `${i.strategy_id}:${i.state}:${i.alloc_pct}:${i.multiplier}:${i.pnl_usdt}:${i.updated_at ?? ""}:${i.last_run?.ts ?? ""}:${i.pending_run ? 1 : 0}`)
-    .join("|");
-  const lastEv = res.events.length ? res.events[0]?.id ?? res.events.length : 0;
-  const lastOrd = res.recent_orders.length ? `${res.recent_orders[0]?.cl_ord_id ?? ""}:${res.recent_orders[0]?.state ?? ""}` : "";
-  const curveLen = res.equity_curve.length;
-  const curveTail = curveLen ? res.equity_curve[curveLen - 1]?.join(",") : "";
-  return [
-    acc?.ts ?? "noacc",
-    acc?.equity_usdt ?? "",
-    acc?.upl_usdt ?? "",
-    acc?.margin_usage_pct ?? "",
-    acc?.positions.length ?? 0,
-    acc?.pending_orders.length ?? 0,
-    acc?.algo_orders.length ?? 0,
-    res.kill_switch_engaged ? 1 : 0,
-    res.disaster_latched ? 1 : 0,
-    res.day_dd_pct ?? "",
-    res.fees_total_usdt ?? "",
-    res.funding_total_usdt ?? "",
-    res.orders_total_count ?? 0,
-    res.scheduler?.next_run_at ?? "",
-    res.scheduler?.error ?? "",
-    res.scheduler?.last_monitor_at ?? "",
-    lastEv,
-    lastOrd,
-    curveLen,
-    curveTail,
-    instSig,
-  ].join("#");
+  return JSON.stringify(canonicalizeValue(res));
 }
 
 function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerprint: string } {
@@ -73,13 +67,25 @@ function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerpri
     const persisted = readPersistedSnapshot<InstancesResponse>(INSTANCES_PERSIST_KEY);
     if (persisted?.value && Array.isArray(persisted.value.instances)) {
       return {
-        snapshot: { data: persisted.value, error: null, loading: false },
+        snapshot: {
+          data: persisted.value,
+          error: null,
+          loading: false,
+          fetchedAt: persisted.fetchedAt,
+          hydratedFromCache: true,
+        },
         fingerprint: computeInstancesFingerprint(persisted.value),
       };
     }
   }
   return {
-    snapshot: { data: null, error: null, loading: true },
+    snapshot: {
+      data: null,
+      error: null,
+      loading: true,
+      fetchedAt: null,
+      hydratedFromCache: false,
+    },
     fingerprint: "",
   };
 }
@@ -120,6 +126,17 @@ subscribeShowcaseMode(() => {
   lastFetchedAt = 0;
 });
 
+/** 重新由 sessionStorage 水合初始狀態（亦供測試模擬 F5 重整生命週期） */
+export function hydrateLiveInstancesFromStorage(): LiveInstancesSnapshot {
+  const next = loadInitialLiveSnapshot();
+  liveSnapshot = next.snapshot;
+  liveFingerprint = next.fingerprint;
+  lastFetchedAt = 0;
+  resetInstancesEtag();
+  emitLive();
+  return liveSnapshot;
+}
+
 export async function refreshLiveInstances(force = false): Promise<void> {
   if (!force && lastFetchedAt > 0 && liveSnapshot.data && Date.now() - lastFetchedAt < MIN_REVALIDATE_MS) {
     return;
@@ -131,19 +148,58 @@ export async function refreshLiveInstances(force = false): Promise<void> {
   const req = (async () => {
     try {
       const res = await instancesApi.list();
-      lastFetchedAt = Date.now();
-      writePersistedSnapshot(INSTANCES_PERSIST_KEY, res);
-      const fp = computeInstancesFingerprint(res);
-      if (fp === liveFingerprint && liveSnapshot.data !== null && liveSnapshot.error === null && !liveSnapshot.loading) {
+      const now = Date.now();
+      lastFetchedAt = now;
+      const isSameRef = res === liveSnapshot.data;
+      if (!isSameRef) {
+        writePersistedSnapshot(INSTANCES_PERSIST_KEY, res, undefined, now);
+      } else if (liveSnapshot.data) {
+        writePersistedSnapshot(INSTANCES_PERSIST_KEY, liveSnapshot.data, undefined, now);
+      }
+      const fp = isSameRef && liveFingerprint ? liveFingerprint : computeInstancesFingerprint(res);
+      const pollFloor = effectivePollMs() || DEFAULT_INSTANCES_POLL_MS;
+      if (
+        fp === liveFingerprint &&
+        liveSnapshot.data !== null &&
+        liveSnapshot.error === null &&
+        !liveSnapshot.loading
+      ) {
+        if (
+          !liveSnapshot.hydratedFromCache &&
+          liveSnapshot.fetchedAt !== null &&
+          now - liveSnapshot.fetchedAt < pollFloor
+        ) {
+          return;
+        }
+        liveSnapshot = {
+          data: liveSnapshot.data,
+          error: null,
+          loading: false,
+          fetchedAt: now,
+          hydratedFromCache: false,
+        };
+        emitLive();
         return;
       }
       liveFingerprint = fp;
-      liveSnapshot = { data: res, error: null, loading: false };
+      liveSnapshot = {
+        data: res,
+        error: null,
+        loading: false,
+        fetchedAt: now,
+        hydratedFromCache: false,
+      };
       emitLive();
     } catch (e) {
       const msg = (e as Error).message || "load_failed";
       if (liveSnapshot.error === msg && !liveSnapshot.loading) return;
-      liveSnapshot = { data: liveSnapshot.data, error: msg, loading: false };
+      liveSnapshot = {
+        data: liveSnapshot.data,
+        error: msg,
+        loading: false,
+        fetchedAt: liveSnapshot.fetchedAt,
+        hydratedFromCache: liveSnapshot.hydratedFromCache,
+      };
       emitLive();
     }
   })().finally(() => {
@@ -211,11 +267,11 @@ function subscribeLive(cb: () => void) {
   };
 }
 
-function getLiveSnapshot() {
+export function getLiveSnapshot() {
   return liveSnapshot;
 }
 
-export function useInstances(pollMs = 15000) {
+export function useInstances(pollMs = DEFAULT_INSTANCES_POLL_MS) {
   const { enabled: showcase } = useShowcaseMode();
   const snap = useSyncExternalStore(subscribeLive, getLiveSnapshot, getLiveSnapshot);
 
@@ -247,6 +303,9 @@ export function useInstances(pollMs = 15000) {
       data: showcaseCache,
       error: null as string | null,
       loading: showcaseCache === null,
+      fetchedAt: null as number | null,
+      hydratedFromCache: false,
+      pollMs,
       reload,
       showcase: true,
     };
@@ -256,6 +315,9 @@ export function useInstances(pollMs = 15000) {
     data: snap.data,
     error: snap.error,
     loading: snap.loading,
+    fetchedAt: snap.fetchedAt,
+    hydratedFromCache: snap.hydratedFromCache,
+    pollMs,
     reload,
     showcase: false,
   };
