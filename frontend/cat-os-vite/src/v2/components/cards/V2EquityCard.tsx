@@ -787,10 +787,46 @@ export function V2EquityCard() {
     ? "var(--v2-accent)"
     : "var(--v2-down)";
 
+  // 目前實際存在且可見、具備視覺圖元可高亮的圖層集合（防刪除／隱藏後孤兒 ID 卡死反灰）
+  const isolatableLayerIds = useMemo(() => {
+    const set = new Set<string>(["__main__"]);
+    for (const o of overlays) {
+      if (!hiddenLayerIds.has(o.instId)) set.add(o.instId);
+    }
+    for (const sid of strategyOverlays) {
+      const id = `bot:${sid}`;
+      if (!hiddenLayerIds.has(id)) set.add(id);
+    }
+    if (showDdPane) set.add("layer:dd");
+    if (flags.showHwm && !hiddenLayerIds.has("layer:hwm")) set.add("layer:hwm");
+    if (flags.showFills && !hiddenLayerIds.has("layer:fills")) set.add("layer:fills");
+    if (flags.showAlpha && overlays.length > 0 && !hiddenLayerIds.has("layer:alpha")) {
+      set.add("layer:alpha");
+    }
+    return set;
+  }, [
+    overlays,
+    strategyOverlays,
+    hiddenLayerIds,
+    showDdPane,
+    flags.showHwm,
+    flags.showFills,
+    flags.showAlpha,
+  ]);
+
+  const effectiveIsolatedLayerId =
+    isolatedLayerId && isolatableLayerIds.has(isolatedLayerId) ? isolatedLayerId : null;
+
+  useEffect(() => {
+    if (isolatedLayerId && !isolatableLayerIds.has(isolatedLayerId)) {
+      setIsolatedLayerId(null);
+    }
+  }, [isolatedLayerId, isolatableLayerIds]);
+
   // 懸停圖層膠囊獨立高亮（Isolate）透明度計算
   const seriesOpacity = (layerId: string, baseOpacity = 1) => {
-    if (!isolatedLayerId) return baseOpacity;
-    return isolatedLayerId === layerId ? 1 : 0.16;
+    if (!effectiveIsolatedLayerId) return baseOpacity;
+    return effectiveIsolatedLayerId === layerId ? 1 : 0.16;
   };
 
   // 右側末端防撞標籤
@@ -875,9 +911,29 @@ export function V2EquityCard() {
     return fillDots.filter((f) => Math.abs(f.idx - activeIdx) <= 2);
   }, [activeIdx, fillDots]);
 
+  const clearLayerUiState = (layerId: string) => {
+    setIsolatedLayerId((cur) => (cur === layerId ? null : cur));
+    setHiddenLayerIds((prev) => {
+      if (!prev.has(layerId)) return prev;
+      const next = new Set(prev);
+      next.delete(layerId);
+      return next;
+    });
+  };
+
+  const handleUpdateFlags = (patch: Partial<ChartLayerFlags>) => {
+    setFlags((prev) => ({ ...prev, ...patch }));
+    if (patch.showDrawdown === false) clearLayerUiState("layer:dd");
+    if (patch.showHwm === false) clearLayerUiState("layer:hwm");
+    if (patch.showFills === false) clearLayerUiState("layer:fills");
+    if (patch.showAlpha === false) clearLayerUiState("layer:alpha");
+    if (patch.logScale === false) clearLayerUiState("layer:log");
+  };
+
   const handleToggleOverlay = (instId: string, base: string) => {
     setOverlays((prev) => {
       if (prev.some((x) => x.instId === instId)) {
+        clearLayerUiState(instId);
         return prev.filter((x) => x.instId !== instId);
       }
       return [...prev, { instId, base, color: pickColorForOverlay(prev) }];
@@ -889,16 +945,24 @@ export function V2EquityCard() {
       setFocusedStrategyId(null);
       return;
     }
-    setStrategyOverlays((prev) =>
-      prev.includes(sid) ? prev.filter((x) => x !== sid) : [...prev, sid]
-    );
+    setStrategyOverlays((prev) => {
+      if (prev.includes(sid)) {
+        clearLayerUiState(`bot:${sid}`);
+        return prev.filter((x) => x !== sid);
+      }
+      return [...prev, sid];
+    });
   };
 
   const toggleHideLayer = (id: string) => {
     setHiddenLayerIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+        setIsolatedLayerId((cur) => (cur === id ? null : cur));
+      }
       return next;
     });
   };
@@ -932,6 +996,7 @@ export function V2EquityCard() {
       valueText?: string;
       loading?: boolean;
       error?: string;
+      isolatable?: boolean;
       onRemove: () => void;
     }> = [];
 
@@ -970,7 +1035,8 @@ export function V2EquityCard() {
         label: "回撤",
         color: "#D95360",
         valueText: `${maxDdPct.toFixed(2)}%`,
-        onRemove: () => setFlags((f) => ({ ...f, showDrawdown: false })),
+        isolatable: showDdPane,
+        onRemove: () => handleUpdateFlags({ showDrawdown: false }),
       });
     }
 
@@ -979,7 +1045,7 @@ export function V2EquityCard() {
         id: "layer:hwm",
         label: "HWM",
         color: "#C8A96E",
-        onRemove: () => setFlags((f) => ({ ...f, showHwm: false })),
+        onRemove: () => handleUpdateFlags({ showHwm: false }),
       });
     }
 
@@ -989,7 +1055,7 @@ export function V2EquityCard() {
         label: "成交",
         color: "#35B37E",
         valueText: `${fillDots.length}`,
-        onRemove: () => setFlags((f) => ({ ...f, showFills: false })),
+        onRemove: () => handleUpdateFlags({ showFills: false }),
       });
     }
 
@@ -1001,7 +1067,7 @@ export function V2EquityCard() {
         color: "#4CC3D1",
         valueText:
           lv !== null && lv !== undefined ? `${lv >= 0 ? "+" : ""}${lv.toFixed(1)}%` : undefined,
-        onRemove: () => setFlags((f) => ({ ...f, showAlpha: false })),
+        onRemove: () => handleUpdateFlags({ showAlpha: false }),
       });
     }
 
@@ -1010,7 +1076,8 @@ export function V2EquityCard() {
         id: "layer:log",
         label: "對數軸",
         color: "#9E8CE8",
-        onRemove: () => setFlags((f) => ({ ...f, logScale: false })),
+        isolatable: false,
+        onRemove: () => handleUpdateFlags({ logScale: false }),
       });
     }
 
@@ -1126,7 +1193,7 @@ export function V2EquityCard() {
             onToggleStrategyOverlay={toggleStrategyOverlay}
             onFocusStrategy={setFocusedStrategyId}
             flags={flags}
-            onUpdateFlags={(patch) => setFlags((prev) => ({ ...prev, ...patch }))}
+            onUpdateFlags={handleUpdateFlags}
             onResetAll={handleResetLayers}
             activeCount={activeLayerCount}
           />
@@ -1436,19 +1503,21 @@ export function V2EquityCard() {
           {/* On-Chart Layer HUD（微型態隱藏膠囊列，把 100% 高度讓給走勢曲線） */}
           {!isMicroH && (
             <div
+              onMouseLeave={() => setIsolatedLayerId(null)}
               className={`${isCompactH ? "mb-1" : "mb-1.5"} flex flex-wrap items-center gap-1.5 min-h-[20px] text-t1`}
               data-no-drag
             >
             {/* 主曲線狀態膠囊 */}
             <span
-              onMouseEnter={() => setIsolatedLayerId("__main__")}
+              onMouseEnter={() => hudLayers.length > 0 && setIsolatedLayerId("__main__")}
               onMouseLeave={() => setIsolatedLayerId(null)}
               className="v2-num inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 cursor-default transition-opacity"
               style={{
                 border: `1px solid ${mainStroke}55`,
                 background: `${mainStroke}14`,
                 color: "var(--v2-fg)",
-                opacity: isolatedLayerId && isolatedLayerId !== "__main__" ? 0.45 : 1,
+                opacity:
+                  effectiveIsolatedLayerId && effectiveIsolatedLayerId !== "__main__" ? 0.45 : 1,
               }}
             >
               <span className="h-[2px] w-2.5 rounded-full" style={{ background: mainStroke }} />
@@ -1470,12 +1539,19 @@ export function V2EquityCard() {
             {/* 各啟用圖層膠囊（懸停獨立高亮、單擊眼眸暫隱、× 移除） */}
             {hudLayers.map((layer) => {
               const hidden = hiddenLayerIds.has(layer.id);
+              const canIsolate = !hidden && layer.isolatable !== false;
               return (
                 <span
                   key={layer.id}
-                  onMouseEnter={() => !hidden && setIsolatedLayerId(layer.id)}
+                  onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
                   onMouseLeave={() => setIsolatedLayerId(null)}
-                  title={layer.error ? `載入異常：${layer.error}` : `${layer.label}（懸停獨立高亮）`}
+                  title={
+                    layer.error
+                      ? `載入異常：${layer.error}`
+                      : canIsolate
+                      ? `${layer.label}（懸停獨立高亮）`
+                      : layer.label
+                  }
                   className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
                   style={{
                     border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
@@ -1670,7 +1746,7 @@ export function V2EquityCard() {
                       d={buildPath(bs.values)}
                       fill="none"
                       stroke={bs.color}
-                      strokeWidth={isolatedLayerId === bs.id ? 2.2 : 1.6}
+                      strokeWidth={effectiveIsolatedLayerId === bs.id ? 2.2 : 1.6}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                       opacity={seriesOpacity(bs.id, 0.92)}
@@ -1684,7 +1760,7 @@ export function V2EquityCard() {
                       d={buildPath(ss.values)}
                       fill="none"
                       stroke={ss.color}
-                      strokeWidth={isolatedLayerId === ss.id ? 2.1 : 1.5}
+                      strokeWidth={effectiveIsolatedLayerId === ss.id ? 2.1 : 1.5}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                       opacity={seriesOpacity(ss.id, 0.88)}
@@ -1697,7 +1773,7 @@ export function V2EquityCard() {
                       d={buildPath(alphaSeries.values)}
                       fill="none"
                       stroke={alphaSeries.color}
-                      strokeWidth={isolatedLayerId === alphaSeries.id ? 2.1 : 1.5}
+                      strokeWidth={effectiveIsolatedLayerId === alphaSeries.id ? 2.1 : 1.5}
                       strokeDasharray="5 3"
                       strokeLinejoin="round"
                       strokeLinecap="round"
@@ -1710,7 +1786,7 @@ export function V2EquityCard() {
                     d={mainLineD}
                     fill="none"
                     stroke={mainStroke}
-                    strokeWidth={isolatedLayerId === "__main__" ? 2.5 : 2}
+                    strokeWidth={effectiveIsolatedLayerId === "__main__" ? 2.5 : 2}
                     strokeLinejoin="round"
                     strokeLinecap="round"
                     opacity={seriesOpacity("__main__", 1)}

@@ -421,29 +421,23 @@ export function ChartLayersPopover({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label="開啟圖表圖層與疊加選單"
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-t1 font-medium whitespace-nowrap transition-colors cursor-pointer"
+        title={activeCount > 0 ? `圖層設定（已啟用 ${activeCount}）` : "圖層設定"}
+        className="grid size-[26px] shrink-0 place-items-center rounded-[9px] transition-colors hover:bg-white/[0.06] hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] cursor-pointer"
         style={{
-          border:
-            open || activeCount > 0
-              ? "1px solid var(--v2-accent-ring)"
-              : "1px solid var(--v2-border)",
-          background: open ? "var(--v2-accent-soft)" : "transparent",
+          border: open
+            ? "1px solid var(--v2-accent-ring)"
+            : activeCount > 0
+            ? "1px solid rgba(255, 255, 255, 0.09)"
+            : "1px solid rgba(255, 255, 255, 0.055)",
+          background: open
+            ? "var(--v2-accent-soft)"
+            : activeCount > 0
+            ? "rgba(255, 255, 255, 0.035)"
+            : "rgba(255, 255, 255, 0.028)",
           color: open || activeCount > 0 ? "var(--v2-accent)" : "var(--v2-muted)",
         }}
       >
         <Layers className="size-3.5" />
-        <span>圖層</span>
-        {activeCount > 0 && (
-          <span
-            className="v2-num inline-grid min-w-[16px] h-4 place-items-center rounded px-1 text-t1 font-semibold"
-            style={{
-              background: "var(--v2-accent)",
-              color: "var(--v2-accent-ink)",
-            }}
-          >
-            {activeCount}
-          </span>
-        )}
       </button>
 
       {open &&
@@ -468,7 +462,7 @@ export function ChartLayersPopover({
           >
             {/* 頂部全域跨分類搜尋列 */}
             <div
-              className="flex shrink-0 items-center gap-2 px-3 py-2.5"
+              className="flex shrink-0 items-center gap-2 px-3 py-2.5 transition-colors focus-within:bg-white/[0.025]"
               style={{ borderBottom: "1px solid var(--v2-border)" }}
             >
               <Search className="size-3.5 shrink-0 text-muted-foreground" />
@@ -488,7 +482,7 @@ export function ChartLayersPopover({
                   }
                 }}
                 placeholder="搜尋任意幣種、Bot 曲線、回撤或分析層…"
-                className="flex-1 min-w-0 bg-transparent text-t2 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent text-t2 text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus-visible:outline-none"
               />
               {query && (
                 <button

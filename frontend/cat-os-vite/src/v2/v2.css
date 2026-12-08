@@ -221,10 +221,12 @@ body.v2-body {
   background: rgba(244, 236, 220, 0.28);
 }
 
-/* 焦點外框與數值等寬對齊 */
-:focus-visible {
-  outline: 1.5px solid var(--v2-accent);
-  outline-offset: 2px;
+/* 焦點外框（放進 @layer base，避免未分層規則蓋掉 focus:outline-none 與自訂 focus-visible 樣式）與數值等寬對齊 */
+@layer base {
+  :focus-visible {
+    outline: 1.5px solid var(--v2-accent);
+    outline-offset: 2px;
+  }
 }
 .v2-num {
   font-family: var(--v2-font-mono);
