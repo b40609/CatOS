@@ -1,16 +1,20 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useLayoutStore } from "@/state/layoutStore";
-import { WidgetGalleryDrawer } from "./widget-gallery-drawer";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+
+const loadWidgetGalleryDrawer = () =>
+  import("./widget-gallery-drawer").then((m) => ({ default: m.WidgetGalleryDrawer }));
+const LazyWidgetGalleryDrawer = lazy(loadWidgetGalleryDrawer);
 
 /**
  * 總覽頁頂部版面配置純淨圖示按鈕（與 Sentrix 右上 36px 無框線圖示群完全對齊）
  * - 點擊展開右側版面配置抽屜，支援全域快捷鍵 Alt + M / Alt + W
  */
 export function LayoutModeToolbar() {
-  const { profiles, currentProfileId } = useLayoutStore();
+  const profiles = useLayoutStore((s) => s.profiles);
+  const currentProfileId = useLayoutStore((s) => s.currentProfileId);
   const [isHubOpen, setIsHubOpen] = useState(false);
   const { language } = useI18n();
   const isZh = language === "zh-TW";
@@ -34,6 +38,7 @@ export function LayoutModeToolbar() {
         <button
           type="button"
           onClick={() => setIsHubOpen((prev) => !prev)}
+          onPointerEnter={() => { void loadWidgetGalleryDrawer(); }}
           aria-expanded={isHubOpen}
           aria-label={isZh ? "總覽版面配置" : "Overview layout"}
           title={
@@ -52,10 +57,14 @@ export function LayoutModeToolbar() {
         </button>
       </div>
 
-      <WidgetGalleryDrawer
-        isOpen={isHubOpen}
-        onClose={() => setIsHubOpen(false)}
-      />
+      {isHubOpen && (
+        <Suspense fallback={null}>
+          <LazyWidgetGalleryDrawer
+            isOpen={isHubOpen}
+            onClose={() => setIsHubOpen(false)}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

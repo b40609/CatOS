@@ -10,7 +10,8 @@ import { shortId } from "@/lib/format";
  */
 export function SimulationStatusStrip({ className }: { className?: string }) {
   const service = useCatStore((s) => s.service);
-  const connection = useCatStore((s) => s.connection);
+  const connStatus = useCatStore((s) => s.connection.status);
+  const connDetail = useCatStore((s) => s.connection.detail);
   const pending = useCatStore((s) => s.pendingCommand);
   const [busy, setBusy] = useState(false);
 
@@ -26,7 +27,7 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
   };
 
   const hasConnectionIssue =
-    connection.status === "error" || connection.status === "unavailable";
+    connStatus === "error" || connStatus === "unavailable";
   const hasAlert =
     hasConnectionIssue ||
     Boolean(service?.restart_required) ||
@@ -40,8 +41,8 @@ export function SimulationStatusStrip({ className }: { className?: string }) {
       {hasConnectionIssue && (
         <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-rose-300 font-medium">
           <span className="size-1.5 rounded-full bg-rose-400" />
-          {connection.status === "unavailable" ? "服務不可用" : "連線錯誤"}
-          {connection.detail ? ` · ${connection.detail}` : ""}
+          {connStatus === "unavailable" ? "服務不可用" : "連線錯誤"}
+          {connDetail ? ` · ${connDetail}` : ""}
         </span>
       )}
 

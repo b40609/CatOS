@@ -81,16 +81,14 @@ export function WidgetGalleryDrawer({ isOpen, onClose }: WidgetGalleryDrawerProp
   const [newProfileName, setNewProfileName] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const {
-    rootNode,
-    toggleCardStable,
-    applyLayoutPreset,
-    profiles,
-    currentProfileId,
-    applyProfile,
-    saveNewProfile,
-    deleteProfile,
-  } = useLayoutStore();
+  const rootNode = useLayoutStore((s) => s.rootNode);
+  const toggleCardStable = useLayoutStore((s) => s.toggleCardStable);
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
+  const profiles = useLayoutStore((s) => s.profiles);
+  const currentProfileId = useLayoutStore((s) => s.currentProfileId);
+  const applyProfile = useLayoutStore((s) => s.applyProfile);
+  const saveNewProfile = useLayoutStore((s) => s.saveNewProfile);
+  const deleteProfile = useLayoutStore((s) => s.deleteProfile);
 
   const activeProfile = profiles.find((p) => p.id === currentProfileId) || profiles[0];
   const customProfiles = profiles.filter((p) => !p.isSystem);

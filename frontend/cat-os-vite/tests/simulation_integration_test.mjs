@@ -36,7 +36,9 @@ const screens = process.env.CATOS_SCREENS ?? path.join(os.tmpdir(), 'catos-scree
 const evidence = await fs.mkdtemp(path.join(os.tmpdir(), 'catos-sim-integration-'));
 const homeLocksDir = path.join(os.homedir(), '.catos', 'local-simulation-locks');
 const locksBefore = existsSync(homeLocksDir) ? new Set(readdirSync(homeLocksDir)) : new Set();
-const origin = 'http://127.0.0.1:18890';
+const backendPort = Number(process.env.CATOS_TEST_BACKEND_PORT ?? 18870);
+const vitePort = Number(process.env.CATOS_TEST_VITE_PORT ?? 18890);
+const origin = `http://127.0.0.1:${vitePort}`;
 const passed = [];
 let backend, vite;
 async function check(name, body) { await body(); passed.push(name); console.log(`PASS ${name}`); }
@@ -52,15 +54,15 @@ async function portFree(port) {
 }
 const DECIMAL = /^-?\d+(\.\d+)?$/;
 try {
-  await portFree(18870); await portFree(18890);
-  backend = spawn(python, ['-B', '-m', 'tests.integration_http_fixture', evidence, '18870', 'real'],
+  await portFree(backendPort); await portFree(vitePort);
+  backend = spawn(python, ['-B', '-m', 'tests.integration_http_fixture', evidence, String(backendPort), 'real'],
     { cwd: repo, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let backendLog = '';
   backend.stdout.on('data', x => { backendLog += x; });
   backend.stderr.on('data', x => { backendLog += x; });
   await waitFor(async () => {
     if (backend.exitCode !== null) throw new Error(`fixture exited: ${backendLog}`);
-    return fetch('http://127.0.0.1:18870/api/workspace/simulation/version').then(r => r.ok).catch(() => false);
+    return fetch(`http://127.0.0.1:${backendPort}/api/workspace/simulation/version`).then(r => r.ok).catch(() => false);
   }, 'fixture readiness timeout');
 
   const source = await fs.readFile(path.join(frontend, 'vite.local-integration.ts'), 'utf8');
@@ -68,8 +70,8 @@ try {
   const { localIntegration } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
   const loaded = await loadConfigFromFile({}, path.join(frontend, 'vite.config.ts'));
   vite = await createServer({ ...loaded.config, root: frontend, configFile: false,
-    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(18870)],
-    server: { host: '127.0.0.1', port: 18890, strictPort: true } });
+    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort)],
+    server: { host: '127.0.0.1', port: vitePort, strictPort: true } });
   await vite.listen();
 
   const { useCatStore: store } = await vite.ssrLoadModule('/src/state/catStore.ts');
@@ -331,7 +333,7 @@ try {
     const leaked = locksAfter.filter(name => !locksBefore.has(name));
     assert.deepEqual(leaked, [], `integration test leaked lock files into ~/.catos/local-simulation-locks: ${leaked.join(', ')}`);
   });
-  await fs.writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed, backendLog, ports: [18870, 18890] }, null, 2));
+  await fs.writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed, backendLog, ports: [backendPort, vitePort] }, null, 2));
   console.log(`Evidence: ${evidence}`);
 } catch (error) {
   await fs.writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ passed, error: error.stack }, null, 2));

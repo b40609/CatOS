@@ -4,13 +4,14 @@
  * - 每列是一個獨立策略；操作鈕用 InstanceActions（啟用／暫停／繼續／停止），與策略中心同一套邏輯。
  * - 持倉是策略自己的帳本份額（last_qty × 標記價）；手續費與資金費不分策略，只在權益卡看帳戶合計。
  */
-import React, { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { Fragment, memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Link } from "@/lib/router";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
-import { InstanceActions, StatusPill } from "./instance-widgets";
+import { InstanceActions, StatusPill } from "./instance-controls";
 import type { PortfolioDashboard } from "@/state/dashboardData";
 import type { StrategyInstance } from "@/adapters/strategy-instances-adapter";
 import { formatClock, formatDateTime } from "@/lib/format";
@@ -54,22 +55,12 @@ function nextRunLabel(inst: StrategyInstance, nextRunAt: string | null | undefin
   return Number.isFinite(ms) ? `下次調倉 ${formatDateTime(ms)}` : "下次調倉 未排定";
 }
 
-export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }: { pf: PortfolioDashboard; className?: string; showHeader?: boolean }) {
+export const PortfolioBotsPositionsCard = memo(function PortfolioBotsPositionsCard({ pf, className, showHeader = true }: { pf: PortfolioDashboard; className?: string; showHeader?: boolean }) {
   const data = pf.data;
   const [filter, setFilter] = useState<Filter>("all");
   const [expandedId, setExpandedId] = useState<string | null | undefined>(undefined);
   const cardRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState({ width: 760, height: 280 });
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) setDims({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const dims = useStableSize(cardRef, { width: 760, height: 280 }, 2);
 
   const isFlat = dims.height < 210;
   // 可選欄位依「實際量到的表格寬度」逐級收起（3 = 走勢線＋資金＋狀態、2 = 資金＋狀態、1 = 狀態、0 = 全收），
@@ -79,6 +70,15 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
   // 全收之後仍放不下（例如卡寬 500–620 又有帶倉資料）就改用卡片清單，不出水平捲軸
   const [cardFallback, setCardFallback] = useState(false);
   const widthBucket = Math.round(dims.width / 16);
+  const fig = useMemo(() => (data ? portfolioFigures(data) : null), [data]);
+  const marks = data?.account?.marks;
+  const instances = data?.instances ?? [];
+  const isOpen = (inst: StrategyInstance) => strategyLegs(inst, marks).length > 0;
+  const openCount = instances.filter(isOpen).length;
+  const rows = filter === "open" ? instances.filter(isOpen) : instances;
+  const pendingOrders = data?.account?.pending_orders ?? [];
+  const activeExpandedId = expandedId === undefined ? rows[0]?.strategy_id ?? null : expandedId;
+
   useLayoutEffect(() => {
     setColLevel(3);
     setCardFallback(false);
@@ -90,7 +90,7 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
     if (t.scrollWidth <= host.clientWidth + 1) return;
     if (colLevel > 0) setColLevel((v) => Math.max(0, v - 1));
     else setCardFallback(true);
-  });
+  }, [widthBucket, colLevel, cardFallback, rows.length, filter, activeExpandedId]);
   const isCardMode = dims.width < 480 || cardFallback;
   const showRiskCol = colLevel >= 1;
   const showPriceCol = colLevel >= 2;
@@ -99,14 +99,6 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
   // 展開列的明細格數依卡寬決定（不是視窗寬度的 lg:），避免窄卡硬排 6 欄把最後一欄擠出卡外
   const detailCols = dims.width >= 900 ? "grid-cols-6" : dims.width >= 600 ? "grid-cols-3" : "grid-cols-2";
 
-  const fig = useMemo(() => (data ? portfolioFigures(data) : null), [data]);
-  const marks = data?.account?.marks;
-  const instances = data?.instances ?? [];
-  const isOpen = (inst: StrategyInstance) => strategyLegs(inst, marks).length > 0;
-  const openCount = instances.filter(isOpen).length;
-  const rows = filter === "open" ? instances.filter(isOpen) : instances;
-  const pendingOrders = data?.account?.pending_orders ?? [];
-  const activeExpandedId = expandedId === undefined ? rows[0]?.strategy_id ?? null : expandedId;
   const toggle = (id: string) => setExpandedId(activeExpandedId === id ? null : id);
   const reload = pf.reload;
 
@@ -422,4 +414,4 @@ export function PortfolioBotsPositionsCard({ pf, className, showHeader = true }:
       </div>
     </div>
   );
-}
+});

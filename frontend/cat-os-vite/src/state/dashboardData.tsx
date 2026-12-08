@@ -7,7 +7,7 @@
  */
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import type { InstancesResponse } from '@/adapters/strategy-instances-adapter';
-import { useInstances } from '@/components/catos/instance-widgets';
+import { useInstances } from '@/state/instancesStore';
 import { PORTFOLIO_ENV_LABEL } from '@/lib/portfolio-dashboard';
 
 export interface PortfolioDashboard {
@@ -22,6 +22,13 @@ export interface PortfolioDashboard {
 const PortfolioDashboardContext = createContext<PortfolioDashboard | null>(null);
 
 export function PortfolioDashboardProvider({ children, pollMs = 15000 }: { children: ReactNode; pollMs?: number }) {
+  // 若已被全站外層 PortfolioDashboardProvider 包裹，直接透傳避免雙重訂閱與 Context 重建
+  const existing = useContext(PortfolioDashboardContext);
+  if (existing) return <>{children}</>;
+  return <PortfolioDashboardProviderInner pollMs={pollMs}>{children}</PortfolioDashboardProviderInner>;
+}
+
+function PortfolioDashboardProviderInner({ children, pollMs = 15000 }: { children: ReactNode; pollMs?: number }) {
   const { data, error, loading, reload, showcase } = useInstances(pollMs);
   const value = useMemo<PortfolioDashboard>(
     () => ({

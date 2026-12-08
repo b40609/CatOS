@@ -1,5 +1,6 @@
 import { positionValueUsdt } from "@/lib/format";
-import { useState, useMemo, useRef, useEffect } from "react";
+import { memo, useMemo, useRef, useState } from "react";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
 import { cn } from "@/lib/utils";
@@ -408,27 +409,12 @@ function buildPortfolioDonut(data: InstancesResponse | null, viewMode: DonutView
  * - 超扁橫條：左小圓環＋右側 2 欄緊湊網格（一次看清不捲動）
  * - 標準／寬大橫式：圓環與明細尺寸隨容器實測寬高自由放大縮小，無硬性尺寸死鎖
  */
-export function AllocationDonutCard({ className }: { className?: string }) {
+export const AllocationDonutCard = memo(function AllocationDonutCard({ className }: { className?: string }) {
   const [viewMode, setViewMode] = useState<DonutViewMode>("bots");
   const [hudUnit, setHudUnit] = useState<HudUnit>("pct");
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [dimensions, setDimensions] = useState({ width: 580, height: 260 });
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setDimensions({
-          width: entry.contentRect.width,
-          height: entry.contentRect.height,
-        });
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+  const dimensions = useStableSize(containerRef, { width: 580, height: 260 }, 2);
 
   const { width: cardW, height: cardH } = dimensions;
   // 依容器寬高比自動判定三種形態
@@ -1321,7 +1307,7 @@ export function AllocationDonutCard({ className }: { className?: string }) {
                     {!item.hidePct && (
                       <div className="h-1 w-full rounded-full bg-white/[0.07] overflow-hidden">
                         <div
-                          className="h-full rounded-full transition-all duration-200"
+                          className="h-full rounded-full transition-[width,opacity] duration-150"
                           style={{
                             width: `${barWidth}%`,
                             backgroundColor: item.color,
@@ -1340,4 +1326,4 @@ export function AllocationDonutCard({ className }: { className?: string }) {
       </div>
     </div>
   );
-}
+});

@@ -8,7 +8,7 @@ import { fetchDemoBotOverview } from '@/adapters/demo-bot-api-adapter';
 import { isPreviewPickMode } from '@/adapters/preview-pick-fixture';
 import { buildShowcaseDemoBotOverview, subscribeShowcaseMode } from '@/adapters/showcase-mode';
 import { fetchReplayOverview } from '@/adapters/replay-api-adapter';
-import type { ResearchCatalog } from '@/adapters/research-api-adapter';
+import { researchApi, type ResearchCatalog } from '@/adapters/research-api-adapter';
 import type { DemoBotOverviewDTO } from '@/contracts/demo-bot';
 import type { ReplayOverviewDTO } from '@/contracts/replay';
 
@@ -48,11 +48,11 @@ function publish(next: OverviewSignals) {
 
 async function fetchCatalogSafe(signal?: AbortSignal): Promise<{ data: ResearchCatalog | null; error: string | null }> {
   try {
-    const res = await fetch('/api/research/catalog', { headers: { Accept: 'application/json' }, signal });
-    if (!res.ok) return { data: null, error: `http_${res.status}` };
-    return { data: (await res.json()) as ResearchCatalog, error: null };
-  } catch {
-    return { data: null, error: 'network_error' };
+    const data = await researchApi.getCatalog(signal);
+    return { data, error: null };
+  } catch (err: any) {
+    const detail = typeof err?.detail === 'string' ? err.detail : 'network_error';
+    return { data: null, error: detail };
   }
 }
 

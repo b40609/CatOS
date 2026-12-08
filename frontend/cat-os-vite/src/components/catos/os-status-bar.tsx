@@ -1,6 +1,6 @@
 import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Link } from "@/lib/router";
-import { useInstances, useNow, untilText } from "@/components/catos/instance-widgets";
+import { useInstances, useNow, untilText } from "@/state/instancesStore";
 import { usePersonalOs } from "@/state/personalOsStore";
 import { cn } from "@/lib/utils";
 
@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils";
  * - 可於 CatOS 控制中心隨時開關
  */
 export function OsStatusBar({ leftOffset }: { leftOffset: number }) {
-  const { showStatusBar, overviewLayout } = usePersonalOs();
+  const showStatusBar = usePersonalOs((s) => s.showStatusBar);
+  const overviewLayout = usePersonalOs((s) => s.overviewLayout);
   const { data } = useInstances(20000);
   const now = useNow(30000);
 

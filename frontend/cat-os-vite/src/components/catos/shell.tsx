@@ -1,4 +1,4 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { AccountMenu } from "@/components/catos/account-menu";
 import {
   Bot,
@@ -21,16 +21,43 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useI18n } from "@/lib/i18n";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ControlCenterPopover } from "@/components/catos/control-center-popover";
 import { Repeat2, Layers, Telescope, History, Compass } from "lucide-react";
 import { NotificationsPopover } from "@/components/catos/notifications-popover";
-import { CommandPalette } from "@/components/catos/command-palette";
 import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
+import { useRouter } from "@/lib/router";
+import { notifySidebarAnimating, setSidebarDragging } from "@/lib/sidebar-motion";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
+
+const loadCommandPalette = () =>
+  import("@/components/catos/command-palette").then((m) => ({ default: m.CommandPalette }));
+const LazyCommandPalette = lazy(loadCommandPalette);
+
+interface ShellLayoutContextValue {
+  persistent: boolean;
+  setDashboardTools: (tools: ReactNode) => void;
+}
+
+const ShellLayoutContext = createContext<ShellLayoutContextValue>({
+  persistent: false,
+  setDashboardTools: () => {},
+});
 import {
   useSidebarStore,
   MIN_SIDEBAR_WIDTH,
@@ -174,20 +201,78 @@ const MOBILE_PRIMARY_TABS: {
   { to: "/strategies", labelZh: "策略", labelEn: "Strategy", icon: Layers },
 ];
 
-export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
-  const {
-    collapsed,
-    sidebarWidth,
-    openGroups,
-    setCollapsed,
-    setSidebarWidth,
-    resetSidebarWidth,
-    toggleCollapsed,
-    toggleGroup,
-    ensureGroupOpen,
-  } = useSidebarStore();
+/** 頂部極細路由載入進度條：僅在 lazy chunk 載入超過 80ms 時顯現，完全不遮擋畫面。 */
+function RoutePendingBar({ pending }: { pending: boolean }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!pending) {
+      setVisible(false);
+      return;
+    }
+    const t = window.setTimeout(() => setVisible(true), 80);
+    return () => window.clearTimeout(t);
+  }, [pending]);
+  if (!visible) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] overflow-hidden bg-transparent"
+    >
+      <div className="catos-route-bar h-full w-1/2 bg-gradient-to-r from-transparent via-primary to-transparent" />
+    </div>
+  );
+}
 
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+/** 全站持久化外殼（掛載於 App.tsx 頂層）：切換路由時側邊欄與頂欄 0ms 零卸載、零重建。 */
+export function PersistentShell({ children }: { children: ReactNode }) {
+  const [slotTools, setSlotTools] = useState<ReactNode>(undefined);
+  const ctxValue = useMemo<ShellLayoutContextValue>(
+    () => ({ persistent: true, setDashboardTools: setSlotTools }),
+    [],
+  );
+  return (
+    <ShellLayoutContext.Provider value={ctxValue}>
+      <ShellFrame dashboardTools={slotTools}>{children}</ShellFrame>
+    </ShellLayoutContext.Provider>
+  );
+}
+
+export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
+  const { persistent, setDashboardTools } = useContext(ShellLayoutContext);
+
+  useLayoutEffect(() => {
+    if (!persistent) return;
+    setDashboardTools(dashboardTools);
+    return () => setDashboardTools(undefined);
+  }, [persistent, dashboardTools, setDashboardTools]);
+
+  if (persistent) {
+    return <>{children}</>;
+  }
+  return <ShellFrame dashboardTools={dashboardTools}>{children}</ShellFrame>;
+}
+
+function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
+  const collapsed = useSidebarStore((s) => s.collapsed);
+  const sidebarWidth = useSidebarStore((s) => s.sidebarWidth);
+  const openGroups = useSidebarStore((s) => s.openGroups);
+  const setCollapsed = useSidebarStore((s) => s.setCollapsed);
+  const setSidebarWidth = useSidebarStore((s) => s.setSidebarWidth);
+  const resetSidebarWidth = useSidebarStore((s) => s.resetSidebarWidth);
+  const toggleCollapsedRaw = useSidebarStore((s) => s.toggleCollapsed);
+  const toggleGroup = useSidebarStore((s) => s.toggleGroup);
+  const ensureGroupOpen = useSidebarStore((s) => s.ensureGroupOpen);
+
+  const toggleCollapsed = useCallback(() => {
+    notifySidebarAnimating(175);
+    toggleCollapsedRaw();
+  }, [toggleCollapsedRaw]);
+
+  const { path: pathname, isPending: isRoutePending } = useRouter();
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const prevEffectiveWidthRef = useRef<number | null>(null);
   // 不在側欄的頁面（帳戶、策略詳情、相容子頁）也要顯示正確的頂列頁名，不能退回「帳戶總覽」
   const current =
     ALL_ITEMS.find((n) => n.to === pathname) ??
@@ -261,35 +346,57 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   const handleResizerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsResizing(true);
+    setSidebarDragging(true);
     const startX = e.clientX;
     const startW = collapsedRef.current ? FOLDED_SIDEBAR_WIDTH : sidebarWidthRef.current;
+    let latestW = startW;
+    let rafId: number | null = null;
+
+    const applyLiveCssWidth = (w: number) => {
+      const px = `${Math.round(w)}px`;
+      // 直接更新非繼承屬性 width / paddingLeft，杜絕在根容器改 CSS 變數觸發全頁 1,000+ 節點 Style Recalculation
+      if (asideRef.current) asideRef.current.style.width = px;
+      if (workspaceRef.current) workspaceRef.current.style.paddingLeft = px;
+    };
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       const deltaX = moveEvent.clientX - startX;
       const rawTarget = startW + deltaX;
-
-      if (collapsedRef.current) {
-        if (rawTarget > EXPAND_THRESHOLD) {
-          collapsedRef.current = false;
-          setCollapsed(false);
-          setSidebarWidth(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, rawTarget)));
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (collapsedRef.current) {
+          if (rawTarget > EXPAND_THRESHOLD) {
+            const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(rawTarget)));
+            collapsedRef.current = false;
+            latestW = clamped;
+            setCollapsed(false);
+            applyLiveCssWidth(clamped);
+          }
+          return;
         }
-        return;
-      }
 
-      if (rawTarget < COLLAPSE_THRESHOLD) {
-        collapsedRef.current = true;
-        setCollapsed(true);
-        return;
-      }
+        if (rawTarget < COLLAPSE_THRESHOLD) {
+          collapsedRef.current = true;
+          latestW = FOLDED_SIDEBAR_WIDTH;
+          setCollapsed(true);
+          applyLiveCssWidth(FOLDED_SIDEBAR_WIDTH);
+          return;
+        }
 
-      collapsedRef.current = false;
-      setCollapsed(false);
-      setSidebarWidth(Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, rawTarget)));
+        const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(rawTarget)));
+        latestW = clamped;
+        applyLiveCssWidth(clamped);
+      });
     };
 
     const onPointerUp = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       setIsResizing(false);
+      if (!collapsedRef.current) {
+        setSidebarWidth(latestW, true);
+      }
+      setSidebarDragging(false);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
@@ -302,6 +409,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
 
   const handleResizerDblClick = () => {
     collapsedRef.current = false;
+    notifySidebarAnimating(175);
     resetSidebarWidth();
   };
 
@@ -333,10 +441,44 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         }
         e.preventDefault();
         toggleCollapsed();
+        return;
+      }
+      if (e.key === "Escape") {
+        setCmdOpen(false);
+        return;
+      }
+      if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        void loadCommandPalette();
+        setCmdOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        void loadCommandPalette();
+        setCmdOpen(true);
       }
     };
+    const openFromEvent = () => {
+      void loadCommandPalette();
+      setCmdOpen(true);
+    };
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("catos-open-command-palette", openFromEvent);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("catos-open-command-palette", openFromEvent);
+    };
   }, [toggleCollapsed]);
 
   // 手機固定視口殼下文件不該有捲動量。iOS 會為了露出輸入框把整個視窗往上推，
@@ -371,8 +513,48 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   }, [isMobile]);
 
   const openCommandPalette = () => {
-    window.dispatchEvent(new CustomEvent("catos-open-command-palette"));
+    void loadCommandPalette();
+    setCmdOpen(true);
   };
+
+  // 收合／展開採 FLIP GPU transform，且只改非繼承屬性 width/paddingLeft（零全樹 Style Recalc、零逐幀 Layout）
+  useLayoutEffect(() => {
+    const prevW = prevEffectiveWidthRef.current;
+    prevEffectiveWidthRef.current = effectiveWidth;
+    if (
+      prevW === null ||
+      prevW === effectiveWidth ||
+      isMobile ||
+      isResizing ||
+      !workspaceRef.current
+    ) {
+      return;
+    }
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const ws = workspaceRef.current;
+    if (reduced || typeof ws.animate !== "function") return;
+
+    const delta = prevW - effectiveWidth;
+    if (Math.abs(delta) < 4) return;
+    ws.style.willChange = "transform";
+    const anim = ws.animate(
+      [
+        { transform: `translate3d(${delta}px, 0, 0)` },
+        { transform: "translate3d(0, 0, 0)" },
+      ],
+      {
+        duration: 160,
+        easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+      },
+    );
+    const clearWillChange = () => {
+      ws.style.willChange = "";
+    };
+    anim.onfinish = clearWillChange;
+    anim.oncancel = clearWillChange;
+  }, [effectiveWidth, isMobile, isResizing]);
 
   const isMobileMoreActive =
     !MOBILE_PRIMARY_TABS.some((tab) => tab.to === pathname);
@@ -387,14 +569,13 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         isMobile ? "fixed inset-0 flex flex-col overflow-hidden" : "min-h-[100dvh] overflow-x-clip"
       )}
     >
+      <RoutePendingBar pending={isRoutePending} />
       {/* ==================== 桌機側邊欄（1:1 對標 Sentrix：品牌+回測圖表 / 獨立捲動分類 / 極簡底部+收合） ==================== */}
       {!isMobile && (
         <aside
-          style={{ width: effectiveWidth }}
-          className={cn(
-            "fixed inset-y-0 left-0 z-30 flex flex-col border-r border-white/[0.07] bg-sidebar select-none",
-            !isResizing && "transition-[width] duration-200 ease-out"
-          )}
+          ref={asideRef}
+          style={{ width: `${effectiveWidth}px` }}
+          className="fixed inset-y-0 left-0 z-30 flex flex-col border-r border-white/[0.07] bg-sidebar select-none [contain:layout_style]"
         >
           {/* 寬度拖曳分隔條 */}
           <div
@@ -576,32 +757,40 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                     )}
                   </button>
 
-                  {isOpen && (
-                    <div className="mt-1 space-y-0.5">
-                      {group.items.map((item) => {
-                        const isItemActive = isNavItemActive(item.to, pathname);
-                        const ItemIcon = ITEM_ICONS[item.to] ?? Compass;
-                        return (
-                          <Link
-                            key={item.to}
-                            to={item.to}
-                            aria-current={isItemActive ? "page" : undefined}
-                            className={cn(
-                              "flex h-9 items-center gap-2.5 rounded-lg pl-5 pr-3 text-t4 transition-colors",
-                              isItemActive
-                                ? "bg-white/[0.08] font-semibold text-foreground"
-                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
-                            )}
-                          >
-                            <ItemIcon className="size-4 shrink-0" strokeWidth={1.65}/><NavLabel zh={item.name} en={item.sub} />
-                            {isItemActive && (
-                              <span className="size-1.5 shrink-0 rounded-full bg-primary" />
-                            )}
-                          </Link>
-                        );
-                      })}
+                  <div
+                    className={cn(
+                      "grid transition-[grid-template-rows,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]",
+                      isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+                    )}
+                  >
+                    <div className="overflow-hidden">
+                      <div className="mt-1 space-y-0.5">
+                        {group.items.map((item) => {
+                          const isItemActive = isNavItemActive(item.to, pathname);
+                          const ItemIcon = ITEM_ICONS[item.to] ?? Compass;
+                          return (
+                            <Link
+                              key={item.to}
+                              to={item.to}
+                              tabIndex={isOpen ? undefined : -1}
+                              aria-current={isItemActive ? "page" : undefined}
+                              className={cn(
+                                "flex h-9 items-center gap-2.5 rounded-lg pl-5 pr-3 text-t4 transition-colors duration-100 active:scale-[0.99]",
+                                isItemActive
+                                  ? "bg-white/[0.08] font-semibold text-foreground"
+                                  : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                              )}
+                            >
+                              <ItemIcon className="size-4 shrink-0" strokeWidth={1.65}/><NavLabel zh={item.name} en={item.sub} />
+                              {isItemActive && (
+                                <span className="size-1.5 shrink-0 rounded-full bg-primary" />
+                              )}
+                            </Link>
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               );
             })}
@@ -691,7 +880,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
           onMouseEnter={cancelFlyoutClose}
           onMouseLeave={scheduleFlyoutClose}
           style={{ left: FOLDED_SIDEBAR_WIDTH + 6, top: flyout.top }}
-          className="fixed z-50 w-[208px] rounded-2xl border border-white/[0.14] bg-popover/98 p-1.5 shadow-[0_24px_60px_rgba(0,0,0,0.92)] ring-1 ring-white/[0.05] backdrop-blur-2xl animate-in fade-in slide-in-from-left-1 duration-120"
+          className="fixed z-50 w-[208px] rounded-2xl border border-white/[0.14] bg-popover p-1.5 shadow-[0_20px_52px_rgba(0,0,0,0.88)] ring-1 ring-white/[0.05] catos-pop-enter"
         >
           <div className="px-2.5 py-1.5 text-t2 font-semibold text-muted-foreground">
             {isZh ? flyout.group.titleZh : flyout.group.titleEn}
@@ -721,22 +910,22 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         </div>
       )}
 
-      {/* ==================== 主工作區容器 ==================== */}
+      {/* ==================== 主工作區容器（FLIP GPU 滑移，零逐幀 padding-left 重排與零全樹 CSS 變數污染） ==================== */}
       <div
-        style={{ paddingLeft: effectiveWidth }}
+        ref={workspaceRef}
+        style={isMobile ? undefined : { paddingLeft: `${effectiveWidth}px` }}
         className={cn(
           "min-w-0",
           isMobile && "flex min-h-0 flex-1 flex-col",
-          !isResizing && "transition-[padding] duration-200 ease-out"
         )}
       >
-        {/* 56px 頂部導覽列（1:1 復刻 Sentrix 頂列：圓角搜尋 + 分段切換 + 36px 純淨圖示群 + 右上光球帳號） */}
+        {/* 56px 頂部導覽列（移除全寬 backdrop-blur-xl，捲動 0 GPU 模糊重繪） */}
         <header
           className={cn(
-            "z-30 flex items-center justify-between gap-2.5 border-b border-white/[0.07] px-3.5 lg:px-5",
+            "z-30 flex items-center justify-between gap-2.5 border-b border-white/[0.07] px-3.5 lg:px-5 [contain:layout_style]",
             isMobile
               ? "relative shrink-0 h-[calc(3.5rem+var(--safe-top))] pt-[var(--safe-top)] bg-background"
-              : "sticky top-0 h-14 bg-background/95 backdrop-blur-xl"
+              : "sticky top-0 h-14 bg-background/95"
           )}
         >
           {/* 左側：行動端 Logo+搜尋膠囊 / 桌機搜尋膠囊+頁名 */}
@@ -762,6 +951,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 <button
                   type="button"
                   onClick={openCommandPalette}
+                  onPointerEnter={() => { void loadCommandPalette(); }}
                   className="flex h-9 w-56 lg:w-64 items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.05] px-3.5 text-t3 text-muted-foreground transition-colors hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-foreground cursor-pointer"
                 >
                   <Search className="size-3.5 shrink-0" />
@@ -817,7 +1007,9 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               "min-h-0 flex-1 overflow-y-auto overflow-x-clip overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] pb-6"
           )}
         >
-          {children}
+          <div key={pathname} className="catos-page-enter min-w-0">
+            {children}
+          </div>
         </main>
       </div>
 
@@ -960,8 +1152,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
         </>
       )}
 
-      {/* 全域快捷指令台 (Ctrl + K / /) */}
-      <CommandPalette />
+      {/* 全域快捷指令台 (Ctrl + K / /)：僅在開啟時動態載入 cmdk 與對話框 */}
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandPalette open={cmdOpen} onOpenChange={setCmdOpen} />
+        </Suspense>
+      )}
     </div>
   );
 }

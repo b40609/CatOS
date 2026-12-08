@@ -18,6 +18,8 @@
  * 4. Preserves 403, 409 (busy/restart), 413, 415, 422, 503 error details.
  */
 
+import { getCached, invalidateCache, swrFetch } from '@/lib/swr-cache';
+
 export interface ResearchVersion {
   instance_id: string;
   pid: number;
@@ -631,56 +633,87 @@ async function handleResponse<T>(res: Response): Promise<T> {
 // ==================== Strict Real HTTP Client ====================
 
 export const researchApi = {
+  getCachedVersion(): ResearchVersion | undefined {
+    return getCached<ResearchVersion>('research:version');
+  },
+
+  getCachedCatalog(): ResearchCatalog | undefined {
+    return getCached<ResearchCatalog>('research:catalog');
+  },
+
+  getCachedRuns(): ResearchRunStatus[] | undefined {
+    return getCached<ResearchRunStatus[]>('research:runs');
+  },
+
+  getCachedRunResult<T = BacktestResultPayload>(runId: string): T | undefined {
+    return getCached<T>(`research:result:${runId}`);
+  },
+
   /**
    * Fetch current research service version and build identity
    */
-  async getVersion(signal?: AbortSignal): Promise<ResearchVersion> {
-    try {
-      const res = await fetch('/api/research/version', {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
-      return await handleResponse<ResearchVersion>(res);
-    } catch (err: any) {
-      if (err instanceof ResearchApiError) throw err;
-      if (err.name === 'AbortError') throw err;
-      throw new ResearchApiError(0, 'network_error', '無法連線至研究 API 服務 (127.0.0.1:8770)');
-    }
+  async getVersion(signal?: AbortSignal, force = false): Promise<ResearchVersion> {
+    return swrFetch<ResearchVersion>(
+      'research:version',
+      async () => {
+        try {
+          const res = await fetch('/api/research/version', {
+            headers: { Accept: 'application/json' },
+          });
+          return await handleResponse<ResearchVersion>(res);
+        } catch (err: any) {
+          if (err instanceof ResearchApiError) throw err;
+          if (err.name === 'AbortError') throw err;
+          throw new ResearchApiError(0, 'network_error', '無法連線至研究 API 服務 (127.0.0.1:8770)');
+        }
+      },
+      { ttlMs: 30_000, force, signal },
+    );
   },
 
   /**
    * Fetch registered catalog, strategy metadata, limits, and defaults
    */
-  async getCatalog(signal?: AbortSignal): Promise<ResearchCatalog> {
-    try {
-      const res = await fetch('/api/research/catalog', {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
-      return await handleResponse<ResearchCatalog>(res);
-    } catch (err: any) {
-      if (err instanceof ResearchApiError) throw err;
-      if (err.name === 'AbortError') throw err;
-      throw new ResearchApiError(0, 'network_error', '無法載入研究目錄契約');
-    }
+  async getCatalog(signal?: AbortSignal, force = false): Promise<ResearchCatalog> {
+    return swrFetch<ResearchCatalog>(
+      'research:catalog',
+      async () => {
+        try {
+          const res = await fetch('/api/research/catalog', {
+            headers: { Accept: 'application/json' },
+          });
+          return await handleResponse<ResearchCatalog>(res);
+        } catch (err: any) {
+          if (err instanceof ResearchApiError) throw err;
+          if (err.name === 'AbortError') throw err;
+          throw new ResearchApiError(0, 'network_error', '無法載入研究目錄契約');
+        }
+      },
+      { ttlMs: 60_000, force, signal },
+    );
   },
 
   /**
    * Fetch historical research task items (backtests, optimizations, validations)
    */
-  async getRuns(signal?: AbortSignal): Promise<ResearchRunStatus[]> {
-    try {
-      const res = await fetch('/api/research/runs', {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
-      const data = await handleResponse<{ items: ResearchRunStatus[] }>(res);
-      return data.items || [];
-    } catch (err: any) {
-      if (err instanceof ResearchApiError) throw err;
-      if (err.name === 'AbortError') throw err;
-      throw new ResearchApiError(0, 'network_error', '無法取得歷史研究任務清單');
-    }
+  async getRuns(signal?: AbortSignal, force = false): Promise<ResearchRunStatus[]> {
+    return swrFetch<ResearchRunStatus[]>(
+      'research:runs',
+      async () => {
+        try {
+          const res = await fetch('/api/research/runs', {
+            headers: { Accept: 'application/json' },
+          });
+          const data = await handleResponse<{ items: ResearchRunStatus[] }>(res);
+          return data.items || [];
+        } catch (err: any) {
+          if (err instanceof ResearchApiError) throw err;
+          if (err.name === 'AbortError') throw err;
+          throw new ResearchApiError(0, 'network_error', '無法取得歷史研究任務清單');
+        }
+      },
+      { ttlMs: 5_000, force, signal },
+    );
   },
 
   /**
@@ -692,7 +725,11 @@ export const researchApi = {
         headers: { Accept: 'application/json' },
         signal,
       });
-      return await handleResponse<ResearchRunStatus>(res);
+      const status = await handleResponse<ResearchRunStatus>(res);
+      if (status.status === 'complete' || status.status === 'failed') {
+        invalidateCache('research:runs');
+      }
+      return status;
     } catch (err: any) {
       if (err instanceof ResearchApiError) throw err;
       if (err.name === 'AbortError') throw err;
@@ -704,17 +741,22 @@ export const researchApi = {
    * Fetch complete JSON result for a completed task (requires status === 'complete')
    */
   async getRunResult<T = BacktestResultPayload>(runId: string, signal?: AbortSignal): Promise<T> {
-    try {
-      const res = await fetch(`/api/research/runs/${encodeURIComponent(runId)}/result`, {
-        headers: { Accept: 'application/json' },
-        signal,
-      });
-      return await handleResponse<T>(res);
-    } catch (err: any) {
-      if (err instanceof ResearchApiError) throw err;
-      if (err.name === 'AbortError') throw err;
-      throw new ResearchApiError(0, 'network_error', `無法讀取研究結果 JSON [${runId}]`);
-    }
+    return swrFetch<T>(
+      `research:result:${runId}`,
+      async () => {
+        try {
+          const res = await fetch(`/api/research/runs/${encodeURIComponent(runId)}/result`, {
+            headers: { Accept: 'application/json' },
+          });
+          return await handleResponse<T>(res);
+        } catch (err: any) {
+          if (err instanceof ResearchApiError) throw err;
+          if (err.name === 'AbortError') throw err;
+          throw new ResearchApiError(0, 'network_error', `無法讀取研究結果 JSON [${runId}]`);
+        }
+      },
+      { ttlMs: 600_000, signal },
+    );
   },
 
   /**
@@ -739,7 +781,9 @@ export const researchApi = {
         body: JSON.stringify(request),
         signal,
       });
-      return await handleResponse<ResearchRunStatus>(res);
+      const out = await handleResponse<ResearchRunStatus>(res);
+      invalidateCache('research:runs');
+      return out;
     } catch (err: any) {
       if (err instanceof ResearchApiError) throw err;
       if (err.name === 'AbortError') throw err;
@@ -770,7 +814,9 @@ export const researchApi = {
         body: JSON.stringify(request),
         signal,
       });
-      return await handleResponse<ResearchRunStatus>(res);
+      const out = await handleResponse<ResearchRunStatus>(res);
+      invalidateCache('research:runs');
+      return out;
     } catch (err: any) {
       if (err instanceof ResearchApiError) throw err;
       if (err.name === 'AbortError') throw err;
@@ -801,7 +847,9 @@ export const researchApi = {
         body: JSON.stringify(request),
         signal,
       });
-      return await handleResponse<ResearchRunStatus>(res);
+      const out = await handleResponse<ResearchRunStatus>(res);
+      invalidateCache('research:runs');
+      return out;
     } catch (err: any) {
       if (err instanceof ResearchApiError) throw err;
       if (err.name === 'AbortError') throw err;

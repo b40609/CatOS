@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
 import { useCatStore } from "@/state/catStore";
 import { useOverviewSignals } from "@/lib/overview-signals";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { isOperatorStop } from "@/lib/status-truth";
 import { useRouter } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -67,27 +68,15 @@ function toneTextClass(tone: PipelineTone): string {
  * - 寬卡 (>= 820px)：策略名 + 5 階段軌道 + 右欄當前說明（避免軌道過度拉長）
  * - 扁卡 (< 200px)：自動緊縮行高
  */
-export function StrategyPipelineCard({ className }: { className?: string }) {
+export const StrategyPipelineCard = memo(function StrategyPipelineCard({ className }: { className?: string }) {
   const registeredStrategies = useCatStore((s) => s.strategies);
   const bots = useCatStore((s) => s.bots);
   const signals = useOverviewSignals();
   const { navigate } = useRouter();
 
   const cardRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState({ width: 640, height: 280 });
+  const dims = useStableSize(cardRef, { width: 640, height: 280 }, 2);
   const [activeOnly, setActiveOnly] = useState(false);
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setDims({ width: entry.contentRect.width, height: entry.contentRect.height });
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   const isNarrow = dims.width < 460;
   const isSuperNarrow = dims.width < 340;
@@ -342,4 +331,4 @@ export function StrategyPipelineCard({ className }: { className?: string }) {
       <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-surface/90 to-transparent" />
     </div>
   );
-}
+});

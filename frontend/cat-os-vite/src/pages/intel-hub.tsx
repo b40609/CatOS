@@ -19,6 +19,10 @@ import {
   fetchLiveMacro,
   fetchLiveOptions,
   fetchLiveUsStocks,
+  getCachedLiveHyperliquid,
+  getCachedLiveMacro,
+  getCachedLiveOptions,
+  getCachedLiveUsStocks,
   type LiveHyperliquidResponse,
   type LiveMacroResponse,
   type LiveOptionsResponse,
@@ -46,23 +50,30 @@ export function IntelHubPage({ initialTab = "macro" }: { initialTab?: IntelTab }
   }, [initialTab]);
 
   // Macro
-  const [macro, setMacro] = useState<LiveMacroResponse | null>(null);
+  const [macro, setMacro] = useState<LiveMacroResponse | null>(() => getCachedLiveMacro() ?? null);
   const [macroLoading, setMacroLoading] = useState(false);
   const [macroErr, setMacroErr] = useState<string | null>(null);
 
   // Options
   const [optCur, setOptCur] = useState<"BTC" | "ETH">("BTC");
-  const [optionsMap, setOptionsMap] = useState<Partial<Record<"BTC" | "ETH", LiveOptionsResponse>>>({});
+  const [optionsMap, setOptionsMap] = useState<Partial<Record<"BTC" | "ETH", LiveOptionsResponse>>>(() => {
+    const initial: Partial<Record<"BTC" | "ETH", LiveOptionsResponse>> = {};
+    const btc = getCachedLiveOptions("BTC");
+    const eth = getCachedLiveOptions("ETH");
+    if (btc) initial.BTC = btc;
+    if (eth) initial.ETH = eth;
+    return initial;
+  });
   const [optLoading, setOptLoading] = useState(false);
   const [optErr, setOptErr] = useState<string | null>(null);
 
   // Hyperliquid
-  const [hl, setHl] = useState<LiveHyperliquidResponse | null>(null);
+  const [hl, setHl] = useState<LiveHyperliquidResponse | null>(() => getCachedLiveHyperliquid() ?? null);
   const [hlLoading, setHlLoading] = useState(false);
   const [hlErr, setHlErr] = useState<string | null>(null);
 
   // US Stocks
-  const [us, setUs] = useState<LiveUsStocksResponse | null>(null);
+  const [us, setUs] = useState<LiveUsStocksResponse | null>(() => getCachedLiveUsStocks() ?? null);
   const [usLoading, setUsLoading] = useState(false);
   const [usErr, setUsErr] = useState<string | null>(null);
 

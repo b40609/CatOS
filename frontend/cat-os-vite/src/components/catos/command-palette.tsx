@@ -267,24 +267,40 @@ function MobileSearch({ onClose, onNavigate }: { onClose: () => void; onNavigate
   );
 }
 
-export function CommandPalette() {
-  const [open, setOpen] = useState(false);
+export function CommandPalette({
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(open) : next;
+    if (onOpenChange) onOpenChange(resolved);
+    else setInternalOpen(resolved);
+  };
   const isMobile = useIsMobile();
   const { navigate } = useRouter();
-  const { applyLayoutPreset } = useLayoutStore();
-  const { overviewLayout, showStatusBar, setOverviewLayout, setShowStatusBar } = usePersonalOs();
-  const { selectBot } = useInspectorStore();
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
+  const overviewLayout = usePersonalOs((s) => s.overviewLayout);
+  const showStatusBar = usePersonalOs((s) => s.showStatusBar);
+  const setOverviewLayout = usePersonalOs((s) => s.setOverviewLayout);
+  const setShowStatusBar = usePersonalOs((s) => s.setShowStatusBar);
+  const selectBot = useInspectorStore((s) => s.selectBot);
   const bots = useCatStore((s) => s.bots);
 
   useEffect(() => {
+    if (controlledOpen !== undefined) return;
     const down = (e: KeyboardEvent) => {
       if ((e.key === "k" || e.key === "K") && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
-        setOpen((prev) => !prev);
+        setInternalOpen((prev) => !prev);
         return;
       }
       if (e.key === "Escape") {
-        setOpen(false);
+        setInternalOpen(false);
         return;
       }
       if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -299,17 +315,19 @@ export function CommandPalette() {
           return;
         }
         e.preventDefault();
-        setOpen(true);
+        setInternalOpen(true);
       }
     };
-    const openFromTrigger = () => setOpen(true);
+    const openFromTrigger = () => setInternalOpen(true);
     document.addEventListener("keydown", down);
     window.addEventListener("catos-open-command-palette", openFromTrigger);
     return () => {
       document.removeEventListener("keydown", down);
       window.removeEventListener("catos-open-command-palette", openFromTrigger);
     };
-  }, []);
+  }, [controlledOpen]);
+
+  if (!open) return null;
 
   const handleNav = (to: string) => {
     navigate(to);

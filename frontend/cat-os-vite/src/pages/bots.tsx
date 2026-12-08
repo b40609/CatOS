@@ -64,7 +64,8 @@ export function BotsContent() {
   const strategies = useCatStore((s) => s.strategies);
   const connection = useCatStore((s) => s.connection);
   const mode = useCatStore((s) => s.mode);
-  const { selectedBotId, selectBot } = useInspectorStore();
+  const selectedBotId = useInspectorStore((s) => s.selectedBotId);
+  const selectBot = useInspectorStore((s) => s.selectBot);
   const controls = useBotControls();
 
   useEffect(() => {

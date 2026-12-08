@@ -31,28 +31,29 @@ interface WorkspaceVersion {
 
 function SettingsPage() {
   const defaultLimits = useCatStore((s) => s.killSwitch?.default_limits ?? null);
-  const [researchVer, setResearchVer] = useState<ResearchVersion | null>(null);
+  const [researchVer, setResearchVer] = useState<ResearchVersion | null>(() => researchApi.getCachedVersion() ?? null);
   const [workspaceVer, setWorkspaceVer] = useState<WorkspaceVersion | null>(null);
   const [checking, setChecking] = useState(false);
-  const [online, setOnline] = useState(false);
+  const [online, setOnline] = useState(() => Boolean(researchApi.getCachedVersion()));
 
   // notify：使用者按「檢測」時用 toast 回報結果；進頁面的自動檢測不跳通知
   const checkBackend = async (notify = false) => {
     setChecking(true);
     try {
-      const ver = await researchApi.getVersion();
+      const [ver, wsRes] = await Promise.all([
+        researchApi.getVersion(undefined, notify),
+        fetch("/api/workspace/version").catch(() => null),
+      ]);
       setResearchVer(ver);
       setOnline(true);
       if (notify) toast.success("8770 連線正常");
-      try {
-        const wsRes = await fetch("/api/workspace/version");
-        if (wsRes.ok) {
-          const wsData = await wsRes.json();
-          setWorkspaceVer(wsData);
-        } else {
+      if (wsRes && wsRes.ok) {
+        try {
+          setWorkspaceVer(await wsRes.json());
+        } catch {
           setWorkspaceVer(null);
         }
-      } catch {
+      } else {
         setWorkspaceVer(null);
       }
     } catch {

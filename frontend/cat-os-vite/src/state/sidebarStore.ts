@@ -26,7 +26,7 @@ interface SidebarState {
   openGroups: Record<string, boolean>;
   setCollapsed: (collapsed: boolean | ((prev: boolean) => boolean)) => void;
   toggleCollapsed: () => void;
-  setSidebarWidth: (width: number) => void;
+  setSidebarWidth: (width: number, persist?: boolean) => void;
   resetSidebarWidth: () => void;
   toggleGroup: (groupKey: string) => void;
   ensureGroupOpen: (groupKey: string) => void;
@@ -90,10 +90,12 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     get().setCollapsed(!get().collapsed);
   },
 
-  setSidebarWidth: (width) => {
-    const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width));
-    set({ sidebarWidth: clamped });
-    if (typeof window !== "undefined") {
+  setSidebarWidth: (width, persist = true) => {
+    const clamped = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
+    if (get().sidebarWidth !== clamped) {
+      set({ sidebarWidth: clamped });
+    }
+    if (persist && typeof window !== "undefined") {
       try {
         localStorage.setItem(STORAGE_KEY_SIDEBAR_WIDTH, clamped.toString());
       } catch {}

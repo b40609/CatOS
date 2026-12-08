@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowUpRight, CandlestickChart, Radio, ShieldAlert, ShieldCheck } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
@@ -8,7 +8,9 @@ import { StrategyPipelineCard } from "@/components/catos/strategy-pipeline-card"
 import { AllocationDonutCard } from "@/components/catos/allocation-donut-card";
 import { LayoutModeToolbar } from "@/components/catos/layout-mode-toolbar";
 import { UnifiedIncidentActivityCard } from "@/components/catos/unified-incident-activity-card";
-import { WorkspaceGrid } from "@/components/catos/workspace-grid";
+const LazyWorkspaceGrid = lazy(() =>
+  import("@/components/catos/workspace-grid").then((m) => ({ default: m.WorkspaceGrid }))
+);
 import type { CardId } from "@/state/layoutStore";
 import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES } from "@/contracts";
@@ -45,7 +47,8 @@ function DecisionSummaryStrip() {
   const killSwitch = useCatStore((s) => s.killSwitch);
   const bots = useCatStore((s) => s.bots);
   const positions = useCatStore((s) => s.positions);
-  const connection = useCatStore((s) => s.connection);
+  const connStatus = useCatStore((s) => s.connection.status);
+  const connDetail = useCatStore((s) => s.connection.detail);
 
   const runningCount = useMemo(
     () => bots.filter((b) => ACTIVE_STATES.has(b.state)).length,
@@ -108,11 +111,11 @@ function DecisionSummaryStrip() {
         sentence: "觸及日損警戒線，僅允許減倉與平倉保護",
       };
     }
-    if (connection.status !== "ok" && connection.status !== "loading") {
+    if (connStatus !== "ok" && connStatus !== "loading") {
       return {
         tone: "warn" as const,
         badge: "後端連線異常",
-        sentence: `目前狀態 ${connection.detail ?? connection.status}，待服務恢復`,
+        sentence: `目前狀態 ${connDetail ?? connStatus}，待服務恢復`,
       };
     }
     if (!summary) {
@@ -132,7 +135,7 @@ function DecisionSummaryStrip() {
           ? `目前 ${runningCount} 策略運行、${openCount} 筆帶倉，有效槓桿 ${lev}x / ${lim}x 上限，整體在安全範圍`
           : `目前 ${runningCount} 策略待命中、空手無曝險，有效槓桿上限 ${lim}x`,
     };
-  }, [pf, pfData, killSwitch, risk, connection, summary, runningCount, openCount]);
+  }, [pf, pfData, killSwitch, risk, connStatus, connDetail, summary, runningCount, openCount]);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-white/[0.07] bg-surface px-3.5 py-2.5 sm:px-4">
@@ -186,7 +189,7 @@ function DecisionSummaryStrip() {
 function Dashboard() {
   const viewMode = usePersonalOs((s) => s.overviewLayout);
   const isMobile = useIsMobile();
-  const renderCard = (cardId: CardId) => {
+  const renderCard = useCallback((cardId: CardId) => {
     switch (cardId) {
       case "equity":
         return <AccountEquityBand className="h-full" />;
@@ -209,7 +212,7 @@ function Dashboard() {
       default:
         return null;
     }
-  };
+  }, []);
 
   return (
     <PortfolioDashboardProvider>
@@ -221,10 +224,10 @@ function Dashboard() {
 
           {/* 第一層：12 欄黃金分割 — 大權益曲線 (7) + 曝險圓環 (5) */}
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden h-[492px] sm:h-[364px]">
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden h-[492px] sm:h-[364px] [contain:layout_style]">
               <AccountEquityBand className="h-full" />
             </section>
-            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[348px] xl:h-[364px]">
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[348px] xl:h-[364px] [contain:layout_style]">
               <AllocationDonutCard className="h-full" />
             </section>
           </div>
@@ -233,21 +236,29 @@ function Dashboard() {
               左卡依內容長高（四個策略＋展開列全部看得到，不被固定高度切掉）；
               右卡用 contain:size 不參與列高計算，只跟著左卡撐滿同列、內部自己捲動，兩卡永遠等高。 */}
           <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:min-h-[372px] flex flex-col">
+            <section className="xl:col-span-7 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[320px] xl:min-h-[372px] flex flex-col [contain:layout_style]">
               <BotsPositionsCard className="flex-1" />
             </section>
-            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:min-h-[372px] xl:[contain:size] flex flex-col">
+            <section className="xl:col-span-5 min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[340px] xl:min-h-[372px] xl:[contain:size_layout_style] flex flex-col">
               <UnifiedIncidentActivityCard className="flex-1 min-h-0" />
             </section>
           </div>
 
           {/* 第三層：全景策略管線（提案 → 研究 → 待核准 → 模擬盤 → 實盤），依策略數長高、不切列 */}
-          <section className="min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[300px] flex flex-col">
+          <section className="min-w-0 rounded-[6px] border border-white/[0.07] bg-surface overflow-hidden min-h-[300px] flex flex-col [contain:layout_style]">
             <StrategyPipelineCard className="flex-1" />
           </section>
         </div>
       ) : (
-        <WorkspaceGrid renderCard={renderCard} />
+        <Suspense
+          fallback={
+            <div className="flex h-[calc(100dvh-88px)] items-center justify-center text-t2 text-muted-foreground">
+              載入多窗工作台中…
+            </div>
+          }
+        >
+          <LazyWorkspaceGrid renderCard={renderCard} />
+        </Suspense>
       )}
     </AppShell>
     </PortfolioDashboardProvider>

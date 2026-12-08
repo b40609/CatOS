@@ -1,4 +1,4 @@
-import React, { useRef, type ReactNode } from "react";
+import React, { memo, useMemo, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { TreeSplitter } from "./tree-splitter";
 import {
@@ -24,7 +24,7 @@ interface TreeNodeRendererProps {
   renderCard: (cardId: CardId) => ReactNode;
 }
 
-export function TreeNodeRenderer(props: TreeNodeRendererProps) {
+export const TreeNodeRenderer = memo(function TreeNodeRenderer(props: TreeNodeRendererProps) {
   const { node } = props;
   const seamStyle = useLayoutStore((s) => s.seamStyle);
   // 優雅卡片呼吸微隙：compact 合計 8px，floating 合計 10px
@@ -39,7 +39,6 @@ export function TreeNodeRenderer(props: TreeNodeRendererProps) {
         className={cn(
           "flex min-w-0 min-h-0 flex-1",
           isRow ? "flex-row items-stretch" : "flex-col items-stretch",
-          !props.isResizing && "transition-all duration-200"
         )}
       >
         {/* 第一子分支 (First Child) */}
@@ -82,13 +81,13 @@ export function TreeNodeRenderer(props: TreeNodeRendererProps) {
 
   // 葉子卡片節點 (Leaf Node)
   return <LeafCardPane {...props} leaf={node} />;
-}
+});
 
 interface LeafCardPaneProps extends TreeNodeRendererProps {
   leaf: LeafNode;
 }
 
-function LeafCardPane({
+const LeafCardPane = memo(function LeafCardPane({
   leaf,
   isResizing,
   draggingLeafId,
@@ -101,6 +100,14 @@ function LeafCardPane({
 
   const cardId = leaf.cardId;
   const isDraggingThis = draggingLeafId === leaf.id;
+  const slotContextValue = useMemo(
+    () => ({
+      leafId: leaf.id,
+      cardId,
+      replaceCard: (newCardId: CardId) => replaceLeafNode(leaf.id, newCardId),
+    }),
+    [leaf.id, cardId, replaceLeafNode],
+  );
 
   // 1. 如果此節點為「實時流體落位預演槽 (Live Landing Slot)」
   // 依據視覺決策鐵律：提供真實卡片即時預演 (WYSIWYG) 或極簡藍圖，徹底杜絕多餘的狀態提示文字噪音
@@ -116,7 +123,7 @@ function LeafCardPane({
           data-leaf-id={leaf.id}
           data-card-id={leaf.cardId}
           className={cn(
-            "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface/90 backdrop-blur-md ring-2 ring-primary/80 shadow-[0_0_30px_rgba(232,180,94,0.3)] animate-in zoom-in-95 duration-150 group/card",
+            "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface ring-2 ring-primary/80 shadow-[0_0_24px_rgba(232,180,94,0.22)] catos-pop-enter group/card",
             seamStyle === "seamless" && "rounded-none",
             seamStyle === "compact" && "rounded-md border border-primary/75",
             seamStyle === "floating" && "rounded-xl border border-primary/80"
@@ -211,27 +218,21 @@ function LeafCardPane({
       onDragStart={(e) => e.preventDefault()}
       onPointerDown={handlePointerDown}
       className={cn(
-        "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none",
+        "relative flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden bg-surface group/card select-none [contain:layout_style]",
         seamStyle === "seamless" && "rounded-none border-0 shadow-none",
         seamStyle === "compact" && "rounded-[6px] border border-white/[0.07]",
         seamStyle === "floating" && "rounded-[6px] border border-white/[0.08]",
-        !isResizing && "transition-all duration-200",
+        !isResizing && "transition-[border-color,opacity,box-shadow] duration-150",
         isResizing && "pointer-events-none select-none",
         isDraggingThis && "opacity-35 border-2 border-dashed border-primary/70 ring-1 ring-primary/30"
       )}
     >
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden [&_.panel]:border-0 [&_.panel]:rounded-none [&_.panel]:bg-transparent [&_.panel]:backdrop-blur-none [&_.panel]:shadow-none">
-        <CardSlotContext.Provider
-          value={{
-            leafId: leaf.id,
-            cardId,
-            replaceCard: (newCardId) => replaceLeafNode(leaf.id, newCardId),
-          }}
-        >
+        <CardSlotContext.Provider value={slotContextValue}>
           {renderCard(cardId)}
         </CardSlotContext.Provider>
       </div>
     </div>
   );
-}
+});
 

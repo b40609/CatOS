@@ -10,7 +10,7 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useRouter } from "@/lib/router";
@@ -26,7 +26,9 @@ import { ACCENT_PALETTE, SURFACE_PALETTE, usePersonalOs } from "@/state/personal
 import { useCatStore } from "@/state/catStore";
 import { shortId } from "@/lib/format";
 import { CatAvatar } from "@/components/catos/cat-avatar";
-import { PersonalOsModal } from "@/components/catos/personal-os-modal";
+const loadPersonalOsModal = () =>
+  import("@/components/catos/personal-os-modal").then((m) => ({ default: m.PersonalOsModal }));
+const LazyPersonalOsModal = lazy(loadPersonalOsModal);
 import { cn } from "@/lib/utils";
 
 const SLOT_ZH: Record<string, string> = {
@@ -48,18 +50,20 @@ const menuRowCls =
  */
 export function AccountMenu() {
   const service = useCatStore((s) => s.service);
-  const connection = useCatStore((s) => s.connection);
+  const connStatus = useCatStore((s) => s.connection.status);
+  const connHttpStatus = useCatStore((s) => s.connection.http_status);
   const { language } = useI18n();
   const { navigate } = useRouter();
   const isZh = language === "zh-TW";
 
-  const engineOnline = connection.status === "ok";
+  const engineOnline = connStatus === "ok";
   const instanceId = service?.instance_id ?? null;
   const instanceShort = instanceId ? shortId(instanceId, 8) : "—";
 
   const [copied, setCopied] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopOpen, setDesktopOpen] = useState(false);
   const isMobile = useIsMobile();
 
   useEffect(() => {
@@ -71,19 +75,18 @@ export function AccountMenu() {
     return () => document.removeEventListener("keydown", onKey);
   }, [mobileOpen]);
 
-  const {
-    avatarId,
-    customAvatarUrl,
-    displayName,
-    surfaceTone,
-    accentColor,
-  } = usePersonalOs();
+  const avatarId = usePersonalOs((s) => s.avatarId);
+  const customAvatarUrl = usePersonalOs((s) => s.customAvatarUrl);
+  const displayName = usePersonalOs((s) => s.displayName);
+  const surfaceTone = usePersonalOs((s) => s.surfaceTone);
+  const accentColor = usePersonalOs((s) => s.accentColor);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<"presets" | "identity" | "theme" | "trading" | "api">("presets");
 
   const openPreferences = (tab: "presets" | "identity" | "theme" | "trading" | "api") => {
     setMobileOpen(false);
+    setDesktopOpen(false);
     setModalTab(tab);
     setIsModalOpen(true);
   };
@@ -94,11 +97,13 @@ export function AccountMenu() {
 
   const dotClass = engineOnline
     ? "bg-emerald-400"
-    : connection.status === "loading" || connection.status === "idle"
+    : connStatus === "loading" || connStatus === "idle"
     ? "bg-zinc-500"
     : "bg-rose-400";
 
-  const headerIdentity = (
+  const menuOpen = isMobile ? mobileOpen : desktopOpen;
+
+  const renderHeaderIdentity = () => (
     <div className="flex items-center gap-3 px-1 pb-3">
       <button
         type="button"
@@ -132,7 +137,7 @@ export function AccountMenu() {
     </div>
   );
 
-  const statusGrid = (
+  const renderStatusGrid = () => (
     <div className="mb-2.5 grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-white/[0.04] p-2.5">
       <div className="min-w-0">
         <div className="text-t1 text-muted-foreground">
@@ -143,7 +148,7 @@ export function AccountMenu() {
           <span className="truncate">
             {engineOnline
               ? isZh ? "已連線" : "Online"
-              : connection.status === "loading" || connection.status === "idle"
+              : connStatus === "loading" || connStatus === "idle"
               ? isZh ? "連線中" : "Connecting"
               : isZh ? "異常" : "Offline"}
           </span>
@@ -164,7 +169,7 @@ export function AccountMenu() {
     </div>
   );
 
-  const diagSection = (
+  const renderDiagSection = () => (
     <div className="mt-2.5 border-t border-white/[0.07] pt-2">
       <button
         type="button"
@@ -217,7 +222,7 @@ export function AccountMenu() {
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Endpoint</span>
             <span className={engineOnline ? "text-emerald-400" : "text-muted-foreground"}>
-              127.0.0.1:8770{connection.http_status ? ` · ${connection.http_status}` : ""}
+              127.0.0.1:8770{connHttpStatus ? ` · ${connHttpStatus}` : ""}
             </span>
           </div>
         </div>
@@ -259,8 +264,8 @@ export function AccountMenu() {
                   className="relative z-10 w-full max-h-[84dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl"
                 >
                   <div className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-white/20" aria-hidden="true" />
-                  {headerIdentity}
-                  {statusGrid}
+                  {renderHeaderIdentity()}
+                  {renderStatusGrid()}
                   <div className="space-y-0.5">
                     <button type="button" onClick={() => openPreferences("identity")} className={cn(menuRowCls, "w-full h-11")}>
                       <User />
@@ -291,17 +296,18 @@ export function AccountMenu() {
                       <ChevronRight className="ml-auto size-3.5 text-muted-foreground/70" />
                     </button>
                   </div>
-                  {diagSection}
+                  {renderDiagSection()}
                 </div>
               </div>,
               document.body,
             )}
         </>
       ) : (
-        <DropdownMenu>
+        <DropdownMenu open={desktopOpen} onOpenChange={setDesktopOpen}>
           <DropdownMenuTrigger
             aria-label={isZh ? "開啟帳號與個人檔案選單" : "Open account menu"}
             title={effectiveName}
+            onPointerEnter={() => { void loadPersonalOsModal(); }}
             className="touch-hit group relative grid size-9 shrink-0 place-items-center rounded-full outline-none select-none cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/70"
           >
             <CatAvatar
@@ -312,15 +318,16 @@ export function AccountMenu() {
             />
           </DropdownMenuTrigger>
 
+          {menuOpen && (
           <DropdownMenuContent
             side="bottom"
             align="end"
             sideOffset={10}
             collisionPadding={12}
-            className="w-[min(320px,calc(100vw-24px))] rounded-2xl border border-white/[0.10] bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl"
+            className="w-[min(320px,calc(100vw-24px))] rounded-2xl border border-white/[0.10] bg-popover p-3 shadow-[0_20px_56px_rgba(0,0,0,0.85)]"
           >
-            {headerIdentity}
-            {statusGrid}
+            {renderHeaderIdentity()}
+            {renderStatusGrid()}
 
             {/* 3. 分組常用入口（38–40px 一列，無重複項目） */}
             <DropdownMenuGroup className="space-y-0.5">
@@ -380,16 +387,21 @@ export function AccountMenu() {
               </DropdownMenuItem>
             </DropdownMenuGroup>
 
-            {diagSection}
+            {renderDiagSection()}
           </DropdownMenuContent>
+          )}
         </DropdownMenu>
       )}
 
-      <PersonalOsModal
-        isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
-        initialTab={modalTab}
-      />
+      {isModalOpen && (
+        <Suspense fallback={null}>
+          <LazyPersonalOsModal
+            isOpen={isModalOpen}
+            onClose={() => setIsModalOpen(false)}
+            initialTab={modalTab}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

@@ -112,7 +112,7 @@ export function TreeSplitter({
       {/* 分割線本體 (Bloomberg AIM 5px 微隙：平時內斂 1px 暗線，hover 浮現金色鐳射導軌) */}
       <div
         className={cn(
-          "transition-all duration-150 pointer-events-none",
+          "transition-[background-color,box-shadow] duration-150 pointer-events-none",
           isRow ? "h-full w-[1px]" : "w-full h-[1px]",
           seamStyle === "compact" && (
             isDragging

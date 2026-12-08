@@ -66,7 +66,8 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
   const events = useCatStore((s) => s.events);
   const connection = useCatStore((s) => s.connection);
   const [botFilter, setBotFilter] = useState<"all" | "running" | "stopped">("all");
-  const { selectedBotId, selectBot } = useInspectorStore();
+  const selectedBotId = useInspectorStore((s) => s.selectedBotId);
+  const selectBot = useInspectorStore((s) => s.selectBot);
   const { navigate } = useRouter();
   const controls = useBotControls();
 

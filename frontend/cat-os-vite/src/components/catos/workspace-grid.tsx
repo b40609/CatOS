@@ -35,7 +35,8 @@ interface DraggingState {
 
 
 function EmptyWorkspacePrompt() {
-  const { applyLayoutPreset, addNewCard } = useLayoutStore();
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
+  const addNewCard = useLayoutStore((s) => s.addNewCard);
 
   return (
     <div className="h-full w-full flex flex-col items-center justify-center p-6 select-none bg-surface/30 backdrop-blur-sm animate-in fade-in zoom-in-95 duration-200">
@@ -110,13 +111,11 @@ function EmptyWorkspacePrompt() {
 }
 
 export function WorkspaceGrid({ renderCard }: WorkspaceGridProps) {
-  const {
-    rootNode,
-    setRootNode,
-    updateSplitRatio,
-    removeLeafNode,
-    showToast,
-  } = useLayoutStore();
+  const rootNode = useLayoutStore((s) => s.rootNode);
+  const setRootNode = useLayoutStore((s) => s.setRootNode);
+  const updateSplitRatio = useLayoutStore((s) => s.updateSplitRatio);
+  const removeLeafNode = useLayoutStore((s) => s.removeLeafNode);
+  const showToast = useLayoutStore((s) => s.showToast);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [isResizing, setIsResizing] = useState(false);

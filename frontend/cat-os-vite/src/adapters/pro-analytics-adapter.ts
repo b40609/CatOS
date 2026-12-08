@@ -285,6 +285,8 @@ export interface ProResearchSuiteResponse {
   }[];
 }
 
+import { getCached, swrFetch } from "@/lib/swr-cache";
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -300,30 +302,63 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function fetchProCatalog(): Promise<ProCatalogResponse> {
-  return reqJson<ProCatalogResponse>("/api/pro/catalog");
+export function getCachedProCatalog(): ProCatalogResponse | undefined {
+  return getCached<ProCatalogResponse>("pro:catalog");
+}
+
+export function fetchProCatalog(force = false): Promise<ProCatalogResponse> {
+  return swrFetch("pro:catalog", () => reqJson<ProCatalogResponse>("/api/pro/catalog"), {
+    ttlMs: 300_000,
+    force,
+  });
+}
+
+export function getCachedProCandles(symbol: string, interval = "4H", limit = 360): ProCandlesResponse | undefined {
+  return getCached<ProCandlesResponse>(`pro:candles:${symbol}:${interval}:${limit}`);
 }
 
 export function fetchProCandles(
   symbol: string,
   interval = "4H",
-  limit = 360
+  limit = 360,
+  force = false
 ): Promise<ProCandlesResponse> {
   const q = new URLSearchParams({ symbol, interval, limit: String(limit) });
-  return reqJson<ProCandlesResponse>(`/api/pro/candles?${q.toString()}`);
+  return swrFetch(
+    `pro:candles:${symbol}:${interval}:${limit}`,
+    () => reqJson<ProCandlesResponse>(`/api/pro/candles?${q.toString()}`),
+    { ttlMs: 60_000, force }
+  );
 }
 
-export function fetchProRadar(template = "all"): Promise<ProRadarResponse> {
+export function getCachedProRadar(template = "all"): ProRadarResponse | undefined {
+  return getCached<ProRadarResponse>(`pro:radar:${template}`);
+}
+
+export function fetchProRadar(template = "all", force = false): Promise<ProRadarResponse> {
   const q = new URLSearchParams({ template });
-  return reqJson<ProRadarResponse>(`/api/pro/radar?${q.toString()}`);
+  return swrFetch(
+    `pro:radar:${template}`,
+    () => reqJson<ProRadarResponse>(`/api/pro/radar?${q.toString()}`),
+    { ttlMs: 30_000, force }
+  );
+}
+
+export function getCachedProSmcAnalysis(symbol: string, interval = "4H"): ProSmcResponse | undefined {
+  return getCached<ProSmcResponse>(`pro:smc:${symbol}:${interval}`);
 }
 
 export function fetchProSmcAnalysis(
   symbol: string,
-  interval = "4H"
+  interval = "4H",
+  force = false
 ): Promise<ProSmcResponse> {
   const q = new URLSearchParams({ symbol, interval });
-  return reqJson<ProSmcResponse>(`/api/pro/smc-analysis?${q.toString()}`);
+  return swrFetch(
+    `pro:smc:${symbol}:${interval}`,
+    () => reqJson<ProSmcResponse>(`/api/pro/smc-analysis?${q.toString()}`),
+    { ttlMs: 60_000, force }
+  );
 }
 
 export function postProPlanScore(body: ProPlanScoreRequest): Promise<ProPlanScoreResponse> {
@@ -344,23 +379,34 @@ export function postProBotSimulate(body: ProBotSimulateRequest): Promise<ProBotS
 
 export function fetchProLeverageLab(
   symbol: string,
-  days = 365
+  days = 365,
+  force = false
 ): Promise<ProLeverageLabResponse> {
   const q = new URLSearchParams({ symbol, days: String(days) });
-  return reqJson<ProLeverageLabResponse>(`/api/pro/leverage-lab?${q.toString()}`);
+  return swrFetch(
+    `pro:leverage:${symbol}:${days}`,
+    () => reqJson<ProLeverageLabResponse>(`/api/pro/leverage-lab?${q.toString()}`),
+    { ttlMs: 300_000, force }
+  );
 }
 
 export function fetchProResearchSuite(
   symbols: string[],
   days = 180,
-  heatmapSymbol = "BTC-USDT-SWAP"
+  heatmapSymbol = "BTC-USDT-SWAP",
+  force = false
 ): Promise<ProResearchSuiteResponse> {
+  const key = `pro:suite:${symbols.join(",")}:${days}:${heatmapSymbol}`;
   const q = new URLSearchParams({
     symbols: symbols.join(","),
     days: String(days),
     heatmap_symbol: heatmapSymbol,
   });
-  return reqJson<ProResearchSuiteResponse>(`/api/pro/research-suite?${q.toString()}`);
+  return swrFetch(
+    key,
+    () => reqJson<ProResearchSuiteResponse>(`/api/pro/research-suite?${q.toString()}`),
+    { ttlMs: 300_000, force }
+  );
 }
 
 // ============================================================================
@@ -603,9 +649,25 @@ export interface LiveUsStocksResponse {
   errors: string[];
 }
 
+export function getCachedLiveOkxMarket(): LiveOkxMarketResponse | undefined {
+  return getCached<LiveOkxMarketResponse>("pro:live:okx-market");
+}
+
 export function fetchLiveOkxMarket(refresh = false): Promise<LiveOkxMarketResponse> {
   const q = refresh ? "?refresh=true" : "";
-  return reqJson<LiveOkxMarketResponse>(`/api/pro/live/okx-market${q}`);
+  return swrFetch(
+    "pro:live:okx-market",
+    () => reqJson<LiveOkxMarketResponse>(`/api/pro/live/okx-market${q}`),
+    { ttlMs: 15_000, force: refresh }
+  );
+}
+
+export function getCachedLiveCandles(
+  symbol: string,
+  interval = "4H",
+  limit = 300
+): ProCandlesResponse | undefined {
+  return getCached<ProCandlesResponse>(`pro:live:candles:${symbol}:${interval}:${limit}`);
 }
 
 export function fetchLiveCandles(
@@ -620,7 +682,15 @@ export function fetchLiveCandles(
     limit: String(limit),
     refresh: String(refresh),
   });
-  return reqJson<ProCandlesResponse>(`/api/pro/live/candles?${q.toString()}`);
+  return swrFetch(
+    `pro:live:candles:${symbol}:${interval}:${limit}`,
+    () => reqJson<ProCandlesResponse>(`/api/pro/live/candles?${q.toString()}`),
+    { ttlMs: 15_000, force: refresh }
+  );
+}
+
+export function getCachedLiveOptions(currency: "BTC" | "ETH" = "BTC"): LiveOptionsResponse | undefined {
+  return getCached<LiveOptionsResponse>(`pro:live:options:${currency}`);
 }
 
 export function fetchLiveOptions(
@@ -628,20 +698,48 @@ export function fetchLiveOptions(
   refresh = false
 ): Promise<LiveOptionsResponse> {
   const q = new URLSearchParams({ currency, refresh: String(refresh) });
-  return reqJson<LiveOptionsResponse>(`/api/pro/live/options?${q.toString()}`);
+  return swrFetch(
+    `pro:live:options:${currency}`,
+    () => reqJson<LiveOptionsResponse>(`/api/pro/live/options?${q.toString()}`),
+    { ttlMs: 60_000, force: refresh }
+  );
+}
+
+export function getCachedLiveHyperliquid(): LiveHyperliquidResponse | undefined {
+  return getCached<LiveHyperliquidResponse>("pro:live:hyperliquid");
 }
 
 export function fetchLiveHyperliquid(refresh = false): Promise<LiveHyperliquidResponse> {
   const q = refresh ? "?refresh=true" : "";
-  return reqJson<LiveHyperliquidResponse>(`/api/pro/live/hyperliquid${q}`);
+  return swrFetch(
+    "pro:live:hyperliquid",
+    () => reqJson<LiveHyperliquidResponse>(`/api/pro/live/hyperliquid${q}`),
+    { ttlMs: 30_000, force: refresh }
+  );
+}
+
+export function getCachedLiveMacro(): LiveMacroResponse | undefined {
+  return getCached<LiveMacroResponse>("pro:live:macro");
 }
 
 export function fetchLiveMacro(refresh = false): Promise<LiveMacroResponse> {
   const q = refresh ? "?refresh=true" : "";
-  return reqJson<LiveMacroResponse>(`/api/pro/live/macro${q}`);
+  return swrFetch(
+    "pro:live:macro",
+    () => reqJson<LiveMacroResponse>(`/api/pro/live/macro${q}`),
+    { ttlMs: 300_000, force: refresh }
+  );
+}
+
+export function getCachedLiveUsStocks(): LiveUsStocksResponse | undefined {
+  return getCached<LiveUsStocksResponse>("pro:live:us-stocks");
 }
 
 export function fetchLiveUsStocks(refresh = false): Promise<LiveUsStocksResponse> {
   const q = refresh ? "?refresh=true" : "";
-  return reqJson<LiveUsStocksResponse>(`/api/pro/live/us-stocks${q}`);
+  return swrFetch(
+    "pro:live:us-stocks",
+    () => reqJson<LiveUsStocksResponse>(`/api/pro/live/us-stocks${q}`),
+    { ttlMs: 60_000, force: refresh }
+  );
 }

@@ -69,24 +69,22 @@ export function ControlCenterPopover() {
   const { language, setLanguage } = useI18n();
   const isZh = language === "zh-TW";
 
-  const {
-    surfaceTone,
-    accentColor,
-    colorConvention,
-    fontScale,
-    overviewLayout,
-    showStatusBar,
-    pinnedTopControls,
-    setSurfaceTone,
-    setAccentColor,
-    setColorConvention,
-    setFontScale,
-    setOverviewLayout,
-    setShowStatusBar,
-    togglePinnedTopControl,
-  } = usePersonalOs();
+  const surfaceTone = usePersonalOs((s) => s.surfaceTone);
+  const accentColor = usePersonalOs((s) => s.accentColor);
+  const colorConvention = usePersonalOs((s) => s.colorConvention);
+  const fontScale = usePersonalOs((s) => s.fontScale);
+  const overviewLayout = usePersonalOs((s) => s.overviewLayout);
+  const showStatusBar = usePersonalOs((s) => s.showStatusBar);
+  const pinnedTopControls = usePersonalOs((s) => s.pinnedTopControls);
+  const setSurfaceTone = usePersonalOs((s) => s.setSurfaceTone);
+  const setAccentColor = usePersonalOs((s) => s.setAccentColor);
+  const setColorConvention = usePersonalOs((s) => s.setColorConvention);
+  const setFontScale = usePersonalOs((s) => s.setFontScale);
+  const setOverviewLayout = usePersonalOs((s) => s.setOverviewLayout);
+  const setShowStatusBar = usePersonalOs((s) => s.setShowStatusBar);
+  const togglePinnedTopControl = usePersonalOs((s) => s.togglePinnedTopControl);
 
-  const { applyLayoutPreset } = useLayoutStore();
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
   const { enabled: showcaseEnabled, toggle: toggleShowcase } = useShowcaseMode();
 
   useEffect(() => {
@@ -118,7 +116,7 @@ export function ControlCenterPopover() {
     };
   }, [isOpen]);
 
-  const panelBody = (
+  const panelBody = isOpen ? (
     <div
       ref={sheetRef}
       role="dialog"
@@ -126,7 +124,7 @@ export function ControlCenterPopover() {
       className={cn(
         isMobile
           ? "relative z-10 w-full max-h-[84dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl space-y-3"
-          : "absolute right-0 top-10 z-50 w-[344px] max-w-[calc(100vw-20px)] max-h-[82dvh] overflow-y-auto rounded-md border border-border bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-xl space-y-2.5 [overscroll-behavior:contain]",
+          : "absolute right-0 top-10 z-50 w-[344px] max-w-[calc(100vw-20px)] max-h-[82dvh] overflow-y-auto rounded-md border border-border bg-popover p-3 shadow-[0_20px_56px_rgba(0,0,0,0.86)] catos-pop-enter space-y-2.5 [overscroll-behavior:contain]",
       )}
     >
       {isMobile && <div className="mx-auto mb-0.5 h-1 w-9 rounded-full bg-white/20" aria-hidden="true" />}
@@ -406,7 +404,7 @@ export function ControlCenterPopover() {
         <ChevronRight className="size-3.5 shrink-0" />
       </Link>
     </div>
-  );
+  ) : null;
 
   return (
     <div ref={wrapRef} className="relative inline-flex items-center select-none">

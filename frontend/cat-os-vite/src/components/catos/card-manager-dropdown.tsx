@@ -20,11 +20,9 @@ export function CardManagerDropdown() {
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  const {
-    rootNode,
-    toggleCardStable,
-    applyLayoutPreset,
-  } = useLayoutStore();
+  const rootNode = useLayoutStore((s) => s.rootNode);
+  const toggleCardStable = useLayoutStore((s) => s.toggleCardStable);
+  const applyLayoutPreset = useLayoutStore((s) => s.applyLayoutPreset);
 
   const currentLeaves = getAllLeaves(rootNode);
   const activeCardIds = currentLeaves.map((l) => l.cardId);

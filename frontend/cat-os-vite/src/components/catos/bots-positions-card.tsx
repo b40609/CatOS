@@ -1,5 +1,6 @@
 import { positionValueUsdt } from "@/lib/format";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useMemo, useRef, useState } from "react";
+import { useStableSize } from "@/lib/sidebar-motion";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
@@ -44,11 +45,11 @@ function settlementLabel(settlement: string | undefined): string {
  * - 標準／寬卡：依容器實測寬度階梯解鎖欄位（風控/P6 → 均價/標記 → 微型走勢線）
  * - 扁卡 (< 210px)：自動收緊列高與底欄
  */
-export function BotsPositionsCard(props: BotsPositionsCardProps) {
+export const BotsPositionsCard = memo(function BotsPositionsCard(props: BotsPositionsCardProps) {
   // 總覽包了 PortfolioDashboardProvider：讀四大策略帳本；其他地方沿用 local-sim
   const pf = usePortfolioDashboard();
   return pf ? <PortfolioBotsPositionsCard pf={pf} {...props} /> : <LocalSimBotsPositionsCard {...props} />;
-}
+});
 
 function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositionsCardProps) {
   const bots = useCatStore((s) => s.bots);
@@ -56,8 +57,10 @@ function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositio
   const risk = useCatStore((s) => s.risk);
   const summary = useCatStore((s) => s.summary);
   const events = useCatStore((s) => s.events);
-  const connection = useCatStore((s) => s.connection);
-  const { selectedBotId, selectBot } = useInspectorStore();
+  const connStatus = useCatStore((s) => s.connection.status);
+  const connDetail = useCatStore((s) => s.connection.detail);
+  const selectedBotId = useInspectorStore((s) => s.selectedBotId);
+  const selectBot = useInspectorStore((s) => s.selectBot);
   const { navigate } = useRouter();
   const controls = useBotControls();
 
@@ -65,19 +68,7 @@ function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositio
   /** undefined：使用者未手動切換，預設展開首列詳情（2026-11-25 定案）；null：全部收合 */
   const [expandedId, setExpandedId] = useState<string | null | undefined>(undefined);
   const cardRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState({ width: 760, height: 280 });
-
-  useEffect(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setDims({ width: entry.contentRect.width, height: entry.contentRect.height });
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const dims = useStableSize(cardRef, { width: 760, height: 280 }, 2);
 
   const isCardMode = dims.width < 480;
   const isFlat = dims.height < 210;
@@ -140,9 +131,9 @@ function LocalSimBotsPositionsCard({ className, showHeader = true }: BotsPositio
   }, [events]);
 
   const emptyText =
-    connection.status === "mode_not_open" ? "此模式未開放（demo/live 不在 v1 範圍）"
-    : connection.status === "unavailable" ? `模擬服務不可用：${connection.detail ?? "unknown"}`
-    : connection.status === "error" ? `無法連線：${connection.detail ?? "network_error"}`
+    connStatus === "mode_not_open" ? "此模式未開放（demo/live 不在 v1 範圍）"
+    : connStatus === "unavailable" ? `模擬服務不可用：${connDetail ?? "unknown"}`
+    : connStatus === "error" ? `無法連線：${connDetail ?? "network_error"}`
     : bots.length === 0 ? "等待模擬服務…"
     : filter === "open" ? "目前無未平倉部位"
     : "無符合條件的實例";

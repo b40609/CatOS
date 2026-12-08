@@ -19,7 +19,7 @@ export function NotificationsPopover() {
   const isMobile = useIsMobile();
   const events = useCatStore((s) => s.events);
   const killSwitch = useCatStore((s) => s.killSwitch);
-  const connection = useCatStore((s) => s.connection);
+  const connStatus = useCatStore((s) => s.connection.status);
   const { language } = useI18n();
   const isZh = language === "zh-TW";
 
@@ -46,25 +46,28 @@ export function NotificationsPopover() {
     };
   }, [isOpen]);
 
-  const recentEvents = events
-    .filter(
-      (ev) =>
-        ev.kind === "fill" ||
-        ev.kind === "day_basis" ||
-        ev.kind === "final_account" ||
-        ev.kind === "run_state" ||
-        ev.kind === "anomaly" ||
-        ev.kind === "kill_switch"
-    )
-    .slice(-6)
-    .reverse();
-
   const hasAlert =
     Boolean(killSwitch?.engaged) ||
-    connection.status === "error" ||
-    connection.status === "unavailable";
+    connStatus === "error" ||
+    connStatus === "unavailable";
 
-  const panelBody = (
+  // 未展開浮層時跳過 events.filter 與 120 行 JSX 建置，保持頂欄零成本
+  const recentEvents = isOpen
+    ? events
+        .filter(
+          (ev) =>
+            ev.kind === "fill" ||
+            ev.kind === "day_basis" ||
+            ev.kind === "final_account" ||
+            ev.kind === "run_state" ||
+            ev.kind === "anomaly" ||
+            ev.kind === "kill_switch"
+        )
+        .slice(-6)
+        .reverse()
+    : [];
+
+  const panelBody = isOpen ? (
     <div
       ref={sheetRef}
       role="dialog"
@@ -72,7 +75,7 @@ export function NotificationsPopover() {
       className={cn(
         isMobile
           ? "relative z-10 w-full max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-white/[0.12] bg-popover px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl space-y-3"
-          : "absolute right-0 top-10 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover/98 p-3 shadow-[0_24px_64px_rgba(0,0,0,0.88)] backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 space-y-2.5",
+          : "absolute right-0 top-10 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-md border border-border bg-popover p-3 shadow-[0_20px_56px_rgba(0,0,0,0.86)] catos-pop-enter space-y-2.5",
       )}
     >
       {isMobile && <div className="mx-auto mb-0.5 h-1 w-9 rounded-full bg-white/20" aria-hidden="true" />}
@@ -184,7 +187,7 @@ export function NotificationsPopover() {
         </Link>
       </div>
     </div>
-  );
+  ) : null;
 
   return (
     <div ref={wrapRef} className="relative inline-flex items-center select-none">
