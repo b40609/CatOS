@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "./v2.css";
+import "../styles/scrollbar.css";
 import { applyV2ThemeToDom, useV2ThemeStore } from "./store/v2ThemeStore";
 import { V2App } from "./V2App";
 
