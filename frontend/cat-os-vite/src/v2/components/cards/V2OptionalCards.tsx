@@ -8,6 +8,7 @@ import {
   type LiveOkxTickerRow,
 } from "@/adapters/pro-analytics-adapter";
 import { useStableSize } from "@/lib/sidebar-motion";
+import { toPlotNumber } from "@/lib/format";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 
 function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
@@ -112,10 +113,24 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = pfData ? portfolioFigures(pfData) : null;
+  const risk = useCatStore((s) => s.risk);
   const killSwitch = useCatStore((s) => s.killSwitch);
 
   const killed = pf ? Boolean(pfData?.kill_switch_engaged) : Boolean(killSwitch?.engaged);
   const latched = Boolean(pfData?.disaster_latched);
+  const localHardRaw = (risk?.limits ?? killSwitch?.default_limits)?.hard_loss;
+  const localHardNum = localHardRaw ? toPlotNumber(localHardRaw) : NaN;
+  const localHardPct =
+    Number.isFinite(localHardNum) && localHardNum > 0
+      ? localHardNum <= 1
+        ? localHardNum * 100
+        : localHardNum
+      : null;
+  const effectiveDisasterPct = pf
+    ? fig?.disasterPct && fig.disasterPct > 0
+      ? fig.disasterPct
+      : null
+    : localHardPct;
 
   return (
     <div ref={ref} className="flex h-full min-h-0 flex-col">
@@ -158,13 +173,17 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
           <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">災難日損門檻</div>
             <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
-              {latched ? "已鎖定" : `-${fmtPct(fig?.disasterPct ?? 10, { digits: 0 })}`}
+              {latched
+                ? "已鎖定"
+                : effectiveDisasterPct !== null
+                ? `-${fmtPct(effectiveDisasterPct, { digits: 0 })}`
+                : "門檻未知"}
             </div>
           </div>
           <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">單幣方向曝險</div>
             <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
-              {fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "50%"}
+              {fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "未取得"}
             </div>
           </div>
           <div className="min-w-0">

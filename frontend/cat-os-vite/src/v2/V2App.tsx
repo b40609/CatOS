@@ -187,16 +187,20 @@ function V2RouterView() {
   );
 }
 
+export const V2_TOASTER_PROPS = {
+  theme: "dark" as const,
+  position: "bottom-right" as const,
+  richColors: true,
+  closeButton: true,
+  duration: 6000,
+  mobileOffset: { bottom: "calc(4.5rem + env(safe-area-inset-bottom, 0px))" },
+};
+
 export function V2App() {
   return (
     <RouterProvider>
       <V2RouterView />
-      <Toaster
-        theme="dark"
-        position="bottom-right"
-        duration={2400}
-        mobileOffset={{ bottom: "calc(4.5rem + env(safe-area-inset-bottom, 0px))" }}
-      />
+      <Toaster {...V2_TOASTER_PROPS} />
     </RouterProvider>
   );
 }

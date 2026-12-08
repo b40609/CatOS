@@ -206,9 +206,13 @@ async function fetchInstancesWithEtag(signal?: AbortSignal): Promise<InstancesRe
   if (lastInstancesEtag && lastInstancesPayload) {
     headers["If-None-Match"] = lastInstancesEtag;
   }
-  const res = await fetch(`${BASE}/instances`, { signal, headers });
-  if (res.status === 304 && lastInstancesPayload) {
-    return lastInstancesPayload;
+  let res = await fetch(`${BASE}/instances`, { signal, headers });
+  if (res.status === 304) {
+    if (lastInstancesPayload) {
+      return lastInstancesPayload;
+    }
+    lastInstancesEtag = null;
+    res = await fetch(`${BASE}/instances`, { signal, headers: { Accept: "application/json" } });
   }
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};

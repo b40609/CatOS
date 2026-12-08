@@ -80,8 +80,10 @@ test('useV2WorkspaceStore keeps overlays mutually exclusive and handles pendingS
   assert.equal(store.getState().personalizationOpen, true);
   assert.equal(store.getState().settingsModalOpen, false);
 
+  store.getState().setPendingStrategyTab('demo');
+  assert.equal(store.getState().pendingStrategyTab, 'demo');
   store.getState().setPendingStrategyTab('portfolio');
-  assert.equal(store.getState().pendingStrategyTab, 'portfolio');
+  assert.equal(store.getState().pendingStrategyTab, 'catalog', 'legacy portfolio tab must normalize to catalog');
   store.getState().setPendingStrategyTab(null);
   assert.equal(store.getState().pendingStrategyTab, null);
 });
@@ -106,11 +108,11 @@ test('AppearanceControls decouples visual theme from card layoutStore', async ()
   assert.ok(!appearanceSrc.includes('layoutStore'), 'AppearanceControls must not overwrite dashboard card layouts');
 });
 
-test('portfolio config, OKX preflight, and demo risk panels are restored to strategies and risk pages', async () => {
+test('H1/H2: unconfirmed portfolio preset tab and misleading demo portfolio panel remain removed while risk panel stays mounted', async () => {
   const strategiesSrc = await fs.readFile(path.join(frontend, 'src/pages/strategies.tsx'), 'utf8');
   const demoBotSrc = await fs.readFile(path.join(frontend, 'src/pages/demo-bot.tsx'), 'utf8');
   const riskSrc = await fs.readFile(path.join(frontend, 'src/pages/risk.tsx'), 'utf8');
-  assert.ok(strategiesSrc.includes('CorePortfolioStrategySection'), 'strategies page must mount CorePortfolioStrategySection');
-  assert.ok(demoBotSrc.includes('CorePortfolioDemoPanel'), 'demo-bot tab must mount CorePortfolioDemoPanel');
+  assert.ok(!strategiesSrc.includes('CorePortfolioStrategySection'), 'strategies page must not mount unconfirmed CorePortfolioStrategySection');
+  assert.ok(!demoBotSrc.includes('CorePortfolioDemoPanel'), 'demo-bot tab must not mount misleading CorePortfolioDemoPanel');
   assert.ok(riskSrc.includes('OkxDemoPortfolioRiskPanel'), 'risk page must mount OkxDemoPortfolioRiskPanel');
 });

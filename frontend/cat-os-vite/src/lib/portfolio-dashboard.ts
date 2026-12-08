@@ -576,6 +576,113 @@ export function formatTaipeiDayHeader(dayKey: string, nowMs = Date.now()): strin
   return stamp?.weekday ? `${md}（${stamp.weekday}）` : md;
 }
 
+export interface PortfolioFreshnessInput {
+  fetchedAt?: number | null;
+  error?: string | null;
+  loading?: boolean;
+  showcase?: boolean;
+  hydratedFromCache?: boolean;
+  pollMs?: number;
+  nowMs?: number;
+  hasData?: boolean;
+}
+
+export interface PortfolioFreshness {
+  isOffline: boolean;
+  isStale: boolean;
+  ageMs: number | null;
+  staleThresholdMs: number;
+  ageLabel: string | null;
+  timestampLabel: string | null;
+  badgeLabel: string | null;
+  alertMessage: string | null;
+}
+
+/**
+ * 判斷組合帳本快照是否斷線或超過 2 個輪詢週期未更新：
+ * - `error` 有值時一律視為離線（即使 sessionStorage 有舊快照，也必須呈現錯誤並註明舊快照時間，絕不偽裝即時）。
+ * - 無 `error` 但快照距今超過 `2 * pollMs`（預設 30s）時，標示為過期並附資料時間。
+ */
+export function derivePortfolioFreshness(input: PortfolioFreshnessInput): PortfolioFreshness {
+  const pollMs = input.pollMs && input.pollMs > 0 ? input.pollMs : 15_000;
+  const staleThresholdMs = pollMs * 2;
+  if (input.showcase) {
+    return {
+      isOffline: false,
+      isStale: false,
+      ageMs: null,
+      staleThresholdMs,
+      ageLabel: null,
+      timestampLabel: null,
+      badgeLabel: null,
+      alertMessage: null,
+    };
+  }
+
+  const nowMs = input.nowMs ?? Date.now();
+  const fetchedAt =
+    typeof input.fetchedAt === 'number' && Number.isFinite(input.fetchedAt) && input.fetchedAt > 0
+      ? input.fetchedAt
+      : null;
+  const ageMs = fetchedAt !== null ? Math.max(0, nowMs - fetchedAt) : null;
+
+  let timestampLabel: string | null = null;
+  if (fetchedAt !== null) {
+    const snapStamp = taipeiStamp(fetchedAt);
+    const nowStamp = taipeiStamp(nowMs);
+    timestampLabel =
+      snapStamp.dayKey === nowStamp.dayKey
+        ? `${snapStamp.timeShort}${snapStamp.timeSec}`
+        : `${snapStamp.md} ${snapStamp.timeShort}`;
+  }
+
+  let ageLabel: string | null = null;
+  if (ageMs !== null) {
+    if (ageMs < 60_000) {
+      ageLabel = `${Math.max(1, Math.floor(ageMs / 1000))} 秒前`;
+    } else if (ageMs < 3_600_000) {
+      ageLabel = `${Math.floor(ageMs / 60_000)} 分鐘前`;
+    } else {
+      ageLabel = `${Math.floor(ageMs / 3_600_000)} 小時前`;
+    }
+  }
+
+  const errText = typeof input.error === 'string' && input.error.trim() ? input.error.trim() : null;
+  const isOffline = errText !== null;
+  const isStale = ageMs !== null && ageMs > staleThresholdMs;
+  const hasData = Boolean(input.hasData);
+
+  let badgeLabel: string | null = null;
+  let alertMessage: string | null = null;
+
+  if (isOffline) {
+    badgeLabel = ageLabel ? `連線中斷 · 舊快照 ${ageLabel}` : '連線中斷';
+    if (hasData) {
+      alertMessage = timestampLabel
+        ? `連線中斷（${errText}）· 目前顯示 ${timestampLabel}（${ageLabel}）舊快照，非即時資料`
+        : `連線中斷（${errText}）· 目前顯示快取舊快照，非即時資料`;
+    } else {
+      alertMessage = `連線中斷（${errText}）`;
+    }
+  } else if (isStale && hasData) {
+    badgeLabel = timestampLabel ? `舊快照 · ${ageLabel}（${timestampLabel}）` : `舊快照 · ${ageLabel}`;
+    alertMessage = timestampLabel
+      ? `資料已超過 ${Math.round(staleThresholdMs / 1000)} 秒未更新（快照時間 ${timestampLabel}，${ageLabel}）`
+      : `資料已超過 ${Math.round(staleThresholdMs / 1000)} 秒未更新（${ageLabel}）`;
+  }
+
+  return {
+    isOffline,
+    isStale,
+    ageMs,
+    staleThresholdMs,
+    ageLabel,
+    timestampLabel,
+    badgeLabel,
+    alertMessage,
+  };
+}
+
 const ORDER_STATE_LABEL: Record<string, string> = {
   FILLED: '已成交',
   REJECTED: '被拒',

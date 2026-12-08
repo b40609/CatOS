@@ -25,13 +25,16 @@ import type { DemoBotRunSummaryDTO } from "@/contracts";
 
 // ------------------------------------------------------------------ shared live instances store
 
-interface LiveInstancesSnapshot {
+export interface LiveInstancesSnapshot {
   data: InstancesResponse | null;
   error: string | null;
   loading: boolean;
+  fetchedAt: number | null;
+  hydratedFromCache: boolean;
 }
 
-const INSTANCES_PERSIST_KEY = "portfolio:instances";
+export const INSTANCES_PERSIST_KEY = "portfolio:instances";
+export const DEFAULT_INSTANCES_POLL_MS = 15_000;
 const MIN_REVALIDATE_MS = 4_000;
 
 export function computeInstancesFingerprint(res: InstancesResponse): string {
@@ -53,7 +56,14 @@ export function computeInstancesFingerprint(res: InstancesResponse): string {
     acc?.algo_orders.length ?? 0,
     res.kill_switch_engaged ? 1 : 0,
     res.disaster_latched ? 1 : 0,
+    res.day_baseline_known ? 1 : 0,
+    res.day_baseline_usdt ?? "",
     res.day_dd_pct ?? "",
+    res.disaster_daily_loss_pct ?? "",
+    res.single_coin_dir_cap_pct ?? "",
+    res.contract_leverage ?? "",
+    res.live_locked ? 1 : 0,
+    res.spot_permission_missing ? 1 : 0,
     res.fees_total_usdt ?? "",
     res.funding_total_usdt ?? "",
     res.orders_total_count ?? 0,
@@ -73,13 +83,25 @@ function loadInitialLiveSnapshot(): { snapshot: LiveInstancesSnapshot; fingerpri
     const persisted = readPersistedSnapshot<InstancesResponse>(INSTANCES_PERSIST_KEY);
     if (persisted?.value && Array.isArray(persisted.value.instances)) {
       return {
-        snapshot: { data: persisted.value, error: null, loading: false },
+        snapshot: {
+          data: persisted.value,
+          error: null,
+          loading: false,
+          fetchedAt: persisted.fetchedAt,
+          hydratedFromCache: true,
+        },
         fingerprint: computeInstancesFingerprint(persisted.value),
       };
     }
   }
   return {
-    snapshot: { data: null, error: null, loading: true },
+    snapshot: {
+      data: null,
+      error: null,
+      loading: true,
+      fetchedAt: null,
+      hydratedFromCache: false,
+    },
     fingerprint: "",
   };
 }
@@ -120,6 +142,17 @@ subscribeShowcaseMode(() => {
   lastFetchedAt = 0;
 });
 
+/** 重新由 sessionStorage 水合初始狀態（亦供測試模擬 F5 重整生命週期） */
+export function hydrateLiveInstancesFromStorage(): LiveInstancesSnapshot {
+  const next = loadInitialLiveSnapshot();
+  liveSnapshot = next.snapshot;
+  liveFingerprint = next.fingerprint;
+  lastFetchedAt = 0;
+  resetInstancesEtag();
+  emitLive();
+  return liveSnapshot;
+}
+
 export async function refreshLiveInstances(force = false): Promise<void> {
   if (!force && lastFetchedAt > 0 && liveSnapshot.data && Date.now() - lastFetchedAt < MIN_REVALIDATE_MS) {
     return;
@@ -131,19 +164,53 @@ export async function refreshLiveInstances(force = false): Promise<void> {
   const req = (async () => {
     try {
       const res = await instancesApi.list();
-      lastFetchedAt = Date.now();
-      writePersistedSnapshot(INSTANCES_PERSIST_KEY, res);
+      const now = Date.now();
+      lastFetchedAt = now;
+      writePersistedSnapshot(INSTANCES_PERSIST_KEY, res, undefined, now);
       const fp = computeInstancesFingerprint(res);
-      if (fp === liveFingerprint && liveSnapshot.data !== null && liveSnapshot.error === null && !liveSnapshot.loading) {
+      const pollFloor = effectivePollMs() || DEFAULT_INSTANCES_POLL_MS;
+      if (
+        fp === liveFingerprint &&
+        liveSnapshot.data !== null &&
+        liveSnapshot.error === null &&
+        !liveSnapshot.loading
+      ) {
+        if (
+          !liveSnapshot.hydratedFromCache &&
+          liveSnapshot.fetchedAt !== null &&
+          now - liveSnapshot.fetchedAt < pollFloor
+        ) {
+          return;
+        }
+        liveSnapshot = {
+          data: liveSnapshot.data,
+          error: null,
+          loading: false,
+          fetchedAt: now,
+          hydratedFromCache: false,
+        };
+        emitLive();
         return;
       }
       liveFingerprint = fp;
-      liveSnapshot = { data: res, error: null, loading: false };
+      liveSnapshot = {
+        data: res,
+        error: null,
+        loading: false,
+        fetchedAt: now,
+        hydratedFromCache: false,
+      };
       emitLive();
     } catch (e) {
       const msg = (e as Error).message || "load_failed";
       if (liveSnapshot.error === msg && !liveSnapshot.loading) return;
-      liveSnapshot = { data: liveSnapshot.data, error: msg, loading: false };
+      liveSnapshot = {
+        data: liveSnapshot.data,
+        error: msg,
+        loading: false,
+        fetchedAt: liveSnapshot.fetchedAt,
+        hydratedFromCache: liveSnapshot.hydratedFromCache,
+      };
       emitLive();
     }
   })().finally(() => {
@@ -211,11 +278,11 @@ function subscribeLive(cb: () => void) {
   };
 }
 
-function getLiveSnapshot() {
+export function getLiveSnapshot() {
   return liveSnapshot;
 }
 
-export function useInstances(pollMs = 15000) {
+export function useInstances(pollMs = DEFAULT_INSTANCES_POLL_MS) {
   const { enabled: showcase } = useShowcaseMode();
   const snap = useSyncExternalStore(subscribeLive, getLiveSnapshot, getLiveSnapshot);
 
@@ -247,6 +314,9 @@ export function useInstances(pollMs = 15000) {
       data: showcaseCache,
       error: null as string | null,
       loading: showcaseCache === null,
+      fetchedAt: null as number | null,
+      hydratedFromCache: false,
+      pollMs,
       reload,
       showcase: true,
     };
@@ -256,6 +326,9 @@ export function useInstances(pollMs = 15000) {
     data: snap.data,
     error: snap.error,
     loading: snap.loading,
+    fetchedAt: snap.fetchedAt,
+    hydratedFromCache: snap.hydratedFromCache,
+    pollMs,
     reload,
     showcase: false,
   };

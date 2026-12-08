@@ -77,6 +77,7 @@ interface ChartLayersPopoverProps {
   onUpdateFlags: (patch: Partial<ChartLayerFlags>) => void;
   onResetAll: () => void;
   activeCount: number;
+  isPortfolio?: boolean;
 }
 
 /**
@@ -96,6 +97,7 @@ export function ChartLayersPopover({
   onUpdateFlags,
   onResetAll,
   activeCount,
+  isPortfolio = true,
 }: ChartLayersPopoverProps) {
   const rosterBots = useV2BotRosterStore((s) => s.bots);
 
@@ -280,8 +282,10 @@ export function ChartLayersPopover({
       {
         key: "showRiskLines" as const,
         title: "風控安全線",
-        desc: "日切基準線、Soft -5% 警戒與 Hard -10% 停損線",
-        keywords: "風控 安全 日切 soft hard risk",
+        desc: isPortfolio
+          ? "日切基準線與帳戶級災難日損門檻線"
+          : "日切基準線與日損風控鎖存門檻線",
+        keywords: "風控 安全 日切 災難 hard risk",
         icon: Shield,
         accent: "#E0A84B",
         checked: flags.showRiskLines,

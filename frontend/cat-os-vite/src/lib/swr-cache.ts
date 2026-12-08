@@ -119,6 +119,7 @@ export function writePersistedSnapshot<T>(
   persistKey: string,
   value: T,
   maxChars = DEFAULT_MAX_PERSIST_CHARS,
+  ts = Date.now(),
 ): boolean {
   if (isShowcaseMode()) return false;
   const storage = getSessionStorageSafe();
@@ -127,7 +128,7 @@ export function writePersistedSnapshot<T>(
   try {
     const envelope: PersistedEnvelope<T> = {
       v: SWR_PERSIST_SCHEMA_VERSION,
-      ts: Date.now(),
+      ts,
       data: value,
     };
     const serialized = JSON.stringify(envelope);

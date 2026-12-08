@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Cpu, Layers, Play, Radio, SlidersHorizontal } from "lucide-react";
+import { Cpu, Layers, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
@@ -15,9 +15,6 @@ import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { StateAdapter } from "@/state/stateAdapter";
 import { fetchDemoBotDeployable, getCachedDemoBotDeployable } from "@/adapters/demo-bot-api-adapter";
 
-const LazyCorePortfolioStrategySection = lazy(() =>
-  import("@/components/catos/core-portfolio-panels").then((m) => ({ default: m.CorePortfolioStrategySection })),
-);
 const LazyDemoDeployDrawer = lazy(() =>
   import("@/components/catos/demo-deploy-drawer").then((m) => ({ default: m.DemoDeployDrawer })),
 );
@@ -121,26 +118,32 @@ function StrategyListItem({
   );
 }
 
-export type StrategyHubTab = "catalog" | "portfolio" | "demo" | "local";
+export type StrategyHubTab = "catalog" | "demo" | "local";
 
-const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof Layers }[] = [
+export function normalizeStrategyHubTab(input?: string | null): StrategyHubTab {
+  if (input === "demo" || input === "local") return input;
+  return "catalog";
+}
+
+export const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof Layers }[] = [
   { id: "catalog", label: "策略庫", icon: Layers },
-  { id: "portfolio", label: "組合參數與核准", icon: SlidersHorizontal },
   { id: "demo", label: "OKX 模擬盤", icon: Radio },
   { id: "local", label: "本機模擬盤", icon: Cpu },
 ];
 
-export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab } = {}) {
+export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab | string } = {}) {
   const pendingStrategyTab = useV2WorkspaceStore((s) => s.pendingStrategyTab);
   const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
-  const [tab, setTab] = useState<StrategyHubTab>(() => pendingStrategyTab ?? initialTab);
+  const [tab, setTab] = useState<StrategyHubTab>(() =>
+    normalizeStrategyHubTab(pendingStrategyTab ?? initialTab),
+  );
   useEffect(() => {
     if (pendingStrategyTab) {
-      setTab(pendingStrategyTab);
+      setTab(normalizeStrategyHubTab(pendingStrategyTab));
       setPendingStrategyTab(null);
       return;
     }
-    setTab(initialTab);
+    setTab(normalizeStrategyHubTab(initialTab));
   }, [initialTab, pendingStrategyTab, setPendingStrategyTab]);
   const instances = useInstances(15000);
   const singleBot = useSingleBot();
@@ -252,7 +255,7 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
 
   return (
     <AppShell>
-      {/* 頁內四分頁：策略庫 · 組合參數與核准 · OKX 模擬盤 · 本機模擬盤 */}
+      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤（移除無確認字組合預設套用分頁） */}
       <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
         {STRATEGY_TABS.map((t) => {
           const Icon = t.icon;
@@ -278,18 +281,6 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
         })}
       </div>
 
-      {tab === "portfolio" && (
-        <div className="space-y-3">
-          <PageHead
-            code="module / portfolio-config"
-            title="四大策略組合參數與資料夾核准"
-            desc="調整組合槓桿檔位（1.0x～4.0x）、全倉／逐倉參數預覽，以及 strategies/ 資料夾策略 AST 驗證與核准"
-          />
-          <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入組合參數中…</div>}>
-            <LazyCorePortfolioStrategySection showConfig />
-          </Suspense>
-        </div>
-      )}
       {tab === "demo" && (
         <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入 OKX 模擬盤中…</div>}>
           <LazyDemoBotContent />

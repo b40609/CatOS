@@ -2,7 +2,6 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Play, Square } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
-import { CorePortfolioDemoPanel } from "@/components/catos/core-portfolio-panels";
 import { DemoBotCalendar, DemoBotLadder } from "@/components/catos/demo-bot-insights";
 import { StatStrip } from "@/components/catos/stat-strip";
 import { CardHeaderTabs } from "@/components/catos/card-header-tabs";
@@ -177,17 +176,6 @@ export function DemoBotContent() {
 
   return (
     <div className="mx-auto w-full max-w-[1640px]">
-      {!showcaseEnabled && (
-        <section className="mb-6">
-          <PageHead
-            code="OKX DEMO · PORTFOLIO"
-            title="OKX 模擬盤 · 四大策略組合預檢與調倉"
-            desc="連線與帳戶模式預檢、Dry-Run 目標倉位試算、手動調倉執行與執行帳本"
-          />
-          <CorePortfolioDemoPanel />
-        </section>
-      )}
-
       <PageHead code="OKX DEMO" title="OKX 模擬盤 · 單幣 BTC Bot"
                 desc="舊版單幣 Bot：核准啟停、運行觀測、保底停損與成交（四大策略改在「策略中心」各自啟停）"
                 right={
