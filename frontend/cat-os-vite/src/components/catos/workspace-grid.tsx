@@ -369,17 +369,12 @@ export function WorkspaceGrid({
     const mobileCardIds = displayTree ? getAllCardIds(displayTree) : [];
     const heightForCard = (id: CardId): string => {
       switch (id) {
-        case "equity":
-          return "h-[360px]";
-        case "allocation":
-          return "h-[300px]";
-        case "bots":
-        case "positions":
-          return "h-[320px]";
-        case "pipeline":
-          return "h-[310px]";
+        case "activity_deck":
+        case "incidents":
+        case "fills":
+          return "h-[420px]";
         default:
-          return "h-[380px]";
+          return "h-auto";
       }
     };
 

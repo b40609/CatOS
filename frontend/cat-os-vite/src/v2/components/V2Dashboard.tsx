@@ -16,7 +16,6 @@ import {
   buildV2Short175Tree,
   buildV2Standard4Tree,
   useV2LayoutLabStore,
-  type SeamAxisVersion,
 } from "@/v2/store/v2LayoutLabStore";
 import { V2EnvDataScope } from "./V2EnvDataScope";
 import { V2DockviewWorkspace } from "./V2DockviewWorkspace";
@@ -28,12 +27,7 @@ import { V2AuditCard } from "./cards/V2AuditCard";
 import { V2MarketPulseCard, V2RiskGuardCard } from "./cards/V2OptionalCards";
 
 const V2_INIT_FLAG_KEY = "catos_v2_binary_tree_init_v1";
-
-function mapSeamAxisToGridStyle(seam: SeamAxisVersion): ExtendedSeamStyle {
-  if (seam === "1A") return "seamless";
-  if (seam === "1B") return "micro";
-  return "obsidian";
-}
+const LOCKED_SEAM_STYLE: ExtendedSeamStyle = "micro";
 
 function renderV2Card(cardId: CardId) {
   switch (cardId) {
@@ -66,8 +60,7 @@ function DashboardWorkspace() {
   const setLayoutDrawerOpen = useV2WorkspaceStore((s) => s.setEditMode);
   const setRootNode = useLayoutStore((s) => s.setRootNode);
 
-  const seamAxis = useV2LayoutLabStore((s) => s.seamAxis);
-  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
+  const cardStyle = useV2LayoutLabStore((s) => s.cardStyle);
   const multiCardAxis = useV2LayoutLabStore((s) => s.multiCardAxis);
   const activeScene = useV2LayoutLabStore((s) => s.activeScene);
   const sceneTick = useV2LayoutLabStore((s) => s.sceneTick);
@@ -142,20 +135,20 @@ function DashboardWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setLayoutDrawerOpen]);
 
-  const seamOverride = mapSeamAxisToGridStyle(seamAxis);
   const minHeightsOverride =
     activeScene === "short175"
       ? MIN_HEIGHTS_SHORT_TEST
       : multiCardAxis === "3C"
       ? MIN_HEIGHTS_3C
       : MIN_HEIGHTS_3A;
-  const minColPixel = activeScene === "short175" ? 130 : scaleAxis === "2A" ? 145 : 170;
+  const minColPixel = activeScene === "short175" ? 130 : 145;
 
   return (
     <div
       data-testid="v2-workspace-host"
-      data-seam={seamAxis}
-      data-scale={scaleAxis}
+      data-seam="1B"
+      data-scale="2A"
+      data-card-style={cardStyle}
       data-multi={multiCardAxis}
       className={
         isMobile
@@ -173,7 +166,7 @@ function DashboardWorkspace() {
         <WorkspaceGrid
           renderCard={renderV2Card}
           fillContainer={!isMobile}
-          seamOverride={seamOverride}
+          seamOverride={LOCKED_SEAM_STYLE}
           minHeightsOverride={minHeightsOverride}
           minColPixel={minColPixel}
           enableTabStacking={multiCardAxis === "3A"}

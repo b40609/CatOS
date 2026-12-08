@@ -193,8 +193,8 @@ body.v2-body {
 /* 卡片標準外觀（純黑預設零陰影；切 Mica / Acrylic 時啟用真毛玻璃與層次深度） */
 .v2-card {
   background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent);
-  backdrop-filter: blur(var(--v2-glass-blur));
   -webkit-backdrop-filter: blur(var(--v2-glass-blur));
+  backdrop-filter: blur(var(--v2-glass-blur));
   border: 1px solid var(--v2-border);
   border-radius: var(--v2-radius);
   box-shadow: var(--v2-card-shadow), var(--v2-card-glow);
@@ -303,15 +303,15 @@ body.v2-body {
   display: none;
 }
 
-/* ===== 黑曜石高定質感元件原語（對標並超越現代旗艦暗黑終端） ===== */
+/* ===== 極輕質感分段控制原語（融背景無壓迫感） ===== */
 .v2-seg {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: 9px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.045);
+  background: rgba(255, 255, 255, 0.028);
+  border: 1px solid rgba(255, 255, 255, 0.055);
 }
 .v2-seg-btn {
   border-radius: 7px;
@@ -328,85 +328,108 @@ body.v2-body {
   color: var(--v2-fg);
 }
 .v2-seg-btn[data-active="true"] {
-  background: rgba(255, 255, 255, 0.105);
+  background: rgba(255, 255, 255, 0.095);
   color: var(--v2-fg);
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
-/* 內嵌環境光英雄子卡（對標參考圖左上跟單高手微光面板，克制高級零俗豔） */
-.v2-ambient-tile {
-  position: relative;
-  border-radius: 13px;
-  border: 1px solid rgba(255, 255, 255, 0.068);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.015) 100%);
-  overflow: hidden;
+/* S3／S4 超透玻璃與煙燻玻璃下，側邊欄同步半透毛玻璃化，維持全畫布一體通透 */
+.v2-shell-root[data-shell-card-style="S3"] .v2-sidebar-shell aside {
+  background: rgba(8, 10, 14, 0.44) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  backdrop-filter: blur(24px) saturate(145%);
+  border-right-color: rgba(255, 255, 255, 0.095) !important;
 }
-.v2-ambient-tile[data-tone="up"] {
-  background:
-    radial-gradient(110% 95% at 92% 6%, rgba(36, 201, 139, 0.15) 0%, rgba(36, 201, 139, 0.03) 48%, transparent 78%),
-    linear-gradient(160deg, rgba(24, 30, 32, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
-  border-color: rgba(36, 201, 139, 0.18);
-}
-.v2-ambient-tile[data-tone="down"] {
-  background:
-    radial-gradient(110% 95% at 92% 6%, rgba(240, 90, 103, 0.15) 0%, rgba(240, 90, 103, 0.03) 48%, transparent 78%),
-    linear-gradient(160deg, rgba(31, 22, 26, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
-  border-color: rgba(240, 90, 103, 0.18);
-}
-.v2-ambient-tile[data-tone="accent"] {
-  background:
-    radial-gradient(110% 95% at 92% 6%, rgba(212, 178, 114, 0.14) 0%, rgba(212, 178, 114, 0.025) 48%, transparent 78%),
-    linear-gradient(160deg, rgba(28, 26, 22, 0.85) 0%, rgba(13, 15, 20, 0.92) 100%);
-  border-color: rgba(212, 178, 114, 0.2);
+.v2-shell-root[data-shell-card-style="S4"] .v2-sidebar-shell aside {
+  background: rgba(6, 8, 12, 0.66) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  backdrop-filter: blur(20px) saturate(125%);
+  border-right-color: rgba(255, 255, 255, 0.075) !important;
 }
 
-/* 原版二元切分樹工作區套用軸 1 三種外框與黑曜石光學材質 */
+/* ===== 定案 1B 6px 下之 5 種「輕卡片感／融背景／超透玻璃」方案 ===== */
 .v2-workspace-host [data-leaf-id] {
-  background: linear-gradient(180deg, rgba(18, 21, 28, 0.98) 0%, rgba(11, 12, 16, 0.99) 100%);
-  backdrop-filter: blur(var(--v2-glass-blur));
-  -webkit-backdrop-filter: blur(var(--v2-glass-blur));
-  transition: border-color 180ms ease, box-shadow 180ms ease;
-}
-
-/* 1A：VS Code / Bloomberg 貼邊一體式（0px 外距、0px 圓角、共享 1px 暗線） */
-.v2-workspace-host[data-seam="1A"] [data-leaf-id] {
-  background: linear-gradient(180deg, #101218 0%, #0b0c10 100%) !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  box-shadow: none !important;
-}
-.v2-workspace-host[data-seam="1A"] {
-  --v2-border: rgba(255, 255, 255, 0.065);
-  --v2-inner-border: rgba(255, 255, 255, 0.04);
-}
-
-/* 1B：6px 精工呼吸縫（6px 外框、6px 純黑溝槽、12px 圓角、頂部 1px 折光高光） */
-.v2-workspace-host[data-seam="1B"] [data-leaf-id] {
-  background: linear-gradient(180deg, #13161e 0%, #0b0d11 100%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.068) !important;
   border-radius: 12px !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.5) !important;
-}
-.v2-workspace-host[data-seam="1B"] [data-leaf-id]:hover {
-  border-color: rgba(255, 255, 255, 0.115) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.095), 0 10px 28px rgba(0, 0, 0, 0.6) !important;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
 
-/* 1C：曜石大圓角（10px 外框、10px 純黑溝槽、16px 溫潤大圓角、旗艦光學面板質感） */
-.v2-workspace-host[data-seam="1C"] [data-leaf-id] {
-  background: linear-gradient(180deg, #141720 0%, #0b0c11 100%) !important;
+/* S1 純黑細線融背景（Hairline Void）：近乎純黑融入畫布，僅留極淡冷灰 1px 細線，零厚重陰影 */
+.v2-workspace-host[data-card-style="S1"] [data-leaf-id] {
+  background: #040507 !important;
+  border: 1px solid rgba(255, 255, 255, 0.085) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.v2-workspace-host[data-card-style="S1"] [data-leaf-id]:hover {
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+/* S2 霧黑絲絨細線（Hairline Velvet）：比純黑高 2.5% 消光深石墨＋極淡細線，溫潤不沉重 */
+.v2-workspace-host[data-card-style="S2"] [data-leaf-id] {
+  background: #08090d !important;
   border: 1px solid rgba(255, 255, 255, 0.072) !important;
-  border-radius: 16px !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 34px rgba(0, 0, 0, 0.6) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.032) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
-.v2-workspace-host[data-seam="1C"] [data-leaf-id]:hover {
+.v2-workspace-host[data-card-style="S2"] [data-leaf-id]:hover {
   border-color: rgba(255, 255, 255, 0.125) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.105), 0 16px 38px rgba(0, 0, 0, 0.68) !important;
 }
 
-/* ===== 軸 3B：Dockview 純黑曜石高定主題（同步跟隨 1A 1px / 1B 6px 12R / 1C 10px 16R） ===== */
+/* S3 超透液態玻璃（Ultra-Clear Glass）：極低不透明度＋28px 真毛玻璃折射深空微光＋水晶細折光邊 */
+.v2-workspace-host[data-card-style="S3"] [data-leaf-id] {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.06) 0%,
+    rgba(255, 255, 255, 0.02) 55%,
+    rgba(255, 255, 255, 0.036) 100%
+  ) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(150%) !important;
+  backdrop-filter: blur(28px) saturate(150%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.125) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 1px 0 0 rgba(255, 255, 255, 0.07),
+    0 8px 32px rgba(0, 0, 0, 0.28) !important;
+}
+.v2-workspace-host[data-card-style="S3"] [data-leaf-id]:hover {
+  border-color: rgba(255, 255, 255, 0.19) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.1),
+    0 10px 36px rgba(0, 0, 0, 0.34) !important;
+}
+
+/* S4 煙燻暗透玻璃（Smoked Glass）：深夜盯盤專用暗色半透毛玻璃，低疲勞又有通透感 */
+.v2-workspace-host[data-card-style="S4"] [data-leaf-id] {
+  background: rgba(9, 11, 15, 0.56) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(130%) !important;
+  backdrop-filter: blur(24px) saturate(130%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.085) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 6px 24px rgba(0, 0, 0, 0.32) !important;
+}
+.v2-workspace-host[data-card-style="S4"] [data-leaf-id]:hover {
+  border-color: rgba(255, 255, 255, 0.135) !important;
+}
+
+/* S5 極簡無框懸浮（Borderless Ghost）：卡片感趨近於零，平常幾乎隱形融入純黑，hover 才浮出細線 */
+.v2-workspace-host[data-card-style="S5"] [data-leaf-id] {
+  background: rgba(255, 255, 255, 0.012) !important;
+  border: 1px solid rgba(255, 255, 255, 0.028) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.v2-workspace-host[data-card-style="S5"] [data-leaf-id]:hover {
+  background: rgba(255, 255, 255, 0.022) !important;
+  border-color: rgba(255, 255, 255, 0.11) !important;
+}
+
+/* ===== 軸 3B：Dockview 同步定案 1B 6px 與 5 種輕質感／超透玻璃卡片方案 ===== */
 .v2-dockview-host {
   height: 100%;
   width: 100%;
@@ -415,11 +438,11 @@ body.v2-body {
 .v2-dockview-theme {
   color-scheme: dark;
   --dv-paneview-active-outline-color: var(--v2-accent);
-  --dv-group-view-background-color: #0d0f14;
+  --dv-group-view-background-color: transparent;
   --dv-tabs-and-actions-container-background-color: rgba(255, 255, 255, 0.02);
   --dv-tabs-and-actions-container-height: 34px;
   --dv-tabs-and-actions-container-font-size: var(--text-t2);
-  --dv-activegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.055);
+  --dv-activegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.06);
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
   --dv-inactivegroup-visiblepanel-tab-background-color: rgba(255, 255, 255, 0.04);
   --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
@@ -428,8 +451,8 @@ body.v2-body {
   --dv-inactivegroup-visiblepanel-tab-color: var(--v2-fg);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--v2-dim);
   --dv-tab-divider-color: transparent;
-  --dv-separator-border: rgba(255, 255, 255, 0.075);
-  --dv-paneview-header-border-color: rgba(255, 255, 255, 0.06);
+  --dv-separator-border: transparent;
+  --dv-paneview-header-border-color: rgba(255, 255, 255, 0.05);
   --dv-drag-over-background-color: rgba(212, 178, 114, 0.14);
   --dv-drag-over-border: 1.5px solid rgba(212, 178, 114, 0.72);
   --dv-drag-over-border-color: rgba(212, 178, 114, 0.72);
@@ -440,39 +463,47 @@ body.v2-body {
   --dv-active-sash-color: var(--v2-accent);
   --dv-active-sash-transition-duration: 0.12s;
   --dv-active-sash-transition-delay: 0.08s;
-  --dv-border-radius: 0px;
+  --dv-border-radius: 12px;
   --dv-spacing-padding: 0px;
   --dv-tab-border-radius: 0px;
   --dv-tab-margin: 0px;
   --dv-overlay-z-index: 60;
+  background: transparent;
 }
-.v2-dockview-host[data-seam="1A"] .v2-dockview-theme {
-  --dv-border-radius: 0px;
-  --dv-separator-border: rgba(255, 255, 255, 0.075);
-}
-.v2-dockview-host[data-seam="1B"] .v2-dockview-theme {
-  --dv-border-radius: 12px;
-  --dv-separator-border: transparent;
-  background: var(--v2-bg);
-}
-.v2-dockview-host[data-seam="1B"] .dv-groupview {
-  background: linear-gradient(180deg, #13161e 0%, #0b0d11 100%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.068);
+.v2-dockview-host .dv-groupview {
   border-radius: 12px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 8px 24px rgba(0, 0, 0, 0.5);
   overflow: hidden;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
 }
-.v2-dockview-host[data-seam="1C"] .v2-dockview-theme {
-  --dv-border-radius: 16px;
-  --dv-separator-border: transparent;
-  background: var(--v2-bg);
+.v2-dockview-host[data-card-style="S1"] .dv-groupview {
+  background: #040507 !important;
+  border: 1px solid rgba(255, 255, 255, 0.085);
 }
-.v2-dockview-host[data-seam="1C"] .dv-groupview {
-  background: linear-gradient(180deg, #141720 0%, #0b0c11 100%) !important;
+.v2-dockview-host[data-card-style="S2"] .dv-groupview {
+  background: #08090d !important;
   border: 1px solid rgba(255, 255, 255, 0.072);
-  border-radius: 16px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.075), 0 14px 34px rgba(0, 0, 0, 0.6);
-  overflow: hidden;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.032);
+}
+.v2-dockview-host[data-card-style="S3"] .dv-groupview {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 55%, rgba(255, 255, 255, 0.036) 100%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+  backdrop-filter: blur(28px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.125);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 1px 0 0 rgba(255, 255, 255, 0.07);
+}
+.v2-dockview-host[data-card-style="S4"] .dv-groupview {
+  background: rgba(9, 11, 15, 0.56) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(24px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.v2-dockview-host[data-card-style="S5"] .dv-groupview {
+  background: rgba(255, 255, 255, 0.012) !important;
+  border: 1px solid rgba(255, 255, 255, 0.028);
+}
+.v2-dockview-host[data-card-style="S5"] .dv-groupview:hover {
+  border-color: rgba(255, 255, 255, 0.11);
 }
 .v2-dockview-theme .dv-tabs-and-actions-container {
   border-bottom: 1px solid rgba(255, 255, 255, 0.045);
@@ -536,6 +567,8 @@ body.v2-body {
 .v2-legacy-host > div > div {
   height: auto !important;
   overflow: visible !important;
+  padding-left: 0 !important;
+  transition: none !important;
 }
 .v2-legacy-host > div > div > main {
   padding: 0 !important;

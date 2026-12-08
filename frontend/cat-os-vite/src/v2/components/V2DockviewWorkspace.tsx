@@ -16,7 +16,6 @@ import { CARD_TITLES, type CardId } from "@/state/layoutStore";
 import {
   useV2LayoutLabStore,
   type LabScenePreset,
-  type SeamAxisVersion,
 } from "@/v2/store/v2LayoutLabStore";
 import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
@@ -286,12 +285,12 @@ function applyDockviewScene(api: DockviewApi, scene: LabScenePreset) {
   });
 }
 
-function buildDockviewTheme(seamAxis: SeamAxisVersion): DockviewTheme {
+function buildDockviewTheme(): DockviewTheme {
   return {
-    name: `catos-swiss-noir-${seamAxis}`,
+    name: "catos-swiss-noir-1B",
     className: "v2-dockview-theme",
     colorScheme: "dark",
-    gap: seamAxis === "1A" ? 0 : seamAxis === "1B" ? 6 : 10,
+    gap: 6,
     dndPanelOverlay: "group",
     dndOverlayBorder: "1.5px solid var(--v2-accent)",
     tabAnimation: "smooth",
@@ -299,19 +298,19 @@ function buildDockviewTheme(seamAxis: SeamAxisVersion): DockviewTheme {
 }
 
 /**
- * 軸 3B：真實開源 dockview 停靠引擎實作（可與 3A / 3C 一鍵實機盲測手感）
+ * 軸 3B：真實開源 dockview 停靠引擎實作（已鎖定 1B 6px ＋ 2A 自適應，並同步套用 S1–S5 輕質感卡片方案）
  * - 完整掛載 7 張 CatOS v2 真實卡片與同一個 V2EnvDataScope 真資料
- * - 原生支援自由拖放頁籤停靠、共享 1px Sash、單格最大化、+ 加入頁籤，並與軸 1 / 軸 2 聯動
+ * - 原生支援自由拖放頁籤停靠、共享 6px 溝槽、單格最大化、+ 加入頁籤
  */
 export function V2DockviewWorkspace() {
-  const seamAxis = useV2LayoutLabStore((s) => s.seamAxis);
+  const cardStyle = useV2LayoutLabStore((s) => s.cardStyle);
   const activeScene = useV2LayoutLabStore((s) => s.activeScene);
   const sceneTick = useV2LayoutLabStore((s) => s.sceneTick);
 
   const apiRef = useRef<DockviewApi | null>(null);
   const lastAppliedTickRef = useRef<number>(-1);
 
-  const theme = useMemo(() => buildDockviewTheme(seamAxis), [seamAxis]);
+  const theme = useMemo(() => buildDockviewTheme(), []);
 
   const onReady = useCallback(
     (event: DockviewReadyEvent) => {
@@ -335,7 +334,8 @@ export function V2DockviewWorkspace() {
   return (
     <div
       data-testid="v2-dockview-workspace"
-      data-seam={seamAxis}
+      data-seam="1B"
+      data-card-style={cardStyle}
       className="v2-dockview-host flex-1 min-h-0"
     >
       <DockviewReact

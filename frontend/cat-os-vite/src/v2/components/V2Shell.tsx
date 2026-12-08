@@ -39,16 +39,33 @@ export function V2Shell({ children }: V2ShellProps) {
 
   const killSwitch = useCatStore((s) => s.killSwitch);
   const themeCfg = useV2ThemeStore((s) => s.config);
-  const seamAxis = useV2LayoutLabStore((s) => s.seamAxis);
+  const cardStyle = useV2LayoutLabStore((s) => s.cardStyle);
   const isZh = themeCfg.language !== "en";
   const isDashboard = path === "/";
   const isDesktopDashboard = isDashboard && !isMobile;
+  const showGlassBackdrop =
+    isDashboard && themeCfg.wallpaper === "none" && (cardStyle === "S3" || cardStyle === "S4");
 
   return (
     <div
-      className="fixed inset-0 flex overflow-hidden"
+      data-shell-card-style={isDashboard ? cardStyle : undefined}
+      className="v2-shell-root fixed inset-0 flex overflow-hidden"
       style={{ background: "var(--v2-bg)", color: "var(--v2-fg)" }}
     >
+      {/* 超透玻璃（S3）／煙燻玻璃（S4）專屬深空極光微光底幕：讓真毛玻璃呈現通透折射層次而不干擾讀數 */}
+      {showGlassBackdrop && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-0 transition-opacity duration-500"
+          style={{
+            background:
+              cardStyle === "S3"
+                ? "radial-gradient(ellipse 62% 54% at 15% 14%, rgba(78, 146, 232, 0.30), transparent 62%), radial-gradient(ellipse 54% 48% at 86% 18%, rgba(218, 182, 114, 0.22), transparent 60%), radial-gradient(ellipse 56% 50% at 62% 92%, rgba(36, 204, 142, 0.20), transparent 62%), radial-gradient(ellipse 46% 42% at 20% 84%, rgba(142, 120, 224, 0.18), transparent 58%), linear-gradient(125deg, transparent 30%, rgba(255, 255, 255, 0.03) 48%, transparent 66%)"
+                : "radial-gradient(ellipse 58% 52% at 16% 14%, rgba(68, 122, 198, 0.16), transparent 64%), radial-gradient(ellipse 50% 46% at 84% 20%, rgba(210, 174, 108, 0.12), transparent 62%), radial-gradient(ellipse 52% 46% at 56% 90%, rgba(36, 188, 134, 0.10), transparent 64%)",
+          }}
+        />
+      )}
+
       {/* OS 環境桌布底層（預設 none = 純黑零干擾；個人化開啟 Mica / Acrylic / 桌布時呈現） */}
       {themeCfg.wallpaper === "ambient-aura" && (
         <div
@@ -87,7 +104,7 @@ export function V2Shell({ children }: V2ShellProps) {
       )}
 
       {/* 桌機左側邊欄 */}
-      {!isMobile && <div className="relative z-10 h-full shrink-0"><V2Sidebar /></div>}
+      {!isMobile && <div className="v2-sidebar-shell relative z-10 h-full shrink-0"><V2Sidebar /></div>}
 
       {/* 手機側滑選單抽屜 */}
       {isMobile && mobileMenuOpen && (
@@ -110,11 +127,17 @@ export function V2Shell({ children }: V2ShellProps) {
 
       {/* 右側主區 */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 極簡頂欄：零花俏，只留關鍵操作 */}
+        {/* 極簡頂欄：零花俏，只留關鍵操作；切 S3/S4 玻璃時自動透出深空光感 */}
         <header
           className="v2-topbar flex h-13 shrink-0 items-center justify-between gap-2 px-3 sm:px-5"
           style={{
-            background: "var(--v2-bg)",
+            background: showGlassBackdrop
+              ? cardStyle === "S3"
+                ? "rgba(6, 8, 12, 0.44)"
+                : "rgba(6, 8, 12, 0.66)"
+              : "var(--v2-bg)",
+            backdropFilter: showGlassBackdrop ? "blur(22px) saturate(135%)" : undefined,
+            WebkitBackdropFilter: showGlassBackdrop ? "blur(22px) saturate(135%)" : undefined,
             borderBottom: "1px solid var(--v2-border)",
           }}
         >
@@ -196,16 +219,13 @@ export function V2Shell({ children }: V2ShellProps) {
           </div>
         </header>
 
-        {/* 主內容捲動容器（桌機總覽依軸 1 切換 0px / 6px / 10px 緊湊外框，徹底消除底部黑洞與過寬外圍留白；行動端與子頁維持安全捲動） */}
+        {/* 主內容捲動容器（桌機總覽已定案 1B 6px 緊湊外框，徹底消除底部黑洞；行動端與子頁維持安全捲動） */}
         <main
-          data-seam-axis={isDesktopDashboard ? seamAxis : undefined}
+          data-seam-axis={isDesktopDashboard ? "1B" : undefined}
+          data-card-style={isDashboard ? cardStyle : undefined}
           className={
             isDesktopDashboard
-              ? seamAxis === "1A"
-                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-0"
-                : seamAxis === "1B"
-                ? "flex flex-1 min-h-0 flex-col overflow-hidden p-1.5"
-                : "flex flex-1 min-h-0 flex-col overflow-hidden p-2.5"
+              ? "flex flex-1 min-h-0 flex-col overflow-hidden p-1.5"
               : "v2-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-4"
           }
           style={{

@@ -5,7 +5,6 @@ import { useCatStore } from "@/state/catStore";
 import { usePortfolioDashboard } from "@/state/dashboardData";
 import { fetchLiveOkxMarket, type LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
-import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 
 function useCardHeight() {
   const ref = useRef<HTMLDivElement>(null);
@@ -28,9 +27,8 @@ function useCardHeight() {
 /** 可選卡片：合約行情費率（預設隱藏，進「版面與卡片」即可新增） */
 export function V2MarketPulseCard() {
   const { navigate } = useRouter();
-  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const { ref, h } = useCardHeight();
-  const isCompactH = scaleAxis === "2A" && h < 235;
+  const isCompactH = h < 235;
   const [rows, setRows] = useState<LiveOkxTickerRow[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -68,7 +66,7 @@ export function V2MarketPulseCard() {
           <ArrowUpRight className="size-3.5" />
         </button>
       </div>
-      <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3.5 pb-3 pt-1 space-y-1">
+      <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-0.5 space-y-0.5">
         {loading ? (
           <div className="p-6 text-center text-t2 text-muted-foreground">讀取 OKX 公開行情…</div>
         ) : rows.length === 0 ? (
@@ -79,10 +77,9 @@ export function V2MarketPulseCard() {
             return (
               <div
                 key={r.symbol}
-                className={`flex items-center justify-between rounded-xl text-t2 hover:bg-white/[0.045] transition-colors ${
+                className={`flex items-center justify-between rounded-lg text-t2 hover:bg-white/[0.04] transition-colors ${
                   isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
                 }`}
-                style={{ background: "rgba(255, 255, 255, 0.022)" }}
               >
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-foreground">{r.base}</span>
@@ -120,9 +117,8 @@ export function V2MarketPulseCard() {
 /** 可選卡片：帳戶風控系統（預設隱藏，進「版面與卡片」即可新增） */
 export function V2RiskGuardCard() {
   const { navigate } = useRouter();
-  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const { ref, h } = useCardHeight();
-  const isCompactH = scaleAxis === "2A" && h < 240;
+  const isCompactH = h < 240;
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = pfData ? portfolioFigures(pfData) : null;
@@ -151,20 +147,16 @@ export function V2RiskGuardCard() {
       </div>
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto text-t2 ${
-          isCompactH ? "px-3.5 pb-3 pt-1 space-y-2" : "px-4 pb-4 pt-1.5 space-y-3"
+          isCompactH ? "px-4 pb-3 pt-1 space-y-2.5" : "px-5 pb-4 pt-2 space-y-3.5"
         }`}
       >
-        <div
-          className={`v2-ambient-tile flex items-center justify-between ${
-            isCompactH ? "px-3 py-2" : "px-4 py-3"
-          }`}
-          data-tone={killed ? "down" : "up"}
-        >
+        {/* 共用 Kill-Switch 狀態列（無套娃盒，極淡底線區隔） */}
+        <div className="flex items-center justify-between pb-2.5 border-b border-white/[0.06]">
           <div className="flex items-center gap-2.5">
             {killed ? (
-              <ShieldAlert className="size-4.5" style={{ color: "var(--v2-down)" }} />
+              <ShieldAlert className="size-4" style={{ color: "var(--v2-down)" }} />
             ) : (
-              <ShieldCheck className="size-4.5" style={{ color: "var(--v2-up)" }} />
+              <ShieldCheck className="size-4" style={{ color: "var(--v2-up)" }} />
             )}
             <span className="font-semibold text-foreground">共用 Kill-Switch</span>
           </div>
@@ -179,26 +171,27 @@ export function V2RiskGuardCard() {
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+        {/* 2×2 無盒純文字對齊指標 */}
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">災難日損門檻</div>
             <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
               {latched ? "已鎖定" : `-${fmtPct(fig?.disasterPct ?? 10, { digits: 0 })}`}
             </div>
           </div>
-          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+          <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">單幣方向曝險</div>
             <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
               {fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "50%"}
             </div>
           </div>
-          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+          <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">合約槓桿倍數</div>
             <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
               {fig?.contractLeverage ? `${fig.contractLeverage}x` : "—"}
             </div>
           </div>
-          <div className="rounded-xl px-3 py-2" style={{ background: "rgba(255, 255, 255, 0.025)" }}>
+          <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">OKX 實盤通道</div>
             <div
               className="mt-0.5 inline-flex items-center gap-1 v2-num text-t3 font-semibold"

@@ -20,7 +20,6 @@ import { formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore, type V2TraderBot } from "@/v2/store/v2BotRosterStore";
-import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { BotEditorModal } from "@/v2/components/BotEditorModal";
 
@@ -44,7 +43,6 @@ export function V2StrategiesCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
-  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const isZh = lang !== "en";
 
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -61,7 +59,7 @@ export function V2StrategiesCard() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const isCompactH = scaleAxis === "2A" && cardH < 235;
+  const isCompactH = cardH < 235;
 
   const [subTab, setSubTab] = useState<SubTab>("bots");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -191,10 +189,10 @@ export function V2StrategiesCard() {
         </div>
       </div>
 
-      {/* 內容區：徹底移除 divide-y 表格硬線，改用無硬線圓角呼吸卡片列 */}
+      {/* 內容區：純淨無盒透明列表（平常零灰盒，僅 hover 或聚焦時柔和浮亮） */}
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto ${
-          isCompactH ? "px-3 pb-2 pt-1 space-y-1" : "px-4 pb-3.5 pt-1 space-y-1.5"
+          isCompactH ? "px-3 pb-2 pt-0.5 space-y-0.5" : "px-3.5 pb-3 pt-1 space-y-0.5"
         }`}
       >
         {subTab === "bots" && (
@@ -240,17 +238,17 @@ export function V2StrategiesCard() {
                   return (
                     <div
                       key={bot.id}
-                      className="rounded-xl overflow-hidden transition-all"
+                      className="rounded-lg overflow-hidden transition-colors"
                       style={{
                         background: focused
-                          ? `linear-gradient(90deg, ${bot.color}1C 0%, rgba(255,255,255,0.03) 100%)`
-                          : "rgba(255, 255, 255, 0.024)",
-                        boxShadow: focused ? `inset 0 0 0 1px ${bot.color}44` : undefined,
+                          ? `linear-gradient(90deg, ${bot.color}18 0%, rgba(255,255,255,0.02) 100%)`
+                          : "transparent",
+                        boxShadow: focused ? `inset 2px 0 0 ${bot.color}` : undefined,
                       }}
                     >
                       <div
-                        className={`flex items-center gap-2 hover:bg-white/[0.035] transition-colors ${
-                          isCompactH ? "px-2.5 py-1.5" : "px-3.5 py-2.5 gap-3"
+                        className={`flex items-center gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
+                          isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 gap-3"
                         }`}
                       >
                         <button
@@ -391,10 +389,9 @@ export function V2StrategiesCard() {
 
                       {expanded && (
                         <div
-                          className="px-4 pb-3 pt-2 space-y-2"
+                          className="mx-3 mb-2 mt-0.5 pt-2 space-y-2"
                           style={{
-                            background: "rgba(244,236,220,0.02)",
-                            borderTop: "1px solid var(--v2-border)",
+                            borderTop: "1px solid rgba(255, 255, 255, 0.055)",
                           }}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
@@ -414,10 +411,10 @@ export function V2StrategiesCard() {
                                 {legs.map((leg) => (
                                   <span
                                     key={leg.instId}
-                                    className="v2-num inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-t1"
+                                    className="v2-num inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-t1"
                                     style={{
-                                      border: "1px solid var(--v2-border)",
-                                      background: "var(--v2-bg)",
+                                      border: "1px solid rgba(255,255,255,0.07)",
+                                      background: "rgba(255,255,255,0.03)",
                                     }}
                                   >
                                     <span
@@ -540,8 +537,7 @@ export function V2StrategiesCard() {
                 return (
                   <div
                     key={row.inst_id}
-                    className="rounded-xl px-3.5 py-2.5 space-y-1.5 hover:bg-white/[0.045] transition-colors"
-                    style={{ background: "rgba(255, 255, 255, 0.024)" }}
+                    className="rounded-lg px-3 py-2.5 space-y-1.5 hover:bg-white/[0.04] transition-colors"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">

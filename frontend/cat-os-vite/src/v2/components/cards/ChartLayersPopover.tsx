@@ -395,7 +395,7 @@ export function ChartLayersPopover({
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label="開啟圖表圖層與疊加選單"
-        className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-t1 font-medium transition-colors cursor-pointer"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-t1 font-medium whitespace-nowrap transition-colors cursor-pointer"
         style={{
           border:
             open || activeCount > 0

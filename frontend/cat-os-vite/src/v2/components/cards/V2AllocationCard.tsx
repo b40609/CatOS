@@ -14,7 +14,6 @@ import { toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
-import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 
 /** 高純度即時風控三維度（損益歸因移交專屬 /performance 頁面，資金結構條歸位左卡總權益下方） */
 type Dimension = "bot" | "coin" | "direction";
@@ -76,7 +75,6 @@ export function V2AllocationCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
-  const scaleAxis = useV2LayoutLabStore((s) => s.scaleAxis);
   const isZh = lang !== "en";
 
   const [dim, setDim] = useState<Dimension>("bot");
@@ -101,9 +99,8 @@ export function V2AllocationCard() {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const isAdaptive2A = scaleAxis === "2A";
-  const isCompactH = isAdaptive2A && bodySize.h < 220;
-  const isMicroH = isAdaptive2A && bodySize.h < 148;
+  const isCompactH = bodySize.h < 220;
+  const isMicroH = bodySize.h < 148;
   const sideBySide = isMicroH ? bodySize.w >= 280 : bodySize.w >= 360;
 
   const botByStrategy = useMemo(() => {
@@ -331,26 +328,19 @@ export function V2AllocationCard() {
 
   const totalSliceVal = useMemo(() => slices.reduce((a, s) => a + s.value, 0), [slices]);
 
-  // 圓餅二維自適應幾何：徹底解除 196px / 210px 硬鎖，確保壓矮至 175px 甚至更低時絕不削頭
+  // 圓餅二維自適應幾何（已定案 2A 自適應）：徹底解除 196px / 210px 硬鎖，確保壓矮至 175px 甚至更低時絕不削頭
   const R = 72;
   const C = 2 * Math.PI * R;
   const verticalPad = isMicroH ? 10 : isCompactH ? 14 : 22;
-  const donutPx = isAdaptive2A
-    ? sideBySide
-      ? Math.max(
-          76,
-          Math.min(240, Math.floor(Math.min(Math.max(76, bodySize.h - verticalPad), bodySize.w * 0.42)))
-        )
-      : Math.max(
-          84,
-          Math.min(184, Math.floor(Math.min(Math.max(84, bodySize.h * 0.52), bodySize.w * 0.52)))
-        )
-    : sideBySide
+  const donutPx = sideBySide
     ? Math.max(
-        82,
-        Math.min(240, Math.floor(Math.min(Math.max(82, bodySize.h - 24), bodySize.w * 0.44)))
+        76,
+        Math.min(240, Math.floor(Math.min(Math.max(76, bodySize.h - verticalPad), bodySize.w * 0.42)))
       )
-    : Math.max(84, Math.min(190, Math.floor(bodySize.w * 0.54)));
+    : Math.max(
+        84,
+        Math.min(184, Math.floor(Math.min(Math.max(84, bodySize.h * 0.52), bodySize.w * 0.52)))
+      );
   const innerCirclePx = (130 / 180) * donutPx;
   const isTinyDonut = donutPx < 112;
   const isMidDonut = donutPx < 152;
@@ -452,19 +442,13 @@ export function V2AllocationCard() {
             style={{ width: donutPx, height: donutPx }}
           >
             <svg viewBox="0 0 180 180" className="size-full -rotate-90">
-              {/* 錶盤深邃內圓底盤＋柔霧外軌 */}
-              <circle
-                cx="90"
-                cy="90"
-                r={R - 11}
-                fill="rgba(0,0,0,0.34)"
-              />
+              {/* 純淨透明圓心＋柔霧外軌（拿掉內實心深黑圓，讓玻璃與純黑卡面自然通透） */}
               <circle
                 cx="90"
                 cy="90"
                 r={R}
                 fill="none"
-                stroke="rgba(255,255,255,0.06)"
+                stroke="rgba(255,255,255,0.07)"
                 strokeWidth="12"
               />
               {arcData.map((arc) => {
@@ -570,10 +554,10 @@ export function V2AllocationCard() {
 
                   {canToggleUnit && !isTinyDonut && (
                     <div
-                      className={`v2-num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-t1 leading-none ${
+                      className={`v2-num inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-t1 leading-none ${
                         isMidDonut ? "mt-1" : "mt-2"
                       }`}
-                      style={{ background: "rgba(255,255,255,0.055)" }}
+                      style={{ background: "rgba(255,255,255,0.035)" }}
                       role="group"
                       aria-label="切換圓餅中心單位"
                     >
@@ -610,14 +594,14 @@ export function V2AllocationCard() {
             </div>
           </div>
 
-          {/* 右側／下方無硬線圓角排行條（hover 與選中浮現溫潤玻璃條，對標參考圖質感） */}
+          {/* 右側／下方純淨無盒排行條（平常完全透明融入卡面，僅 hover／鎖定浮現極淡微亮） */}
           <div
             className={`flex-1 min-w-0 w-full ${
               isMicroH && sideBySide && bodySize.w >= 420
                 ? "grid grid-cols-2 gap-x-2.5 gap-y-1"
                 : isCompactH
-                ? "space-y-1"
-                : "space-y-1.5"
+                ? "space-y-0.5"
+                : "space-y-1"
             }`}
           >
             {arcData.length === 0 ? (
@@ -633,11 +617,11 @@ export function V2AllocationCard() {
                     onMouseEnter={() => setBarHoveredId(arc.id)}
                     onMouseLeave={() => setBarHoveredId(null)}
                     onClick={() => handleSliceClick(arc)}
-                    className={`flex w-full flex-col gap-1 rounded-xl text-left transition-colors cursor-pointer ${
-                      isMicroH ? "px-2 py-1" : isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
+                    className={`flex w-full flex-col gap-1 rounded-lg text-left transition-colors cursor-pointer ${
+                      isMicroH ? "px-2 py-1" : isCompactH ? "px-2 py-1.5" : "px-2.5 py-2"
                     }`}
                     style={{
-                      background: isActive ? "rgba(255,255,255,0.065)" : "rgba(255,255,255,0.02)",
+                      background: isActive ? "rgba(255,255,255,0.055)" : "transparent",
                     }}
                   >
                     <div className="flex w-full items-center justify-between gap-1.5">
