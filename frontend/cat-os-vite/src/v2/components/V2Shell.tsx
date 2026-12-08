@@ -129,11 +129,16 @@ export function V2Shell({ children }: V2ShellProps) {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* 總覽專屬：克制單鍵切換看板排版編輯態（平時不攤開整排工具列） */}
-            {isDashboard && !isMobile && (
+            {/* 總覽專屬：開啟 18770 卡片庫與自訂排版抽屜 (Alt+M)；平時可直接拖曳卡片頂部換位／拖曳分割線拉伸 */}
+            {isDashboard && (
               <button
                 type="button"
                 onClick={() => setEditMode(!editMode)}
+                title={
+                  isZh
+                    ? "新增/隱藏卡片與自訂排版 (Alt+M) · 平時可直接拖曳卡片頂部換位或拉伸分割線"
+                    : "Cards & Saved Layouts (Alt+M)"
+                }
                 className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-t2 font-medium transition-colors cursor-pointer"
                 style={{
                   border: editMode ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
@@ -142,7 +147,7 @@ export function V2Shell({ children }: V2ShellProps) {
                 }}
               >
                 <LayoutGrid className="size-3.5" />
-                <span>{editMode ? (isZh ? "完成排版" : "Done") : isZh ? "編輯看板" : "Customize"}</span>
+                <span className="hidden sm:inline">{isZh ? "版面與卡片" : "Layout"}</span>
               </button>
             )}
 

@@ -295,6 +295,19 @@ body.v2-body {
   pointer-events: none;
 }
 
+/* 原版二元切分樹工作區套用 v2 純黑瑞士私行與 Win11/iOS 個人化材質滑桿 */
+.v2-workspace-host [data-leaf-id] {
+  background: color-mix(in srgb, var(--v2-surface) calc(var(--v2-surface-alpha) * 100%), transparent) !important;
+  backdrop-filter: blur(var(--v2-glass-blur));
+  -webkit-backdrop-filter: blur(var(--v2-glass-blur));
+  border-color: var(--v2-border) !important;
+  border-radius: var(--v2-radius) !important;
+  box-shadow: var(--v2-card-shadow), var(--v2-card-glow);
+}
+.v2-workspace-host [data-leaf-id]:hover {
+  border-color: var(--v2-border-strong) !important;
+}
+
 /* 原樣保留區容器：讓 UnifiedIncidentActivityCard 在 v2 卡片裡 100% 原汁原味呈現 */
 .v2-audit-preserve {
   height: 100%;

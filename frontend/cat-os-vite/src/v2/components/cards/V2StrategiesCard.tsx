@@ -48,9 +48,9 @@ export function V2StrategiesCard() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 卡片標頭 */}
+      {/* 卡片標頭（拖曳空白標題列可即時換位／分裂） */}
       <div
-        className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5"
+        className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
         <div className="flex items-center gap-2 min-w-0">

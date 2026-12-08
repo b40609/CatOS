@@ -41,3 +41,27 @@ export function PortfolioDashboardProvider({ children, pollMs = 15000 }: { child
 export function usePortfolioDashboard(): PortfolioDashboard | null {
   return useContext(PortfolioDashboardContext);
 }
+
+/** 供鎖定預覽態（如 OKX 實盤硬鎖示範）注入唯讀假資料，不打真 API */
+export function StaticPortfolioDashboardProvider({
+  data,
+  envLabel = '預覽示範資料（非真實實盤）',
+  children,
+}: {
+  data: InstancesResponse;
+  envLabel?: string;
+  children: ReactNode;
+}) {
+  const value = useMemo<PortfolioDashboard>(
+    () => ({
+      data,
+      error: null,
+      loading: false,
+      reload: () => {},
+      showcase: true,
+      envLabel,
+    }),
+    [data, envLabel],
+  );
+  return <PortfolioDashboardContext.Provider value={value}>{children}</PortfolioDashboardContext.Provider>;
+}

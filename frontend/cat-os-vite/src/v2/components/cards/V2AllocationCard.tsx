@@ -250,9 +250,9 @@ export function V2AllocationCard() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* 標頭 + 多維度切換 */}
+      {/* 標頭 + 多維度切換（拖曳空白標題列可即時換位／分裂） */}
       <div
-        className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5"
+        className="flex shrink-0 items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
         <h3 className="text-t4 font-semibold text-foreground truncate">

@@ -31,6 +31,8 @@ import {
   type V2WallpaperStyle,
 } from "@/v2/store/v2ThemeStore";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { useLayoutStore } from "@/state/layoutStore";
+import type { LayoutNode } from "@/lib/layout-tree/types";
 import { PrecisionSlider } from "./PrecisionSlider";
 
 type StudioTab = "surface" | "color" | "type" | "profiles";
@@ -266,8 +268,15 @@ function AccentPad({
 export function PersonalizationDrawer() {
   const open = useV2WorkspaceStore((s) => s.personalizationOpen);
   const setOpen = useV2WorkspaceStore((s) => s.setPersonalizationOpen);
-  const exportLayoutSnapshot = useV2WorkspaceStore((s) => s.exportLayoutSnapshot);
-  const importLayoutSnapshot = useV2WorkspaceStore((s) => s.importLayoutSnapshot);
+  const exportLayoutSnapshot = () => JSON.stringify(useLayoutStore.getState().rootNode);
+  const importLayoutSnapshot = (snapshot: string) => {
+    try {
+      const parsed = JSON.parse(snapshot) as LayoutNode | null;
+      if (parsed && (parsed.type === "split" || parsed.type === "leaf")) {
+        useLayoutStore.getState().setRootNode(parsed, true);
+      }
+    } catch {}
+  };
   const sidebarWidth = useV2WorkspaceStore((s) => s.sidebarWidth);
   const sidebarCollapsed = useV2WorkspaceStore((s) => s.sidebarCollapsed);
   const setSidebarWidth = useV2WorkspaceStore((s) => s.setSidebarWidth);

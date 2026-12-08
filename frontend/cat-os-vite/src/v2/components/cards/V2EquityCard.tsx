@@ -363,16 +363,16 @@ export function V2EquityCard() {
   const maskMoney = (v: number | null, sign = false) =>
     masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
 
-  const isWide = cardW >= 620;
+  const isWide = cardW >= 520;
   const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
     dayPct !== null && dayPct < 0 ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100) : 0;
 
   return (
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
-      {/* 卡片標頭：簡潔標題 + 週期切換 + 疊加與風控開關 */}
+      {/* 卡片標頭：支援直接拖曳頂部 44px 換位／分裂（按鈕自動忽略拖曳） */}
       <div
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 py-2.5 cursor-grab active:cursor-grabbing select-none"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -476,7 +476,13 @@ export function V2EquityCard() {
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-t2 text-muted-foreground">
-                {focusedInstance ? "策略累計損益" : pf ? "模擬盤總權益（USDT）" : "本機模擬權益（USDT）"}
+                {focusedInstance
+                  ? "策略累計損益"
+                  : pf?.showcase
+                  ? "OKX 實盤預覽（示範假資料）"
+                  : pf
+                  ? "模擬盤總權益（USDT）"
+                  : "本機模擬權益（USDT）"}
               </span>
               <button
                 type="button"
