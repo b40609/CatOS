@@ -1,12 +1,13 @@
 import { positionSide } from "@/lib/format";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo } from "react";
-import { Lock, OctagonX, Unlock } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Lock, OctagonX, ScrollText, ShieldCheck, Unlock } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { StatStrip, type StatItem } from "@/components/catos/stat-strip";
-import { RiskLiveSubNav } from "@/components/catos/section-subnav";
 import { CorePortfolioRiskActionsPanel } from "@/components/catos/core-portfolio-panels";
 import { KillSwitchPanel } from "@/components/catos/kill-switch-panel";
+import { LiveGateContent } from "@/pages/live";
+import { LogsContent } from "@/pages/logs";
 import { RISK_STATUS_META } from "@/components/catos/v0-bot-table";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
 import { useCatStore } from "@/state/catStore";
@@ -27,15 +28,23 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/risk")({
   head: () => ({
     meta: [
-      { title: "風險控管 — catOS 曝險與熔斷儀表" },
+      { title: "帳戶風控系統 — catOS" },
       {
         name: "description",
-        content: "catOS 風險控管：本機模擬 run 的 R1 風控期間基準、鎖存狀態、曝險與槓桿預算，以及風控事件。",
+        content: "catOS 帳戶風控系統：Kill-Switch、R1 風控期間基準、鎖存狀態、實盤檢核與系統事件日誌。",
       },
     ],
   }),
   component: RiskManagement,
 });
+
+export type RiskHubTab = "overview" | "live" | "logs";
+
+const RISK_TABS: { id: RiskHubTab; label: string; icon: typeof ShieldCheck }[] = [
+  { id: "overview", label: "風控總覽", icon: ShieldCheck },
+  { id: "live", label: "實盤檢核", icon: Lock },
+  { id: "logs", label: "事件日誌", icon: ScrollText },
+];
 
 /** 弧形填色比例（value / limit，夾在 0～100），只作圖形幾何；文字一律用後端 Decimal 字串。 */
 function fillPct(value: DecimalString | null | undefined, limit: DecimalString | null | undefined): number {
@@ -95,7 +104,11 @@ function qty(value: DecimalString | null | undefined): string {
   return value === null || value === undefined ? "不適用" : formatDecimal(value, { digits: 0 }, value);
 }
 
-function RiskManagement() {
+export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskHubTab } = {}) {
+  const [tab, setTab] = useState<RiskHubTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
   const risk = useCatStore((s) => s.risk);
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
@@ -222,10 +235,39 @@ function RiskManagement() {
 
   return (
     <AppShell>
-      <RiskLiveSubNav active="risk" />
+      {/* 頁內三分頁：風控總覽 · 實盤檢核 · 事件日誌 */}
+      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="帳戶風控系統分頁">
+        {RISK_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(t.id)}
+              className={cn(
+                "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
+                active
+                  ? "border-primary/60 bg-primary/15 text-primary font-semibold"
+                  : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Icon className="size-3.5" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "live" && <LiveGateContent />}
+      {tab === "logs" && <LogsContent />}
+      {tab === "overview" && (
+        <>
       <PageHead
         code="guardian // risk-engine"
-        title="風險控管中心"
+        title="帳戶風控系統"
         desc="風控權益 E_risk = 已核對權益 E_verified · 台北 00:00 建立當日基準 · Soft／Hard 與 Kill 鎖存只能人工恢復"
         right={
           statusMeta && risk ? (
@@ -383,6 +425,8 @@ function RiskManagement() {
           </div>
         </Panel>
       </div>
+        </>
+      )}
     </AppShell>
   );
 }

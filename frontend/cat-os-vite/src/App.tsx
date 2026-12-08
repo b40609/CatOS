@@ -6,24 +6,20 @@ import { stateAdapter } from '@/state/stateAdapter';
 // 首頁總覽同步直載（進站零二次載入）；其餘子頁路由級懶載入，大幅縮減首屏 JS 下載體積
 import { Route as DashboardRoute } from '@/pages/index';
 
-const BotsPage = lazy(() => import('@/pages/bots').then((m) => ({ default: m.Route.component })));
-const DemoBotPage = lazy(() => import('@/pages/demo-bot').then((m) => ({ default: m.Route.component })));
-const LiveGatePage = lazy(() => import('@/pages/live').then((m) => ({ default: m.Route.component })));
-const RiskPage = lazy(() => import('@/pages/risk').then((m) => ({ default: m.Route.component })));
-const StrategiesPage = lazy(() => import('@/pages/strategies').then((m) => ({ default: m.Route.component })));
-const LogsPage = lazy(() => import('@/pages/logs').then((m) => ({ default: m.Route.component })));
+const PerformancePage = lazy(() => import('@/pages/performance').then((m) => ({ default: m.Route.component })));
+const RiskPage = lazy(() => import('@/pages/risk').then((m) => ({ default: m.RiskManagement })));
+const RiskLiveRoutePage = lazy(() => import('@/pages/risk').then((m) => ({ default: () => <m.RiskManagement initialTab="live" /> })));
+const RiskLogsRoutePage = lazy(() => import('@/pages/risk').then((m) => ({ default: () => <m.RiskManagement initialTab="logs" /> })));
+const StrategiesPage = lazy(() => import('@/pages/strategies').then((m) => ({ default: m.StrategyCenter })));
+const StrategiesDemoRoutePage = lazy(() => import('@/pages/strategies').then((m) => ({ default: () => <m.StrategyCenter initialTab="demo" /> })));
+const StrategiesLocalRoutePage = lazy(() => import('@/pages/strategies').then((m) => ({ default: () => <m.StrategyCenter initialTab="local" /> })));
 const SettingsPage = lazy(() => import('@/pages/settings').then((m) => ({ default: m.Route.component })));
 const BacktestPage = lazy(() => import('@/pages/backtest').then((m) => ({ default: m.Route.component })));
 const OptimizationPage = lazy(() => import('@/pages/optimization').then((m) => ({ default: m.Route.component })));
 const ValidationPage = lazy(() => import('@/pages/validation').then((m) => ({ default: m.Route.component })));
-const ReviewPage = lazy(() => import('@/pages/review').then((m) => ({ default: m.Route.component })));
 const ProChartPage = lazy(() => import('@/pages/pro-chart').then((m) => ({ default: m.Route.component })));
-const MarketsPage = lazy(() => import('@/pages/markets').then((m) => ({ default: m.Route.component })));
 const RadarPage = lazy(() => import('@/pages/radar').then((m) => ({ default: m.Route.component })));
-const DerivativesPage = lazy(() => import('@/pages/derivatives').then((m) => ({ default: m.Route.component })));
 const FlowsPage = lazy(() => import('@/pages/flows').then((m) => ({ default: m.Route.component })));
-const UsStocksPage = lazy(() => import('@/pages/us-stocks').then((m) => ({ default: m.Route.component })));
-const MacroPage = lazy(() => import('@/pages/macro').then((m) => ({ default: m.Route.component })));
 const NewsPage = lazy(() => import('@/pages/news').then((m) => ({ default: m.Route.component })));
 const CopyMirrorPage = lazy(() => import('@/pages/copy').then((m) => ({ default: m.Route.component })));
 const BotStudioPage = lazy(() => import('@/pages/bot-studio').then((m) => ({ default: m.Route.component })));
@@ -31,28 +27,32 @@ const AiLabPage = lazy(() => import('@/pages/ai-lab').then((m) => ({ default: m.
 const ResearchLabPage = lazy(() => import('@/pages/research-lab').then((m) => ({ default: m.Route.component })));
 const AccountPage = lazy(() => import('@/pages/account').then((m) => ({ default: m.Route.component })));
 const StrategyDetailPage = lazy(() => import('@/pages/strategy-detail').then((m) => ({ default: m.Route.component })));
-const IntelHubPage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: m.Route.component })));
+const IntelHubPage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: m.IntelHubPage })));
+const IntelMacroRoutePage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: () => <m.IntelHubPage initialTab="macro" /> })));
+const IntelOptionsRoutePage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: () => <m.IntelHubPage initialTab="options" /> })));
+const IntelUsStocksRoutePage = lazy(() => import('@/pages/intel-hub').then((m) => ({ default: () => <m.IntelHubPage initialTab="us-stocks" /> })));
 
 const routeMap: Record<string, React.ComponentType> = {
   '/': DashboardRoute.component,
-  '/bots': BotsPage,
-  '/demo-bot': DemoBotPage,
-  '/live': LiveGatePage,
+  '/performance': PerformancePage,
+  '/bots': StrategiesLocalRoutePage,
+  '/demo-bot': StrategiesDemoRoutePage,
+  '/live': RiskLiveRoutePage,
   '/risk': RiskPage,
   '/strategies': StrategiesPage,
-  '/logs': LogsPage,
+  '/logs': RiskLogsRoutePage,
   '/settings': SettingsPage,
   '/backtest': BacktestPage,
   '/optimization': OptimizationPage,
   '/validation': ValidationPage,
-  '/review': ReviewPage,
+  '/review': PerformancePage,
   '/pro-chart': ProChartPage,
-  '/markets': MarketsPage,
+  '/markets': RadarPage,
   '/radar': RadarPage,
-  '/derivatives': DerivativesPage,
+  '/derivatives': IntelOptionsRoutePage,
   '/flows': FlowsPage,
-  '/us-stocks': UsStocksPage,
-  '/macro': MacroPage,
+  '/us-stocks': IntelUsStocksRoutePage,
+  '/macro': IntelMacroRoutePage,
   '/news': NewsPage,
   '/copy': CopyMirrorPage,
   '/bot-studio': BotStudioPage,

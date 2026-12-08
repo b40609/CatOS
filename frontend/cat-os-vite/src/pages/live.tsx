@@ -10,7 +10,6 @@ import {
   Terminal,
 } from "lucide-react";
 import { AppShell } from "@/components/catos/shell";
-import { RiskLiveSubNav } from "@/components/catos/section-subnav";
 import { useI18n } from "@/lib/i18n";
 import { useCatStore } from "@/state/catStore";
 import { cn } from "@/lib/utils";
@@ -93,7 +92,7 @@ const LIVE_GATE_CHECKS: GateCheckItem[] = [
   },
 ];
 
-function LiveGatePage() {
+export function LiveGateContent() {
   const { language } = useI18n();
   const isZh = language === "zh-TW";
   const killSwitch = useCatStore((s) => s.killSwitch);
@@ -101,9 +100,7 @@ function LiveGatePage() {
   const readyCount = LIVE_GATE_CHECKS.filter((c) => c.status === "ready").length;
 
   return (
-    <AppShell>
-      <RiskLiveSubNav active="live" />
-      <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-5xl space-y-4">
         {/* 頂部狀態橫幅 */}
         <section className="panel p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -126,11 +123,11 @@ function LiveGatePage() {
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <Link
-                to="/demo-bot"
+                to="/strategies"
                 className="catos-cta-pill inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-t3 font-semibold transition-all"
               >
                 <Radio className="size-3.5" />
-                <span>{isZh ? "前往 OKX 模擬盤" : "Go to OKX Demo"}</span>
+                <span>{isZh ? "前往策略中心" : "Go to Strategies"}</span>
                 <ArrowRight className="size-3.5" />
               </Link>
               <Link
@@ -138,7 +135,7 @@ function LiveGatePage() {
                 className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.04] px-3.5 text-t3 font-medium text-foreground/90 transition-colors hover:bg-white/[0.08]"
               >
                 <ShieldCheck className="size-3.5 text-primary" />
-                <span>{isZh ? "風控與總開關" : "Risk Control"}</span>
+                <span>{isZh ? "帳戶風控系統" : "Risk Control"}</span>
               </Link>
             </div>
           </div>
@@ -274,6 +271,13 @@ function LiveGatePage() {
           </div>
         </section>
       </div>
+  );
+}
+
+function LiveGatePage() {
+  return (
+    <AppShell>
+      <LiveGateContent />
     </AppShell>
   );
 }

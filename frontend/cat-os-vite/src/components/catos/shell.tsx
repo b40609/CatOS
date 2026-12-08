@@ -2,6 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { AccountMenu } from "@/components/catos/account-menu";
 import {
   Bot,
+  CalendarDays,
   CandlestickChart,
   Cat,
   ChevronDown,
@@ -13,8 +14,6 @@ import {
   LayoutDashboard,
   MoreHorizontal,
   Radar,
-  Radio,
-  ScrollText,
   Search,
   Settings2,
   ShieldCheck,
@@ -22,12 +21,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useEffect, useRef, useMemo, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
-import { usePersonalOs } from "@/state/personalOsStore";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { ControlCenterPopover } from "@/components/catos/control-center-popover";
-import { BrainCircuit, Microscope, Repeat2, ClipboardList, Layers, Telescope, History, Compass, Wallet } from "lucide-react";
+import { Repeat2, Layers, Telescope, History, Compass } from "lucide-react";
 import { NotificationsPopover } from "@/components/catos/notifications-popover";
 import { CommandPalette } from "@/components/catos/command-palette";
 import { SimulationStatusStrip } from "@/components/catos/simulation-status-strip";
@@ -61,52 +59,27 @@ interface NavigationGroup {
 
 const HOME_ITEM: NavigationItem = {
   to: "/",
-  name: "系統總覽",
+  name: "帳戶總覽",
   sub: "Overview",
   short: "總覽",
 };
 
 const ITEM_ICONS: Record<string, LucideIcon> = {
-  "/pro-chart": CandlestickChart, "/radar": Radar, "/bot-studio": Bot, "/ai-lab": BrainCircuit,
-  "/research-lab": Microscope, "/intel-hub": Telescope, "/strategies": Layers, "/backtest": History,
-  "/optimization": Settings2, "/validation": Repeat2, "/review": ClipboardList, "/bots": Cpu,
-  "/demo-bot": Radio, "/live": Wallet, "/risk": ShieldCheck,
+  "/performance": CalendarDays,
+  "/risk": ShieldCheck,
+  "/strategies": Layers,
+  "/backtest": History,
+  "/optimization": Settings2,
+  "/validation": Repeat2,
+  "/pro-chart": CandlestickChart,
+  "/radar": Radar,
+  "/intel-hub": Telescope,
 };
 function NavLabel({zh,en}: {zh:string; en:string}) {
   return <span className="flex min-w-0 flex-col leading-tight"><span className="truncate">{zh}</span><span className="truncate font-mono text-t1 text-muted-foreground">{en}</span></span>;
 }
+
 const NAV_GROUPS: NavigationGroup[] = [
-  {
-    key: "pro",
-    titleZh: "專業看盤",
-    titleEn: "Pro Desk",
-    shortZh: "專業",
-    shortEn: "Pro",
-    icon: Radar,
-    items: [
-      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
-      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
-      { to: "/bot-studio", name: "機器人工作室", sub: "Bot Studio", short: "建機" },
-      { to: "/ai-lab", name: "AI 結構審查", sub: "AI Analysis", short: "AI" },
-      { to: "/research-lab", name: "研究與計算機", sub: "Research Lab", short: "實驗室" },
-      { to: "/intel-hub", name: "即時情報與精簡", sub: "Live Intel", short: "情報" },
-    ],
-  },
-  {
-    key: "strategy",
-    titleZh: "策略研究",
-    titleEn: "Research",
-    shortZh: "研究",
-    shortEn: "Lab",
-    icon: TrendingUp,
-    items: [
-      { to: "/strategies", name: "策略中心", sub: "Strategy Hub", short: "策略" },
-      { to: "/backtest", name: "歷史回測", sub: "Backtesting", short: "回測" },
-      { to: "/optimization", name: "參數優化", sub: "Optimization", short: "優化" },
-      { to: "/validation", name: "滾動驗證", sub: "Walk-Forward", short: "驗證" },
-      { to: "/review", name: "策略覆盤", sub: "Strategy Review", short: "覆盤" },
-    ],
-  },
   {
     key: "execution",
     titleZh: "交易執行",
@@ -115,10 +88,35 @@ const NAV_GROUPS: NavigationGroup[] = [
     shortEn: "Exec",
     icon: Cpu,
     items: [
-      { to: "/bots", name: "本機模擬實例", sub: "Local Bots", short: "本機" },
-      { to: "/demo-bot", name: "OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
-      { to: "/live", name: "OKX 實盤", sub: "OKX Live", short: "實盤" },
-      { to: "/risk", name: "風控中心", sub: "Risk Control", short: "風控" },
+      { to: "/performance", name: "交易績效", sub: "Performance", short: "績效" },
+      { to: "/risk", name: "帳戶風控系統", sub: "Risk Control", short: "風控" },
+    ],
+  },
+  {
+    key: "research",
+    titleZh: "策略研發",
+    titleEn: "Strategy R&D",
+    shortZh: "研發",
+    shortEn: "R&D",
+    icon: TrendingUp,
+    items: [
+      { to: "/strategies", name: "策略中心", sub: "Strategies", short: "策略" },
+      { to: "/backtest", name: "歷史回測", sub: "Backtest", short: "回測" },
+      { to: "/optimization", name: "參數優化", sub: "Optimization", short: "優化" },
+      { to: "/validation", name: "滾動驗證", sub: "Validation", short: "驗證" },
+    ],
+  },
+  {
+    key: "market",
+    titleZh: "行情看盤",
+    titleEn: "Market Watch",
+    shortZh: "看盤",
+    shortEn: "Market",
+    icon: Radar,
+    items: [
+      { to: "/pro-chart", name: "專業圖表", sub: "Pro Chart", short: "圖表" },
+      { to: "/radar", name: "行情雷達", sub: "Market Radar", short: "雷達" },
+      { to: "/intel-hub", name: "即時市場情報", sub: "Live Intel", short: "情報" },
     ],
   },
 ];
@@ -131,9 +129,18 @@ const FOOTER_LINKS: {
   shortEn: string;
   icon: LucideIcon;
 }[] = [
-  { to: "/logs", nameZh: "系統日誌", nameEn: "Logs", shortZh: "日誌", shortEn: "Logs", icon: ScrollText },
   { to: "/settings", nameZh: "系統設定", nameEn: "Settings", shortZh: "設定", shortEn: "Set", icon: Settings2 },
 ];
+
+function isNavItemActive(itemTo: string, pathname: string): boolean {
+  if (pathname === itemTo) return true;
+  if (itemTo === "/performance" && pathname === "/review") return true;
+  if (itemTo === "/risk" && (pathname === "/live" || pathname === "/logs")) return true;
+  if (itemTo === "/strategies" && (pathname === "/demo-bot" || pathname === "/bots" || pathname.startsWith("/strategy/"))) return true;
+  if (itemTo === "/radar" && pathname === "/markets") return true;
+  if (itemTo === "/intel-hub" && (pathname === "/macro" || pathname === "/derivatives" || pathname === "/us-stocks")) return true;
+  return false;
+}
 
 const ALL_ITEMS: NavigationItem[] = [
   HOME_ITEM,
@@ -143,14 +150,16 @@ const ALL_ITEMS: NavigationItem[] = [
 
 const EXTRA_TITLES: NavigationItem[] = [
   { to: "/account", name: "OKX 模擬盤帳戶", sub: "Demo Account", short: "帳戶" },
+  { to: "/demo-bot", name: "策略中心 · OKX 模擬盤", sub: "OKX Demo", short: "模擬盤" },
+  { to: "/bots", name: "策略中心 · 本機模擬盤", sub: "Local Sim", short: "本機" },
+  { to: "/live", name: "帳戶風控系統 · 實盤檢核", sub: "Live Gate", short: "實盤" },
+  { to: "/logs", name: "帳戶風控系統 · 事件日誌", sub: "Event Logs", short: "日誌" },
+  { to: "/review", name: "交易績效", sub: "Performance", short: "績效" },
   { to: "/strategy/", name: "策略中心 · 策略詳情", sub: "Strategy Detail", short: "策略" },
-  { to: "/markets", name: "即時情報 · 行情總覽", sub: "Markets", short: "行情" },
-  { to: "/derivatives", name: "即時情報 · 衍生品中心", sub: "Derivatives", short: "衍生品" },
-  { to: "/flows", name: "即時情報 · 資金流中心", sub: "Flows", short: "資金流" },
-  { to: "/us-stocks", name: "即時情報 · 美股市場", sub: "US Stocks", short: "美股" },
-  { to: "/macro", name: "即時情報 · 總經", sub: "Macro", short: "總經" },
-  { to: "/news", name: "即時情報 · 資訊早報", sub: "News", short: "早報" },
-  { to: "/copy", name: "即時情報 · 鏈上鏡像", sub: "On-chain Copy", short: "鏡像" },
+  { to: "/markets", name: "行情雷達", sub: "Market Radar", short: "雷達" },
+  { to: "/derivatives", name: "即時市場情報 · 期權衍生品", sub: "Derivatives", short: "期權" },
+  { to: "/us-stocks", name: "即時市場情報 · 美股板塊輪動", sub: "US Stocks", short: "美股" },
+  { to: "/macro", name: "即時市場情報 · 總經流動性", sub: "Macro", short: "總經" },
 ];
 
 const MOBILE_PRIMARY_TABS: {
@@ -161,8 +170,8 @@ const MOBILE_PRIMARY_TABS: {
 }[] = [
   { to: "/pro-chart", labelZh: "圖表", labelEn: "Chart", icon: CandlestickChart },
   { to: "/radar", labelZh: "雷達", labelEn: "Radar", icon: Radar },
-  { to: "/", labelZh: "首頁", labelEn: "Home", icon: LayoutDashboard },
-  { to: "/demo-bot", labelZh: "模擬盤", labelEn: "Demo", icon: Radio },
+  { to: "/", labelZh: "總覽", labelEn: "Home", icon: LayoutDashboard },
+  { to: "/strategies", labelZh: "策略", labelEn: "Strategy", icon: Layers },
 ];
 
 export function AppShell({ children, dashboardTools }: { children: ReactNode; dashboardTools?: ReactNode }) {
@@ -179,19 +188,12 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
   } = useSidebarStore();
 
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  // 不在側欄的頁面（帳戶、策略詳情、情報子頁）也要顯示正確的頂列頁名，不能退回「系統總覽」
+  // 不在側欄的頁面（帳戶、策略詳情、相容子頁）也要顯示正確的頂列頁名，不能退回「帳戶總覽」
   const current =
     ALL_ITEMS.find((n) => n.to === pathname) ??
     EXTRA_TITLES.find((n) => (n.to.endsWith("/") ? pathname.startsWith(n.to) : n.to === pathname));
-  const { interfaceMode, liteModules, setInterfaceMode } = usePersonalOs();
-  const visibleGroups = useMemo(() => {
-    if (interfaceMode === "pro") return NAV_GROUPS;
-    return NAV_GROUPS.map((g) => ({
-      ...g,
-      items: g.items.filter((it) => liteModules[it.to] !== false),
-    })).filter((g) => g.items.length > 0);
-  }, [interfaceMode, liteModules]);
-  const activeGroup = visibleGroups.find((g) => g.items.some((item) => item.to === pathname));
+  const visibleGroups = NAV_GROUPS;
+  const activeGroup = visibleGroups.find((g) => g.items.some((item) => isNavItemActive(item.to, pathname)));
   const { language } = useI18n();
   const isZh = language === "zh-TW";
   const isMobile = useIsMobile();
@@ -438,7 +440,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               <Link
                 to="/"
                 className="grid size-9 place-items-center rounded-xl bg-white/[0.06] border border-white/[0.09] text-primary hover:border-primary/40 transition-colors"
-                title="CatOS 系統總覽"
+                title="CatOS 帳戶總覽"
               >
                 <Cat className="size-5" strokeWidth={2} />
               </Link>
@@ -501,10 +503,10 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
               </Link>
             )}
 
-            {/* 可獨立展開／同時多開的分類群組（依專業／簡易模式動態篩選） */}
+            {/* 可獨立展開／同時多開的分類群組 */}
             {visibleGroups.map((group) => {
               const GroupIcon = group.icon;
-              const isGroupActive = group.items.some((item) => item.to === pathname);
+              const isGroupActive = group.items.some((item) => isNavItemActive(item.to, pathname));
               const isOpen = Boolean(openGroups[group.key]);
 
               if (collapsed) {
@@ -577,7 +579,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                   {isOpen && (
                     <div className="mt-1 space-y-0.5">
                       {group.items.map((item) => {
-                        const isItemActive = pathname === item.to;
+                        const isItemActive = isNavItemActive(item.to, pathname);
                         const ItemIcon = ITEM_ICONS[item.to] ?? Compass;
                         return (
                           <Link
@@ -651,34 +653,9 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
 
             {!collapsed ? (
               <div className="flex items-center justify-between gap-2 px-2 pt-1.5 text-t2 text-muted-foreground/75">
-                <div
-                  role="radiogroup"
-                  aria-label={isZh ? "專業與簡易模式切換" : "Pro or Lite mode"}
-                  className="inline-flex h-7 items-center rounded-[6px] border border-white/[0.08] bg-white/[0.04] p-0.5"
-                >
-                  {(
-                    [
-                      { id: "lite", labelZh: "簡易", labelEn: "Lite" },
-                      { id: "pro", labelZh: "專業", labelEn: "Pro" },
-                    ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={interfaceMode === m.id}
-                      onClick={() => setInterfaceMode(m.id)}
-                      className={cn(
-                        "h-full rounded-full px-2.5 text-t1 font-medium transition-colors cursor-pointer",
-                        interfaceMode === m.id
-                          ? "bg-white/[0.14] text-foreground font-semibold"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {isZh ? m.labelZh : m.labelEn}
-                    </button>
-                  ))}
-                </div>
+                <span className="font-mono text-t1 text-muted-foreground/70 truncate">
+                  {isZh ? "本機量化工作站" : "Local Workstation"}
+                </span>
                 <button
                   type="button"
                   onClick={toggleCollapsed}
@@ -721,7 +698,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
           </div>
           <div className="space-y-0.5">
             {flyout.group.items.map((item) => {
-              const isItemActive = pathname === item.to;
+              const isItemActive = isNavItemActive(item.to, pathname);
               return (
                 <Link
                   key={item.to}
@@ -797,7 +774,7 @@ export function AppShell({ children, dashboardTools }: { children: ReactNode; da
                 </button>
 
                 <span className="hidden xl:inline text-t3 font-medium text-muted-foreground truncate">
-                  {isZh ? (current?.name ?? "系統總覽") : (current?.sub ?? "Overview")}
+                  {isZh ? (current?.name ?? "帳戶總覽") : (current?.sub ?? "Overview")}
                 </span>
               </>
             )}

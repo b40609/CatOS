@@ -1,6 +1,5 @@
 import React, { useState, useRef } from "react";
 import {
-  Activity,
   CalendarDays,
   CandlestickChart,
   Cat,
@@ -8,22 +7,16 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  ClipboardList,
-  Cpu,
-  Globe,
   History,
-  Landmark,
   Layers,
   LayoutDashboard,
-  Microscope,
   Radar,
-  Radio,
   Repeat2,
+  Settings,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Telescope,
-  Wallet,
   type LucideIcon,
 } from "lucide-react";
 import { useRouter } from "@/lib/router";
@@ -57,40 +50,52 @@ export const V2_NAV_GROUPS: V2NavGroup[] = [
     titleZh: "交易執行",
     titleEn: "Execution",
     items: [
-      { to: "/performance", labelZh: "績效與損益", labelEn: "Performance", icon: CalendarDays },
-      { to: "/demo-bot", labelZh: "OKX 模擬盤", labelEn: "OKX Demo", icon: Radio },
-      { to: "/bots", labelZh: "本機模擬實例", labelEn: "Local Sim", icon: Cpu },
-      { to: "/live", labelZh: "OKX 實盤閘門", labelEn: "OKX Live", icon: Wallet },
-      { to: "/risk", labelZh: "風控與總開關", labelEn: "Risk Guard", icon: ShieldCheck },
+      { to: "/performance", labelZh: "交易績效", labelEn: "Performance", icon: CalendarDays },
+      { to: "/risk", labelZh: "帳戶風控系統", labelEn: "Risk Control", icon: ShieldCheck },
     ],
   },
   {
     key: "research",
-    titleZh: "策略研究",
-    titleEn: "Research",
+    titleZh: "策略研發",
+    titleEn: "Strategy R&D",
     items: [
       { to: "/strategies", labelZh: "策略中心", labelEn: "Strategies", icon: Layers },
       { to: "/backtest", labelZh: "歷史回測", labelEn: "Backtest", icon: History },
-      { to: "/optimization", labelZh: "參數優化", labelEn: "Optimize", icon: Settings2 },
+      { to: "/optimization", labelZh: "參數優化", labelEn: "Optimization", icon: Settings2 },
       { to: "/validation", labelZh: "滾動驗證", labelEn: "Validation", icon: Repeat2 },
-      { to: "/review", labelZh: "策略覆盤", labelEn: "Review", icon: ClipboardList },
-      { to: "/research-lab", labelZh: "研究計算機", labelEn: "Lab", icon: Microscope },
     ],
   },
   {
-    key: "intel",
-    titleZh: "行情與情報",
-    titleEn: "Market & Intel",
+    key: "market",
+    titleZh: "行情看盤",
+    titleEn: "Market Watch",
     items: [
       { to: "/pro-chart", labelZh: "專業圖表", labelEn: "Pro Chart", icon: CandlestickChart },
-      { to: "/radar", labelZh: "行情雷達", labelEn: "Radar", icon: Radar },
-      { to: "/intel-hub", labelZh: "即時情報中樞", labelEn: "Intel Hub", icon: Telescope },
-      { to: "/derivatives", labelZh: "期權與費率", labelEn: "Derivatives", icon: Activity },
-      { to: "/macro", labelZh: "總經流動性", labelEn: "Macro", icon: Landmark },
-      { to: "/us-stocks", labelZh: "美股與板塊", labelEn: "US Equities", icon: Globe },
+      { to: "/radar", labelZh: "行情雷達", labelEn: "Market Radar", icon: Radar },
+      { to: "/intel-hub", labelZh: "即時市場情報", labelEn: "Live Intel", icon: Telescope },
     ],
   },
 ];
+
+function isV2NavItemActive(itemTo: string, currentPath: string): boolean {
+  if (currentPath === itemTo) return true;
+  if (itemTo === "/performance" && currentPath === "/review") return true;
+  if (itemTo === "/risk" && (currentPath === "/live" || currentPath === "/logs")) return true;
+  if (
+    itemTo === "/strategies" &&
+    (currentPath === "/demo-bot" || currentPath === "/bots" || currentPath.startsWith("/strategy/"))
+  ) {
+    return true;
+  }
+  if (itemTo === "/radar" && currentPath === "/markets") return true;
+  if (
+    itemTo === "/intel-hub" &&
+    (currentPath === "/macro" || currentPath === "/derivatives" || currentPath === "/us-stocks")
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * 需求 2：可收合、自由調整寬度、點兩下回預設寬度(240px)、清晰分頁分類的左側邊欄
@@ -193,7 +198,7 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           type="button"
           onClick={() => handleNav("/")}
           className="flex items-center gap-2.5 min-w-0 cursor-pointer"
-          title="CatOS 總覽"
+          title="CatOS 帳戶總覽"
         >
           <span
             className="grid size-7 shrink-0 place-items-center rounded-md"
@@ -231,7 +236,7 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         <button
           type="button"
           onClick={() => handleNav("/")}
-          title={collapsed ? (isZh ? "總覽儀表板" : "Dashboard") : undefined}
+          title={collapsed ? (isZh ? "帳戶總覽" : "Overview") : undefined}
           className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-t3 transition-colors cursor-pointer"
           style={{
             justifyContent: collapsed ? "center" : "flex-start",
@@ -245,7 +250,7 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             className="size-4 shrink-0"
             style={{ color: path === "/" ? "var(--v2-accent)" : undefined }}
           />
-          {!collapsed && <span className="truncate">{isZh ? "總覽儀表板" : "Dashboard"}</span>}
+          {!collapsed && <span className="truncate">{isZh ? "帳戶總覽" : "Overview"}</span>}
         </button>
 
         {/* 分頁分類群組 */}
@@ -273,7 +278,7 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                 <div className="space-y-0.5">
                   {group.items.map((item) => {
                     const Icon = item.icon;
-                    const active = path === item.to;
+                    const active = isV2NavItemActive(item.to, path);
                     return (
                       <button
                         key={item.to}
@@ -311,7 +316,7 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
         })}
       </nav>
 
-      {/* 底部：展開鈕（收合時）＋ 個人化設定入口 */}
+      {/* 底部：展開鈕（收合時）＋ 系統設定 ＋ 外觀個人化抽屜 */}
       <div
         className="shrink-0 p-2 space-y-1"
         style={{ borderTop: "1px solid var(--v2-border)" }}
@@ -330,13 +335,32 @@ export function V2Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
         <button
           type="button"
+          onClick={() => handleNav("/settings")}
+          title={collapsed ? (isZh ? "系統設定" : "Settings") : undefined}
+          className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-t3 transition-colors cursor-pointer"
+          style={{
+            justifyContent: collapsed ? "center" : "flex-start",
+            background: path === "/settings" ? "rgba(244, 236, 220, 0.08)" : "transparent",
+            color: path === "/settings" ? "var(--v2-fg)" : "var(--v2-muted)",
+            fontWeight: path === "/settings" ? 600 : 400,
+          }}
+        >
+          <Settings
+            className="size-4 shrink-0"
+            style={{ color: path === "/settings" ? "var(--v2-accent)" : undefined }}
+          />
+          {!collapsed && <span className="truncate">{isZh ? "系統設定" : "Settings"}</span>}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setPersonalizationOpen(true)}
-          title={collapsed ? (isZh ? "個人化設定" : "Personalize") : undefined}
+          title={collapsed ? (isZh ? "外觀個人化" : "Appearance") : undefined}
           className="flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-t3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           style={{ justifyContent: collapsed ? "center" : "flex-start" }}
         >
           <SlidersHorizontal className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
-          {!collapsed && <span className="truncate">{isZh ? "個人化設定" : "Personalize"}</span>}
+          {!collapsed && <span className="truncate">{isZh ? "外觀個人化" : "Appearance"}</span>}
         </button>
       </div>
     </aside>

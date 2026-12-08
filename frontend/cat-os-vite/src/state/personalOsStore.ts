@@ -93,7 +93,7 @@ export const THEME_PRESETS: ThemePreset[] = [
     id: "matrix",
     nameZh: "墨玉紅漲（台股慣例）",
     nameEn: "Void Red-Up",
-    descZh: "極暗墨玉底色搭配華人紅漲綠跌慣例，與 UAnalyze 無縫切換",
+    descZh: "極暗墨玉底色搭配台股紅漲綠跌慣例，長時看盤低眩光",
     surfaceTone: "emerald-dark",
     accentColor: "emerald",
     colorConvention: "red-up",
@@ -416,7 +416,7 @@ export const FONT_SCALES: Record<
     uiScale: "1.12",
   },
   "large-125": {
-    nameZh: "125% 尊享大字",
+    nameZh: "125% 舒視大字",
     nameEn: "Large View",
     descZh: "護眼大字體，遠距螢幕看盤與夜間操作清晰無比",
     rootFontSize: "20px",

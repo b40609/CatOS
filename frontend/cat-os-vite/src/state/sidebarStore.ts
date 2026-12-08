@@ -12,9 +12,11 @@ const STORAGE_KEY_SIDEBAR_WIDTH = "catos_sidebar_width_v2";
 const STORAGE_KEY_OPEN_GROUPS = "catos_sidebar_open_groups_v1";
 
 const DEFAULT_OPEN_GROUPS: Record<string, boolean> = {
+  execution: true,
+  research: true,
+  market: true,
   pro: true,
   strategy: true,
-  execution: true,
   system: false,
 };
 

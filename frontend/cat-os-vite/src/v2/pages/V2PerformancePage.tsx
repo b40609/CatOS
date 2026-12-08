@@ -250,11 +250,11 @@ function PerformanceInner() {
               }}
             >
               <ArrowLeft className="size-3.5" />
-              <span>{isZh ? "返回總覽" : "Dashboard"}</span>
+              <span>{isZh ? "返回帳戶總覽" : "Overview"}</span>
             </button>
             <div className="min-w-0">
               <h1 className="text-t6 font-semibold tracking-tight text-foreground truncate">
-                {isZh ? "績效與損益歸因" : "Performance & PnL Calendar"}
+                {isZh ? "交易績效" : "Performance & PnL Calendar"}
               </h1>
               <p className="text-t1 text-muted-foreground">
                 {pf ? pf.envLabel : "本機模擬帳本"} · 台北時區 (UTC+8) · 觀測樣本{" "}

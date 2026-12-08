@@ -55,7 +55,7 @@ function Row({ label, value, tone }: { label: string; value: string; tone?: stri
   );
 }
 
-function BotManagement() {
+export function BotsContent() {
   const positions = useCatStore((s) => s.positions);
   const bots = useCatStore((s) => s.bots);
   const risk = useCatStore((s) => s.risk);
@@ -88,7 +88,7 @@ function BotManagement() {
     : "等待模擬服務…";
 
   return (
-    <AppShell>
+    <div>
       {/* 頂部摘要條 */}
       <div className="panel mb-3 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs font-mono">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -318,6 +318,14 @@ function BotManagement() {
       )}
 
       <CorePortfolioPaperReconcilePanel />
+    </div>
+  );
+}
+
+function BotManagement() {
+  return (
+    <AppShell>
+      <BotsContent />
     </AppShell>
   );
 }

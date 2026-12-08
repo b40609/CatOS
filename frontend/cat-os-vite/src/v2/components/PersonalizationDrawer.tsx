@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
   Eye,
@@ -37,6 +38,18 @@ import { PrecisionSlider } from "./PrecisionSlider";
 
 type StudioTab = "surface" | "color" | "type" | "profiles";
 
+const MATERIAL_LABEL_ZH: Record<V2SurfaceMaterial, string> = {
+  oled: "純黑平面",
+  mica: "霧面微透",
+  acrylic: "毛玻璃",
+};
+
+const MATERIAL_BADGE_ZH: Record<V2SurfaceMaterial, string> = {
+  oled: "純黑",
+  mica: "微透",
+  acrylic: "毛玻璃",
+};
+
 function OsSwitch({
   label,
   desc,
@@ -68,13 +81,63 @@ function OsSwitch({
   );
 }
 
-/** Win11 / iOS 設定頂部的即時微縮螢幕預覽舞台 */
+/** 方案 A：常用項在外，細部參數收進可展開的「進階微調」折疊區 */
+function AdvancedSection({
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="rounded-lg overflow-hidden"
+      style={{ border: "1px solid var(--v2-border)", background: "var(--v2-surface)" }}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-white/[0.03] cursor-pointer"
+      >
+        <div className="min-w-0">
+          <div className="text-t2 font-semibold text-foreground">{title}</div>
+          <div className="text-t1 text-muted-foreground truncate mt-0.5">{summary}</div>
+        </div>
+        <ChevronDown
+          className="size-4 shrink-0 text-muted-foreground transition-transform duration-150"
+          style={{ transform: open ? "rotate(180deg)" : "rotate(0deg)" }}
+        />
+      </button>
+      {open && (
+        <div
+          className="px-3.5 pb-4 pt-3 space-y-4"
+          style={{ borderTop: "1px solid var(--v2-border)" }}
+        >
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** 頂部即時微縮螢幕預覽舞台 */
 function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
   const accentHex = hslToHex(cfg.accentHue, cfg.accentSat, cfg.accentLight);
   const bgHex = hslToHex(cfg.accentHue, Math.round((cfg.tintStrength / 100) * 10), cfg.bgLightness);
-  const cardHex = hslToHex(cfg.accentHue, Math.round((cfg.tintStrength / 100) * 16), Math.min(20, cfg.bgLightness + cfg.cardElevation));
-  const upColor = cfg.colorConvention === "tw" ? "#D95360" : "#35B37E";
-  const downColor = cfg.colorConvention === "tw" ? "#35B37E" : "#D95360";
+  const cardHex = hslToHex(
+    cfg.accentHue,
+    Math.round((cfg.tintStrength / 100) * 16),
+    Math.min(20, cfg.bgLightness + cfg.cardElevation)
+  );
+  const upColor = cfg.colorConvention === "tw" ? "#F05A67" : "#24C98B";
+  const downColor = cfg.colorConvention === "tw" ? "#24C98B" : "#F05A67";
 
   return (
     <div
@@ -85,7 +148,6 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
       }}
       aria-label="即時系統外觀縮圖預覽"
     >
-      {/* 桌布預覽層 */}
       {cfg.wallpaper === "ambient-aura" && (
         <div
           className="absolute inset-0 pointer-events-none"
@@ -101,7 +163,7 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
           style={{
             opacity: cfg.wallpaperOpacity / 100,
             backgroundImage:
-              "linear-gradient(rgba(244,236,220,0.16) 1px, transparent 1px), linear-gradient(90deg, rgba(244,236,220,0.16) 1px, transparent 1px)",
+              "linear-gradient(rgba(255,255,255,0.14) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.14) 1px, transparent 1px)",
             backgroundSize: "16px 16px",
           }}
         />
@@ -117,14 +179,12 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
         />
       )}
 
-      {/* 微縮 OS 骨架 */}
       <div className="relative z-10 flex h-full">
-        {/* 微縮側欄 */}
         <div
           className="flex w-11 shrink-0 flex-col gap-1.5 p-2"
           style={{
             background: "rgba(10,11,14,0.72)",
-            borderRight: `1px solid rgba(244,236,220,${(cfg.borderOpacity / 100).toFixed(2)})`,
+            borderRight: `1px solid rgba(255,255,255,${(cfg.borderOpacity / 100).toFixed(2)})`,
           }}
         >
           <span className="h-2.5 w-2.5 rounded-sm" style={{ background: accentHex }} />
@@ -133,14 +193,13 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
           <span className="h-1.5 w-3/5 rounded-full bg-white/10" />
         </div>
 
-        {/* 微縮卡片 */}
         <div className="grid flex-1 grid-cols-12 gap-2 p-2.5">
           <div
             className="col-span-7 flex flex-col justify-between p-2"
             style={{
               background: cardHex,
               opacity: Math.max(0.65, cfg.cardOpacity / 100),
-              border: `1px solid rgba(244,236,220,${(cfg.borderOpacity / 100).toFixed(2)})`,
+              border: `1px solid rgba(255,255,255,${(cfg.borderOpacity / 100).toFixed(2)})`,
               borderRadius: `${Math.min(12, Math.round(cfg.cardRadius * 0.75))}px`,
               backdropFilter: cfg.material === "oled" ? undefined : `blur(${Math.round(cfg.glassBlur / 3)}px)`,
             }}
@@ -164,7 +223,7 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
             style={{
               background: cardHex,
               opacity: Math.max(0.65, cfg.cardOpacity / 100),
-              border: `1px solid rgba(244,236,220,${(cfg.borderOpacity / 100).toFixed(2)})`,
+              border: `1px solid rgba(255,255,255,${(cfg.borderOpacity / 100).toFixed(2)})`,
               borderRadius: `${Math.min(12, Math.round(cfg.cardRadius * 0.75))}px`,
             }}
           >
@@ -173,8 +232,8 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
                 <span className="h-1.5 flex-1 rounded-full" style={{ background: accentHex }} />
                 <span className="h-1.5 w-3 rounded-full bg-white/20" />
               </div>
-              <span className="v2-num text-t1 shrink-0" style={{ color: accentHex }}>
-                {cfg.material.toUpperCase()}
+              <span className="text-t1 shrink-0 font-medium" style={{ color: accentHex }}>
+                {MATERIAL_BADGE_ZH[cfg.material]}
               </span>
             </div>
             <div className="space-y-0.5">
@@ -194,7 +253,7 @@ function LiveOsPreviewStage({ cfg }: { cfg: V2ThemeConfig }) {
   );
 }
 
-/** 2D 專業飽和度 × 明度色盤板 */
+/** 2D 飽和度 × 明度色盤板 */
 function AccentPad({
   hue,
   sat,
@@ -238,12 +297,12 @@ function AccentPad({
           e.currentTarget.releasePointerCapture(e.pointerId);
         } catch {}
       }}
-      className="relative h-28 w-full rounded-md overflow-hidden cursor-crosshair select-none touch-none"
+      className="relative h-24 w-full rounded-md overflow-hidden cursor-crosshair select-none touch-none"
       style={{
         border: "1px solid var(--v2-border-strong)",
         background: `linear-gradient(to bottom, rgba(255,255,255,0.42), rgba(0,0,0,0.48)), linear-gradient(to right, hsl(${hue} 0% 58%), hsl(${hue} 100% 55%))`,
       }}
-      aria-label="輔色飽和度與亮度專業色盤"
+      aria-label="主題色飽和度與明度色盤"
     >
       <div
         className="absolute size-4 rounded-full -translate-x-1/2 -translate-y-1/2 pointer-events-none"
@@ -260,10 +319,9 @@ function AccentPad({
 }
 
 /**
- * Win11 × iPhone 作業系統級個人化工作室
- * - 頂部即時縮圖舞台 + 按住瞬間對比原廠預設（Hold to Compare）
- * - 四大專業面板：材質與桌布（OLED/Mica/Acrylic）/ 色彩與微染 / 動態字體與對比 / OS 環境場景檔
- * - 全部連續參數採用高精度阻尼滑桿（雙擊復位）
+ * 外觀個人化抽屜（方案 A：常用在外 ＋ 進階微調折疊）
+ * - 與底部「系統設定 (/settings)」明確分工：此處專管視覺外觀與顯示偏好即時預覽
+ * - 保留完整微調控制，將細部光學／字距／HSL 滑桿收進可展開的進階折疊區
  */
 export function PersonalizationDrawer() {
   const open = useV2WorkspaceStore((s) => s.personalizationOpen);
@@ -296,6 +354,10 @@ export function PersonalizationDrawer() {
   } = useV2ThemeStore();
 
   const [tab, setTab] = useState<StudioTab>("color");
+  const [advColorOpen, setAdvColorOpen] = useState(false);
+  const [advSurfaceOpen, setAdvSurfaceOpen] = useState(false);
+  const [advTypeOpen, setAdvTypeOpen] = useState(false);
+
   const currentHex = hslToHex(config.accentHue, config.accentSat, config.accentLight);
   const [hexInput, setHexInput] = useState(currentHex);
   const [profileName, setProfileName] = useState("");
@@ -321,7 +383,6 @@ export function PersonalizationDrawer() {
   const contrast = contrastAgainstDark(currentHex, config.bgLightness);
   const contrastGood = contrast >= 4.5;
 
-  // 按住瞬間對比原廠純黑瑞士私行（iOS / Pro 工具級手感）
   const startCompareDefault = () => {
     setComparingDefault(true);
     applyV2ThemeToDom(SWISS_NOIR_DEFAULT);
@@ -359,13 +420,13 @@ export function PersonalizationDrawer() {
       collapsed: sidebarCollapsed,
     });
     setProfileName("");
-    setFeedback(isZh ? `已儲存 OS 場景「${created.name}」` : `Saved "${created.name}"`);
+    setFeedback(isZh ? `已儲存場景「${created.name}」` : `Saved "${created.name}"`);
   };
 
   const handleExportCurrent = async () => {
     const payload = JSON.stringify(
       {
-        name: "CatOS OS Profile",
+        name: "CatOS 外觀場景",
         theme: config,
         layoutSnapshot: exportLayoutSnapshot(),
         sidebarSnapshot: { width: sidebarWidth, collapsed: sidebarCollapsed },
@@ -375,16 +436,16 @@ export function PersonalizationDrawer() {
     );
     try {
       await navigator.clipboard.writeText(payload);
-      setFeedback(isZh ? "已複製完整環境場景 JSON 到剪貼簿" : "Profile JSON copied");
+      setFeedback(isZh ? "已複製外觀場景 JSON 到剪貼簿" : "Profile JSON copied");
     } catch {
       const blob = new Blob([payload], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "catos-v2-os-profile.json";
+      a.download = "catos-appearance-profile.json";
       a.click();
       URL.revokeObjectURL(url);
-      setFeedback(isZh ? "已下載環境場景 JSON" : "Profile JSON downloaded");
+      setFeedback(isZh ? "已下載外觀場景 JSON" : "Profile JSON downloaded");
     }
   };
 
@@ -405,21 +466,26 @@ export function PersonalizationDrawer() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="個人化環境設定">
+    <div
+      className="fixed inset-0 z-50 flex justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isZh ? "外觀個人化" : "Appearance"}
+    >
       {/* 淡暗幕保留左側畫布即時觀察變化，且禁止點暗幕誤關閉 */}
       <div className="absolute inset-0 bg-black/35" />
 
       <aside
-        className="relative z-10 flex h-full w-full max-w-[468px] flex-col"
+        className="relative z-10 flex h-full w-full max-w-[460px] flex-col"
         style={{
-          background: "color-mix(in srgb, var(--v2-popover) 92%, transparent)",
+          background: "color-mix(in srgb, var(--v2-popover) 94%, transparent)",
           backdropFilter: "blur(24px)",
           WebkitBackdropFilter: "blur(24px)",
           borderLeft: "1px solid var(--v2-border-strong)",
           boxShadow: "-16px 0 48px rgba(0, 0, 0, 0.65)",
         }}
       >
-        {/* 頂部標題 + 按住對比原廠 */}
+        {/* 頂部標題 + 按住對比預設 */}
         <div
           className="flex shrink-0 items-center justify-between gap-2 px-5 py-3.5"
           style={{ borderBottom: "1px solid var(--v2-border)" }}
@@ -428,7 +494,7 @@ export function PersonalizationDrawer() {
             <SlidersHorizontal className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground truncate">
-                {isZh ? "CatOS 個人化設定" : "Personalization"}
+                {isZh ? "外觀個人化" : "Appearance"}
               </h2>
               <p className="text-t1 text-muted-foreground truncate">
                 {isZh ? "即時套用於左側畫面 · 滑桿雙擊回預設" : "Live preview · Double-click slider to reset"}
@@ -443,7 +509,7 @@ export function PersonalizationDrawer() {
               onPointerUp={endCompareDefault}
               onPointerLeave={endCompareDefault}
               onPointerCancel={endCompareDefault}
-              title={isZh ? "按住瞬間預覽原廠純黑私行，放開恢復" : "Hold to compare with default"}
+              title={isZh ? "按住對比預設外觀，放開恢復" : "Hold to compare with default"}
               className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-t1 font-medium select-none cursor-pointer"
               style={{
                 border: comparingDefault ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
@@ -467,12 +533,12 @@ export function PersonalizationDrawer() {
           </div>
         </div>
 
-        {/* Win11 / iOS 即時微縮螢幕舞台 */}
+        {/* 即時微縮預覽舞台 */}
         <div className="shrink-0 px-5 pt-3.5 pb-2.5">
           <LiveOsPreviewStage cfg={comparingDefault ? SWISS_NOIR_DEFAULT : config} />
         </div>
 
-        {/* 4 區 OS 分頁 */}
+        {/* 4 區分頁 */}
         <div
           className="grid shrink-0 grid-cols-4 px-4"
           style={{ borderBottom: "1px solid var(--v2-border)" }}
@@ -480,10 +546,10 @@ export function PersonalizationDrawer() {
         >
           {(
             [
-              { id: "color", label: isZh ? "色彩調盤" : "Color", icon: Palette },
-              { id: "surface", label: isZh ? "材質桌布" : "Material", icon: Layers },
-              { id: "type", label: isZh ? "字體對比" : "Type", icon: Type },
-              { id: "profiles", label: isZh ? "環境場景" : "Profiles", icon: Sparkles },
+              { id: "color", label: isZh ? "色彩偏好" : "Color", icon: Palette },
+              { id: "surface", label: isZh ? "材質版面" : "Surface", icon: Layers },
+              { id: "type", label: isZh ? "字體顯示" : "Display", icon: Type },
+              { id: "profiles", label: isZh ? "外觀場景" : "Presets", icon: Sparkles },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -515,9 +581,62 @@ export function PersonalizationDrawer() {
         <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
           {tab === "color" && (
             <>
-              <section className="space-y-3.5">
+              {/* 常用在外 1：漲跌配色慣例（獨立醒目位置） */}
+              <section className="space-y-2.5">
+                <h3 className="text-t3 font-semibold text-foreground">
+                  {isZh ? "漲跌配色慣例" : "Market Color Convention"}
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      {
+                        id: "intl" as const,
+                        title: isZh ? "綠漲紅跌" : "Green Up / Red Down",
+                        sub: isZh ? "國際標準" : "International",
+                        up: "#24C98B",
+                        down: "#F05A67",
+                      },
+                      {
+                        id: "tw" as const,
+                        title: isZh ? "紅漲綠跌" : "Red Up / Green Down",
+                        sub: isZh ? "台股慣例" : "Taiwan / Asia",
+                        up: "#F05A67",
+                        down: "#24C98B",
+                      },
+                    ]
+                  ).map((item) => {
+                    const on = config.colorConvention === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => update({ colorConvention: item.id })}
+                        className="flex items-center justify-between rounded-md px-3 py-2 text-left transition-colors cursor-pointer"
+                        style={{
+                          border: on ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
+                          background: on ? "var(--v2-accent-soft)" : "var(--v2-surface)",
+                        }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-t2 font-semibold text-foreground">{item.title}</div>
+                          <div className="text-t1 text-muted-foreground">{item.sub}</div>
+                        </div>
+                        <span className="flex items-center gap-1 shrink-0 ml-2">
+                          <span className="size-2.5 rounded-full" style={{ background: item.up }} />
+                          <span className="size-2.5 rounded-full" style={{ background: item.down }} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <div style={{ borderTop: "1px solid var(--v2-border)" }} />
+
+              {/* 常用在外 2：主題強調色 */}
+              <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-t3 font-semibold text-foreground">{isZh ? "專業輔色調色盤" : "Accent Palette"}</h3>
+                  <h3 className="text-t3 font-semibold text-foreground">{isZh ? "主題強調色" : "Accent Color"}</h3>
                   <div className="flex items-center gap-2">
                     <span
                       className="v2-num text-t1 px-1.5 py-0.5 rounded"
@@ -526,7 +645,7 @@ export function PersonalizationDrawer() {
                         background: contrastGood ? "var(--v2-up-soft)" : "rgba(224,168,75,0.14)",
                       }}
                     >
-                      WCAG {contrast.toFixed(1)}:1
+                      對比 {contrast.toFixed(1)}:1
                     </span>
                     <div
                       className="flex items-center gap-1.5 rounded px-2 py-0.5"
@@ -541,13 +660,12 @@ export function PersonalizationDrawer() {
                         value={hexInput}
                         onChange={(e) => handleHexCommit(e.target.value)}
                         aria-label="Hex 色碼"
-                        className="v2-num w-[68px] bg-transparent text-t2 text-foreground focus:outline-none"
+                        className="v2-num w-[72px] bg-transparent text-base sm:text-t2 text-foreground focus:outline-none"
                       />
                     </div>
                   </div>
                 </div>
 
-                {/* 精選金融色票 */}
                 <div className="grid grid-cols-6 gap-1.5">
                   {CURATED_ACCENT_SWATCHES.map((sw) => {
                     const selected =
@@ -584,7 +702,15 @@ export function PersonalizationDrawer() {
                   light={config.accentLight}
                   onChange={(s, l) => update({ accentSat: s, accentLight: l })}
                 />
+              </section>
 
+              {/* 進階折疊：HSL 細調與套用範圍 */}
+              <AdvancedSection
+                title={isZh ? "進階色彩微調" : "Advanced Color Controls"}
+                summary={isZh ? "色相 · 飽和度 · 明度 · 表面微染 · 套用範圍" : "Hue · Saturation · Lightness · Tint · Scope"}
+                open={advColorOpen}
+                onToggle={() => setAdvColorOpen((v) => !v)}
+              >
                 <PrecisionSlider
                   label={isZh ? "色相 (Hue)" : "Hue"}
                   value={config.accentHue}
@@ -620,57 +746,48 @@ export function PersonalizationDrawer() {
                 />
 
                 <PrecisionSlider
-                  label={isZh ? "介面色調微染強度 (iOS Tinted)" : "Surface Tint Strength"}
+                  label={isZh ? "介面微染強度" : "Surface Tint Strength"}
                   value={config.tintStrength}
                   min={0}
                   max={100}
                   step={1}
                   defaultValue={SWISS_NOIR_DEFAULT.tintStrength}
                   ticks={[0, 18, 50, 100]}
-                  formatValue={(v) => (v === 0 ? "純黑白 0%" : `${v}%`)}
+                  formatValue={(v) => (v === 0 ? "純中性 0%" : `${v}%`)}
                   onChange={(v) => update({ tintStrength: v })}
                 />
-              </section>
 
-              <div style={{ borderTop: "1px solid var(--v2-border)" }} />
-
-              <section className="space-y-2.5">
-                <h3 className="text-t3 font-semibold text-foreground">{isZh ? "輔色套用範圍（Win11 風格）" : "Accent Scope"}</h3>
-                <OsSwitch
-                  label={isZh ? "側邊欄微染底色" : "Tint Sidebar Surface"}
-                  desc={isZh ? "依輔色色相為側邊欄注入極淡環境色" : "Subtle ambient tint on sidebar"}
-                  checked={config.accentOnSidebar}
-                  onChange={(v) => update({ accentOnSidebar: v })}
-                />
-                <OsSwitch
-                  label={isZh ? "卡片頂緣微光邊線" : "Card Top Rim Glow"}
-                  desc={isZh ? "在卡片上緣投射 1px 輔色折射線" : "Subtle 1px top highlight on cards"}
-                  checked={config.accentOnCardGlow}
-                  onChange={(v) => update({ accentOnCardGlow: v })}
-                />
-                <OsSwitch
-                  label={isZh ? "台股慣例（紅漲綠跌）" : "Red Up / Green Down"}
-                  desc={isZh ? "關閉為國際慣例綠漲紅跌" : "Off = Green Up / Red Down"}
-                  checked={config.colorConvention === "tw"}
-                  onChange={(v) => update({ colorConvention: v ? "tw" : "intl" })}
-                />
-              </section>
+                <div className="pt-2 space-y-2" style={{ borderTop: "1px solid var(--v2-border)" }}>
+                  <OsSwitch
+                    label={isZh ? "側邊欄微染底色" : "Tint Sidebar Surface"}
+                    desc={isZh ? "依主題色相為側邊欄注入極淡環境色" : "Subtle ambient tint on sidebar"}
+                    checked={config.accentOnSidebar}
+                    onChange={(v) => update({ accentOnSidebar: v })}
+                  />
+                  <OsSwitch
+                    label={isZh ? "卡片頂緣微光邊線" : "Card Top Rim Glow"}
+                    desc={isZh ? "在卡片上緣顯示 1px 主題色邊線" : "Subtle 1px top highlight on cards"}
+                    checked={config.accentOnCardGlow}
+                    onChange={(v) => update({ accentOnCardGlow: v })}
+                  />
+                </div>
+              </AdvancedSection>
             </>
           )}
 
           {tab === "surface" && (
             <>
-              {/* Win11 / iOS 材質選擇 */}
+              {/* 常用在外 1：表面材質 */}
               <section className="space-y-2.5">
                 <h3 className="text-t3 font-semibold text-foreground">
-                  {isZh ? "系統表面材質" : "Surface Material"}
+                  {isZh ? "卡片表面材質" : "Surface Material"}
                 </h3>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: "oled" as V2SurfaceMaterial, name: "OLED 純黑", desc: "零光暈克制" },
-                      { id: "mica" as V2SurfaceMaterial, name: "Win11 Mica", desc: "雲母微透" },
-                      { id: "acrylic" as V2SurfaceMaterial, name: "iOS 玻璃", desc: "霧面毛玻璃" },
+                      { id: "oled" as V2SurfaceMaterial, name: isZh ? "純黑平面" : "Flat Black", desc: isZh ? "高對比零干擾" : "Crisp solid" },
+                      { id: "mica" as V2SurfaceMaterial, name: isZh ? "霧面微透" : "Soft Frost", desc: isZh ? "柔和半透明" : "Subtle frost" },
+                      { id: "acrylic" as V2SurfaceMaterial, name: isZh ? "毛玻璃" : "Glass Blur", desc: isZh ? "強模糊通透" : "Deep blur" },
                     ]
                   ).map((m) => {
                     const on = config.material === m.id;
@@ -682,7 +799,7 @@ export function PersonalizationDrawer() {
                           update({
                             material: m.id,
                             glassBlur: m.id === "oled" ? 0 : m.id === "mica" ? 16 : 24,
-                            cardOpacity: m.id === "oled" ? 96 : m.id === "mica" ? 84 : 74,
+                            cardOpacity: m.id === "oled" ? 100 : m.id === "mica" ? 84 : 74,
                           })
                         }
                         className="rounded-md p-2.5 text-left transition-colors cursor-pointer"
@@ -699,20 +816,8 @@ export function PersonalizationDrawer() {
                 </div>
               </section>
 
-              {/* 精細光學滑桿 */}
+              {/* 常用在外 2：核心版面手感 */}
               <section className="space-y-4">
-                <PrecisionSlider
-                  label={isZh ? "畫布黑度" : "Canvas Black Level"}
-                  value={config.bgLightness}
-                  min={0}
-                  max={10}
-                  step={0.5}
-                  defaultValue={SWISS_NOIR_DEFAULT.bgLightness}
-                  ticks={[0, 3, 6, 10]}
-                  formatValue={(v) => (v === 0 ? "純黑 0%" : `+${v}%`)}
-                  onChange={(v) => update({ bgLightness: v })}
-                />
-
                 <PrecisionSlider
                   label={isZh ? "卡片不透明度" : "Card Opacity"}
                   value={config.cardOpacity}
@@ -726,77 +831,24 @@ export function PersonalizationDrawer() {
                 />
 
                 <PrecisionSlider
-                  label={isZh ? "毛玻璃模糊半徑 (Acrylic Blur)" : "Glass Blur"}
-                  value={config.glassBlur}
-                  min={0}
-                  max={32}
-                  step={1}
-                  defaultValue={SWISS_NOIR_DEFAULT.glassBlur}
-                  ticks={[0, 12, 24, 32]}
-                  formatValue={(v) => (v === 0 ? "關閉" : `${v}px`)}
-                  onChange={(v) =>
-                    update({
-                      glassBlur: v,
-                      material: v > 0 && config.material === "oled" ? "acrylic" : config.material,
-                    })
-                  }
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "卡片明度層差" : "Surface Elevation"}
-                  value={config.cardElevation}
-                  min={2}
-                  max={14}
-                  step={0.5}
-                  defaultValue={SWISS_NOIR_DEFAULT.cardElevation}
-                  ticks={[2, 5, 10, 14]}
-                  formatValue={(v) => `+${v}%`}
-                  onChange={(v) => update({ cardElevation: v })}
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "暖金髮絲框透明度" : "Hairline Border Opacity"}
-                  value={config.borderOpacity}
-                  min={4}
-                  max={28}
-                  step={1}
-                  defaultValue={SWISS_NOIR_DEFAULT.borderOpacity}
-                  ticks={[6, 9, 16, 24]}
-                  formatValue={(v) => `${v}%`}
-                  onChange={(v) => update({ borderOpacity: v })}
-                />
-
-                <PrecisionSlider
                   label={isZh ? "卡片圓角半徑" : "Corner Radius"}
                   value={config.cardRadius}
                   min={0}
                   max={20}
                   step={1}
                   defaultValue={SWISS_NOIR_DEFAULT.cardRadius}
-                  ticks={[0, 6, 8, 14, 20]}
+                  ticks={[0, 6, 12, 16, 20]}
                   formatValue={(v) => `${v}px`}
                   onChange={(v) => update({ cardRadius: v })}
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "環境陰影深度" : "Depth Shadow"}
-                  value={config.shadowDepth}
-                  min={0}
-                  max={100}
-                  step={5}
-                  defaultValue={SWISS_NOIR_DEFAULT.shadowDepth}
-                  ticks={[0, 35, 70, 100]}
-                  formatValue={(v) => (v === 0 ? "純平 0%" : `${v}%`)}
-                  onChange={(v) => update({ shadowDepth: v })}
                 />
               </section>
 
               <div style={{ borderTop: "1px solid var(--v2-border)" }} />
 
-              {/* 環境桌布（預設純黑無干擾，可開細格、光暈或自訂圖片） */}
+              {/* 常用在外 3：背景樣式 */}
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-t3 font-semibold text-foreground">{isZh ? "環境桌布底層" : "Ambient Wallpaper"}</h3>
+                  <h3 className="text-t3 font-semibold text-foreground">{isZh ? "背景底層" : "Background Layer"}</h3>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
@@ -818,10 +870,10 @@ export function PersonalizationDrawer() {
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [
-                      { id: "none" as V2WallpaperStyle, label: "純黑無紋" },
-                      { id: "ambient-aura" as V2WallpaperStyle, label: "極暗流光" },
-                      { id: "swiss-grid" as V2WallpaperStyle, label: "精密細格" },
-                      { id: "custom-image" as V2WallpaperStyle, label: "自訂圖片" },
+                      { id: "none" as V2WallpaperStyle, label: isZh ? "純黑無紋" : "None" },
+                      { id: "ambient-aura" as V2WallpaperStyle, label: isZh ? "極暗光暈" : "Aura" },
+                      { id: "swiss-grid" as V2WallpaperStyle, label: isZh ? "精密細格" : "Grid" },
+                      { id: "custom-image" as V2WallpaperStyle, label: isZh ? "自訂圖片" : "Image" },
                     ]
                   ).map((wp) => {
                     const on = config.wallpaper === wp.id;
@@ -849,7 +901,7 @@ export function PersonalizationDrawer() {
                     value={config.wallpaperUrl.startsWith("data:") ? "(已載入本機圖片)" : config.wallpaperUrl}
                     onChange={(e) => update({ wallpaperUrl: e.target.value })}
                     placeholder="輸入圖片網址或點右上「載入本機圖片」"
-                    className="w-full rounded-md px-2.5 py-1.5 text-t2 text-foreground focus:outline-none"
+                    className="w-full rounded-md px-2.5 py-1.5 text-base sm:text-t2 text-foreground focus:outline-none"
                     style={{ border: "1px solid var(--v2-border-strong)", background: "var(--v2-surface)" }}
                   />
                 )}
@@ -857,7 +909,7 @@ export function PersonalizationDrawer() {
                 {config.wallpaper !== "none" && (
                   <div className="space-y-3 pt-1">
                     <PrecisionSlider
-                      label={isZh ? "桌布不透明度" : "Wallpaper Opacity"}
+                      label={isZh ? "背景不透明度" : "Background Opacity"}
                       value={config.wallpaperOpacity}
                       min={0}
                       max={45}
@@ -867,7 +919,7 @@ export function PersonalizationDrawer() {
                       onChange={(v) => update({ wallpaperOpacity: v })}
                     />
                     <PrecisionSlider
-                      label={isZh ? "桌布景深模糊" : "Wallpaper Blur"}
+                      label={isZh ? "背景模糊強度" : "Background Blur"}
                       value={config.wallpaperBlur}
                       min={0}
                       max={24}
@@ -879,18 +931,124 @@ export function PersonalizationDrawer() {
                   </div>
                 )}
               </section>
+
+              {/* 進階折疊：光學與層次細調 */}
+              <AdvancedSection
+                title={isZh ? "進階光學微調" : "Advanced Optical Controls"}
+                summary={isZh ? "畫布黑度 · 模糊半徑 · 明度層差 · 邊框透明度 · 陰影深度" : "Black Level · Blur · Elevation · Border · Shadow"}
+                open={advSurfaceOpen}
+                onToggle={() => setAdvSurfaceOpen((v) => !v)}
+              >
+                <PrecisionSlider
+                  label={isZh ? "畫布黑度" : "Canvas Black Level"}
+                  value={config.bgLightness}
+                  min={0}
+                  max={10}
+                  step={0.5}
+                  defaultValue={SWISS_NOIR_DEFAULT.bgLightness}
+                  ticks={[0, 3, 6, 10]}
+                  formatValue={(v) => (v === 0 ? "純黑 0%" : `+${v}%`)}
+                  onChange={(v) => update({ bgLightness: v })}
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "毛玻璃模糊半徑" : "Glass Blur"}
+                  value={config.glassBlur}
+                  min={0}
+                  max={32}
+                  step={1}
+                  defaultValue={SWISS_NOIR_DEFAULT.glassBlur}
+                  ticks={[0, 12, 24, 32]}
+                  formatValue={(v) => (v === 0 ? "關閉" : `${v}px`)}
+                  onChange={(v) =>
+                    update({
+                      glassBlur: v,
+                      material: v > 0 && config.material === "oled" ? "acrylic" : config.material,
+                    })
+                  }
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "卡片明度層差" : "Surface Elevation"}
+                  value={config.cardElevation}
+                  min={2}
+                  max={14}
+                  step={0.5}
+                  defaultValue={SWISS_NOIR_DEFAULT.cardElevation}
+                  ticks={[2, 6, 10, 14]}
+                  formatValue={(v) => `+${v}%`}
+                  onChange={(v) => update({ cardElevation: v })}
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "卡片邊框透明度" : "Border Opacity"}
+                  value={config.borderOpacity}
+                  min={4}
+                  max={28}
+                  step={1}
+                  defaultValue={SWISS_NOIR_DEFAULT.borderOpacity}
+                  ticks={[6, 10, 16, 24]}
+                  formatValue={(v) => `${v}%`}
+                  onChange={(v) => update({ borderOpacity: v })}
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "卡片陰影深度" : "Shadow Depth"}
+                  value={config.shadowDepth}
+                  min={0}
+                  max={100}
+                  step={5}
+                  defaultValue={SWISS_NOIR_DEFAULT.shadowDepth}
+                  ticks={[0, 35, 70, 100]}
+                  formatValue={(v) => (v === 0 ? "純平 0%" : `${v}%`)}
+                  onChange={(v) => update({ shadowDepth: v })}
+                />
+              </AdvancedSection>
             </>
           )}
 
           {tab === "type" && (
             <>
+              {/* 常用在外 1：介面語言（置頂顯眼位置） */}
+              <section className="space-y-2">
+                <h3 className="text-t3 font-semibold text-foreground">{isZh ? "介面語言" : "Language"}</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: "zh-TW", label: "繁體中文（台灣）" },
+                      { id: "en", label: "English" },
+                    ] as const
+                  ).map((lang) => {
+                    const on = config.language === lang.id;
+                    return (
+                      <button
+                        key={lang.id}
+                        type="button"
+                        onClick={() => update({ language: lang.id })}
+                        className="rounded-md px-3 py-2 text-t2 font-medium transition-colors cursor-pointer"
+                        style={{
+                          border: on ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
+                          background: on ? "var(--v2-accent-soft)" : "var(--v2-surface)",
+                          color: on ? "var(--v2-fg)" : "var(--v2-muted)",
+                        }}
+                      >
+                        {lang.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <div style={{ borderTop: "1px solid var(--v2-border)" }} />
+
+              {/* 常用在外 2：全域文字尺寸 */}
               <section className="space-y-4">
                 <h3 className="text-t3 font-semibold text-foreground">
-                  {isZh ? "動態字級與視覺舒適度（iPhone Dynamic Type）" : "Dynamic Type & Clarity"}
+                  {isZh ? "文字尺寸" : "Text Size"}
                 </h3>
 
                 <PrecisionSlider
-                  label={isZh ? "全域文字尺寸" : "Text Size"}
+                  label={isZh ? "全域文字縮放" : "Global Font Scale"}
                   value={config.fontScale}
                   min={85}
                   max={125}
@@ -900,85 +1058,35 @@ export function PersonalizationDrawer() {
                   formatValue={(v) => `${v}%`}
                   onChange={(v) => update({ fontScale: v })}
                 />
-
-                <PrecisionSlider
-                  label={isZh ? "次要字與格線對比增強" : "Contrast Boost"}
-                  value={config.contrastBoost}
-                  min={70}
-                  max={140}
-                  step={2}
-                  defaultValue={SWISS_NOIR_DEFAULT.contrastBoost}
-                  ticks={[75, 100, 120, 140]}
-                  formatValue={(v) => `${v}%`}
-                  hint={isZh ? "白天強光可拉高至 115%+；深夜盯盤可降至 85% 護眼" : "Boost for daylight, lower for dark rooms"}
-                  onChange={(v) => update({ contrastBoost: v })}
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "金融數值字距微調" : "Tabular Tracking"}
-                  value={config.monoTracking}
-                  min={-0.04}
-                  max={0.04}
-                  step={0.005}
-                  defaultValue={SWISS_NOIR_DEFAULT.monoTracking}
-                  ticks={[-0.04, 0, 0.04]}
-                  formatValue={(v) => `${v > 0 ? "+" : ""}${v.toFixed(3)}em`}
-                  onChange={(v) => update({ monoTracking: v })}
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "卡片間距密度" : "Layout Density"}
-                  value={config.density}
-                  min={85}
-                  max={115}
-                  step={1}
-                  defaultValue={SWISS_NOIR_DEFAULT.density}
-                  ticks={[85, 100, 115]}
-                  formatValue={(v) => `${v}%`}
-                  onChange={(v) => update({ density: v })}
-                />
-
-                <PrecisionSlider
-                  label={isZh ? "介面動效阻尼（0% 減少動態）" : "Motion Speed"}
-                  value={config.motionScale}
-                  min={0}
-                  max={100}
-                  step={10}
-                  defaultValue={SWISS_NOIR_DEFAULT.motionScale}
-                  ticks={[0, 50, 100]}
-                  formatValue={(v) => (v === 0 ? "關閉動畫" : `${v}%`)}
-                  onChange={(v) => update({ motionScale: v })}
-                />
               </section>
 
-              <div style={{ borderTop: "1px solid var(--v2-border)" }} />
-
+              {/* 常用在外 3：字體風格 */}
               <section className="space-y-2.5">
                 <h3 className="text-t3 font-semibold text-foreground">{isZh ? "字體風格" : "Font Family"}</h3>
                 <div className="space-y-2">
                   {(
                     [
                       {
-                        id: "plex" as V2FontFamily,
-                        name: "IBM Plex Sans（預設金融無襯線）",
-                        sample: "淨值 $68,245.18 · 精準高辨識",
-                        font: '"IBM Plex Sans", "Noto Sans TC", sans-serif',
-                      },
-                      {
                         id: "inter" as V2FontFamily,
-                        name: "Inter（極簡系統幾何）",
-                        sample: "淨值 $68,245.18 · Apple / Linear 感",
+                        name: isZh ? "Inter（預設現代無襯線）" : "Inter (Default Sans)",
+                        sample: "淨值 $68,245.18 · 清晰俐落介面排版",
                         font: '"Inter", "Noto Sans TC", sans-serif',
                       },
                       {
+                        id: "plex" as V2FontFamily,
+                        name: isZh ? "IBM Plex Sans（金融無襯線）" : "IBM Plex Sans",
+                        sample: "淨值 $68,245.18 · 數據高辨識度",
+                        font: '"IBM Plex Sans", "Noto Sans TC", sans-serif',
+                      },
+                      {
                         id: "swiss-serif" as V2FontFamily,
-                        name: "瑞士私行襯線（Noto Serif 標題）",
-                        sample: "資產總覽 · 私人銀行月結單質感",
+                        name: isZh ? "Noto Serif（襯線標題）" : "Noto Serif Display",
+                        sample: "帳戶總覽 · 報表閱讀質感",
                         font: '"Noto Serif TC", Georgia, serif',
                       },
                       {
                         id: "jetbrains" as V2FontFamily,
-                        name: "JetBrains Mono（全等寬工程終端）",
+                        name: isZh ? "JetBrains Mono（全等寬終端）" : "JetBrains Mono",
                         sample: "BTC-USDT-SWAP 96,420.50 +2.14%",
                         font: '"JetBrains Mono", "Noto Sans TC", monospace',
                       },
@@ -1009,36 +1117,62 @@ export function PersonalizationDrawer() {
                 </div>
               </section>
 
-              <div style={{ borderTop: "1px solid var(--v2-border)" }} />
+              {/* 進階折疊：細部排版與動畫 */}
+              <AdvancedSection
+                title={isZh ? "進階排版微調" : "Advanced Display Controls"}
+                summary={isZh ? "對比增強 · 數值字距 · 卡片間距密度 · 動畫速度" : "Contrast · Tracking · Density · Motion"}
+                open={advTypeOpen}
+                onToggle={() => setAdvTypeOpen((v) => !v)}
+              >
+                <PrecisionSlider
+                  label={isZh ? "次要文字與格線對比增強" : "Contrast Boost"}
+                  value={config.contrastBoost}
+                  min={70}
+                  max={140}
+                  step={2}
+                  defaultValue={SWISS_NOIR_DEFAULT.contrastBoost}
+                  ticks={[75, 100, 120, 140]}
+                  formatValue={(v) => `${v}%`}
+                  hint={isZh ? "白天強光可拉高至 115%+；深夜盯盤可降至 85% 護眼" : "Boost for daylight, lower for dark rooms"}
+                  onChange={(v) => update({ contrastBoost: v })}
+                />
 
-              <section className="space-y-2">
-                <h3 className="text-t3 font-semibold text-foreground">{isZh ? "介面語言" : "Language"}</h3>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: "zh-TW", label: "繁體中文（台灣）" },
-                      { id: "en", label: "English" },
-                    ] as const
-                  ).map((lang) => {
-                    const on = config.language === lang.id;
-                    return (
-                      <button
-                        key={lang.id}
-                        type="button"
-                        onClick={() => update({ language: lang.id })}
-                        className="rounded-md px-3 py-2 text-t2 font-medium transition-colors cursor-pointer"
-                        style={{
-                          border: on ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border)",
-                          background: on ? "var(--v2-accent-soft)" : "var(--v2-surface)",
-                          color: on ? "var(--v2-fg)" : "var(--v2-muted)",
-                        }}
-                      >
-                        {lang.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
+                <PrecisionSlider
+                  label={isZh ? "數值字距微調" : "Number Tracking"}
+                  value={config.monoTracking}
+                  min={-0.04}
+                  max={0.04}
+                  step={0.005}
+                  defaultValue={SWISS_NOIR_DEFAULT.monoTracking}
+                  ticks={[-0.04, 0, 0.04]}
+                  formatValue={(v) => `${v > 0 ? "+" : ""}${v.toFixed(3)}em`}
+                  onChange={(v) => update({ monoTracking: v })}
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "卡片間距密度" : "Layout Density"}
+                  value={config.density}
+                  min={85}
+                  max={115}
+                  step={1}
+                  defaultValue={SWISS_NOIR_DEFAULT.density}
+                  ticks={[85, 100, 115]}
+                  formatValue={(v) => `${v}%`}
+                  onChange={(v) => update({ density: v })}
+                />
+
+                <PrecisionSlider
+                  label={isZh ? "動畫速度" : "Animation Speed"}
+                  value={config.motionScale}
+                  min={0}
+                  max={100}
+                  step={10}
+                  defaultValue={SWISS_NOIR_DEFAULT.motionScale}
+                  ticks={[0, 50, 100]}
+                  formatValue={(v) => (v === 0 ? "關閉動畫" : `${v}%`)}
+                  onChange={(v) => update({ motionScale: v })}
+                />
+              </AdvancedSection>
             </>
           )}
 
@@ -1046,15 +1180,15 @@ export function PersonalizationDrawer() {
             <>
               <section className="space-y-2.5">
                 <h3 className="text-t3 font-semibold text-foreground">
-                  {isZh ? "儲存為專屬環境場景（含主題＋材質＋字體＋排版）" : "Save Full OS Focus Profile"}
+                  {isZh ? "儲存目前外觀與版面為自訂場景" : "Save Custom Profile"}
                 </h3>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     value={profileName}
                     onChange={(e) => setProfileName(e.target.value)}
-                    placeholder={isZh ? "例：深夜零光盯盤、白天研究模式…" : "Profile name..."}
-                    className="flex-1 min-w-0 rounded-md px-3 py-2 text-t2 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                    placeholder={isZh ? "例：深夜盯盤、白天研究模式…" : "Profile name..."}
+                    className="flex-1 min-w-0 rounded-md px-3 py-2 text-base sm:text-t2 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
                     style={{ border: "1px solid var(--v2-border-strong)", background: "var(--v2-surface)" }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") handleSaveProfile();
@@ -1105,7 +1239,7 @@ export function PersonalizationDrawer() {
                             <div className="min-w-0">
                               <div className="text-t2 font-medium text-foreground truncate">{prof.name}</div>
                               <div className="v2-num text-t1 text-muted-foreground">
-                                {prof.theme.material.toUpperCase()} · {prof.theme.fontScale}% · {prof.updatedAt}
+                                {MATERIAL_LABEL_ZH[prof.theme.material]} · {prof.theme.fontScale}% · {prof.updatedAt}
                               </div>
                             </div>
                           </button>
@@ -1142,7 +1276,7 @@ export function PersonalizationDrawer() {
               )}
 
               <section className="space-y-2">
-                <h3 className="text-t3 font-semibold text-foreground">{isZh ? "系統精選場景" : "System Presets"}</h3>
+                <h3 className="text-t3 font-semibold text-foreground">{isZh ? "系統預設場景" : "System Presets"}</h3>
                 <div className="space-y-2">
                   {BUILTIN_PROFILES.map((prof) => {
                     const active = activeProfileId === prof.id;
@@ -1168,13 +1302,13 @@ export function PersonalizationDrawer() {
                               <span className="text-t2 font-medium text-foreground truncate">{prof.name}</span>
                               <span
                                 className="rounded px-1.5 py-0.5 text-t1"
-                                style={{ background: "rgba(244,236,220,0.08)", color: "var(--v2-muted)" }}
+                                style={{ background: "rgba(255,255,255,0.08)", color: "var(--v2-muted)" }}
                               >
                                 {prof.tag}
                               </span>
                             </div>
                             <div className="v2-num text-t1 text-muted-foreground">
-                              {prof.theme.material.toUpperCase()} · 字級 {prof.theme.fontScale}% · 圓角 {prof.theme.cardRadius}px
+                              {MATERIAL_LABEL_ZH[prof.theme.material]} · 字級 {prof.theme.fontScale}% · 圓角 {prof.theme.cardRadius}px
                             </div>
                           </div>
                         </div>
@@ -1213,8 +1347,8 @@ export function PersonalizationDrawer() {
                       rows={4}
                       value={importText}
                       onChange={(e) => setImportText(e.target.value)}
-                      placeholder={isZh ? "貼上匯出的 CatOS OS 環境場景 JSON…" : "Paste profile JSON..."}
-                      className="v2-num w-full rounded-md p-2.5 text-t2 text-foreground focus:outline-none"
+                      placeholder={isZh ? "貼上匯出的外觀場景 JSON…" : "Paste profile JSON..."}
+                      className="v2-num w-full rounded-md p-2.5 text-base sm:text-t2 text-foreground focus:outline-none"
                       style={{ border: "1px solid var(--v2-border-strong)", background: "var(--v2-surface)" }}
                     />
                     <button
@@ -1254,13 +1388,13 @@ export function PersonalizationDrawer() {
             type="button"
             onClick={() => {
               resetDefault();
-              setFeedback(isZh ? "已回復原廠純黑・瑞士私行預設" : "Restored Swiss Noir defaults");
+              setFeedback(isZh ? "已回復預設外觀" : "Restored default appearance");
             }}
             className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-t2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             style={{ border: "1px solid var(--v2-border)" }}
           >
             <RotateCcw className="size-3.5" />
-            <span>{isZh ? "回復純黑私行預設" : "Reset Default"}</span>
+            <span>{isZh ? "回復預設外觀" : "Reset Default"}</span>
           </button>
 
           <button
@@ -1269,7 +1403,7 @@ export function PersonalizationDrawer() {
             className="rounded-md px-4 py-1.5 text-t2 font-semibold cursor-pointer"
             style={{ background: "var(--v2-accent)", color: "var(--v2-accent-ink)" }}
           >
-            {isZh ? "套用並收合" : "Done"}
+            {isZh ? "套用並關閉" : "Done"}
           </button>
         </div>
       </aside>

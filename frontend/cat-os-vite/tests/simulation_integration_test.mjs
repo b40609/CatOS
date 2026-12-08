@@ -213,10 +213,10 @@ try {
     assert.ok(cleared.text.includes('Kill-Switch 未觸發'), 'cleared state missing');
     console.log(`screenshot ${killed.shot}`);
   });
-  await check('review page is marked not enabled and shows no demo numbers', async () => {
+  await check('performance page (and /review alias) renders real metrics without mock values', async () => {
     const { text, shot } = await page('/review', 'review');
-    for (const bad of [...FORBIDDEN, '12,483,920', '34.80', '實盤淨值']) assert.ok(!text.includes(bad), `review page contains "${bad}"`);
-    assert.ok(text.includes('尚未開放'), 'review page not marked as not enabled');
+    for (const bad of [...FORBIDDEN, '12,483,920', '34.80', '實盤淨值']) assert.ok(!text.includes(bad), `performance page contains "${bad}"`);
+    assert.ok(text.includes('交易績效') && text.includes('月度報酬熱力矩陣'), 'performance page content missing');
     console.log(`screenshot ${shot}`);
   });
   await check('validation page shows a real walk-forward run submitted through the proxy', async () => {

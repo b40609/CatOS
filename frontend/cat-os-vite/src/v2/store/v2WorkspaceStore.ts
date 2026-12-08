@@ -122,6 +122,7 @@ interface SidebarPersist {
 const DEFAULT_OPEN_GROUPS: Record<string, boolean> = {
   execution: true,
   research: true,
+  market: true,
   intel: false,
 };
 
