@@ -128,3 +128,72 @@ test('V2Sidebar defines explicit 4-side longhand borders so A2 floating never dr
   assert.ok(src.includes('borderBottom: isFloating'), 'must set explicit borderBottom');
   assert.ok(src.includes('borderLeft: isFloating'), 'must set explicit borderLeft');
 });
+
+test('all surface materials emit opaque hex --v2-leaf-bg-solid so sticky headers never bleed through', async () => {
+  const { styleProps } = installMockBrowser();
+  const mod = await freshThemeStoreModule();
+  const hexRe = /^#[0-9A-F]{6}$/;
+
+  for (const profile of mod.BUILTIN_PROFILES) {
+    mod.applyV2ThemeToDom(profile.theme);
+    const solid = styleProps.get('--v2-leaf-bg-solid');
+    assert.match(
+      solid ?? '',
+      hexRe,
+      `${profile.id} (${profile.theme.material}) must produce opaque 6-digit hex --v2-leaf-bg-solid, got ${solid}`,
+    );
+  }
+
+  // 超透冰晶（linear-gradient）與無框懸浮（低 alpha rgba）調高底色明度時也必須輸出實色 hex
+  mod.applyV2ThemeToDom({
+    ...mod.SWISS_NOIR_DEFAULT,
+    material: 'acrylic',
+    cardOpacity: 8,
+    bgLightness: 8,
+  });
+  assert.ok(
+    (styleProps.get('--v2-leaf-bg') ?? '').startsWith('linear-gradient('),
+    'ultra-clear acrylic keeps gradient --v2-leaf-bg for card shell',
+  );
+  assert.match(styleProps.get('--v2-leaf-bg-solid') ?? '', hexRe);
+  assert.notEqual(styleProps.get('--v2-leaf-bg-solid'), '#000000');
+
+  mod.applyV2ThemeToDom({
+    ...mod.SWISS_NOIR_DEFAULT,
+    material: 'mica',
+    cardElevation: 2,
+    bgLightness: 6,
+  });
+  assert.ok(
+    (styleProps.get('--v2-leaf-bg') ?? '').startsWith('rgba('),
+    'mica keeps low-alpha rgba --v2-leaf-bg for card shell',
+  );
+  assert.match(styleProps.get('--v2-leaf-bg-solid') ?? '', hexRe);
+});
+
+test('event log sticky day header uses opaque .tl-day-header backed by --v2-leaf-bg-solid', async () => {
+  const cardSrc = await fs.readFile(
+    path.join(frontend, 'src/components/catos/portfolio-activity-card.tsx'),
+    'utf8',
+  );
+  const feedCss = await fs.readFile(
+    path.join(frontend, 'src/styles/incident-feed.css'),
+    'utf8',
+  );
+  assert.ok(
+    cardSrc.includes('tl-day-header sticky top-0'),
+    'sticky day header must apply .tl-day-header opaque surface class',
+  );
+  assert.ok(
+    !cardSrc.includes('bg-[color:var(--v2-leaf-bg'),
+    'sticky day header must not mix potentially translucent/gradient --v2-leaf-bg',
+  );
+  assert.ok(
+    !cardSrc.includes('backdrop-blur-xs'),
+    'sticky day header must not rely on backdrop-blur over translucent background',
+  );
+  assert.ok(
+    feedCss.includes('.tl-day-header') && feedCss.includes('var(--v2-leaf-bg-solid, var(--surface))'),
+    'incident-feed.css must back .tl-day-header with --v2-leaf-bg-solid',
+  );
+});

@@ -139,7 +139,7 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
 
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto min-w-0 max-w-full">
         <table className="w-full text-left border-collapse table-auto min-w-[540px]">
-          <thead className="border-b border-border/80 bg-background/40 text-t1 font-mono text-muted-foreground sticky top-0 z-10 backdrop-blur-sm">
+          <thead className="border-b border-border/80 bg-surface text-t1 font-mono text-muted-foreground sticky top-0 z-10">
             <tr>
               <th className="py-2.5 pl-3 pr-2 font-medium">實例 / 標的</th>
               <th className="px-2 font-medium">策略模型 / 曝險</th>

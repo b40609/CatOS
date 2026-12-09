@@ -2769,7 +2769,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                               cx={cx}
                               cy={cy}
                               r="2.5"
-                              fill="var(--v2-leaf-bg)"
+                              fill="var(--v2-leaf-bg-solid, var(--v2-surface))"
                               stroke={mainStroke}
                               strokeWidth="1.4"
                             />

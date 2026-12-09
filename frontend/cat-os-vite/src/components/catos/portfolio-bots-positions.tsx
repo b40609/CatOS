@@ -292,7 +292,7 @@ export const PortfolioBotsPositionsCard = memo(function PortfolioBotsPositionsCa
             )
           ) : (
             <table ref={tableRef} className="w-full text-left border-collapse">
-              <thead className="border-b border-white/[0.06] bg-surface/95 text-t1 font-sans text-muted-foreground/85 sticky top-0 z-10 backdrop-blur-sm">
+              <thead className="border-b border-white/[0.06] bg-surface text-t1 font-sans text-muted-foreground/85 sticky top-0 z-10">
                 <tr>
                   <th className="py-2 pl-4 pr-2 font-medium whitespace-nowrap">策略 / 標的</th>
                   <th className="px-2 font-medium whitespace-nowrap">持倉 / 價值</th>

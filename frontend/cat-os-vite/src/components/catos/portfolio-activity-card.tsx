@@ -557,8 +557,8 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               <div>
                 {dayGroups.map((group) => (
                   <div key={group.dayKey}>
-                    {/* 2A Sticky 台北日期分隔帶（中文無襯線、日期數字等寬） */}
-                    <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.055] bg-[color:var(--v2-leaf-bg,var(--surface))]/95 backdrop-blur-xs">
+                    {/* 2A Sticky 台北日期分隔帶（中文無襯線、日期數字等寬；實色底防各材質捲動透字重疊） */}
+                    <div className="tl-day-header sticky top-0 z-20 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.055]">
                       <span className="inline-flex items-center gap-1.5 text-t1 font-sans font-medium text-foreground/80 tracking-wide">
                         <span className="size-1.5 rounded-full bg-primary/80 shrink-0" aria-hidden="true" />
                         {(() => {
@@ -600,8 +600,8 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
             )}
           </div>
 
-          {/* 底部漸層防截斷提示（背景色跟隨 v2 黑曜石或 main surface） */}
-          <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-5 bg-gradient-to-t from-[color:var(--v2-leaf-bg,var(--surface))]/90 to-transparent" />
+          {/* 底部漸層防截斷提示（背景色跟隨 v2 黑曜石實底或 main surface） */}
+          <div className="tl-scroll-fade pointer-events-none absolute bottom-0 left-0 right-0 h-5" />
         </div>
       )}
 

@@ -75,6 +75,7 @@
   /* 總覽卡片與外框表面動態變數（由 v2ThemeStore 滑桿即時寫入，100% 驅動純黑細線／霧黑／透感玻璃／無框） */
   --v2-leaf-bg: #050608;
   --v2-leaf-bg-hover: #050608;
+  --v2-leaf-bg-solid: #050608;
   --v2-leaf-border: rgba(255, 255, 255, 0.085);
   --v2-leaf-border-hover: rgba(255, 255, 255, 0.15);
   --v2-leaf-blur: none;

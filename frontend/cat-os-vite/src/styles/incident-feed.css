@@ -119,7 +119,7 @@
   background: color-mix(in oklab, var(--tc) 82%, transparent);
 }
 .tl-row.is-hollow .tl-dot {
-  background: var(--v2-leaf-bg, var(--surface));
+  background: var(--v2-leaf-bg-solid, var(--surface));
   border: 1.5px solid color-mix(in oklab, var(--tc) 78%, transparent);
 }
 
@@ -182,4 +182,14 @@
 /* 待處理區底色（與下方審計流水微層次分區） */
 .tl-zone {
   background: rgb(255 255 255 / 0.015);
+}
+
+/* Sticky 台北日期分隔帶：固定不透明實底色，避免玻璃／無框材質下 --v2-leaf-bg 為半透明或漸層造成捲動透字重疊 */
+.tl-day-header {
+  background-color: var(--v2-leaf-bg-solid, var(--surface));
+}
+
+/* 底部滾動淡出遮罩：取實色底避免 linear-gradient 進入 color-mix 失效 */
+.tl-scroll-fade {
+  background: linear-gradient(to top, var(--v2-leaf-bg-solid, var(--surface)), transparent);
 }

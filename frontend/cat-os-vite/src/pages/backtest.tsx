@@ -833,7 +833,7 @@ function BacktestPage() {
             >
               <div className="overflow-x-auto max-h-[380px]">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30 sticky top-0 whitespace-nowrap">
+                  <thead className="border-b border-border text-t2 text-muted-foreground bg-surface sticky top-0 z-10 whitespace-nowrap">
                     <tr>
                       <th className="py-2 px-3 font-normal">時間 (UTC)</th>
                       <th className="py-2 px-3 font-normal">方向</th>

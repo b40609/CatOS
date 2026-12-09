@@ -240,6 +240,19 @@ export function hexToHsl(hex: string): { h: number; s: number; l: number } | nul
   return { h: Math.round(h) % 360, s: Math.round(s * 100), l: Math.round(l * 100) };
 }
 
+function blendRgbaOverHex(r: number, g: number, b: number, alpha: number, bgHex: string): string {
+  const clean = bgHex.trim().replace(/^#/, "");
+  const br = clean.length === 6 ? parseInt(clean.slice(0, 2), 16) : 0;
+  const bg = clean.length === 6 ? parseInt(clean.slice(2, 4), 16) : 0;
+  const bb = clean.length === 6 ? parseInt(clean.slice(4, 6), 16) : 0;
+  const a = Math.max(0, Math.min(1, alpha));
+  const mix = (fg: number, base: number) =>
+    Math.max(0, Math.min(255, Math.round(fg * a + base * (1 - a))))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${mix(r, br)}${mix(g, bg)}${mix(b, bb)}`.toUpperCase();
+}
+
 export function contrastAgainstDark(hex: string, bgL: number): number {
   const clean = hex.replace(/^#/, "");
   if (clean.length !== 6) return 4.5;
@@ -312,6 +325,7 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   const hoverBorderAlpha = Math.min(0.32, Math.max(0.11, borderNum + 0.065)).toFixed(3);
   let leafBg = surfaceHex;
   let leafBgHover = surfaceHex;
+  let leafBgSolid = surfaceHex;
   let leafBlurCss = "none";
   let leafShadowCss = cardShadow;
   let chromeTopbarBg = bgHex;
@@ -322,6 +336,7 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
     // 黑細線 (cardElevation ~2) → 霧黑絲絨 (cardElevation ~5+) 無段滑桿控制
     leafBg = surfaceHex;
     leafBgHover = surfaceHex;
+    leafBgSolid = surfaceHex;
     const velvetHighlight = cfg.cardElevation >= 4 ? "inset 0 1px 0 rgba(255, 255, 255, 0.035)" : "";
     const parts = [velvetHighlight, cardShadow !== "none" ? cardShadow : ""].filter(Boolean);
     leafShadowCss = parts.length ? parts.join(", ") : "none";
@@ -331,16 +346,20 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
     if (op <= 24) {
       const t = (op - 4) / 20;
       const hi = (0.045 + t * 0.04).toFixed(3);
-      const mid = (0.014 + t * 0.025).toFixed(3);
+      const midNum = 0.014 + t * 0.025;
+      const mid = midNum.toFixed(3);
       const lo = (0.026 + t * 0.032).toFixed(3);
       leafBg = `linear-gradient(145deg, rgba(255, 255, 255, ${hi}) 0%, rgba(255, 255, 255, ${mid}) 55%, rgba(255, 255, 255, ${lo}) 100%)`;
       leafBgHover = leafBg;
+      leafBgSolid = blendRgbaOverHex(255, 255, 255, midNum, bgHex);
       const rimTop = (0.14 + (1 - t) * 0.05).toFixed(3);
       leafShadowCss = `inset 0 1px 0 rgba(255, 255, 255, ${rimTop}), inset 1px 0 0 rgba(255, 255, 255, 0.065), 0 8px 30px rgba(0, 0, 0, 0.26)`;
     } else {
-      const alpha = (op / 100).toFixed(2);
+      const alphaNum = op / 100;
+      const alpha = alphaNum.toFixed(2);
       leafBg = `rgba(9, 11, 15, ${alpha})`;
       leafBgHover = leafBg;
+      leafBgSolid = blendRgbaOverHex(9, 11, 15, alphaNum, bgHex);
       const rimTop = Math.max(0.05, 0.11 - ((op - 24) / 68) * 0.05).toFixed(3);
       leafShadowCss = `inset 0 1px 0 rgba(255, 255, 255, ${rimTop}), 0 6px 24px rgba(0, 0, 0, 0.30)`;
     }
@@ -352,9 +371,11 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
     chromeBlurCss = effectiveBlur > 0 ? `blur(${Math.max(12, Math.round(effectiveBlur * 0.85))}px) saturate(135%)` : "none";
   } else {
     // 無框懸浮（mica）：卡片感趨近於零，滑鼠移入才浮出淡灰細線
-    const baseWhite = (0.008 + Math.min(0.025, cfg.cardElevation * 0.003)).toFixed(3);
+    const baseWhiteNum = 0.008 + Math.min(0.025, cfg.cardElevation * 0.003);
+    const baseWhite = baseWhiteNum.toFixed(3);
     leafBg = `rgba(255, 255, 255, ${baseWhite})`;
-    leafBgHover = `rgba(255, 255, 255, ${(Number(baseWhite) + 0.014).toFixed(3)})`;
+    leafBgHover = `rgba(255, 255, 255, ${(baseWhiteNum + 0.014).toFixed(3)})`;
+    leafBgSolid = blendRgbaOverHex(255, 255, 255, baseWhiteNum, bgHex);
     leafShadowCss = "none";
   }
 
@@ -375,6 +396,7 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
 
   root.style.setProperty("--v2-leaf-bg", leafBg);
   root.style.setProperty("--v2-leaf-bg-hover", leafBgHover);
+  root.style.setProperty("--v2-leaf-bg-solid", leafBgSolid);
   root.style.setProperty("--v2-leaf-border", `rgba(255, 255, 255, ${borderAlpha})`);
   root.style.setProperty("--v2-leaf-border-hover", `rgba(255, 255, 255, ${hoverBorderAlpha})`);
   root.style.setProperty("--v2-leaf-blur", leafBlurCss);

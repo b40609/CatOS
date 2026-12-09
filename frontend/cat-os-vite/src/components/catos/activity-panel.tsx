@@ -242,7 +242,7 @@ export function ActivityPanel({ className, showHeader = true }: ActivityPanelPro
             {/* ================= Tab 1: 持倉明細 ================= */}
             {tab === "positions" && (
               <table className="w-full text-left border-collapse table-auto min-w-[540px]">
-                <thead className="border-b border-border/80 bg-background/40 text-t1 font-mono text-muted-foreground sticky top-0 z-10 backdrop-blur-sm">
+                <thead className="border-b border-border/80 bg-surface text-t1 font-mono text-muted-foreground sticky top-0 z-10">
                   <tr>
                     <th className="py-2.5 pl-3 pr-2 font-medium">合約 / 部位</th>
                     <th className="px-2 text-right font-medium">開倉 / 標記價</th>
