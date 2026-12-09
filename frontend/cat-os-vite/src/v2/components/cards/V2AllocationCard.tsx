@@ -909,7 +909,8 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
 
   const showTopBand = styleCfg.summaryBand === "top" && !isMicroH;
   const showFooterBand = styleCfg.summaryBand === "footer" && !isMicroH;
-  const bandOverhead = showTopBand || showFooterBand ? 40 : 0;
+  const isNarrowTopBand = cardSize.w < 340;
+  const bandOverhead = showTopBand ? (isNarrowTopBand ? 44 : 30) : showFooterBand ? 38 : 0;
 
   const estBodyH = Math.max(76, cardSize.h - (isMicroH ? 50 : isCompactH ? 62 : 76) - bandOverhead);
   const estBodyW = Math.max(120, cardSize.w - (isMicroH ? 28 : isCompactH ? 32 : 40));
@@ -1084,38 +1085,102 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
         }
       />
 
-      {/* 已定案：頂部精簡 KPI 帶（改固定 4 欄／2×2 格線避免冷開資料到達前後折行觸發 CLS） */}
-      {showTopBand && (
-        <div
-          data-testid="v2-allocation-top-band"
-          data-no-drag
-          className={`grid shrink-0 items-baseline gap-x-2.5 gap-y-1 ${
-            cardSize.w >= 460 ? "grid-cols-4" : "grid-cols-2"
-          } ${isCompactH ? "mx-4 pb-2 pt-0.5" : "mx-5 pb-2.5 pt-1"}`}
-          style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.055)" }}
-        >
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-t1 text-muted-foreground shrink-0">實倉名目</span>
-            <span className="v2-num text-t3 font-bold text-foreground truncate">{summaryGrossText}</span>
-          </div>
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-t1 text-muted-foreground shrink-0">有效槓桿</span>
-            <span className="v2-num text-t3 font-bold text-foreground truncate">{summaryLevText}</span>
-          </div>
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-t1 text-muted-foreground shrink-0">資金配比</span>
-            <span className="v2-num text-t3 font-bold truncate" style={{ color: "var(--v2-accent)" }}>
-              {summaryAllocText}
+      {/* 已定案 K4：極薄單行微台帳（零豎線・左右收斂・去主題跳色；<340px 極窄卡固定 2×2 防 CLS 與撞字） */}
+      {showTopBand &&
+        (isNarrowTopBand ? (
+          <div
+            data-testid="v2-allocation-top-band"
+            data-no-drag
+            className={`grid shrink-0 grid-cols-2 items-baseline gap-x-3 gap-y-1 ${
+              isCompactH ? "mx-4 pb-1.5" : "mx-5 pb-2 pt-0.5"
+            }`}
+            style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)" }}
+          >
+            <span className="inline-flex items-baseline gap-1 min-w-0">
+              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">實倉</span>
+              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
+                {summaryGrossText}
+              </span>
+            </span>
+            <span className="inline-flex items-baseline justify-end gap-1 min-w-0">
+              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">槓桿</span>
+              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
+                {summaryLevText}
+              </span>
+            </span>
+            <span className="inline-flex items-baseline gap-1 min-w-0">
+              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">配比</span>
+              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
+                {summaryAllocText}
+              </span>
+            </span>
+            <span className="inline-flex items-baseline justify-end gap-1 min-w-0">
+              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">淨敞口</span>
+              <span
+                className="v2-num text-t2 font-semibold truncate"
+                style={{ color: summaryNetColor }}
+              >
+                {summaryNetText}
+              </span>
             </span>
           </div>
-          <div className="flex items-baseline gap-1.5 min-w-0">
-            <span className="text-t1 text-muted-foreground shrink-0">淨敞口</span>
-            <span className="v2-num text-t3 font-bold truncate" style={{ color: summaryNetColor }}>
-              {summaryNetText}
+        ) : (
+          <div
+            data-testid="v2-allocation-top-band"
+            data-no-drag
+            className={`flex shrink-0 flex-nowrap items-baseline justify-between gap-x-2 ${
+              isCompactH ? "mx-4 pb-1.5" : "mx-5 pb-2 pt-0.5"
+            }`}
+            style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)" }}
+          >
+            <div
+              className={`flex items-baseline min-w-0 ${
+                cardSize.w < 420 ? "gap-x-2.5" : "gap-x-4"
+              }`}
+            >
+              <span
+                className={`inline-flex items-baseline whitespace-nowrap ${
+                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
+                }`}
+              >
+                <span className="text-t1 font-medium text-muted-foreground/80">實倉</span>
+                <span className="v2-num text-t2 font-semibold text-foreground/95">
+                  {summaryGrossText}
+                </span>
+              </span>
+              <span
+                className={`inline-flex items-baseline whitespace-nowrap ${
+                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
+                }`}
+              >
+                <span className="text-t1 font-medium text-muted-foreground/80">槓桿</span>
+                <span className="v2-num text-t2 font-semibold text-foreground/95">
+                  {summaryLevText}
+                </span>
+              </span>
+              <span
+                className={`inline-flex items-baseline whitespace-nowrap ${
+                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
+                }`}
+              >
+                <span className="text-t1 font-medium text-muted-foreground/80">配比</span>
+                <span className="v2-num text-t2 font-semibold text-foreground/95">
+                  {summaryAllocText}
+                </span>
+              </span>
+            </div>
+            <span
+              className={`inline-flex items-baseline shrink-0 whitespace-nowrap ${
+                cardSize.w < 420 ? "gap-1" : "gap-1.5"
+              }`}
+            >
+              <span className="text-t1 font-medium text-muted-foreground/80">淨敞口</span>
+              <span className="v2-num text-t2 font-semibold" style={{ color: summaryNetColor }}>
+                {summaryNetText}
+              </span>
             </span>
           </div>
-        </div>
-      )}
+        ))}
 
       {/* 主內容區（依當前分頁語意視圖分流渲染） */}
       <div
@@ -1578,7 +1643,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
         >
           <div className="flex items-baseline gap-2 pr-2 min-w-0">
             <span className="text-t1 text-muted-foreground whitespace-nowrap">資金已配比</span>
-            <span className="v2-num text-t2 font-semibold whitespace-nowrap" style={{ color: "var(--v2-accent)" }}>
+            <span className="v2-num text-t2 font-semibold text-foreground/95 whitespace-nowrap">
               {summaryAllocText}
             </span>
           </div>

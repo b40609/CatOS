@@ -207,4 +207,17 @@ test('V2AllocationCard, AllocationChartViews and style popover uphold Swiss Noir
   assert.ok(hudBtnChunk.includes('rounded-full'), 'center HUD toggle button must be circular (rounded-full)');
   assert.ok(hudBtnChunk.includes('width: hudCirclePx, height: hudCirclePx'), 'center HUD toggle button must lock equal width and height');
   assert.ok(!hudBtnChunk.includes('rounded-lg'), 'center HUD toggle button must not render as a rounded square');
+
+  // 頂部 K4 極薄單行微台帳契約：零浮空豎線、靜態配比不套 --v2-accent 跳色、左右收斂精簡標籤
+  const topBandStart = cardSrc.indexOf('{showTopBand &&');
+  const topBandEnd = cardSrc.indexOf('{/* 主內容區');
+  assert.ok(topBandStart > 0 && topBandEnd > topBandStart, 'must locate top KPI micro-ledger section');
+  const topBandChunk = cardSrc.slice(topBandStart, topBandEnd);
+  assert.ok(!topBandChunk.includes('w-px'), 'top micro-ledger must not render floating vertical dividers');
+  assert.ok(!topBandChunk.includes('var(--v2-accent)'), 'top micro-ledger must keep neutral monochrome values without accent jump');
+  assert.ok(topBandChunk.includes('>實倉<') && topBandChunk.includes('>槓桿<') && topBandChunk.includes('>配比<') && topBandChunk.includes('>淨敞口<'), 'top micro-ledger must render concise K4 labels');
+
+  const footerStart = cardSrc.indexOf('data-testid="v2-allocation-footer-band"');
+  const footerChunk = cardSrc.slice(footerStart);
+  assert.ok(!footerChunk.includes('var(--v2-accent)'), 'footer risk strip must not jump to theme accent color on static allocation pct');
 });
