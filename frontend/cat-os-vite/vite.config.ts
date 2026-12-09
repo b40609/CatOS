@@ -26,7 +26,6 @@ export default defineConfig({
           if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
             return 'vendor-recharts';
           }
-          if (id.includes('lucide-react')) return 'vendor-icons';
           if (
             id.includes('/react/') ||
             id.includes('\\react\\') ||

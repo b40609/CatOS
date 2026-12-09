@@ -1116,7 +1116,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
           isMicroH ? "px-3.5 py-1.5" : isCompactH ? "px-4 py-2" : "px-5 pt-2.5 pb-3"
         }`}
       >
-        <div className="my-auto w-full" data-no-drag>
+        <div className={activeView === "dual" ? "my-auto w-full" : "w-full"} data-no-drag>
           {activeView === "bullet" && (
             <BulletExposureView
               mode={dim === "bot" ? "bot" : "coin"}

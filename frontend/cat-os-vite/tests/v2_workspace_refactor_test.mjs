@@ -308,3 +308,14 @@ test('all frontend tab and filter counters unify on TabCount without legacy pare
   const subtabsSrc = await fs.readFile(path.join(frontend, 'src/components/catos/cat-subtabs.tsx'), 'utf8');
   assert.ok(!subtabsSrc.includes('`${item.label}(${item.count})`'), 'CatSubTabs must not wrap counts in parentheses');
 });
+
+test('PageHead unifies legacy subpages on clean v2 header without pseudo-terminal eyebrows and V2EquityCard lazy-splits heavy popovers', async () => {
+  const shellSrc = await fs.readFile(path.join(frontend, 'src/components/catos/shell.tsx'), 'utf8');
+  const pageHeadBlock = shellSrc.slice(shellSrc.indexOf('export function PageHead'));
+  assert.ok(pageHeadBlock.includes('data-testid="catos-page-head"'), 'PageHead should mark unified v2 header');
+  assert.ok(!pageHeadBlock.includes('{code}'), 'PageHead must not render legacy pseudo-terminal uppercase eyebrow pill');
+
+  const equitySrc = await fs.readFile(path.join(frontend, 'src/v2/components/cards/V2EquityCard.tsx'), 'utf8');
+  assert.ok(!equitySrc.includes('from "./ChartLayersPopover"'), 'V2EquityCard must lazy-load ChartLayersPopover via ChartLayersTrigger');
+  assert.ok(!equitySrc.includes('from "./CompareSymbolPicker"'), 'V2EquityCard must import palette helpers from overlay-palette instead of CompareSymbolPicker');
+});

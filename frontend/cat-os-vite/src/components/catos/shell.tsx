@@ -1190,35 +1190,36 @@ function ShellFrame({ children, dashboardTools }: { children: ReactNode; dashboa
 
 export function PageHead({
   title,
-  code,
   desc,
   right,
 }: {
   title: string;
-  code: string;
-  desc: string;
+  /** 保留向後相容簽章；v2 Swiss Noir 簡潔頁首不渲染舊式偽終端大寫眉標 */
+  code?: string;
+  desc?: string;
   dateText?: string;
   onExport?: () => void;
   isExported?: boolean;
   right?: ReactNode;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 panel px-4 py-2.5 text-xs">
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span className="font-mono text-t1 font-semibold uppercase tracking-wider text-primary bg-primary/12 rounded-md px-2 py-0.5 shrink-0">
-          {code}
-        </span>
-        <span className="font-semibold text-foreground text-sm truncate">
+    <header
+      data-testid="catos-page-head"
+      className="mb-4 flex flex-wrap items-center justify-between gap-3 pb-3"
+      style={{ borderBottom: "1px solid var(--v2-border)" }}
+    >
+      <div className="min-w-0">
+        <h1 className="text-t6 font-semibold tracking-tight text-foreground truncate">
           {title}
-        </span>
+        </h1>
         {desc && (
-          <span className="text-t2 text-muted-foreground hidden md:inline truncate">
-            · {desc}
-          </span>
+          <p className="mt-0.5 text-t2 text-muted-foreground leading-snug">
+            {desc}
+          </p>
         )}
       </div>
-      {right && <div className="flex items-center gap-1.5 shrink-0">{right}</div>}
-    </div>
+      {right && <div className="flex flex-wrap items-center gap-2 shrink-0">{right}</div>}
+    </header>
   );
 }
 

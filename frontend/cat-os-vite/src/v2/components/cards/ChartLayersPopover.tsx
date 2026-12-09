@@ -21,7 +21,7 @@ import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
-import type { OverlaySymbolItem } from "./CompareSymbolPicker";
+import type { OverlaySymbolItem } from "@/v2/lib/overlay-palette";
 
 type LayerTab = "market" | "bots" | "risk" | "advanced";
 
@@ -79,6 +79,8 @@ interface ChartLayersPopoverProps {
   onResetAll: () => void;
   activeCount: number;
   isPortfolio?: boolean;
+  /** 由輕量觸發器首次點擊懶載入時自動展開浮層 */
+  defaultOpen?: boolean;
 }
 
 /**
@@ -99,6 +101,7 @@ export function ChartLayersPopover({
   onResetAll,
   activeCount,
   isPortfolio = true,
+  defaultOpen = false,
 }: ChartLayersPopoverProps) {
   const rosterBots = useV2BotRosterStore((s) => s.bots);
   const colorConvention = useV2ThemeStore((s) => s.config.colorConvention);
@@ -106,7 +109,7 @@ export function ChartLayersPopover({
   const upHex = isTw ? "#F05A67" : "#24C98B";
   const downHex = isTw ? "#24C98B" : "#F05A67";
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const { mounted, state: popState } = usePresence(open, 150);
   const [tab, setTab] = useState<LayerTab>("market");
   const [query, setQuery] = useState("");

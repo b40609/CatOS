@@ -222,7 +222,7 @@ let idleScheduled = false;
 export function scheduleIdlePrefetch(): void {
   if (idleScheduled || typeof window === "undefined") return;
   idleScheduled = true;
-  const lightHotRoutes = ["/performance", "/risk", "/strategies", "/radar", "/settings"];
+  const lightHotRoutes = ["/performance", "/strategies", "/radar", "/settings"];
   let idx = 0;
 
   const loadNext = () => {
@@ -250,5 +250,5 @@ export function scheduleIdlePrefetch(): void {
     }
   };
 
-  window.setTimeout(scheduleStep, 2200);
+  window.setTimeout(scheduleStep, 3500);
 }

@@ -15,13 +15,13 @@ import {
 } from "@/lib/portfolio-dashboard";
 import { STRATEGY_COLOR } from "@/adapters/strategy-instances-adapter";
 import type { ProCandleBar } from "@/adapters/pro-analytics-adapter";
-import { useStableSize } from "@/lib/sidebar-motion";
+import { isSidebarAnimating, onSidebarSettled, useStableSize } from "@/lib/sidebar-motion";
 import { formatClock, formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
-import { pickColorForOverlay, type OverlaySymbolItem } from "./CompareSymbolPicker";
-import { ChartLayersPopover, type ChartLayerFlags } from "./ChartLayersPopover";
+import { pickColorForOverlay, type OverlaySymbolItem } from "@/v2/lib/overlay-palette";
+import { ChartLayersTrigger, type ChartLayerFlags } from "./ChartLayersTrigger";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 type RangeKey = "24H" | "7D" | "30D" | "ALL";
@@ -475,22 +475,28 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
   const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
-  // 左欄高度直接用 ResizeObserver 即時同步（零 rAF 延遲，拖拉分割條每一幀都跟手防裁切）
+  // 左欄高度直接用 useLayoutEffect + ResizeObserver 同步首測（首幀前完成分級，杜絕冷開 CLS 跳動，拖拉分割條每一幀跟手防裁切）
   const [leftLiveH, setLeftLiveH] = useState(300);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = leftBoxRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
     const sync = () => {
+      if (isSidebarAnimating()) return;
       const h = Math.round(el.clientHeight);
       if (h > 0) {
         setLeftLiveH((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
       }
     };
     sync();
+    const unsub = onSidebarSettled(sync);
+    if (typeof ResizeObserver === "undefined") return unsub;
     const ro = new ResizeObserver(sync);
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      unsub();
+      ro.disconnect();
+    };
   }, []);
 
   const cardW = stableCardSize.width;
@@ -1421,20 +1427,22 @@ export const V2EquityCard = memo(function V2EquityCard() {
     (baselineKnown && dayPct !== null && dayPct < 0);
 
   // 統一 9 階連續高度引擎（0..8）：每降 1 階僅平緩收斂 ~45px 內容，零大斷崖空白；並以 useLayoutEffect 實測溢位逐階精準微調，零裁切
+  // 冷開尚未取得首筆組合帳本前先預留日損進度槽高度，避免資料到達時 L4->L3 切換觸發整卡 padding 跳動（CLS）
   const [levelClamp, setLevelClamp] = useState(0);
+  const reserveRiskBar = showRiskProgressBar || Boolean(pf && !pfData && !focusedInstance);
   const rawLayoutLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 = !isWide
     ? 6
-    : computeEquityLayoutLevel(leftLiveH, fontScale, showRiskProgressBar);
+    : computeEquityLayoutLevel(leftLiveH, fontScale, reserveRiskBar);
 
   useEffect(() => {
     setLevelClamp(0);
-  }, [leftLiveH, cardW, showRiskProgressBar, fontScale, isWide, Boolean(freshness?.alertMessage)]);
+  }, [leftLiveH, cardW, reserveRiskBar, fontScale, isWide, Boolean(freshness?.alertMessage)]);
 
   const effectiveLevel = Math.max(0, rawLayoutLevel - levelClamp) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
   const useSafeLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
   useSafeLayoutEffect(() => {
-    if (!isWide) return;
+    if (!isWide || isSidebarAnimating()) return;
     const el = leftBoxRef.current;
     if (!el || el.clientHeight <= 0) return;
     if (el.scrollHeight > el.clientHeight + 1 && effectiveLevel > 0) {
@@ -1614,7 +1622,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
             })}
           </div>
 
-          <ChartLayersPopover
+          <ChartLayersTrigger
             overlays={overlays}
             onToggleOverlay={handleToggleOverlay}
             instances={pfData?.instances ?? []}
@@ -1783,8 +1791,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
               </>
             )}
 
-            {/* 沉靜瑞士色階 100% 資金結構條（L0 僅純色條、L1-L6 含圖例、L7+ 展開 3 行金額明細） */}
-            {!focusedInstance && structureSegments.length > 0 && (
+            {/* 沉靜瑞士色階 100% 資金結構條（L0 僅純色條、L1-L6 含圖例、L7+ 展開 3 行金額明細；冷開載入前保留等高骨架防 CLS） */}
+            {!focusedInstance && (structureSegments.length > 0 || (pf && !pfData)) && (
               <div
                 className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-1.5 space-y-1" : "mt-2.5 space-y-1.5"}`}
                 data-testid="v2-equity-structure-bar"
@@ -1810,7 +1818,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   ))}
                 </div>
 
-                {showStructureDetails ? (
+                {structureSegments.length === 0 ? (
+                  showStructureLegend && (
+                    <div className="flex items-center gap-3 text-t1 text-muted-foreground/40 select-none" aria-hidden="true">
+                      <span>現貨 —</span>
+                      <span>凍結 —</span>
+                      <span>可用 —</span>
+                    </div>
+                  )
+                ) : showStructureDetails ? (
                   <div className="pt-1 space-y-1" data-testid="v2-equity-structure-details">
                     {structureSegments.map((seg) => {
                       const active = hoveredScale === seg.id;
