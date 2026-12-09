@@ -582,9 +582,9 @@ class ResearchLedger(unittest.TestCase):
             strategy=lambda: _Script([D(10), D(-10)]), candles=bars,
             config=research.BacktestConfig(spec, TF, D(100), D(0), D(0), (), margin))
         self.assertIsNone(reversal.liquidation)
-        final = reversal.equity_curve[-1]
-        required = abs(final.position) * D(96) * D("0.10")
-        self.assertGreaterEqual(final.equity, required)  # 現況：權益 60、空 10 張、需要 96
+        # 兩種修法都算修好：整筆拒絕（留著 10 張多單），或只平倉不開反向（歸 0）。
+        # 不該出現的是權益 60 卻開成需要 96 初始保證金的 10 張空單，現況正是這樣。
+        self.assertNotEqual(reversal.equity_curve[-1].position, D(-10))
 
 
 if __name__ == "__main__":
