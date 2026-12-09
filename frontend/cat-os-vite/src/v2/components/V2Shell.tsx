@@ -86,7 +86,7 @@ export function V2Shell({ children }: V2ShellProps) {
   const isDesktopDashboard = isDashboard && !isMobile;
   const isFloatingSidebar = !isMobile && themeCfg.sidebarStyle === "floating";
   const settingsActive = settingsModalOpen || path === "/settings";
-  const badgeCutoutShadow = "0 0 0 2px var(--v2-shell-topbar-bg, var(--v2-bg))";
+  const badgeCutoutShadow = "0 0 0 1.5px var(--v2-shell-topbar-bg, var(--v2-bg))";
 
   const notifTooltip = (() => {
     if (alertBadge.display.mode === "count") {
@@ -424,8 +424,9 @@ export function V2Shell({ children }: V2ShellProps) {
                 <span
                   data-testid="notif-alert-badge"
                   data-badge-scope={alertBadge.scope}
-                  className="v2-num pointer-events-none absolute -top-0.5 -right-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-t1 font-bold leading-none"
+                  className="v2-num pointer-events-none absolute top-[1px] right-0 flex h-[14px] min-w-[14px] items-center justify-center rounded-full px-[3.5px] font-bold leading-none"
                   style={{
+                    fontSize: "9px",
                     background: "var(--bad)",
                     color: "#ffffff",
                     boxShadow: badgeCutoutShadow,

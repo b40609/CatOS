@@ -571,11 +571,12 @@ export function SystemSettingsContent({
                 >
                   <Bell className="size-4" strokeWidth={1.75} />
                   <span
-                    className="v2-num absolute -top-1 -right-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-1 text-t1 font-bold leading-none"
+                    className="v2-num absolute -top-0.5 -right-0.5 flex h-[14px] min-w-[14px] items-center justify-center rounded-full px-[3.5px] font-bold leading-none"
                     style={{
+                      fontSize: "9px",
                       background: "var(--bad)",
                       color: "#ffffff",
-                      boxShadow: "0 0 0 2px var(--v2-popover)",
+                      boxShadow: "0 0 0 1.5px var(--v2-popover)",
                     }}
                   >
                     9

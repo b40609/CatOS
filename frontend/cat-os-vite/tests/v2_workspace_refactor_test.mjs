@@ -103,6 +103,7 @@ test('top bar hosts settings gear and red count badge while sidebar removes dupl
   assert.ok(shellSrc.includes('<Bell className="size-[18px]" strokeWidth={1.75} />'), 'bell icon must match 18px 1.75 stroke weight');
   assert.ok(shellSrc.includes('useNotificationAlertBadge'), 'bell badge must consume unified real alert badge');
   assert.ok(shellSrc.includes('data-testid="notif-alert-badge"'), 'bell must support high-contrast numeric counter badge');
+  assert.ok(shellSrc.includes('h-[14px] min-w-[14px]'), 'numeric badge must use compact 14px mini corner pill so it never covers the bell icon');
   assert.ok(shellSrc.includes('background: "var(--bad)"'), 'numeric alert badge must use fixed --bad red independent of tw/intl PnL colors');
   assert.ok(!sidebarSrc.includes('key: "__settings__"'), 'sidebar must not duplicate the top-right settings center entry');
   assert.ok(settingsSrc.includes('data-testid="notif-badge-scope-group"'), 'settings center ops tab must expose badge scope selector');
