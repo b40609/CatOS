@@ -11,13 +11,14 @@ import {
   coinOf,
   derivePortfolioFreshness,
   fmtPct,
+  fmtPrice,
+  fmtQty,
   fmtUsdt,
   heldRows,
   portfolioFigures,
   strategyCapital,
   strategyLegs,
   strategyNotional,
-  strategyPnlCurve,
 } from "@/lib/portfolio-dashboard";
 import {
   STRATEGY_COLOR,
@@ -37,30 +38,89 @@ import { V2CardHeader } from "./V2CardShell";
 import { TabCount } from "@/v2/components/TabCount";
 import { BotRowActionMenu } from "./BotRowActionMenu";
 
-/** 寬卡對齊欄位：Bot｜當前持倉｜名目／配比｜走勢｜累計損益｜⋯ */
-const WIDE_GRID_COLS =
-  "minmax(150px, 1.7fr) minmax(104px, 1.2fr) minmax(88px, 0.9fr) minmax(72px, 96px) minmax(96px, 1fr) 28px";
+/** 寬卡（>= 620px）改為淡底名片列；>= 880px 再多一欄「當前持倉」 */
 const WIDE_MIN_WIDTH = 620;
+const LEGS_COL_MIN_WIDTH = 880;
+const WIDE_COLS_FULL =
+  "14px 18px minmax(200px, 1.5fr) minmax(120px, 1fr) 112px minmax(120px, 184px) 100px 28px";
+const WIDE_COLS_MID = "14px 18px minmax(150px, 1.6fr) 108px minmax(90px, 140px) 88px 28px";
 
-/** 每台 Bot 的累計損益迷你走勢（直讀後端 pnl_curve；含零軸淡線） */
-function BotPnlSparkline({ points, color }: { points: number[]; color: string }) {
-  const valid = points.filter((p) => Number.isFinite(p));
-  if (valid.length < 2) return null;
-  const min = Math.min(0, ...valid);
-  const max = Math.max(0, ...valid);
-  const span = max - min || 1;
-  const w = 100;
-  const h = 24;
-  const y = (v: number) => (h - 2 - ((v - min) / span) * (h - 4)).toFixed(2);
-  const d = valid
-    .map((p, i) => `${i === 0 ? "M" : "L"}${((i / (valid.length - 1)) * w).toFixed(2)},${y(p)}`)
+type PctPoint = [number, number];
+
+/** 共用刻度報酬走勢：所有 Bot 同一段時間、同一個 Y 軸，上下對齊即可比較 */
+function SharedPnlSparkline({
+  points,
+  start,
+  end,
+  lo,
+  hi,
+  color,
+}: {
+  points: PctPoint[];
+  start: number;
+  end: number;
+  lo: number;
+  hi: number;
+  color: string;
+}) {
+  const span = hi - lo || 1;
+  const tspan = end - start || 1;
+  const x = (t: number) => ((t - start) / tspan) * 100;
+  const y = (v: number) => ((hi - v) / span) * 100;
+  const d = points
+    .map(([t, v], i) => `${i === 0 ? "M" : "L"}${x(t).toFixed(2)},${y(v).toFixed(2)}`)
     .join(" ");
+  const last = points[points.length - 1];
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-full w-full overflow-visible">
-      <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="rgba(244,236,220,0.12)" strokeWidth={1} strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
-      <path d={d} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
-    </svg>
+    <div className="relative h-10 w-full" aria-hidden>
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        className="absolute inset-0 h-full w-full overflow-visible"
+      >
+        <line
+          x1={0}
+          x2={100}
+          y1={y(0)}
+          y2={y(0)}
+          stroke="rgba(244,236,220,0.16)"
+          strokeWidth={1}
+          strokeDasharray="2 3"
+          vectorEffect="non-scaling-stroke"
+        />
+        {points.length >= 2 && (
+          <path
+            d={d}
+            fill="none"
+            stroke={color}
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
+            strokeLinejoin="round"
+          />
+        )}
+      </svg>
+      {points.length >= 2 && last && (
+        <span
+          className="absolute size-[5px] rounded-full"
+          style={{
+            left: `calc(${x(last[0])}% - 2.5px)`,
+            top: `calc(${y(last[1])}% - 2.5px)`,
+            background: color,
+          }}
+        />
+      )}
+    </div>
   );
+}
+
+/** 運行時長（交易所慣例 5d 22h）；未啟動或時間不明回 null */
+function fmtRuntime(startedAt: string | null, nowMs: number): string | null {
+  if (!startedAt) return null;
+  const t = Date.parse(startedAt);
+  if (!Number.isFinite(t) || nowMs < t) return null;
+  const hours = Math.floor((nowMs - t) / 3_600_000);
+  const days = Math.floor(hours / 24);
+  return days > 0 ? `${days}d ${hours % 24}h` : `${hours}h`;
 }
 
 const LazyBotEditorModal = lazy(() =>
@@ -114,6 +174,8 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const isNarrowW = stableSize.width < 380;
   const isSuperNarrowW = stableSize.width < 330;
   const isWide = stableSize.width >= WIDE_MIN_WIDTH;
+  const showLegsCol = stableSize.width >= LEGS_COL_MIN_WIDTH;
+  const wideCols = showLegsCol ? WIDE_COLS_FULL : WIDE_COLS_MID;
   const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
     const h = stableSize.height;
@@ -157,13 +219,84 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const held = useMemo(() => (pfData ? heldRows(pfData) : []), [pfData]);
   const equity = useMemo(() => (pfData ? portfolioFigures(pfData).equity : null), [pfData]);
   const pendingOrders = pfData?.account?.pending_orders ?? [];
-  // 運行中 Bot 置頂、已暫停次之、已停止退居下方，維持原有相對順序
+  // 未停止的 Bot 依累計報酬率排名（報酬率不明者殿後），已停止退居最下方
   const realInstances = useMemo(() => {
     const list = pfData?.instances ?? [];
-    const rank = (state: StrategyInstance["state"]) =>
-      state === "running" ? 0 : state === "paused" ? 1 : 2;
-    return [...list].sort((a, b) => rank(a.state) - rank(b.state));
+    const pctOf = (i: StrategyInstance) => {
+      const cap = strategyCapital(i, equity);
+      return cap !== null && cap > 0 ? (toPlotNumber(i.pnl_usdt) / cap) * 100 : null;
+    };
+    return [...list].sort((a, b) => {
+      const sa = a.state === "stopped" ? 1 : 0;
+      const sb = b.state === "stopped" ? 1 : 0;
+      if (sa !== sb) return sa - sb;
+      const pa = pctOf(a);
+      const pb = pctOf(b);
+      if (pa === null && pb === null) return 0;
+      if (pa === null) return 1;
+      if (pb === null) return -1;
+      return pb - pa;
+    });
+  }, [pfData, equity]);
+  const rankById = useMemo(() => {
+    const m = new Map<string, number>();
+    let n = 0;
+    for (const i of realInstances) if (i.state !== "stopped") m.set(i.strategy_id, ++n);
+    return m;
+  }, [realInstances]);
+  // OKX 帳戶合併部位（均價、強平價），展開明細的持倉表參考用
+  const accountPosByInst = useMemo(() => {
+    const m = new Map<string, NonNullable<NonNullable<typeof pfData>["attribution"][number]["position"]>>();
+    for (const a of pfData?.attribution ?? []) if (a.position) m.set(a.inst_id, a.position);
+    return m;
   }, [pfData]);
+  const nextRunMs = useMemo(() => {
+    const sch = pfData?.scheduler;
+    if (!sch?.enabled || !sch.next_run_at) return null;
+    const t = Date.parse(sch.next_run_at);
+    return Number.isFinite(t) ? t : null;
+  }, [pfData]);
+
+  // 共用刻度走勢：視窗起點取各 Bot 曲線起點的最晚者（後端每台只留最近 400 點），終點為現在並補上目前損益
+  const sharedSpark = useMemo(() => {
+    if (!isWide || !pfData) return null;
+    const end = nowMs;
+    const prepared: Array<{ sid: string; cap: number; pts: PctPoint[]; cur: number }> = [];
+    for (const inst of realInstances) {
+      if (inst.state === "stopped") continue;
+      const cap = strategyCapital(inst, equity);
+      if (cap === null || cap <= 0) continue;
+      const pts: PctPoint[] = (inst.pnl_curve ?? [])
+        .map(([t, v]) => [Date.parse(t), toPlotNumber(v)] as PctPoint)
+        .filter(([t, v]) => Number.isFinite(t) && Number.isFinite(v) && t <= end);
+      prepared.push({ sid: inst.strategy_id, cap, pts, cur: toPlotNumber(inst.pnl_usdt) });
+    }
+    const starts = prepared.filter((p) => p.pts.length > 0).map((p) => p.pts[0][0]);
+    if (starts.length === 0) return null;
+    const start = Math.max(...starts);
+    if (!(end > start)) return null;
+    let lo = 0;
+    let hi = 0;
+    const byId = new Map<string, PctPoint[]>();
+    for (const p of prepared) {
+      const before = p.pts.filter(([t]) => t < start);
+      const series: PctPoint[] = [];
+      if (before.length > 0) series.push([start, before[before.length - 1][1]]);
+      for (const pt of p.pts) if (pt[0] >= start) series.push(pt);
+      if (Number.isFinite(p.cur)) series.push([end, p.cur]);
+      if (series.length < 2) continue;
+      const pct = series.map(([t, v]) => [t, (v / p.cap) * 100] as PctPoint);
+      for (const [, v] of pct) {
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+      }
+      byId.set(p.sid, pct);
+    }
+    const pad = (hi - lo) * 0.08 || 0.5;
+    const hours = (end - start) / 3_600_000;
+    const label = hours < 48 ? `近 ${Math.max(1, Math.round(hours))}h` : `近 ${Math.round(hours / 24)} 天`;
+    return { start, end, lo: lo - pad, hi: hi + pad, byId, label };
+  }, [isWide, pfData, realInstances, equity, nowMs]);
   const totalBotCount = pf ? realInstances.length : localBots.length;
   const runningCount = pf
     ? realInstances.filter((i) => i.state === "running").length
@@ -207,6 +340,15 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
               <span>
                 <span className="v2-num">{runningCount}</span> 運行
               </span>
+              {isWide && nextRunMs !== null && (
+                <span
+                  className="ml-1.5 font-normal text-muted-foreground whitespace-nowrap"
+                  data-testid="v2-bot-next-run"
+                  title="四台 Bot 共用同一個每日調倉排程"
+                >
+                  下次調倉 <span className="v2-num">{formatDateTime(nextRunMs)}</span>
+                </span>
+              )}
             </span>
           ) : undefined
         }
@@ -265,8 +407,8 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
       {/* 內容區：純淨無盒透明列表（平常零灰盒，僅 hover 或聚焦時柔和浮亮） */}
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain ${
-          isCompactH ? "px-3 pb-2 pt-0.5 space-y-0.5" : "px-3.5 pb-3 pt-1 space-y-0.5"
-        }`}
+          isCompactH ? "px-3 pb-2 pt-0.5" : "px-3.5 pb-3 pt-1"
+        } ${subTab === "bots" && isWide && pfData ? "flex flex-col" : "space-y-0.5"}`}
       >
         {pfData && freshness?.alertMessage && (
           <div
@@ -302,17 +444,27 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                   {isWide && (
                     <div
                       data-testid="v2-bot-table-head"
-                      className="grid items-center gap-3 px-3 pb-1 pt-0.5 text-t1 text-muted-foreground/70"
-                      style={{ gridTemplateColumns: WIDE_GRID_COLS }}
+                      className="grid flex-none items-center gap-3.5 px-2.5 pb-1 text-t1 text-muted-foreground/70"
+                      style={{ gridTemplateColumns: wideCols }}
                     >
-                      <span className="pl-[22px]">Bot</span>
-                      <span>當前持倉</span>
-                      <span className="text-right">名目 / 配比</span>
-                      <span className="text-center">走勢</span>
-                      <span className="text-right">累計損益</span>
+                      <span aria-hidden />
+                      <span aria-hidden />
+                      <span>Bot</span>
+                      {showLegsCol && <span>當前持倉</span>}
+                      <span className="text-right">配置資金</span>
+                      <span
+                        className="truncate"
+                        title="每台 Bot 的累計報酬率畫在同一段時間、同一個刻度，上下可直接比較"
+                      >
+                        {showLegsCol ? "報酬走勢" : "走勢"}
+                        {sharedSpark ? ` · ${sharedSpark.label}` : ""}
+                        {showLegsCol ? " · 同一刻度" : ""}
+                      </span>
+                      <span className="text-right">累計報酬</span>
                       <span aria-hidden />
                     </div>
                   )}
+                  <div className={isWide ? "flex flex-1 flex-col gap-1.5" : "contents"}>
                   {realInstances.map((inst) => {
                     const sid = inst.strategy_id;
                     const stratName = STRATEGY_SHORT_NAME[sid] ?? inst.label ?? sid;
@@ -329,7 +481,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                     const focused = focusedStrategyId === sid;
                     const capital = strategyCapital(inst, equity);
                     const pnlPct = capital !== null && capital > 0 ? (pnl / capital) * 100 : null;
-                    const curve = isWide ? strategyPnlCurve(inst) : [];
+                    const stopped = inst.state === "stopped";
+                    const rank = rankById.get(sid) ?? null;
+                    const runtime = stopped ? null : fmtRuntime(inst.started_at, nowMs);
+                    const [nameMain, nameRole] = profile.name.split(" · ", 2);
+                    const dimStyle = stopped ? { opacity: 0.5 } : undefined;
                     const pnlColor =
                       pnl > 0 ? "var(--v2-up)" : pnl < 0 ? "var(--v2-down)" : "var(--v2-fg)";
                     const statusChip = (
@@ -372,103 +528,182 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                       <div
                         key={sid}
                         data-testid={`v2-bot-row-${sid}`}
-                        className="rounded-lg overflow-hidden transition-colors"
-                        style={{
-                          background: focused
-                            ? `linear-gradient(90deg, ${profile.color}18 0%, rgba(255,255,255,0.02) 100%)`
-                            : "transparent",
-                          boxShadow: focused ? `inset 2px 0 0 ${profile.color}` : undefined,
-                        }}
+                        className={
+                          isWide
+                            ? "flex flex-col justify-center rounded-[10px] transition-colors"
+                            : "rounded-lg overflow-hidden transition-colors"
+                        }
+                        style={
+                          isWide
+                            ? {
+                                flex: expanded ? "0 0 auto" : stopped ? "0.65 1 0" : "1 1 0",
+                                minHeight: isCompactH ? 48 : 58,
+                                maxHeight: expanded ? undefined : 104,
+                                background: focused
+                                  ? `linear-gradient(90deg, ${profile.color}18 0%, rgba(255,255,255,0.028) 100%)`
+                                  : "rgba(255,255,255,0.028)",
+                                boxShadow: focused ? `inset 2px 0 0 ${profile.color}` : undefined,
+                              }
+                            : {
+                                background: focused
+                                  ? `linear-gradient(90deg, ${profile.color}18 0%, rgba(255,255,255,0.02) 100%)`
+                                  : "transparent",
+                                boxShadow: focused ? `inset 2px 0 0 ${profile.color}` : undefined,
+                              }
+                        }
                       >
                         {isWide ? (
                           <div
                             data-testid={`v2-bot-wide-row-${sid}`}
-                            className={`grid items-center gap-3 hover:bg-white/[0.04] transition-colors rounded-lg ${
-                              isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
-                            }`}
-                            style={{ gridTemplateColumns: WIDE_GRID_COLS }}
+                            className="grid items-center gap-3.5 px-2.5 py-1.5"
+                            style={{ gridTemplateColumns: wideCols }}
                           >
+                            <span
+                              aria-hidden
+                              data-testid={`v2-bot-chevron-${sid}`}
+                              onClick={() => setExpandedId(expanded ? null : sid)}
+                              className="inline-flex cursor-pointer items-center justify-center text-muted-foreground hover:text-foreground"
+                            >
+                              {expanded ? (
+                                <ChevronDown className="size-3.5 shrink-0" />
+                              ) : (
+                                <ChevronRight className="size-3.5 shrink-0" />
+                              )}
+                            </span>
+                            <span
+                              data-testid={`v2-bot-rank-${sid}`}
+                              className="v2-num inline-flex size-[18px] items-center justify-center rounded-[5px] text-t1 text-muted-foreground"
+                              style={{ background: "rgba(255,255,255,0.05)", ...dimStyle }}
+                              title={rank ? `累計報酬率排名第 ${rank}` : "已停止，不列入排名"}
+                            >
+                              {rank ?? "–"}
+                            </span>
+
                             <button
                               type="button"
                               onClick={() => setExpandedId(expanded ? null : sid)}
                               aria-expanded={expanded}
-                              className="flex min-w-0 items-center gap-2 text-left cursor-pointer"
+                              aria-label={`${expanded ? "收合" : "展開"} ${profile.name} 詳情`}
+                              className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer"
+                              style={dimStyle}
                             >
-                              {expanded ? (
-                                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                              ) : (
-                                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                              )}
                               <BotAvatarBadge
                                 icon={profile.icon}
                                 color={profile.color}
                                 size={isCompactH ? "sm" : "md"}
                               />
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2 min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
                                   <span className="text-t3 font-semibold text-foreground truncate">
-                                    {profile.name}
+                                    {nameMain}
+                                    {nameRole && showLegsCol && (
+                                      <span className="text-t2 font-normal text-muted-foreground">
+                                        {" "}
+                                        · {nameRole}
+                                      </span>
+                                    )}
                                   </span>
                                   {statusChip}
                                 </div>
-                                <div className="mt-0.5 text-t1 text-muted-foreground truncate">{stratName}</div>
+                                <div className="mt-0.5 text-t1 text-muted-foreground truncate">
+                                  <span style={{ color: profile.color }}>{stratName}</span>
+                                  {showLegsCol && (
+                                    <>
+                                      {" "}
+                                      · <span className="v2-num">{inst.multiplier}x</span> · 運行{" "}
+                                      <span className="v2-num">{runtime ?? "—"}</span>
+                                    </>
+                                  )}
+                                </div>
                               </div>
                             </button>
 
-                            <div className="min-w-0 truncate text-t2 v2-num" data-testid={`v2-bot-legs-${sid}`}>
-                              {inst.state === "stopped" && legs.length === 0 ? (
-                                <span className="text-muted-foreground">—</span>
-                              ) : legs.length === 0 ? (
-                                <span className="text-muted-foreground">空倉待命</span>
-                              ) : (
-                                <>
-                                  {legs.slice(0, 2).map((leg, i) => (
-                                    <span key={leg.instId}>
-                                      {i > 0 && <span className="text-muted-foreground"> · </span>}
-                                      <span style={{ color: leg.side === "long" ? "var(--v2-up)" : "var(--v2-down)" }}>
-                                        {leg.side === "long" ? "多" : "空"}
-                                      </span>{" "}
-                                      <span className="text-foreground font-medium">{leg.coin}</span>
-                                    </span>
-                                  ))}
-                                  {legs.length > 2 && (
-                                    <span className="text-muted-foreground"> +{legs.length - 2}</span>
-                                  )}
-                                </>
-                              )}
-                            </div>
+                            {showLegsCol && (
+                              <div
+                                className="min-w-0 overflow-hidden whitespace-nowrap"
+                                data-testid={`v2-bot-legs-${sid}`}
+                                style={dimStyle}
+                              >
+                                {stopped ? (
+                                  <span className="text-t2 text-muted-foreground">—</span>
+                                ) : legs.length === 0 ? (
+                                  <span className="text-t2 text-muted-foreground">空倉待命</span>
+                                ) : (
+                                  <>
+                                    {legs.slice(0, 2).map((leg) => (
+                                      <span
+                                        key={leg.instId}
+                                        className="v2-num mr-1 inline-flex items-center gap-1 rounded px-1.5 py-px text-t1"
+                                        style={{
+                                          background: "rgba(255,255,255,0.04)",
+                                          border: "1px solid rgba(255,255,255,0.06)",
+                                        }}
+                                      >
+                                        <span
+                                          className="font-semibold"
+                                          style={{ color: leg.side === "long" ? "var(--v2-up)" : "var(--v2-down)" }}
+                                        >
+                                          {leg.side === "long" ? "多" : "空"}
+                                        </span>
+                                        <span className="text-foreground">{leg.coin}</span>
+                                      </span>
+                                    ))}
+                                    {legs.length > 2 && (
+                                      <span
+                                        className="v2-num inline-flex items-center rounded px-1.5 py-px text-t1 text-muted-foreground"
+                                        style={{
+                                          background: "rgba(255,255,255,0.04)",
+                                          border: "1px solid rgba(255,255,255,0.06)",
+                                        }}
+                                      >
+                                        +{legs.length - 2}
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            )}
 
-                            <div className="min-w-0 text-right v2-num">
+                            <div className="min-w-0 text-right v2-num" style={dimStyle}>
                               <div className="text-t2 text-foreground truncate">
-                                {masked ? "••••" : fmtUsdt(notional, { digits: 0 }) ?? "—"}
+                                {masked ? "••••" : fmtUsdt(capital, { digits: 0 }) ?? "—"}
                               </div>
                               <div className="text-t1 text-muted-foreground truncate">
-                                {inst.alloc_pct}% · {inst.multiplier}x
+                                名目 {masked ? "••••" : stopped ? "—" : fmtUsdt(notional, { digits: 0 }) ?? "—"}
+                                {showLegsCol && <> · {inst.alloc_pct}%</>}
                               </div>
                             </div>
 
                             <div
-                              className="h-6 w-full"
-                              aria-hidden
-                              title="累計損益走勢（後端 pnl_curve）"
+                              className="min-w-0"
+                              style={dimStyle}
+                              data-testid={`v2-bot-spark-${sid}`}
+                              title="累計報酬率走勢（與其他 Bot 同一段時間、同一刻度）"
                             >
-                              {curve.length >= 2 && !masked ? (
-                                <BotPnlSparkline points={curve} color={pnlColor} />
+                              {sharedSpark && !masked ? (
+                                <SharedPnlSparkline
+                                  points={sharedSpark.byId.get(sid) ?? []}
+                                  start={sharedSpark.start}
+                                  end={sharedSpark.end}
+                                  lo={sharedSpark.lo}
+                                  hi={sharedSpark.hi}
+                                  color={pnlColor}
+                                />
                               ) : (
-                                <div className="flex h-full items-center justify-center text-t1 text-muted-foreground/60">—</div>
+                                <div className="flex h-10 items-center justify-center text-t1 text-muted-foreground/60">—</div>
                               )}
                             </div>
 
-                            <div className="min-w-0 text-right v2-num" data-no-drag>
-                              <div className="text-t3 font-semibold truncate" style={{ color: pnlColor }}>
-                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
-                              </div>
+                            <div className="min-w-0 text-right v2-num" style={dimStyle}>
                               <div
-                                className="text-t1 truncate"
+                                className="text-t4 font-semibold truncate"
                                 style={{ color: pnlPct === null ? "var(--v2-muted)" : pnlColor }}
                                 title="累計損益 ÷ 目前分配資金（帳戶權益 × 配比）"
                               >
                                 {masked ? "••••" : pnlPct === null ? "—" : fmtPct(pnlPct, { sign: true })}
+                              </div>
+                              <div className="text-t1 truncate" style={{ color: pnlColor }}>
+                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
                               </div>
                             </div>
 
@@ -509,13 +744,12 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                               </div>
 
                               <div className="mt-0.5 text-t1 text-muted-foreground truncate">
-                                {stratName} · <span className="v2-num">{inst.alloc_pct}%</span> ·{" "}
-                                <span className="v2-num">{inst.multiplier}x</span> · 名目{" "}
-                                <span className="v2-num">{masked ? "••••" : fmtUsdt(notional) ?? "$0"}</span>
-                                {legs.length > 0 && (
+                                {stratName} ·{" "}
+                                {stopped ? (
+                                  "已停止"
+                                ) : (
                                   <>
-                                    {" "}
-                                    · <span className="v2-num">{legs.length}</span> 腿
+                                    運行 <span className="v2-num">{runtime ?? "—"}</span>
                                   </>
                                 )}
                               </div>
@@ -523,12 +757,16 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           </button>
 
                           <div className="ml-auto flex items-center gap-1.5 shrink-0" data-no-drag>
-                            <div
-                              className="v2-num text-right text-t3 font-semibold"
-                              title="累計損益"
-                              style={{ color: pnlColor }}
-                            >
-                              {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
+                            <div className="v2-num text-right" title="累計報酬率／累計損益">
+                              <div
+                                className="text-t3 font-semibold"
+                                style={{ color: pnlPct === null ? "var(--v2-muted)" : pnlColor }}
+                              >
+                                {masked ? "••••" : pnlPct === null ? "—" : fmtPct(pnlPct, { sign: true })}
+                              </div>
+                              <div className="text-t1" style={{ color: pnlColor }}>
+                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
+                              </div>
                             </div>
                             {actionMenu}
                           </div>
@@ -537,64 +775,136 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
 
                         {expanded && (
                           <div
-                            className="mx-3 mb-2 mt-0.5 pt-2 space-y-2"
-                            style={{
-                              borderTop: "1px solid rgba(255, 255, 255, 0.055)",
-                            }}
+                            className="mx-3 mb-2.5 mt-0.5 pt-2.5 space-y-2.5"
+                            style={{ borderTop: "1px solid rgba(255, 255, 255, 0.055)" }}
+                            data-testid={`v2-bot-detail-${sid}`}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
-                              <span>角色定位：{profile.role}</span>
-                              <span className="v2-num">
-                                執行策略：{stratName} ({sid})
-                              </span>
+                            {/* 策略資訊格（參考交易所 Bot 詳情：標籤在上、數值在下） */}
+                            <div
+                              className="grid gap-x-4 gap-y-2"
+                              style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))" }}
+                              data-testid={`v2-bot-detail-meta-${sid}`}
+                            >
+                              {[
+                                { k: "執行策略", v: <>{stratName} <span className="text-muted-foreground">({sid})</span></> },
+                                { k: "角色定位", v: profile.role },
+                                { k: "運行時長", v: stopped ? "已停止" : runtime ?? "—", num: true },
+                                { k: "配比 / 倍率", v: `${inst.alloc_pct}% · ${inst.multiplier}x`, num: true },
+                                {
+                                  k: "最近調倉",
+                                  v: inst.last_run ? (
+                                    <>
+                                      {formatDateTime(Date.parse(inst.last_run.ts))}{" "}
+                                      <span style={{ color: inst.last_run.ok ? "var(--ok)" : "var(--bad)" }}>
+                                        {inst.last_run.ok ? "正常" : inst.last_run.error ?? "異常"}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    "—"
+                                  ),
+                                  num: true,
+                                },
+                              ].map((item) => (
+                                <div key={item.k} className="min-w-0">
+                                  <div className="text-t1 text-muted-foreground/75">{item.k}</div>
+                                  <div className={`mt-0.5 text-t2 text-foreground truncate ${item.num ? "v2-num" : ""}`}>
+                                    {item.v}
+                                  </div>
+                                </div>
+                              ))}
                             </div>
 
                             {inst.meta?.summary && (
-                              <p className="text-t1 text-muted-foreground leading-relaxed">
-                                {inst.meta.summary}
-                              </p>
+                              <p className="text-t1 text-muted-foreground leading-relaxed">{inst.meta.summary}</p>
                             )}
 
+                            {/* 持倉表（參考交易所倉位列表：合約｜方向｜數量｜標記價格｜名目價值｜佔比｜均價｜強平價） */}
                             {legs.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5">
-                                {legs.map((leg) => (
-                                  <span
-                                    key={leg.instId}
-                                    className="v2-num inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-t1"
-                                    style={{
-                                      border: "1px solid rgba(255,255,255,0.07)",
-                                      background: "rgba(255,255,255,0.03)",
-                                    }}
-                                  >
-                                    <span
-                                      style={{
-                                        color: leg.side === "long" ? "var(--v2-up)" : "var(--v2-down)",
-                                      }}
-                                    >
-                                      {leg.side === "long" ? "多" : "空"}
-                                    </span>
-                                    <span className="text-foreground font-medium">{leg.coin}</span>
-                                    <span className="text-muted-foreground">
-                                      <span className="v2-num">
-                                        {masked ? "••••" : fmtUsdt(leg.notional) ?? "—"}
-                                      </span>
-                                    </span>
-                                  </span>
-                                ))}
+                              <div className="overflow-x-auto rounded-md" style={{ border: "1px solid rgba(255,255,255,0.06)" }}>
+                                <table className="w-full min-w-[560px] border-collapse text-t2" data-testid={`v2-bot-legs-table-${sid}`}>
+                                  <thead>
+                                    <tr className="text-t1 text-muted-foreground/75" style={{ background: "rgba(255,255,255,0.025)" }}>
+                                      <th className="px-2.5 py-1.5 text-left font-normal">合約</th>
+                                      <th className="px-2.5 py-1.5 text-left font-normal">方向</th>
+                                      <th className="px-2.5 py-1.5 text-right font-normal">數量</th>
+                                      <th className="px-2.5 py-1.5 text-right font-normal">標記價格</th>
+                                      <th className="px-2.5 py-1.5 text-right font-normal">名目價值</th>
+                                      <th className="px-2.5 py-1.5 text-right font-normal">佔比</th>
+                                      <th
+                                        className="px-2.5 py-1.5 text-right font-normal"
+                                        title="OKX 帳戶合併部位的均價（多台 Bot 共用同一倉）"
+                                      >
+                                        帳戶均價
+                                      </th>
+                                      <th
+                                        className="px-2.5 py-1.5 text-right font-normal"
+                                        title="OKX 帳戶合併部位的強平價（全倉，多台 Bot 共用）"
+                                      >
+                                        強平價
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="v2-num">
+                                    {legs.map((leg) => {
+                                      const accPos = accountPosByInst.get(leg.instId);
+                                      const mark =
+                                        pfData?.account?.marks?.[leg.instId] ?? inst.last_marks?.[leg.instId] ?? null;
+                                      const share =
+                                        notional !== null && notional > 0 && leg.notional !== null
+                                          ? (leg.notional / notional) * 100
+                                          : null;
+                                      const sideColor = leg.side === "long" ? "var(--v2-up)" : "var(--v2-down)";
+                                      // OKX 對沒有強平風險的倉位回傳 0 或空字串，不能顯示成 $0
+                                      const liqRaw = accPos?.liq_px ? Number(accPos.liq_px) : NaN;
+                                      const liqPx = Number.isFinite(liqRaw) ? liqRaw : null;
+                                      return (
+                                        <tr key={leg.instId} style={{ borderTop: "1px solid rgba(255,255,255,0.045)" }}>
+                                          <td className="px-2.5 py-1.5 whitespace-nowrap">
+                                            <span className="font-semibold text-foreground">{leg.coin}</span>{" "}
+                                            <span className="text-t1 text-muted-foreground">
+                                              {leg.instId.endsWith("-SWAP") ? "永續" : "現貨"}
+                                            </span>
+                                          </td>
+                                          <td className="px-2.5 py-1.5">
+                                            <span
+                                              className="rounded px-1.5 py-px text-t1 font-semibold"
+                                              style={{
+                                                color: sideColor,
+                                                background: leg.side === "long" ? "var(--v2-up-soft)" : "var(--v2-down-soft)",
+                                              }}
+                                            >
+                                              {leg.side === "long" ? "多" : "空"}
+                                            </span>
+                                          </td>
+                                          <td className="px-2.5 py-1.5 text-right">
+                                            {masked ? "••••" : fmtQty(Math.abs(leg.qty)) ?? "—"}{" "}
+                                            <span className="text-t1 text-muted-foreground">{leg.coin}</span>
+                                          </td>
+                                          <td className="px-2.5 py-1.5 text-right">{fmtPrice(mark) ?? "—"}</td>
+                                          <td className="px-2.5 py-1.5 text-right text-foreground">
+                                            {masked ? "••••" : fmtUsdt(leg.notional) ?? "—"}
+                                          </td>
+                                          <td className="px-2.5 py-1.5 text-right text-muted-foreground">
+                                            {share === null ? "—" : `${share.toFixed(1)}%`}
+                                          </td>
+                                          <td className="px-2.5 py-1.5 text-right text-muted-foreground">
+                                            {fmtPrice(accPos?.avg_px) ?? "—"}
+                                          </td>
+                                          <td className="px-2.5 py-1.5 text-right text-muted-foreground">
+                                            {liqPx !== null && liqPx > 0 ? fmtPrice(liqPx) : "—"}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
                               </div>
                             ) : (
-                              <span className="text-t1 text-muted-foreground">
-                                目前空倉等待下次調倉
-                              </span>
-                            )}
-
-                            {inst.last_run && (
-                              <div className="text-t1 text-muted-foreground">
-                                最近調倉：
-                                <span className="v2-num">
-                                  {formatDateTime(Date.parse(inst.last_run.ts))}
-                                </span>{" "}
-                                · {inst.last_run.ok ? "正常" : inst.last_run.error ?? "異常"}
+                              <div
+                                className="rounded-md px-2.5 py-2 text-t1 text-muted-foreground"
+                                style={{ border: "1px dashed rgba(255,255,255,0.08)" }}
+                              >
+                                {stopped ? "已停止，沒有持倉" : "目前空倉，等待下次調倉"}
                               </div>
                             )}
                           </div>
@@ -602,6 +912,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                       </div>
                     );
                   })}
+                  </div>
                   </>
                 )}
 
@@ -613,7 +924,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                   onClick={() => navigate("/strategies")}
                   aria-label="前往策略中心部署新 Bot"
                   data-testid="v2-bot-deploy-link"
-                  className={`mt-1 flex w-full items-center gap-1.5 rounded-lg text-left text-t1 text-muted-foreground transition-colors hover:bg-white/[0.04] hover:text-foreground cursor-pointer ${
+                  className={`${isWide ? "mt-2" : "mt-1"} flex w-full flex-none items-center gap-1.5 rounded-lg text-left text-t1 text-muted-foreground transition-colors hover:bg-white/[0.04] hover:text-foreground cursor-pointer ${
                     isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
                   }`}
                   style={{ border: "1px dashed rgba(255, 255, 255, 0.1)" }}

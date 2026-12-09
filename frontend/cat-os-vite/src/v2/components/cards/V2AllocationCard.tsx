@@ -1763,7 +1763,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                 <span className="v2-num">
                   {riskSummary.activeBotCount}/{riskSummary.totalBotCount}
                 </span>{" "}
-                Bot 運行
+                Bot 持倉中
               </>
             ) : null}
           </span>
@@ -1816,7 +1816,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                   <span className="v2-num">
                     {riskSummary.activeBotCount}/{riskSummary.totalBotCount}
                   </span>{" "}
-                  {isTightArchBand ? "Bot" : "Bot 運行"}
+                  {isTightArchBand ? "持倉" : "Bot 持倉中"}
                 </span>
               )}
             </div>
