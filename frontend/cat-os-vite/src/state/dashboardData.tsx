@@ -59,10 +59,12 @@ export function usePortfolioDashboard(): PortfolioDashboard | null {
 export function StaticPortfolioDashboardProvider({
   data,
   envLabel = '預覽示範資料（非真實實盤）',
+  showcase = true,
   children,
 }: {
   data: InstancesResponse;
   envLabel?: string;
+  showcase?: boolean;
   children: ReactNode;
 }) {
   const value = useMemo<PortfolioDashboard>(
@@ -74,10 +76,10 @@ export function StaticPortfolioDashboardProvider({
       hydratedFromCache: false,
       pollMs: 15000,
       reload: () => {},
-      showcase: true,
+      showcase,
       envLabel,
     }),
-    [data, envLabel],
+    [data, envLabel, showcase],
   );
   return <PortfolioDashboardContext.Provider value={value}>{children}</PortfolioDashboardContext.Provider>;
 }

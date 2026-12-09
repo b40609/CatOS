@@ -582,3 +582,108 @@ test('L10 行為驗證：instancesStore 併發去重、4 秒節流、invalidate 
     }
   }
 });
+
+test('L7 拍板補回與安全鎖：V2StrategiesCard 於真實 Demo 呈現單策略啟停鍵（含未歸屬策略），於實盤示範模式一律 disabled 唯讀', async () => {
+  const { RouterProvider } = await server.ssrLoadModule('/src/lib/router.tsx');
+  const { StaticPortfolioDashboardProvider } = await server.ssrLoadModule('/src/state/dashboardData.tsx');
+  const { V2StrategiesCard } = await server.ssrLoadModule('/src/v2/components/cards/V2StrategiesCard.tsx');
+  const rosterMod = await server.ssrLoadModule('/src/v2/store/v2BotRosterStore.ts');
+
+  rosterMod.useV2BotRosterStore.getState().resetDefaults();
+  const base = buildPortfolioFixture();
+  const withStoppedAndKeep = buildPortfolioFixture({
+    instances: [
+      ...base.instances,
+      {
+        strategy_id: 'carry_3_spot_swap',
+        label: '三幣收租',
+        meta: { name: '三幣收租' },
+        state: 'stopped',
+        stop_mode: 'keep',
+        alloc_pct: '10',
+        multiplier: '1',
+        started_at: null,
+        stopped_at: '2026-12-08T00:00:00Z',
+        updated_at: '2026-12-08T00:00:00Z',
+        last_qty: { 'BTC-USDT-SWAP': '-0.05' },
+        last_marks: { 'BTC-USDT-SWAP': '99500' },
+        pnl_usdt: '0',
+        pnl_curve: [],
+        runs: [],
+        last_run: null,
+      },
+    ],
+  });
+
+  // 1) OKX Demo 真實模式（showcase: false）：running / paused / stopped(+keep) 皆渲染可點啟停鍵
+  const demoHtml = renderToStaticMarkup(
+    React.createElement(
+      RouterProvider,
+      null,
+      React.createElement(
+        StaticPortfolioDashboardProvider,
+        { data: withStoppedAndKeep, showcase: false },
+        React.createElement(V2StrategiesCard),
+      ),
+    ),
+  );
+  assert.ok(demoHtml.includes('data-testid="instance-actions-core_tsmom_1d"'), '運行中策略必須渲染啟停操作列');
+  assert.ok(demoHtml.includes('data-testid="instance-actions-extra_unassigned_strat"'), '未歸屬本機分組的後端策略也必須渲染啟停操作列');
+  assert.ok(demoHtml.includes('data-testid="instance-actions-carry_3_spot_swap"'), '已停止策略必須渲染啟用／平倉操作列');
+  for (const label of ['暫停策略', '繼續策略', '啟用策略', '停止策略', '平掉留著的部位']) {
+    const btnMatch = demoHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
+    assert.ok(btnMatch, `Demo 模式下必須存在「${label}」按鈕`);
+    assert.ok(!/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `Demo 模式下「${label}」按鈕不可被鎖死：${btnMatch[0]}`);
+  }
+
+  // 2) OKX 實盤硬鎖示範模式（showcase: true）：所有啟停按鈕皆必須帶 disabled 防誤打後端
+  const showcaseHtml = renderToStaticMarkup(
+    React.createElement(
+      RouterProvider,
+      null,
+      React.createElement(
+        StaticPortfolioDashboardProvider,
+        { data: withStoppedAndKeep, showcase: true },
+        React.createElement(V2StrategiesCard),
+      ),
+    ),
+  );
+  for (const label of ['暫停策略', '繼續策略', '啟用策略', '停止策略', '平掉留著的部位']) {
+    const btnMatch = showcaseHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
+    assert.ok(btnMatch, `示範模式下仍應維持版面結構呈現「${label}」按鈕`);
+    assert.ok(/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `實盤示範模式下「${label}」按鈕必須鎖定 disabled：${btnMatch[0]}`);
+  }
+});
+
+test('L9 定案行為驗證：切至 OKX 實盤分頁時維持呈現程式層硬鎖示範假資料橫幅（不連線真實實盤）', async () => {
+  // Zustand v5 於 SSR (renderToStaticMarkup) 讀 getInitialState()，以持久化 localStorage + 重新載入模組模擬實盤分頁啟動
+  globalThis.localStorage.setItem('catos_v2_env_mode_v1', 'live');
+  server.moduleGraph.invalidateAll();
+  try {
+    const { RouterProvider } = await server.ssrLoadModule('/src/lib/router.tsx');
+    const wsMod = await server.ssrLoadModule('/src/v2/store/v2WorkspaceStore.ts');
+    const { V2EnvDataScope } = await server.ssrLoadModule('/src/v2/components/V2EnvDataScope.tsx');
+
+    assert.equal(wsMod.useV2WorkspaceStore.getState().envMode, 'live');
+    const html = renderToStaticMarkup(
+      React.createElement(
+        RouterProvider,
+        null,
+        React.createElement(
+          V2EnvDataScope,
+          null,
+          React.createElement('div', null, 'live-preview-child'),
+        ),
+      ),
+    );
+    assert.ok(html.includes('data-testid="v2-live-showcase-banner"'), '實盤分頁必須渲染硬鎖示範橫幅節點');
+    const text = stripTags(html);
+    assert.ok(text.includes('OKX 實盤 · 程式層硬鎖'), `應顯示硬鎖標頭，實際：${text}`);
+    assert.ok(text.includes('目前顯示示範假資料供預覽'), `應明確標示為示範假資料，實際：${text}`);
+    assert.ok(text.includes('不會對外送出任何實盤委託'), `應明確承諾不送實盤委託，實際：${text}`);
+  } finally {
+    globalThis.localStorage.setItem('catos_v2_env_mode_v1', 'demo');
+    server.moduleGraph.invalidateAll();
+  }
+});
+

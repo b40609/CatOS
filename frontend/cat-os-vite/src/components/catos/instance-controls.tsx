@@ -51,17 +51,22 @@ export function InstanceActions({
   size = "sm",
   usedPct,
   iconOnly = true,
+  disabled = false,
+  disabledReason = "示範模式唯讀，不送出指令",
 }: {
   instance: StrategyInstance;
   onChanged: () => void;
   size?: "sm" | "md";
   usedPct?: string;
   iconOnly?: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [enableOpen, setEnableOpen] = useState(false);
   const run = async (key: string, fn: () => Promise<{ ok: boolean; error?: string }>, okText: string) => {
+    if (disabled) return;
     setBusy(key);
     try {
       const res = await fn();
@@ -83,17 +88,23 @@ export function InstanceActions({
       ? "touch-hit h-8 px-3 text-t3"
       : "touch-hit h-7 px-2.5 text-t2";
   const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep" && Object.keys(instance.last_qty ?? {}).length > 0;
+  const isLocked = disabled || !!busy;
   return (
-    <div className="flex shrink-0 flex-nowrap items-center gap-1.5 [@media(pointer:coarse)]:gap-4" onClick={(e) => e.stopPropagation()}>
+    <div
+      data-testid={`instance-actions-${instance.strategy_id}`}
+      className="flex shrink-0 flex-nowrap items-center gap-1.5 [@media(pointer:coarse)]:gap-2.5"
+      onClick={(e) => e.stopPropagation()}
+    >
       {instance.state === "stopped" && (
-        <V2Tooltip label="啟用並開始每日自動調倉" side="top">
+        <V2Tooltip label={disabled ? disabledReason : "啟用並開始每日自動調倉"} side="top">
           <button
             type="button"
+            disabled={isLocked}
             aria-label="啟用策略"
-            onPointerEnter={() => { void loadDialogs(); }}
-            onClick={() => setEnableOpen(true)}
+            onPointerEnter={() => { if (!disabled) void loadDialogs(); }}
+            onClick={() => { if (!disabled) setEnableOpen(true); }}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 active:scale-[0.97] transition-[background-color,border-color,transform] duration-150",
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 transition-[background-color,border-color,transform] duration-150",
               btn,
             )}
           >
@@ -103,14 +114,14 @@ export function InstanceActions({
         </V2Tooltip>
       )}
       {instance.state === "running" && (
-        <V2Tooltip label="暫停自動調倉（部位留著不動）" side="top">
+        <V2Tooltip label={disabled ? disabledReason : "暫停自動調倉（部位留著不動）"} side="top">
           <button
             type="button"
-            disabled={!!busy}
+            disabled={isLocked}
             aria-label="暫停策略"
             onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-background/80 font-medium text-foreground/90 hover:border-warn/60 hover:text-warn active:scale-[0.97] disabled:opacity-50 transition-[background-color,border-color,color,transform] duration-150",
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-background/80 font-medium text-foreground/90 hover:border-warn/60 hover:text-warn active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 transition-[background-color,border-color,color,transform] duration-150",
               btn,
             )}
           >
@@ -120,14 +131,14 @@ export function InstanceActions({
         </V2Tooltip>
       )}
       {instance.state === "paused" && (
-        <V2Tooltip label="繼續每日自動調倉" side="top">
+        <V2Tooltip label={disabled ? disabledReason : "繼續每日自動調倉"} side="top">
           <button
             type="button"
-            disabled={!!busy}
+            disabled={isLocked}
             aria-label="繼續策略"
             onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 active:scale-[0.97] disabled:opacity-50 transition-[background-color,border-color,transform] duration-150",
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-primary/60 bg-primary/15 font-semibold text-primary hover:bg-primary/25 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 transition-[background-color,border-color,transform] duration-150",
               btn,
             )}
           >
@@ -137,15 +148,15 @@ export function InstanceActions({
         </V2Tooltip>
       )}
       {(instance.state !== "stopped" || keepHeld) && (
-        <V2Tooltip label={keepHeld ? "平掉留著的部位" : "停止策略（可選平倉或保留部位）"} side="top">
+        <V2Tooltip label={disabled ? disabledReason : keepHeld ? "平掉留著的部位" : "停止策略（可選平倉或保留部位）"} side="top">
           <button
             type="button"
-            disabled={!!busy}
+            disabled={isLocked}
             aria-label={keepHeld ? "平掉留著的部位" : "停止策略"}
-            onPointerEnter={() => { void loadDialogs(); }}
-            onClick={() => setStopOpen(true)}
+            onPointerEnter={() => { if (!disabled) void loadDialogs(); }}
+            onClick={() => { if (!disabled) setStopOpen(true); }}
             className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded border border-bad/40 bg-bad/10 font-medium text-bad hover:bg-bad/20 active:scale-[0.97] disabled:opacity-50 transition-[background-color,border-color,transform] duration-150",
+              "inline-flex cursor-pointer items-center gap-1 rounded border border-bad/40 bg-bad/10 font-medium text-bad hover:bg-bad/20 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 transition-[background-color,border-color,transform] duration-150",
               btn,
             )}
           >
@@ -154,12 +165,12 @@ export function InstanceActions({
           </button>
         </V2Tooltip>
       )}
-      {stopOpen && (
+      {!disabled && stopOpen && (
         <Suspense fallback={null}>
           <LazyStopDialog instance={instance} open={stopOpen} onOpenChange={setStopOpen} onDone={onChanged} />
         </Suspense>
       )}
-      {enableOpen && (
+      {!disabled && enableOpen && (
         <Suspense fallback={null}>
           <LazyEnableDialog instance={instance} open={enableOpen} onOpenChange={setEnableOpen} onDone={onChanged} usedPct={usedPct} />
         </Suspense>

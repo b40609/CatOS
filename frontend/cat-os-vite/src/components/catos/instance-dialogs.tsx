@@ -63,7 +63,7 @@ export function StopDialog({
       ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md rounded-md border-border bg-popover">
+      <DialogContent className="max-w-md rounded-md border-border bg-popover" onInteractOutside={(e) => e.preventDefault()}>
         <DialogTitle className="text-base">
           {keepHeld ? "平掉" : "停止"}「{STRATEGY_SHORT[instance.strategy_id] ?? instance.label}」
         </DialogTitle>
@@ -182,7 +182,7 @@ export function EnableDialog({
                   </Choice>
                 ))}
                 <label className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2 text-t3">
-                  <input value={alloc} onChange={(e) => setAlloc(e.target.value.replace(/[^\d.]/g, ""))} className="w-12 bg-transparent text-right font-mono outline-none" aria-label="自訂資金占比" />%
+                  <input value={alloc} onChange={(e) => setAlloc(e.target.value.replace(/[^\d.]/g, ""))} className="w-12 bg-transparent text-right font-mono text-base sm:text-t3 outline-none" aria-label="自訂資金占比" />%
                 </label>
               </div>
               <AllocBar used={toPlotNumber(preview?.alloc_used_by_others_pct ?? usedPct ?? "0")} mine={toPlotNumber(alloc)} />
