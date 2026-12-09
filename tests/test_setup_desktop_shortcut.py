@@ -7,7 +7,10 @@ No shortcut is created on the real desktop.
 """
 
 import base64
+import contextlib
+import functools
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -34,6 +37,7 @@ def _decoded(command):
 class Install(unittest.TestCase):
     def setUp(self):
         self.desktop = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.desktop, True)
         self.calls = []
 
     def fake_run(self, command, **kwargs):
@@ -80,8 +84,23 @@ class Install(unittest.TestCase):
         self.assertEqual(script, shortcut.LNK_SCRIPT)  # the same text whatever the paths are
         for fragment in (ODD_DESKTOP, ODD_PROJECT, str(self.desktop), "’", "‘"):
             self.assertNotIn(fragment, script)
-        for name in (shortcut.LNK_ENV, shortcut.START_ENV, shortcut.ROOT_ENV):
+        for name in (shortcut.LNK_ENV, shortcut.DRAFT_ENV, shortcut.START_ENV, shortcut.ROOT_ENV):
             self.assertIn(f"$env:{name}", script)
+        draft = Path(self.calls[0][1]["env"][shortcut.DRAFT_ENV])
+        self.assertEqual(draft.parent, odd)
+        self.assertTrue(draft.name.isascii() and draft.suffix == ".lnk", draft.name)
+
+    def test_bat_is_there_and_main_says_so_when_windows_refuses_the_lnk(self):
+        def refuse(command, **kwargs):
+            raise subprocess.CalledProcessError(1, command)
+        with self.assertRaises(subprocess.CalledProcessError):
+            shortcut.install(self.desktop, run=refuse)
+        self.assertTrue((self.desktop / shortcut.BAT_NAME).is_file())
+        out = io.StringIO()
+        with mock.patch.object(shortcut, "desktop_dir", lambda run: self.desktop), contextlib.redirect_stdout(out):
+            self.assertEqual(shortcut.main(run=refuse), 1)
+            self.assertEqual(shortcut.main(run=self.fake_run), 0)
+        self.assertIn(str(self.desktop / shortcut.BAT_NAME), out.getvalue())
 
     def test_bat_has_no_byte_order_mark_and_doubles_percent_signs(self):
         with mock.patch.object(shortcut, "START_SCRIPT", self.desktop / "100% mine" / "start.ps1"):
@@ -128,6 +147,30 @@ class RealShell(unittest.TestCase):
                          f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "{self.start}"')
         self.assertEqual(saved["workdir"], str(self.project))
         self.assertEqual(sorted(p.name for p in self.desktop.iterdir()), sorted([shortcut.LNK_NAME, shortcut.BAT_NAME]))
+
+    def test_shortcut_name_outside_the_system_code_page_is_still_created(self):
+        """U+201A is in no East Asian or Western ANSI code page, like the Chinese name on an English Windows."""
+        with mock.patch.object(shortcut, "LNK_NAME", "CatOS ‚ 啟動 ‛.lnk"):
+            lnk, _bat = shortcut.install(self.desktop)
+        self.assertTrue(lnk.is_file())
+        self.assertEqual(sorted(p.name for p in self.desktop.iterdir()), sorted([lnk.name, shortcut.BAT_NAME]))
+
+    def test_no_shortcut_is_left_when_windows_would_store_a_damaged_path(self):
+        """A CatOS folder named outside the system code page: the .lnk would hold "?" and start nothing."""
+        project = self.tmp / "CatOS ‚‛"
+        (project / "scripts").mkdir(parents=True)
+        start = project / "scripts" / "start.ps1"
+        start.write_text(self.start.read_text(encoding="utf-8"), encoding="utf-8")
+        quiet = functools.partial(subprocess.run, capture_output=True)
+        with mock.patch.object(shortcut, "START_SCRIPT", start), mock.patch.object(shortcut, "PROJECT_ROOT", project):
+            with self.assertRaises(subprocess.CalledProcessError):
+                shortcut.install(self.desktop, run=quiet)
+            bat = self.desktop / shortcut.BAT_NAME
+            self.assertEqual([p.name for p in self.desktop.iterdir()], [shortcut.BAT_NAME])
+            done = subprocess.run(["cmd", "/d", "/c", str(bat)], capture_output=True, timeout=120, check=False,
+                                  cwd=self.tmp)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue((start.parent / "ran.txt").is_file())
 
     def test_cmd_runs_the_bat_and_it_starts_the_script_at_that_path(self):
         _lnk, bat = shortcut.install(self.desktop)

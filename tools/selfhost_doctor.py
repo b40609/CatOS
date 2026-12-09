@@ -111,9 +111,30 @@ def _same_path(a, b):
     return _fold(os.path.normpath(str(a))) == _fold(os.path.normpath(str(b)))
 
 
-def _mentions_folder(text, folder):
-    """True when ``text`` names ``folder`` or something inside it; a sibling such as ``folder-old`` does not count."""
-    return re.search(re.escape(_fold(folder)) + r"(?![^\\\"'\s])", _fold(text)) is not None
+def _inside(path, folder):
+    """True when ``path`` is ``folder`` or something in it. ``folder-old`` and ``folder - Copy`` are neither."""
+    path, folder = _fold(str(path).strip().strip("\"'")), _fold(folder)
+    return bool(path) and (path == folder or path.startswith(folder + "\\"))
+
+
+def _action_points_here(action, repo):
+    """Does one scheduled-task action run this checkout? Each field is judged on its own, never as joined text.
+
+    A working directory elsewhere, or an interpreter from another checkout's ``.venv``, means elsewhere
+    even when another field names this folder. Otherwise one field naming this folder is enough.
+    """
+    workdir = str(action.get("workdir") or "").strip().strip("\"'")
+    execute = str(action.get("execute") or "").strip().strip("\"'")
+    if workdir and not _inside(workdir, repo):
+        return False
+    venv = _fold(execute).partition("\\.venv\\")
+    if venv[1] and not _same_path(venv[0], repo):
+        return False
+    arguments = str(action.get("arguments") or "")
+    quoted = re.findall(r"\"([^\"]*)\"|'([^']*)'", arguments)
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", " ", arguments).split()
+    named = [workdir, execute, *bare, *(first or second for first, second in quoted)]
+    return any(_inside(value, repo) for value in named)
 
 
 def check_platform(probe):
@@ -171,10 +192,13 @@ def _data_rows(path):
     """Data rows of a CSV (lines after the header); -1 when the file is not there. Counts bytes only."""
     try:
         with path.open("rb") as handle:
-            lines = sum(chunk.count(b"\n") for chunk in iter(lambda: handle.read(1 << 20), b""))
+            lines, last = 0, b"\n"
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                lines, last = lines + chunk.count(b"\n"), chunk[-1:]
+            unfinished = int(last != b"\n")  # a final row without a line break still counts
     except OSError:
         return -1
-    return max(0, lines - 1)
+    return max(0, lines - 1 + unfinished)
 
 
 def check_market_data(probe):
@@ -249,6 +273,11 @@ def check_credentials(probe):
     engines = (("單幣 Bot", plan["single"]), ("四大策略組合", plan["portfolio"]))
     summary = "；".join(f"{engine}：{source.label}" if source.exists() else f"{engine}：沒有金鑰檔"
                         for engine, source in engines)
+    folders = [source.label for _, source in engines if source.path.is_dir()]
+    if folders:
+        return Check("credentials", WARN, "OKX 模擬盤金鑰",
+                     f"{'、'.join(dict.fromkeys(folders))}是資料夾，不是檔案；程式會選到它，讀取時失敗，也不會改找別處",
+                     "在那個路徑放檔案（JSON）而不是資料夾，或把環境變數改成指向檔案。")
     dangling = [source.label for _, source in engines if source.kind == "env" and not source.exists()]
     if dangling:
         return Check("credentials", WARN, "OKX 模擬盤金鑰",
@@ -291,10 +320,9 @@ def check_tasks(probe):
             continue
         actions = row.get("actions")
         actions = [actions] if isinstance(actions, dict) else (actions or [])
-        text = " ".join(str(action.get(key) or "") for action in actions if isinstance(action, dict)
-                        for key in ("execute", "arguments", "workdir"))
+        actions = [action for action in actions if isinstance(action, dict)]
         state = f"{row.get('logon') or '?'}／{row.get('state') or '?'}"
-        if not _mentions_folder(text, probe.repo):
+        if not actions or not all(_action_points_here(action, probe.repo) for action in actions):
             checks.append(Check(f"task:{name}", WARN, name, f"已註冊，但指向別的資料夾（{state}）；它跑的不是這份程式",
                                 "在這個資料夾重新註冊：" + install))
         elif str(row.get("state") or "").lower() == "disabled":

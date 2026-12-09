@@ -25,18 +25,27 @@ BAT_NAME = "CatOS 網頁一鍵啟動.bat"
 # single-quoted string at ' and also at the typographic quotes (U+2018 to U+201B), so a folder
 # named "It’s mine" pasted into the script would run whatever follows the quote as code.
 LNK_ENV, START_ENV, ROOT_ENV = "CATOS_SHORTCUT_LNK", "CATOS_SHORTCUT_START", "CATOS_SHORTCUT_ROOT"
+DRAFT_ENV = "CATOS_SHORTCUT_DRAFT"
+# The Windows shortcut component only handles text of the system code page. The shortcut is
+# therefore saved under a plain ASCII name and renamed to the Chinese one afterwards, and it is
+# not saved at all when the component changed a path it was given (it turns other characters into "?").
 LNK_SCRIPT = (
     "$ErrorActionPreference = 'Stop'\n"
     "$ProgressPreference = 'SilentlyContinue'\n"
     "$wsh = New-Object -ComObject WScript.Shell\n"
-    f"$shortcut = $wsh.CreateShortcut($env:{LNK_ENV})\n"
+    f"$shortcut = $wsh.CreateShortcut($env:{DRAFT_ENV})\n"
     "$shortcut.TargetPath = 'powershell.exe'\n"
-    "$shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File \"' + "
+    "$arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File \"' + "
     f"$env:{START_ENV} + '\"'\n"
+    "$shortcut.Arguments = $arguments\n"
     f"$shortcut.WorkingDirectory = $env:{ROOT_ENV}\n"
+    f"if ($shortcut.Arguments -cne $arguments -or $shortcut.WorkingDirectory -cne $env:{ROOT_ENV}) "
+    "{ throw 'the shortcut component altered a path' }\n"
     "$shortcut.Description = 'CatOS Launcher (http://127.0.0.1:8770/)'\n"
     "$shortcut.IconLocation = 'shell32.dll,220'\n"
     "$shortcut.Save()\n"
+    f"try {{ Move-Item -LiteralPath $env:{DRAFT_ENV} -Destination $env:{LNK_ENV} -Force }}\n"
+    f"catch {{ Remove-Item -LiteralPath $env:{DRAFT_ENV} -Force -ErrorAction SilentlyContinue; throw }}\n"
 )
 
 
@@ -66,20 +75,33 @@ def bat_text(start_script):
 
 
 def install(desktop, *, run=subprocess.run):
-    """Create or replace the two shortcut files in ``desktop``; returns their paths."""
+    """Create or replace the two shortcut files in ``desktop``; returns their paths.
+
+    The .bat is written first, so it is there even when Windows refuses to make the .lnk
+    (``subprocess.CalledProcessError``).
+    """
     desktop = Path(desktop)
     lnk_path, bat_path = desktop / LNK_NAME, desktop / BAT_NAME
-    values = {LNK_ENV: str(lnk_path), START_ENV: str(START_SCRIPT), ROOT_ENV: str(PROJECT_ROOT)}
-    run(["powershell", "-NoProfile", "-EncodedCommand", _encoded(LNK_SCRIPT)], check=True,
-        env={**os.environ, **values})
     # UTF-8 without a byte-order mark: cmd reads a mark as part of the first command and prints
     # "'@echo' is not recognized". Line 2 switches the code page before the first non-ASCII line.
     bat_path.write_text(bat_text(START_SCRIPT), encoding="utf-8", newline="\r\n")
+    values = {LNK_ENV: str(lnk_path), DRAFT_ENV: str(desktop / f"catos-shortcut-{os.getpid()}.lnk"),
+              START_ENV: str(START_SCRIPT), ROOT_ENV: str(PROJECT_ROOT)}
+    run(["powershell", "-NoProfile", "-EncodedCommand", _encoded(LNK_SCRIPT)], check=True,
+        env={**os.environ, **values})
     return [lnk_path, bat_path]
 
 
-def main():
-    for path in install(desktop_dir()):
+def main(run=subprocess.run):
+    desktop = desktop_dir(run)
+    try:
+        created = install(desktop, run=run)
+    except subprocess.CalledProcessError:
+        print(f"The .lnk shortcut could not be created; the .bat is ready: {desktop / BAT_NAME}")
+        print("Windows cannot make a working shortcut when the desktop or CatOS folder path has characters "
+              "outside this computer's system code page. Double-click the .bat instead.")
+        return 1
+    for path in created:
         print(f"Successfully created: {path}")
     return 0
 

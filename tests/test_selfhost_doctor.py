@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -48,6 +49,7 @@ def _tree(root):
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.repo, self.home = self.tmp / "repo", self.tmp / "home"
         self.repo.mkdir()
         self.home.mkdir()
@@ -146,6 +148,14 @@ class MarketData(_Base):
         self.assertIn("XRP-USDT-SWAP 沒有資金費", check.detail)
         self.assertIn("ADA-USDT-SWAP 沒有資金費", check.detail)
 
+    def test_last_row_without_a_line_break_is_counted(self):
+        self.ready_repo()
+        candles = self.repo / "data" / "okx" / "btcdom-research" / "BTC-USDT-SWAP" / "candles_4h.csv"
+        candles.write_bytes(candles.read_bytes().rstrip(b"\n"))
+        self.assertEqual(doctor.check_market_data(self.probe()).status, doctor.OK)
+        candles.write_bytes(b"open_time_ms\n" + b"0\n" * (doctor.MIN_DAYS * doctor.BARS_PER_DAY - 2) + b"0")
+        self.assertEqual(doctor.check_market_data(self.probe()).status, doctor.WARN)
+
     def test_thresholds_are_the_ones_the_portfolio_loader_uses(self):
         ledger = (REPO / "catos_lite" / "ledger.py").read_text(encoding="utf-8")
         self.assertIn(f"len(self.common_days) >= {doctor.MIN_DAYS}", ledger)
@@ -216,6 +226,24 @@ class Credentials(_Base):
         check = doctor.check_credentials(self.probe(environ={"CATOS_OKX_DEMO_CREDENTIALS": str(key)}))
         self.assertEqual(check.status, doctor.OK)
         self.assertNotIn("my-keys.json", check.detail + check.fix)
+
+    def test_folder_where_a_key_file_should_be_is_a_warning(self):
+        """Both engines pick a folder that sits at the path and then fail to read it; nothing falls back."""
+        vault = self.tmp / "vault"
+        vault.mkdir()
+        _touch(self.home / ".catos" / "okx-demo-portfolio.json", SECRET.encode())
+        for variable in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV):
+            check = doctor.check_credentials(self.probe(environ={variable: str(vault)}))
+            self.assertEqual(check.status, doctor.WARN, variable)
+            self.assertIn(f"環境變數 {variable} 指到的檔案是資料夾", check.detail)
+            self.assertNotIn("vault", check.detail + check.fix)
+        (self.home / ".catos" / "okx-demo.json").mkdir()
+        default = doctor.check_credentials(self.probe())
+        self.assertEqual(default.status, doctor.WARN)
+        self.assertIn("~/.catos/okx-demo.json是資料夾", default.detail)
+        with mock.patch.object(Path, "home", lambda: self.home), mock.patch.dict("os.environ"):
+            os.environ.pop(doctor.SINGLE_KEY_ENV, None)
+            self.assertEqual(okx_demo.credentials_path(), self.home / ".catos" / "okx-demo.json")
 
     def test_chosen_file_equals_what_the_two_engines_resolve_on_every_layout(self):
         """Every mix of the four files and the two variables, against the functions that load the keys."""
@@ -345,9 +373,43 @@ class ScheduledTasks(_Base):
             check = doctor.check_tasks(self.probe(list_tasks=lambda row=row: [row]))[0]
             self.assertEqual(check.status, doctor.WARN, sibling)
             self.assertIn("指向別的資料夾", check.detail)
+        for sibling in (f"{self.repo} - 複製", f"{self.repo} - Copy", f"{self.repo} 備份", f"{self.repo} (2)"):
+            row = self.task("CatOS-Portfolio-SoakGuard-10m", sibling)
+            check = doctor.check_tasks(self.probe(list_tasks=lambda row=row: [row]))[0]
+            self.assertEqual(check.status, doctor.WARN, sibling)
+        spaced = self.tmp / "My CatOS"
+        for sibling in (f"{spaced} 2", f"{spaced} - Copy"):
+            row = self.task("CatOS-Portfolio-SoakGuard-10m", sibling)
+            check = doctor.check_tasks(self.probe(repo=spaced, list_tasks=lambda row=row: [row]))[0]
+            self.assertEqual(check.status, doctor.WARN, sibling)
+        own = self.task("CatOS-Portfolio-SoakGuard-10m", spaced)
+        self.assertEqual(doctor.check_tasks(self.probe(repo=spaced, list_tasks=lambda: [own]))[0].status, doctor.OK)
         quoted = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "Interactive", "actions": [
             {"execute": "cmd.exe", "arguments": f'/c "{self.repo}\\run.bat"', "workdir": ""}]}
         self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [quoted]))[0].status, doctor.OK)
+
+    def test_fields_that_disagree_do_not_count_as_this_folder(self):
+        other = f"{self.repo}-old"
+        cases = {
+            "interpreter from another checkout": {"execute": f"{other}\\.venv\\Scripts\\pythonw.exe",
+                                                  "arguments": "-B tools\\x.py", "workdir": str(self.repo)},
+            "working directory elsewhere": {"execute": f"{self.repo}\\.venv\\Scripts\\pythonw.exe",
+                                            "arguments": "-B tools\\x.py", "workdir": other},
+            "nothing names a folder": {"execute": "pythonw.exe", "arguments": "-B tools\\x.py", "workdir": ""},
+            "unquoted sibling in the arguments": {"execute": "cmd.exe", "arguments": f"/c {other}\\run.bat",
+                                                  "workdir": ""},
+        }
+        for label, action in cases.items():
+            row = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": [action]}
+            check = doctor.check_tasks(self.probe(list_tasks=lambda row=row: [row]))[0]
+            self.assertEqual(check.status, doctor.WARN, label)
+        here = {"execute": f"{self.repo}\\.venv\\Scripts\\pythonw.exe", "arguments": "", "workdir": str(self.repo)}
+        both = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U",
+                "actions": [here, cases["working directory elsewhere"]]}
+        self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [both]))[0].status, doctor.WARN)
+        system = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": [
+            {"execute": "C:\\Windows\\System32\\cmd.exe", "arguments": f"/c '{self.repo}\\run.bat'", "workdir": ""}]}
+        self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [system]))[0].status, doctor.OK)
 
     def test_disabled_task_is_a_warning_because_it_will_not_run(self):
         row = self.task("CatOS-IntelRadar-Scan-5m", self.repo, state="Disabled")

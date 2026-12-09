@@ -37,7 +37,7 @@ start.bat
 .venv\Scripts\python.exe scripts\setup_desktop_shortcut.py
 ```
 
-它會在桌面建立「CatOS 網頁一鍵啟動」的 `.lnk` 與 `.bat`，只覆寫這兩個檔，桌面上其他檔案不動。
+它會在桌面建立「CatOS 網頁一鍵啟動」的 `.lnk` 與 `.bat`，只覆寫這兩個檔，桌面上其他檔案不動。桌面或 CatOS 資料夾的路徑含有這台電腦系統字碼頁以外的字元時（例如英文版 Windows 上的中文使用者名稱），Windows 做不出能用的 `.lnk`，腳本會說明並只留下 `.bat`，用 `.bat` 啟動即可。
 
 ## 裝完就能用的，和還要自己補的
 
