@@ -90,7 +90,11 @@ function isV2NavItemActive(itemTo: string, currentPath: string): boolean {
   if (itemTo === "/radar" && currentPath === "/markets") return true;
   if (
     itemTo === "/intel-hub" &&
-    (currentPath === "/macro" || currentPath === "/derivatives" || currentPath === "/us-stocks")
+    (currentPath === "/intel-v2" ||
+      currentPath.startsWith("/intel-v2/") ||
+      currentPath === "/macro" ||
+      currentPath === "/derivatives" ||
+      currentPath === "/us-stocks")
   ) {
     return true;
   }

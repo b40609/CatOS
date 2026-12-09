@@ -29,6 +29,9 @@ if (typeof document !== "undefined") {
 const V2PerformancePage = lazy(() =>
   routeChunkLoaders.v2Performance().then((m) => ({ default: m.V2PerformancePage }))
 );
+const V2IntelEnginePage = lazy(() =>
+  routeChunkLoaders.v2IntelEngine().then((m) => ({ default: m.V2IntelEnginePage }))
+);
 
 // 既有專業子頁：懶載入掛進 .v2-legacy-host，維持全功能可用並支援整併分頁相容導向
 const RiskPage = lazy(() => routeChunkLoaders.risk().then((m) => ({ default: m.RiskManagement })));
@@ -151,8 +154,24 @@ function V2RouterView() {
   }, []);
 
   const isPerformance = path === "/performance" || path === "/review";
+  const intelRouteConfig =
+    path === "/intel-hub" || path === "/intel-v2"
+      ? { tab: "radar" as const, focusProof: false }
+      : path === "/intel-v2/cards"
+      ? { tab: "cards" as const, focusProof: false }
+      : path === "/intel-v2/proof"
+      ? { tab: "cards" as const, focusProof: true }
+      : path === "/intel-v2/options" || path === "/derivatives"
+      ? { tab: "options" as const, focusProof: false }
+      : path === "/intel-v2/onchain"
+      ? { tab: "onchain" as const, focusProof: false }
+      : path === "/macro"
+      ? { tab: "macro" as const, focusProof: false }
+      : path === "/us-stocks"
+      ? { tab: "us-stocks" as const, focusProof: false }
+      : null;
   const LegacyComp =
-    path === "/" || isPerformance
+    path === "/" || isPerformance || intelRouteConfig
       ? null
       : LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
 
@@ -173,6 +192,8 @@ function V2RouterView() {
       <Suspense fallback={<LoadingView />}>
         {isPerformance ? (
           <V2PerformancePage />
+        ) : intelRouteConfig ? (
+          <V2IntelEnginePage initialTab={intelRouteConfig.tab} focusProof={intelRouteConfig.focusProof} />
         ) : LegacyComp ? (
           <div className="v2-legacy-host">
             <AppShellBypassProvider>

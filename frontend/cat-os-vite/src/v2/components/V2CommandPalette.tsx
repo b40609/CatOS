@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "@/lib/router";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import { getRouteEnvScope, supportsEnvSwitcher } from "@/v2/lib/env-scope";
 import { BUILTIN_PROFILES, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { usePresence } from "@/v2/hooks/usePresence";
 
@@ -85,7 +86,10 @@ export function V2CommandPalette() {
       { id: "nav-val", group: "頁面導覽", label: "滾動驗證", keywords: "validation walk forward 驗證", icon: Repeat2, action: go("/validation") },
       { id: "nav-chart", group: "頁面導覽", label: "專業圖表", keywords: "pro chart kline 圖表", icon: CandlestickChart, action: go("/pro-chart") },
       { id: "nav-radar", group: "頁面導覽", label: "行情雷達", keywords: "radar markets 行情 雷達", icon: Radar, action: go("/radar") },
-      { id: "nav-intel", group: "頁面導覽", label: "即時市場情報", keywords: "intel macro options hyperliquid 情報 期權 總經", icon: Telescope, action: go("/intel-hub") },
+      { id: "nav-intel", group: "頁面導覽", label: "即時市場情報（intel-v2 全市場雷達）", keywords: "intel v2 macro options hyperliquid 情報 雷達 資金費 smf", icon: Telescope, action: go("/intel-hub") },
+      { id: "nav-intel-cards", group: "頁面導覽", label: "市場異動卡與勝率證明（/proof）", keywords: "intel v2 cards proof 異動卡 勝率 證明 事後檢討", icon: Radar, action: go("/intel-v2/proof") },
+      { id: "nav-intel-options", group: "頁面導覽", label: "期權實驗室（GEX · Greeks 曲面 · 損益試算）", keywords: "options lab gex dvol sabr greeks payoff 期權 曲面", icon: Telescope, action: go("/intel-v2/options") },
+      { id: "nav-intel-onchain", group: "頁面導覽", label: "鏈上籌碼與微結構（ETF · 巨鯨 · 六所深度）", keywords: "etf whales hyperliquid depth cvd liq 鏈上 籌碼 深度", icon: Telescope, action: go("/intel-v2/onchain") },
       { id: "nav-settings", group: "頁面導覽", label: "設定中心（獨立頁）", keywords: "settings 設定 系統", icon: Settings, action: go("/settings") },
     ];
 
@@ -194,6 +198,9 @@ export function V2CommandPalette() {
         action: () => {
           setOpen(false);
           setEnvMode("local");
+          if (!supportsEnvSwitcher(getRouteEnvScope(path))) {
+            toast.info("已切換交易環境為「虛擬」，將於總覽／策略／風控頁生效");
+          }
         },
       },
       {
@@ -205,6 +212,9 @@ export function V2CommandPalette() {
         action: () => {
           setOpen(false);
           setEnvMode("demo");
+          if (!supportsEnvSwitcher(getRouteEnvScope(path))) {
+            toast.info("已切換交易環境為「OKX 模擬」，將於總覽／策略／風控頁生效");
+          }
         },
       },
     ];

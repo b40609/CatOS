@@ -1,6 +1,6 @@
 import { positionSide } from "@/lib/format";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Lock, OctagonX, ScrollText, ShieldCheck, Unlock } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
@@ -13,6 +13,7 @@ import { LogsContent } from "@/pages/logs";
 import { RISK_STATUS_META } from "@/components/catos/v0-bot-table";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
 import { useCatStore } from "@/state/catStore";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import type { DecimalString, EventLevel } from "@/contracts";
 import {
   compareDecimal,
@@ -107,10 +108,24 @@ function qty(value: DecimalString | null | undefined): string {
 }
 
 export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskHubTab } = {}) {
+  const envMode = useV2WorkspaceStore((s) => s.envMode);
+  const setEnvMode = useV2WorkspaceStore((s) => s.setEnvMode);
   const [tab, setTab] = useState<RiskHubTab>(initialTab);
+  const prevEnvRef = useRef(envMode);
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+  // 頂欄環境切換即時聯動：切 OKX 實盤自動開啟實盤檢核；切回虛擬／OKX 模擬回到風控總覽並重排主角
+  useEffect(() => {
+    const prev = prevEnvRef.current;
+    prevEnvRef.current = envMode;
+    if (prev === envMode) return;
+    if (envMode === "live") {
+      setTab("live");
+    } else {
+      setTab((curr) => (curr === "live" ? "overview" : curr));
+    }
+  }, [envMode]);
   const risk = useCatStore((s) => s.risk);
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
@@ -235,76 +250,69 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
         ]
       : [];
 
-  return (
-    <AppShell>
-      {/* 頁內三分頁：風控總覽 · 實盤檢核 · 事件日誌 */}
-      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="帳戶風控系統分頁">
-        {RISK_TABS.map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setTab(t.id)}
-              className={cn(
-                "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                active
-                  ? "border-primary/60 bg-primary/15 text-primary font-semibold"
-                  : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Icon className="size-3.5" />
-              <span>{t.label}</span>
-            </button>
-          );
-        })}
+  const okxDemoRiskBlocks = (
+    <div data-testid="risk-okx-demo-section" className="mt-3 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2">
+          <span
+            className="size-1.5 rounded-full shrink-0"
+            style={{ background: envMode === "demo" ? "var(--v2-up)" : "var(--v2-muted)" }}
+          />
+          <span className="text-t2 font-semibold text-foreground">
+            OKX 模擬盤四大策略組合風控
+          </span>
+          {envMode === "demo" && (
+            <span className="rounded-full border border-up/40 bg-up/12 px-2 py-0.5 text-t1 font-medium text-up">
+              當前環境焦點
+            </span>
+          )}
+        </div>
+        {envMode !== "demo" && (
+          <button
+            type="button"
+            onClick={() => setEnvMode("demo")}
+            className="text-t1 text-primary hover:underline cursor-pointer"
+          >
+            切換至 OKX 模擬並置頂
+          </button>
+        )}
       </div>
-
-      {tab === "live" && <LiveGateContent />}
-      {tab === "logs" && <LogsContent />}
-      {tab === "overview" && (
-        <>
-      <PageHead
-        code="guardian // risk-engine"
-        title="帳戶風控系統"
-        desc="台北 00:00 日基準 · Soft／Hard 與 Kill 鎖存人工解除"
-        right={
-          statusMeta && risk ? (
-            <span className={cn("rounded border px-2 py-0.5 font-mono text-t2 font-bold", statusMeta.className)}>
-              {statusMeta.label} · {risk.derived.can_increase ? "可增倉" : "禁增倉"}
-            </span>
-          ) : (
-            <span className="rounded border border-border/80 bg-secondary/80 px-2 py-0.5 font-mono text-t2 text-muted-foreground">
-              尚無風控觀測
-            </span>
-          )
-        }
-      />
-
-      {/* ==================== Kill-Switch（工作包 B） ==================== */}
-      <Panel
-        title={
-          <div className="flex items-center gap-2">
-            <OctagonX className="size-4 text-red-400" />
-            <span>Kill-Switch 總開關</span>
-          </div>
-        }
-        meta={<span className="font-mono text-t2 text-muted-foreground">觸發任何人可按 · 解除只限你本人</span>}
-      >
-        <KillSwitchPanel />
-      </Panel>
-
       <OkxDemoPortfolioRiskPanel />
-
       <CorePortfolioRiskActionsPanel />
+    </div>
+  );
+
+  const localR1RiskBlocks = (
+    <div data-testid="risk-local-r1-section" className="mt-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2">
+          <span
+            className="size-1.5 rounded-full shrink-0"
+            style={{ background: envMode === "local" ? "var(--v2-accent)" : "var(--v2-muted)" }}
+          />
+          <span className="text-t2 font-semibold text-foreground">
+            本機合成模擬 · R1 風控期間與曝險
+          </span>
+          {envMode === "local" && (
+            <span className="rounded-full border border-primary/45 bg-primary/12 px-2 py-0.5 text-t1 font-medium text-primary">
+              當前環境焦點
+            </span>
+          )}
+        </div>
+        {envMode !== "local" && (
+          <button
+            type="button"
+            onClick={() => setEnvMode("local")}
+            className="text-t1 text-primary hover:underline cursor-pointer"
+          >
+            切換至虛擬環境並置頂
+          </button>
+        )}
+      </div>
 
       {/* ==================== R1 風控期間＋曝險：同一張面板、同一條欄線 ==================== */}
       {risk && derived && limits ? (
         <StatStrip
-          className="mt-3"
           head="R1 風控期間與曝險"
           meta={<span className="font-mono text-t2 text-muted-foreground">台北 00:00 切日 · 鎖存只能人工恢復</span>}
           items={r1Items}
@@ -321,7 +329,7 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
           }
         />
       ) : (
-        <Panel title="R1 風控期間與曝險" className="mt-3">
+        <Panel title="R1 風控期間與曝險">
           <p className="py-6 text-center font-mono text-xs text-muted-foreground">{emptyText}</p>
         </Panel>
       )}
@@ -431,6 +439,129 @@ export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskH
           </div>
         </Panel>
       </div>
+    </div>
+  );
+
+  return (
+    <AppShell>
+      {/* 頁內三分頁：風控總覽 · 實盤檢核 · 事件日誌 */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="帳戶風控系統分頁">
+          {RISK_TABS.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
+                  active
+                    ? "border-primary/60 bg-primary/15 text-primary font-semibold"
+                    : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <span
+          data-testid="risk-env-indicator"
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-t1 text-muted-foreground"
+        >
+          <span
+            className="size-1.5 rounded-full shrink-0"
+            style={{
+              background:
+                envMode === "live"
+                  ? "var(--v2-down)"
+                  : envMode === "demo"
+                  ? "var(--v2-up)"
+                  : "var(--v2-accent)",
+            }}
+          />
+          <span>
+            {envMode === "live"
+              ? "頂欄環境：OKX 實盤（程式層硬鎖）"
+              : envMode === "local"
+              ? "頂欄環境：虛擬（本機 R1 置頂）"
+              : "頂欄環境：OKX 模擬盤（組合風控置頂）"}
+          </span>
+        </span>
+      </div>
+
+      {tab === "live" && <LiveGateContent />}
+      {tab === "logs" && <LogsContent />}
+      {tab === "overview" && (
+        <>
+      <PageHead
+        code="guardian // risk-engine"
+        title="帳戶風控系統"
+        desc="台北 00:00 日基準 · Soft／Hard 與 Kill 鎖存人工解除"
+        right={
+          statusMeta && risk ? (
+            <span className={cn("rounded border px-2 py-0.5 font-mono text-t2 font-bold", statusMeta.className)}>
+              {statusMeta.label} · {risk.derived.can_increase ? "可增倉" : "禁增倉"}
+            </span>
+          ) : (
+            <span className="rounded border border-border/80 bg-secondary/80 px-2 py-0.5 font-mono text-t2 text-muted-foreground">
+              尚無風控觀測
+            </span>
+          )
+        }
+      />
+
+      {envMode === "live" && (
+        <div
+          data-testid="risk-live-lock-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-down/35 bg-down/[0.08] px-3.5 py-2.5 text-t2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="size-3.5 shrink-0 text-down" />
+            <span className="font-semibold text-foreground">OKX 實盤 · 程式層硬鎖保護中</span>
+            <span className="text-muted-foreground">實盤連線與下單未開放，可前往「實盤檢核」檢視放行條件。</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab("live")}
+            className="rounded-md border border-down/40 bg-down/15 px-2.5 py-1 text-t1 font-medium text-down hover:bg-down/25 cursor-pointer shrink-0"
+          >
+            切至實盤檢核
+          </button>
+        </div>
+      )}
+
+      {/* ==================== Kill-Switch（工作包 B） ==================== */}
+      <Panel
+        title={
+          <div className="flex items-center gap-2">
+            <OctagonX className="size-4 text-red-400" />
+            <span>Kill-Switch 總開關</span>
+          </div>
+        }
+        meta={<span className="font-mono text-t2 text-muted-foreground">觸發任何人可按 · 解除只限你本人</span>}
+      >
+        <KillSwitchPanel />
+      </Panel>
+
+      {/* 依頂欄環境動態排位：虛擬置頂本機 R1；OKX 模擬置頂組合風控（兩區始終保留可查） */}
+      {envMode === "local" ? (
+        <>
+          {localR1RiskBlocks}
+          {okxDemoRiskBlocks}
+        </>
+      ) : (
+        <>
+          {okxDemoRiskBlocks}
+          {localR1RiskBlocks}
+        </>
+      )}
         </>
       )}
     </AppShell>

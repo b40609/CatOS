@@ -11,6 +11,7 @@ import { isPreviewPickMode } from "@/adapters/showcase-mode";
 
 const rawRouteChunkLoaders = {
   v2Performance: () => import("@/v2/pages/V2PerformancePage"),
+  v2IntelEngine: () => import("@/v2/pages/V2IntelEnginePage"),
   performance: () => import("@/pages/performance"),
   risk: () => import("@/pages/risk"),
   strategies: () => import("@/pages/strategies"),
@@ -51,6 +52,7 @@ function memoLoader<K extends RouteLoaderKey>(key: K): () => LoaderReturn<K> {
 
 export const routeChunkLoaders = {
   v2Performance: memoLoader("v2Performance"),
+  v2IntelEngine: memoLoader("v2IntelEngine"),
   performance: memoLoader("performance"),
   risk: memoLoader("risk"),
   strategies: memoLoader("strategies"),
@@ -106,6 +108,11 @@ const PATH_TO_LOADER_BASE: Record<string, RouteLoaderKey> = {
   "/research-lab": "researchLab",
   "/account": "account",
   "/intel-hub": "intelHub",
+  "/intel-v2": "v2IntelEngine",
+  "/intel-v2/cards": "v2IntelEngine",
+  "/intel-v2/proof": "v2IntelEngine",
+  "/intel-v2/options": "v2IntelEngine",
+  "/intel-v2/onchain": "v2IntelEngine",
   "/macro": "intelHub",
   "/derivatives": "intelHub",
   "/us-stocks": "intelHub",
@@ -128,6 +135,17 @@ export function resolveRouteLoaderKey(
   const path = cleanRoutePath(rawPath);
   if (mode === "v2" && (path === "/performance" || path === "/review")) {
     return "v2Performance";
+  }
+  if (
+    mode === "v2" &&
+    (path === "/intel-hub" ||
+      path === "/intel-v2" ||
+      path.startsWith("/intel-v2/") ||
+      path === "/macro" ||
+      path === "/derivatives" ||
+      path === "/us-stocks")
+  ) {
+    return "v2IntelEngine";
   }
   return PATH_TO_LOADER_BASE[path] ?? (path.startsWith("/strategy/") ? "strategyDetail" : undefined);
 }
@@ -175,13 +193,17 @@ export function prefetchRoute(rawPath: string): void {
     void import("@/adapters/pro-analytics-adapter")
       .then((m) => Promise.all([m.fetchProCatalog(), m.fetchLiveCandles("BTC-USDT-SWAP", "4H", 300, false)]))
       .catch(() => {});
-  } else if (path === "/intel-hub" || path === "/macro") {
+  } else if (path === "/intel-hub" || path === "/intel-v2" || path.startsWith("/intel-v2/")) {
+    void import("@/adapters/intel-v2-adapter")
+      .then((m) => Promise.all([m.fetchIntelV2StatusData(false), m.fetchIntelV2Radar(false)]))
+      .catch(() => {});
+  } else if (path === "/macro") {
     void import("@/adapters/pro-analytics-adapter")
       .then((m) => m.fetchLiveMacro(false))
       .catch(() => {});
   } else if (path === "/derivatives") {
-    void import("@/adapters/pro-analytics-adapter")
-      .then((m) => m.fetchLiveOptions("BTC", false))
+    void import("@/adapters/intel-v2-adapter")
+      .then((m) => m.fetchIntelV2Options("BTC", false, false))
       .catch(() => {});
   } else if (path === "/us-stocks") {
     void import("@/adapters/pro-analytics-adapter")

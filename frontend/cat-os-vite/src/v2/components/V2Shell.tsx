@@ -439,7 +439,11 @@ export function V2Shell({ children }: V2ShellProps) {
             ).map((item) => {
               const Icon = item.icon;
               const active =
-                item.to === "__settings__" ? settingsModalOpen || path === "/settings" : path === item.to;
+                item.to === "__settings__"
+                  ? settingsModalOpen || path === "/settings"
+                  : item.to === "/intel-hub"
+                  ? path === "/intel-hub" || path === "/intel-v2" || path.startsWith("/intel-v2/")
+                  : path === item.to;
               return (
                 <button
                   key={item.to}

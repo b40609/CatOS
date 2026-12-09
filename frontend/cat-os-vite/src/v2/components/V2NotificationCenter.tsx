@@ -634,7 +634,7 @@ export function V2NotificationCenter() {
                     <button
                       key={String(card.card_id ?? card.id ?? `${sym}-${idx}`)}
                       type="button"
-                      onClick={() => go("/radar")}
+                      onClick={() => go("/intel-v2/cards")}
                       className="w-full rounded-lg p-2.5 text-left transition-colors hover:bg-white/[0.04] cursor-pointer"
                       style={{ border: "1px solid var(--v2-border)", background: "var(--v2-surface)" }}
                     >
@@ -702,20 +702,20 @@ export function V2NotificationCenter() {
             <div className="grid grid-cols-2 gap-1.5 pt-1">
               <button
                 type="button"
-                onClick={() => go("/radar")}
+                onClick={() => go("/intel-v2/proof")}
                 className="flex items-center justify-center gap-1 rounded-lg py-2 text-t1 font-medium text-muted-foreground hover:text-foreground hover:bg-white/[0.04] transition-colors cursor-pointer"
                 style={{ border: "1px solid var(--v2-border)" }}
               >
-                <span>行情雷達</span>
+                <span>勝率證明 /proof</span>
                 <ExternalLink className="size-3" />
               </button>
               <button
                 type="button"
-                onClick={() => go("/intel-hub")}
+                onClick={() => go("/intel-v2")}
                 className="flex items-center justify-center gap-1 rounded-lg py-2 text-t1 font-medium text-muted-foreground hover:text-foreground hover:bg-white/[0.04] transition-colors cursor-pointer"
                 style={{ border: "1px solid var(--v2-border)" }}
               >
-                <span>即時市場情報</span>
+                <span>情報引擎總覽</span>
                 <ExternalLink className="size-3" />
               </button>
             </div>

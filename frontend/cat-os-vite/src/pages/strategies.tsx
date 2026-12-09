@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Cpu, Layers, Play, Radio } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUpRight, Cpu, Layers, Lock, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
@@ -132,11 +132,14 @@ export const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof La
 ];
 
 export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab | string } = {}) {
+  const envMode = useV2WorkspaceStore((s) => s.envMode);
+  const setEnvMode = useV2WorkspaceStore((s) => s.setEnvMode);
   const pendingStrategyTab = useV2WorkspaceStore((s) => s.pendingStrategyTab);
   const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
   const [tab, setTab] = useState<StrategyHubTab>(() =>
     normalizeStrategyHubTab(pendingStrategyTab ?? initialTab),
   );
+  const prevEnvRef = useRef(envMode);
   useEffect(() => {
     if (pendingStrategyTab) {
       setTab(normalizeStrategyHubTab(pendingStrategyTab));
@@ -145,6 +148,17 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
     }
     setTab(normalizeStrategyHubTab(initialTab));
   }, [initialTab, pendingStrategyTab, setPendingStrategyTab]);
+  // 頂欄環境切換即時聯動：在策略頁切換 虛擬 ↔ OKX 模擬 時自動對應分頁
+  useEffect(() => {
+    const prev = prevEnvRef.current;
+    prevEnvRef.current = envMode;
+    if (prev === envMode) return;
+    if (envMode === "local") {
+      setTab("local");
+    } else if (envMode === "demo") {
+      setTab((curr) => (curr === "local" ? "catalog" : curr));
+    }
+  }, [envMode]);
   const instances = useInstances(15000);
   const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
@@ -256,30 +270,114 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
   return (
     <AppShell>
       {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤（移除無確認字組合預設套用分頁） */}
-      <div className="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
-        {STRATEGY_TABS.map((t) => {
-          const Icon = t.icon;
-          const active = tab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setTab(t.id)}
-              className={cn(
-                "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                active
-                  ? "border-primary/60 bg-primary/15 text-primary font-semibold"
-                  : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Icon className="size-3.5" />
-              <span>{t.label}</span>
-            </button>
-          );
-        })}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
+          {STRATEGY_TABS.map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setTab(t.id);
+                  if (t.id === "local" && envMode !== "local") {
+                    prevEnvRef.current = "local";
+                    setEnvMode("local");
+                  } else if (t.id === "demo" && envMode === "local") {
+                    prevEnvRef.current = "demo";
+                    setEnvMode("demo");
+                  }
+                }}
+                className={cn(
+                  "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
+                  active
+                    ? "border-primary/60 bg-primary/15 text-primary font-semibold"
+                    : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className="size-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <span
+          data-testid="strategies-env-indicator"
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-t1 text-muted-foreground"
+        >
+          <span
+            className="size-1.5 rounded-full shrink-0"
+            style={{
+              background:
+                envMode === "live"
+                  ? "var(--v2-down)"
+                  : envMode === "demo"
+                  ? "var(--v2-up)"
+                  : "var(--v2-accent)",
+            }}
+          />
+          <span>
+            {envMode === "live"
+              ? "頂欄環境：OKX 實盤（程式層硬鎖）"
+              : envMode === "local"
+              ? "頂欄環境：虛擬（本機合成模擬）"
+              : "頂欄環境：OKX 模擬盤"}
+          </span>
+        </span>
       </div>
+
+      {envMode === "live" && (
+        <div
+          data-testid="strategies-live-lock-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-down/35 bg-down/[0.08] px-3.5 py-2.5 text-t2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="size-3.5 shrink-0 text-down" />
+            <span className="font-semibold text-foreground">OKX 實盤 · 程式層硬鎖保護中</span>
+            <span className="text-muted-foreground">
+              尚未開放實盤策略部署或送單，下方維持檢視研究庫與模擬盤狀態。
+            </span>
+          </div>
+          <Link
+            to="/live"
+            className="inline-flex items-center gap-1 rounded-md border border-down/40 bg-down/15 px-2.5 py-1 text-t1 font-medium text-down hover:bg-down/25 shrink-0"
+          >
+            <span>前往實盤檢核</span>
+            <ArrowUpRight className="size-3" />
+          </Link>
+        </div>
+      )}
+
+      {envMode === "local" && tab !== "local" && (
+        <div
+          data-testid="strategies-local-hint-banner"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/[0.06] px-3.5 py-2 text-t2"
+        >
+          <span className="text-muted-foreground">
+            目前頂欄環境為 <strong className="text-foreground">虛擬（本機模擬）</strong>；下方「我的策略」顯示的是 OKX 模擬盤組合。
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTab("local")}
+              className="rounded-md border border-primary/45 bg-primary/15 px-2.5 py-1 text-t1 font-medium text-primary hover:bg-primary/25 cursor-pointer"
+            >
+              切至本機模擬盤
+            </button>
+            <button
+              type="button"
+              onClick={() => setEnvMode("demo")}
+              className="rounded-md border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-t1 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              改切 OKX 模擬
+            </button>
+          </div>
+        </div>
+      )}
 
       {tab === "demo" && (
         <Suspense fallback={<div className="py-6 text-center text-t2 text-muted-foreground">載入 OKX 模擬盤中…</div>}>

@@ -1,10 +1,11 @@
 import { positionSide } from "@/lib/format";
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, Save } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, Lock, Save } from "lucide-react";
 import { toast } from "sonner";
 import { StatStrip } from "@/components/catos/stat-strip";
 import { AppShell } from "@/components/catos/shell";
 import { Link, useRouter } from "@/lib/router";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import {
   Card,
   EmptyHint,
@@ -47,6 +48,8 @@ function since(iso: string | null | undefined, now: number): string {
 
 function StrategyDetailPage() {
   const { path } = useRouter();
+  const envMode = useV2WorkspaceStore((s) => s.envMode);
+  const setEnvMode = useV2WorkspaceStore((s) => s.setEnvMode);
   const sid = decodeURIComponent(path.replace(/^\/strategy\//, ""));
   const list = useInstances(15000);
   const [inst, setInst] = useState<StrategyInstance | null>(null);
@@ -97,6 +100,43 @@ function StrategyDetailPage() {
     <AppShell>
       <div className="w-full space-y-3">
         <Back />
+        {envMode !== "demo" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.10] bg-white/[0.03] px-3.5 py-2 text-t2">
+            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+              {envMode === "live" && <Lock className="size-3.5 text-down shrink-0" />}
+              {envMode === "live"
+                ? "OKX 實盤程式層硬鎖保護中；本詳情頁固定檢視 OKX 模擬盤組合策略。"
+                : "頂欄目前為「虛擬（本機模擬）」；本詳情頁屬於 OKX 模擬盤組合策略。"}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {envMode === "local" && (
+                <Link
+                  to="/bots"
+                  className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/12 px-2.5 py-1 text-t1 font-medium text-primary hover:bg-primary/20"
+                >
+                  <span>前往本機模擬盤</span>
+                  <ArrowUpRight className="size-3" />
+                </Link>
+              )}
+              {envMode === "live" && (
+                <Link
+                  to="/live"
+                  className="inline-flex items-center gap-1 rounded-md border border-down/40 bg-down/12 px-2.5 py-1 text-t1 font-medium text-down hover:bg-down/20"
+                >
+                  <span>前往實盤檢核</span>
+                  <ArrowUpRight className="size-3" />
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={() => setEnvMode("demo")}
+                className="rounded-md border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-t1 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                切回 OKX 模擬
+              </button>
+            </div>
+          </div>
+        )}
         <section className="overflow-hidden rounded-md border border-border bg-surface">
           <div className="h-0.5 w-full" style={{ background: color }} />
           <div className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
