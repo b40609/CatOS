@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Eye, EyeOff, RefreshCw, WifiOff, X } from "lucide-react";
 import { useCatStore } from "@/state/catStore";
 import { StateAdapter } from "@/state/stateAdapter";
@@ -304,6 +304,27 @@ export function computeCleanXTicks(
   return picked;
 }
 
+/** 依左欄淨高度、字體縮放（支援 85–125 百分比或 0.85–1.25 倍率）與是否顯示虧損進度條，計算安全無裁切的漸進細節層級（0..4） */
+export function computeLeftDetailTier(
+  leftClientH: number,
+  fontScale: number,
+  hasRiskBar: boolean
+): 0 | 1 | 2 | 3 | 4 {
+  const normalized = Number.isFinite(fontScale) && fontScale > 0
+    ? fontScale > 10
+      ? fontScale / 100
+      : fontScale
+    : 1;
+  const scale = Math.max(0.85, normalized);
+  const riskBarReserve = hasRiskBar ? 18 : 0;
+  const normH = (leftClientH - riskBarReserve) / scale;
+  if (normH >= 640) return 4;
+  if (normH >= 510) return 3;
+  if (normH >= 425) return 2;
+  if (normH >= 340) return 1;
+  return 0;
+}
+
 /**
  * 需求 4（2A）：帳戶權益進階卡片（方案 A 靜謐雙欄精修 + 放大漸進細節 + 圖層選單 + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
@@ -345,6 +366,13 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
+  const rawFontScale = useV2ThemeStore((s) => s.config.fontScale);
+  const fontScale =
+    Number.isFinite(rawFontScale) && rawFontScale > 0
+      ? rawFontScale > 10
+        ? rawFontScale / 100
+        : rawFontScale
+      : 1;
   const isZh = lang !== "en";
 
   const [range, setRange] = useState<RangeKey>("ALL");
@@ -413,44 +441,46 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const [errorByInst, setErrorByInst] = useState<Record<string, string>>({});
 
   const wrapRef = useRef<HTMLDivElement>(null);
+  const leftBoxRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
+  const stableLeftSize = useStableSize(leftBoxRef, { width: 260, height: 326 }, 2);
   const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
   const [heightTier, setHeightTier] = useState<"expanded" | "full" | "compact" | "micro">("compact");
 
   useEffect(() => {
     const h = stableCardSize.height;
     if (h <= 0) return;
-    // 四段遲滯區間（micro / compact / full / expanded）：防止臨界縮放抖動，放大時自動釋放更多細節
+    // 依左欄可用淨高與字體縮放同步判定四段遲滯高度檔位，避免字體放大或警示條導致臨界裁切
+    const normCardH = h / Math.max(0.85, fontScale);
     setHeightTier((prev) => {
       if (prev === "micro") {
-        if (h >= 504) return "expanded";
-        if (h >= 392) return "full";
-        if (h >= 290) return "compact";
+        if (normCardH >= 560) return "expanded";
+        if (normCardH >= 400) return "full";
+        if (normCardH >= 302) return "compact";
         return "micro";
       }
       if (prev === "compact") {
-        if (h < 274) return "micro";
-        if (h >= 504) return "expanded";
-        if (h >= 392) return "full";
+        if (normCardH < 284) return "micro";
+        if (normCardH >= 560) return "expanded";
+        if (normCardH >= 400) return "full";
         return "compact";
       }
       if (prev === "full") {
-        if (h < 274) return "micro";
-        if (h < 376) return "compact";
-        if (h >= 504) return "expanded";
+        if (normCardH < 284) return "micro";
+        if (normCardH < 384) return "compact";
+        if (normCardH >= 560) return "expanded";
         return "full";
       }
       // expanded
-      if (h < 274) return "micro";
-      if (h < 376) return "compact";
-      if (h < 484) return "full";
+      if (normCardH < 284) return "micro";
+      if (normCardH < 384) return "compact";
+      if (normCardH < 540) return "full";
       return "expanded";
     });
-  }, [stableCardSize.height]);
+  }, [stableCardSize.height, fontScale]);
 
   const cardW = stableCardSize.width;
-  const cardH = stableCardSize.height;
   const chartSize = {
     w: Math.max(200, stableChartSize.width),
     h: Math.max(72, stableChartSize.height),
@@ -458,8 +488,6 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const isMicroH = heightTier === "micro";
   const isCompactH = heightTier === "compact" || isMicroH;
   const isExpandedH = heightTier === "expanded";
-  const isTallExpanded = isExpandedH && cardH >= 600;
-  const isSpacious = isExpandedH || (heightTier === "full" && cardW >= 960 && cardH >= 425);
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -1379,6 +1407,71 @@ export const V2EquityCard = memo(function V2EquityCard() {
     Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
     (baselineKnown && dayPct !== null && dayPct < 0);
 
+  // 雙重零裁切防線：1) 依左欄真實淨高與字體縮放計算漸進詳情層級 0..4；2) 掛載/縮放後同步實測 scrollHeight，溢位自動退階，連 tier 0 仍溢位則強制退入 micro 態
+  const [overflowClamp, setOverflowClamp] = useState(0);
+  const [forceMicro, setForceMicro] = useState(false);
+  const effectiveMicroH = isMicroH || forceMicro;
+  const rawDetailTier: 0 | 1 | 2 | 3 | 4 = effectiveMicroH
+    ? 0
+    : !isWide
+    ? 2
+    : computeLeftDetailTier(stableLeftSize.height, fontScale, showRiskProgressBar);
+
+  useEffect(() => {
+    setOverflowClamp(0);
+    setForceMicro(false);
+  }, [
+    stableLeftSize.height,
+    stableLeftSize.width,
+    showRiskProgressBar,
+    fontScale,
+    isWide,
+    isMicroH,
+    Boolean(freshness?.alertMessage),
+  ]);
+
+  const effectiveDetailTier = Math.max(0, rawDetailTier - overflowClamp) as 0 | 1 | 2 | 3 | 4;
+
+  // 在瀏覽器繪製前同步檢核左欄實際內容高度，任何邊界組合（含字體放大＋斷線橫幅＋虧損條）絕不發生底部削頭裁切
+  const useSafeLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  useSafeLayoutEffect(() => {
+    if (!isWide || effectiveMicroH) return;
+    const el = leftBoxRef.current;
+    if (!el || el.clientHeight <= 0) return;
+    if (el.scrollHeight > el.clientHeight + 1) {
+      if (effectiveDetailTier > 0) {
+        setOverflowClamp((c) => c + 1);
+      } else {
+        setForceMicro(true);
+      }
+    }
+  });
+
+  const showRiskBuffer = effectiveDetailTier >= 1;
+  const showRangeStats = effectiveDetailTier >= 2;
+  const showStructureDetails = effectiveDetailTier >= 3;
+  const showPortfolioBrief = effectiveDetailTier >= 4;
+  const isSpacious = effectiveDetailTier >= 2;
+  const isTallExpanded = effectiveDetailTier >= 4;
+
+  // 日損風控狀態語意色（虧損消耗中不再與正收益共用翠綠，也不出現「灰點＋綠條」矛盾）
+  const riskTone = useMemo(() => {
+    const isLocked = Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched));
+    if (isLocked || (lossUsedRatio !== null && lossUsedRatio >= 85)) {
+      return { dot: "var(--v2-down)", text: "var(--v2-down)", bar: "var(--v2-down)" };
+    }
+    if (lossUsedRatio !== null && lossUsedRatio >= 50) {
+      return { dot: "var(--v2-warn)", text: "var(--v2-warn)", bar: "var(--v2-warn)" };
+    }
+    if (lossUsedRatio !== null && dayPct !== null && dayPct < 0) {
+      return { dot: "var(--v2-accent)", text: "var(--v2-fg)", bar: "var(--v2-accent)" };
+    }
+    if (hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0) {
+      return { dot: "var(--v2-up)", text: "var(--v2-up)", bar: "var(--v2-up)" };
+    }
+    return { dot: "var(--v2-dim)", text: "var(--v2-muted)", bar: "var(--v2-dim)" };
+  }, [pf, pfData?.kill_switch_engaged, pfData?.disaster_latched, lossUsedRatio, dayPct, hardLimitPct, baselineKnown]);
+
   // X 軸金融整點刻度（依圖表寬度自適應 3–7 格，放大時自然展開更多時間標尺）
   const xTicks = useMemo(() => {
     if (times.length < 2) return [];
@@ -1433,7 +1526,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
     <div
       ref={wrapRef}
       data-testid="v2-equity-card"
-      data-scale-tier={heightTier}
+      data-scale-tier={effectiveMicroH ? "micro" : heightTier}
       className="flex h-full min-h-0 flex-col"
     >
       {/* 卡片標頭：整合環境副標籤去重複行，底部極細收束線與左欄分隔線連成完整結構 */}
@@ -1570,12 +1663,14 @@ export const V2EquityCard = memo(function V2EquityCard() {
             : undefined
         }
       >
-        {/* 左欄：總權益與沉靜資金條 → 精簡/條件展開日損安全墊 → 2×2 工整帳本 →（放大態）區間績效統計 */}
+        {/* 左欄：總權益與沉靜資金條 → 精簡/條件展開日損安全墊 → 2×2 工整帳本 →（放大態）漸進細節 */}
         <div
+          ref={leftBoxRef}
           data-testid="v2-equity-left"
+          data-detail-tier={effectiveDetailTier}
           className={`${
             isWide
-              ? "flex min-h-0 flex-col overflow-y-auto v2-scroll border-r border-white/[0.055]"
+              ? "flex min-h-0 flex-col overflow-hidden border-r border-white/[0.055]"
               : "border-b border-white/[0.055]"
           } ${
             isMicroH
@@ -1583,15 +1678,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
               : isCompactH
               ? "px-4 py-2.5 gap-2.5"
               : isTallExpanded
-              ? "px-5 py-5 gap-5"
+              ? "px-5 py-5 gap-4"
               : isExpandedH
-              ? "px-5 py-4 gap-4"
-              : "px-5 py-3.5 gap-3.5"
+              ? "px-5 py-4 gap-3.5"
+              : "px-5 py-3.5 gap-3"
           }`}
         >
           {/* 1. 總權益與今日損益（金額同行右側接隱私小眼睛，零多餘重複小標） */}
           <div>
-            {isMicroH ? (
+            {effectiveMicroH ? (
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2 flex-wrap min-w-0">
                   <span className="v2-num v2-display text-lg font-bold tracking-tight text-foreground leading-none">
@@ -1677,7 +1772,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
             {/* 沉靜瑞士色階 100% 資金結構條（中文無襯線、僅數字套 .v2-num；放大態自動展開精準金額明細） */}
             {!focusedInstance && structureSegments.length > 0 && (
               <div
-                className={`${isMicroH ? "mt-2 space-y-1" : isCompactH ? "mt-2 space-y-1" : "mt-3 space-y-1.5"}`}
+                className={`${effectiveMicroH ? "mt-2 space-y-1" : isCompactH ? "mt-2 space-y-1" : "mt-3 space-y-1.5"}`}
                 data-testid="v2-equity-structure-bar"
               >
                 <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.05]">
@@ -1701,7 +1796,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   ))}
                 </div>
 
-                {isExpandedH ? (
+                {showStructureDetails ? (
                   <div className="pt-1 space-y-1" data-testid="v2-equity-structure-details">
                     {structureSegments.map((seg) => {
                       const active = hoveredScale === seg.id;
@@ -1777,8 +1872,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
             )}
           </div>
 
-          {/* 微型態 (< 274px)：單行精簡風控摘要，絕不截斷 */}
-          {isMicroH ? (
+          {/* 微型態 (< 284px 或極端防裁切退讓)：單行精簡風控摘要，絕不截斷 */}
+          {effectiveMicroH ? (
             <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.055] text-t1">
               <span className="text-muted-foreground truncate">
                 槓桿{" "}
@@ -1842,34 +1937,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   <div className="inline-flex items-center gap-1.5 min-w-0">
                     <span
                       className="size-1.5 rounded-full shrink-0"
-                      style={{
-                        background:
-                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
-                            ? "var(--v2-down)"
-                            : lossUsedRatio !== null && lossUsedRatio >= 85
-                            ? "var(--v2-down)"
-                            : lossUsedRatio !== null && lossUsedRatio >= 50
-                            ? "var(--v2-warn)"
-                            : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
-                            ? "var(--v2-up)"
-                            : "var(--v2-dim)",
-                      }}
+                      style={{ background: riskTone.dot }}
                     />
                     <span
                       data-testid="v2-equity-loss-usage"
                       className="font-medium whitespace-nowrap truncate"
-                      style={{
-                        color:
-                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
-                            ? "var(--v2-down)"
-                            : lossUsedRatio !== null && lossUsedRatio >= 85
-                            ? "var(--v2-down)"
-                            : lossUsedRatio !== null && lossUsedRatio >= 50
-                            ? "var(--v2-warn)"
-                            : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
-                            ? "var(--v2-up)"
-                            : "var(--v2-muted)",
-                      }}
+                      style={{ color: riskTone.text }}
                     >
                       {pf && pfData?.kill_switch_engaged ? (
                         "Kill-Switch 已鎖定"
@@ -1885,7 +1958,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         isNarrowLeftCol ? "正收益 · 安全" : "今日正收益 · 安全"
                       ) : lossUsedRatio !== null ? (
                         <>
-                          已消耗 <data className="v2-num">{lossUsedRatio.toFixed(0)}%</data>
+                          已消耗{" "}
+                          <data className="v2-num">
+                            {lossUsedRatio > 0 && lossUsedRatio < 1
+                              ? "<1%"
+                              : `${lossUsedRatio.toFixed(0)}%`}
+                          </data>
                         </>
                       ) : (
                         <>
@@ -1944,16 +2022,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
                             ? 100
                             : lossUsedRatio !== null
-                            ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)
+                            ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 2 : 0)
                             : 0
                         }%`,
-                        background:
-                          (pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
-                          (lossUsedRatio ?? 0) >= 85
-                            ? "var(--v2-down)"
-                            : (lossUsedRatio ?? 0) >= 50
-                            ? "var(--v2-warn)"
-                            : "var(--v2-up)",
+                        background: riskTone.bar,
                       }}
                     />
                   </div>
@@ -1966,7 +2038,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   </span>
                 </div>
 
-                {isSpacious && remainingLossBufferUsd !== null && hardLimitPct !== null && (
+                {showRiskBuffer && remainingLossBufferUsd !== null && hardLimitPct !== null && (
                   <div
                     data-testid="v2-equity-risk-buffer"
                     className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/75 min-w-0"
@@ -2106,8 +2178,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 </div>
               </div>
 
-              {/* 4. 超高滿版態（>= 600px）專屬：組合執行與持倉概況（全讀既有真實帳本，零額外請求、讓滿屏左欄自然飽滿） */}
-              {isTallExpanded && pf && fig && !focusedInstance && (
+              {/* 4. 超高滿版態（tier 4）專屬：組合執行與持倉概況（全讀既有真實帳本，零額外請求、讓滿屏左欄自然飽滿） */}
+              {showPortfolioBrief && pf && fig && !focusedInstance && (
                 <div
                   data-testid="v2-equity-portfolio-brief"
                   className="border-t border-white/[0.055] pt-4 space-y-2 text-t1"
@@ -2144,8 +2216,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 </div>
               )}
 
-              {/* 5. 放大態專屬：區間高/低點與最大回撤摘要（自動沉底平衡左欄比例，零黑洞、零捏造） */}
-              {isSpacious && curveStats && (
+              {/* 5. 放大態（tier >= 2）專屬：區間高/低點與最大回撤摘要（僅於實際淨高安全足夠時呈現，零削頭） */}
+              {showRangeStats && curveStats && (
                 <div
                   data-testid="v2-equity-range-stats"
                   className="mt-auto border-t border-white/[0.055] pt-3 grid grid-cols-2 gap-x-3.5 gap-y-2"
@@ -2555,13 +2627,30 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     );
                   })}
 
-                  {/* 放大態圖內高低極值微標記（僅於寬高充裕、非比較模式且不與末端撞位時呈現） */}
+                  {/* 放大態圖內高低極值微標記（採精準 2D 碰撞避讓：檢查與基準線膠囊矩形是否重疊，不再誤砍左側谷底） */}
                   {!compareMode &&
                     plotW >= 540 &&
-                    plotH >= 240 &&
+                    plotH >= 220 &&
                     curveStats &&
                     curveStats.hiVal > curveStats.loVal &&
                     !masked && (() => {
+                      // 預先算出每條基準/風控線標籤膠囊的 2D 邊界框供碰撞檢測
+                      const pillBoxes = riskLines
+                        .filter((rl) => rl.yVal >= yMin && rl.yVal <= yMax)
+                        .map((rl) => {
+                          const ry = Math.round(toY(rl.yVal)) + 0.5;
+                          const pillH = 15;
+                          const pillW =
+                            Math.ceil(
+                              Array.from(rl.label).reduce(
+                                (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 9.6 : 5.8),
+                                0
+                              )
+                            ) + 12;
+                          const pillY = ry - pillH - 2 < padT ? ry + 3 : ry - pillH - 2;
+                          return { x1: padL + 2, y1: pillY - 2, x2: padL + 6 + pillW, y2: pillY + pillH + 2 };
+                        });
+
                       const markers = [
                         {
                           key: "hi",
@@ -2581,13 +2670,34 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       return markers.map((mk) => {
                         const cx = toX(mk.idx);
                         const cy = toY(mk.val);
-                        // 避開右側末端藥丸與最左端基準膠囊碰撞
-                        if (cx > padL + plotW - 58 || cx < padL + 72) return null;
-                        const labelY = mk.above
+                        const textStr = `${mk.prefix}$${Math.round(mk.val).toLocaleString("en-US")}`;
+                        const estHalfW = textStr.length * 3.1;
+                        // 僅避開右側現價端點過近處；左側自動改 start 對齊防出界
+                        if (cx > padL + plotW - 44) return null;
+                        const anchor: "start" | "middle" | "end" =
+                          cx - estHalfW < padL + 4
+                            ? "start"
+                            : cx + estHalfW > padL + plotW - 4
+                            ? "end"
+                            : "middle";
+                        const lx1 = anchor === "start" ? cx : anchor === "end" ? cx - estHalfW * 2 : cx - estHalfW;
+                        const lx2 = anchor === "start" ? cx + estHalfW * 2 : anchor === "end" ? cx : cx + estHalfW;
+                        let labelY = mk.above
                           ? Math.max(padT + 10, cy - 8)
                           : Math.min(padT + plotH - 4, cy + 14);
+                        const collides = (ly: number) =>
+                          pillBoxes.some(
+                            (b) => lx1 < b.x2 && lx2 > b.x1 && ly - 10 < b.y2 && ly + 2 > b.y1
+                          );
+                        if (collides(labelY)) {
+                          const altY = mk.above
+                            ? Math.min(padT + plotH - 4, cy + 14)
+                            : Math.max(padT + 10, cy - 8);
+                          if (collides(altY)) return null;
+                          labelY = altY;
+                        }
                         return (
-                          <g key={mk.key} opacity={seriesOpacity("__main__", 0.78)}>
+                          <g key={mk.key} opacity={seriesOpacity("__main__", 0.8)}>
                             <circle
                               cx={cx}
                               cy={cy}
@@ -2599,12 +2709,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                             <text
                               x={cx}
                               y={labelY}
-                              textAnchor="middle"
+                              textAnchor={anchor}
                               fill="var(--v2-muted)"
                               fontSize="9.5"
                               fontFamily="var(--v2-font-mono)"
                             >
-                              {mk.prefix}${Math.round(mk.val).toLocaleString("en-US")}
+                              {textStr}
                             </text>
                           </g>
                         );

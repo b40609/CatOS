@@ -207,4 +207,36 @@ test('V2EquityCard 方案 A 行為：正收益不渲染 0% 空進度槽、虧損
     ),
   );
   assert.ok(lossHtml.includes('data-testid="v2-equity-risk-bar"'), '當日虧損時應展開日損消耗進度條');
+
+  // 微虧實況（-0.04%，消耗 0.2% < 1%）：應顯示「已消耗 <1%」而非矛盾的「已消耗 0%」，且進度條不採翠綠 --v2-up
+  const microLossHtml = renderToStaticMarkup(
+    React.createElement(
+      StaticPortfolioDashboardProvider,
+      {
+        data: buildPortfolioFixture({
+          account: { ...base.account, equity_usdt: '64936.68' },
+        }),
+      },
+      React.createElement(V2EquityCard),
+    ),
+  );
+  assert.ok(microLossHtml.includes('data-testid="v2-equity-risk-bar"'), '微虧態仍應展開進度條');
+  assert.ok(microLossHtml.includes('&lt;1%'), '微虧消耗 < 1% 時應誠實顯示 <1%，不應顯示 0% 卻畫進度條');
+  const barSeg = microLossHtml.slice(microLossHtml.indexOf('v2-equity-risk-bar'), microLossHtml.indexOf('v2-equity-risk-bar') + 420);
+  assert.ok(!barSeg.includes('var(--v2-up)'), '虧損態進度條不可使用代表正收益的翠綠 --v2-up');
+});
+
+test('computeLeftDetailTier：依左欄真實淨高、字體縮放與虧損條預扣安全分級，杜絕臨界高度裁切', async () => {
+  const { computeLeftDetailTier } = await server.ssrLoadModule('/src/v2/components/cards/V2EquityCard.tsx');
+
+  // 模擬使用者截圖臨界高度（卡片 ~435px -> 左欄淨高 ~389px，遇虧損條，同時驗證 v2ThemeStore 百分比 100 與倍率 1）
+  assert.equal(computeLeftDetailTier(389, 100, true), 1);
+  assert.equal(computeLeftDetailTier(389, 1, true), 1);
+  // 高度放寬至 450px 淨高（含虧損條 432px >= 425）才展開 tier 2（區間高低點）
+  assert.equal(computeLeftDetailTier(450, 100, true), 2);
+  // 字體放大至 125% 時同高度自動降檔保底零裁切
+  assert.equal(computeLeftDetailTier(450, 125, true), 1);
+  assert.equal(computeLeftDetailTier(450, 1.25, true), 1);
+  // 單卡全高滿版（750px 淨高）完整展開 tier 4
+  assert.equal(computeLeftDetailTier(750, 100, true), 4);
 });
