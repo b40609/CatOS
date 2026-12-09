@@ -43,7 +43,12 @@ start.bat
 
 不用金鑰、不用額外資料就能用：歷史回測、參數優化、滾動驗證（內建合成資料）、本機模擬（local-sim）。
 
-**四大策略組合的歷史回測與 Paper 步進需要一份歷史資料**，放在 `data\okx\btcdom-research\`。這個資料夾被 git 忽略，`git clone` 拿不到，要自己抓：
+**四大策略組合要用真實行情，需要一份歷史資料**，放在 `data\okx\btcdom-research\`。這個資料夾被 git 忽略，`git clone` 拿不到。沒有它（或不到 380 天）時：
+
+- 組合的歷史回測與 Paper 會改用內建的 420 日合成樣本，資料來源會標成「內建 420 日確定性體驗樣本」。數字是示範用的，不是真實績效。
+- OKX 模擬盤的組合調倉會被擋下：程式不拿合成資料下單。
+
+要自己抓：
 
 ```bat
 .venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
@@ -51,7 +56,8 @@ start.bat
 
 - 只呼叫 OKX 的公開端點，不用金鑰、不碰帳戶；每次請求間隔至少 0.25 秒。
 - 內容是 10 檔 USDT 永續與 3 檔現貨約 5 年的 4H K 線，永續另有歷史資金費。資料量大，中斷後用同一個指令（`--resume`）接著抓。
-- 抓完再跑一次自檢，「組合歷史資料」那一項會變成 OK。
+- `--resume` 只跳過「結束時間相同」的已完成標的。結束時間預設是當下那一根 4H K 線的開頭（UTC 0、4、8…20 點換一次），中斷後跨過換線時間才重跑，已抓完的標的會整個重抓。要避免就自己固定結束時間：第一次與之後每次都加同一個 `--end-ms <毫秒時間戳>`（要對齊 4 小時、不能在未來）。
+- 抓完再跑一次自檢，「組合歷史資料」那一項會變成 OK。自檢會看每個標的的 K 線列數與資金費檔，空檔或不到 380 天不算數。
 
 ## 接 OKX 模擬盤（選用）
 
@@ -64,7 +70,13 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
    - 想放別的位置：設環境變數 `CATOS_OKX_DEMO_CREDENTIALS`（單幣）或 `CATOS_PORTFOLIO_DEMO_CREDENTIALS`（組合）指向檔案。
 3. 檔案是 JSON，三個欄位：`api_key`、`secret`、`passphrase`。
 
-程式也會找桌面上的 `OKX_API.txt`，這是原作者自己的習慣。桌面常被雲端硬碟同步，建議用上面 `.catos` 底下的位置；自檢看到只有桌面那個檔時會提醒。
+找檔的順序（自檢會告訴你兩邊實際用到哪一個檔）：
+
+- 設了環境變數就只認它指的檔。檔案不在也不會改找別的位置，模擬盤會連不上。
+- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`。
+- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的那一個檔。
+
+桌面上的 `OKX_API.txt` 是原作者自己的習慣。桌面常被雲端硬碟同步，建議用 `.catos` 底下的位置。注意只放組合專用檔時，單幣 Bot 仍會去讀桌面那個檔；自檢看到任何一邊用到桌面檔都會提醒。
 
 ## 告警
 
@@ -80,12 +92,14 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 | --- | --- | --- |
 | `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task` |
 | `CatOS-IntelRadar-Scan-5m` | 每 5 分鐘掃描公開行情情報 | `.venv\Scripts\python.exe -m catos.intel_radar install-task` |
-| `CatOS-Portfolio-Daemon` | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
+| `CatOS-Portfolio-Daemon`（進階，先看下面的說明） | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
 | `CatOS-DemoBot-Guardian-5m`、`CatOS-DemoBot-Autostart-5m`、`CatOS-DemoBot-Run` | 單幣模擬盤 Bot 的監看與自動接續 | 目前沒有註冊指令，要照 README「OKX 模擬盤」的排程表在工作排程器手動建立 |
 
 - 預設是「登入後才執行」（`--logon-type interactive`）。電腦重開機後要有人登入 Windows，排程才會跑。
 - `--logon-type s4u` 可以不登入就跑、也不存密碼，但註冊時要用系統管理員身分開終端機。
-- 看門狗的 14 天觀察起算日預設是原作者的日期，自己用時加 `--soak-start-day YYYY-MM-DD`。
+- 排程停用（Disabled）時不會執行，自檢會列出來。
+- **`CatOS-Portfolio-Daemon` 和 `start.bat` 預設模式不能並用。** `start.bat` 啟動的 8770 預設自己排程組合調倉（內嵌模式），並占住 `outputs\core-portfolio\scheduler.lock`；這時獨立排程行程一啟動就會因為拿不到鎖而結束（結束碼 3），等於沒裝。要用獨立排程行程，啟動 8770 之前先設環境變數 `CATOS_PORTFOLIO_SCHEDULER_MODE=external`（例如 `setx CATOS_PORTFOLIO_SCHEDULER_MODE external` 後重開終端機再執行 `start.bat`）。一般使用不需要它：用預設的內嵌模式就會每天調倉，差別只在關掉 8770 視窗後調倉也跟著停。
+- **看門狗的「第幾天」是照原作者的起算日（2026-12-04）算的，排程版目前改不了。** `--soak-start-day YYYY-MM-DD` 只對手動執行有效（`tools\portfolio_soak_guard.py --once --soak-start-day ...`）；`--install-task` 註冊的排程不會帶這個參數。受影響的是每日對帳紀錄裡的「第幾天」欄位與「14 天觀察期達標」通知；每 10 分鐘的檢查本身不受影響。
 - 單幣 Bot 的自動接續只認 repo 內建的那一份部署設定（`catos/deployment_profiles/core-tsmom-1d-btc-5k.json`），目前不能換成自己的。
 
 ## 目前的限制

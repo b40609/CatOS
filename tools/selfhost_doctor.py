@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,10 @@ MARKET_DIRS = tuple(f"{coin}-USDT-SWAP" for coin in SWAPS) + ("BTC-USDT", "DOGE-
 FETCH_COMMAND = (r".venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py "
                  r"--output-dir data\okx\btcdom-research --days 1825 "
                  r"--spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume")
+# catos_lite/ledger.py: fewer than 380 common days (six 4H bars each) falls back to the built-in sample.
+MIN_DAYS, BARS_PER_DAY = 380, 6
+SINGLE_KEY_ENV, PORTFOLIO_KEY_ENV = "CATOS_OKX_DEMO_CREDENTIALS", "CATOS_PORTFOLIO_DEMO_CREDENTIALS"
+SCHEDULER_MODE_ENV, DAEMON_TASK = "CATOS_PORTFOLIO_SCHEDULER_MODE", "CatOS-Portfolio-Daemon"
 
 # Windows Scheduled Tasks CatOS can register, with the command that registers each one.
 # tests/test_selfhost_doctor.py keeps these names equal to the constants in the tools.
@@ -106,6 +111,11 @@ def _same_path(a, b):
     return _fold(os.path.normpath(str(a))) == _fold(os.path.normpath(str(b)))
 
 
+def _mentions_folder(text, folder):
+    """True when ``text`` names ``folder`` or something inside it; a sibling such as ``folder-old`` does not count."""
+    return re.search(re.escape(_fold(folder)) + r"(?![^\\\"'\s])", _fold(text)) is not None
+
+
 def check_platform(probe):
     if probe.platform == "win32":
         return Check("platform", OK, "作業系統", "Windows")
@@ -157,46 +167,101 @@ def check_line_endings(probe):
     return Check("line_endings", OK, "換行字元", "LF")
 
 
+def _data_rows(path):
+    """Data rows of a CSV (lines after the header); -1 when the file is not there. Counts bytes only."""
+    try:
+        with path.open("rb") as handle:
+            lines = sum(chunk.count(b"\n") for chunk in iter(lambda: handle.read(1 << 20), b""))
+    except OSError:
+        return -1
+    return max(0, lines - 1)
+
+
 def check_market_data(probe):
+    """What catos_lite/ledger.py MarketSeriesStore needs before it uses the archive instead of its sample."""
     override = probe.env("CATOS_LITE_DATA_DIR")
     root = Path(override) if override else probe.repo / "data" / "okx" / "btcdom-research"
-    missing = [name for name in MARKET_DIRS if not (root / name / "candles_4h.csv").is_file()]
-    if not missing:
-        return Check("market_data", OK, "組合歷史資料", f"{len(MARKET_DIRS)} 個標的的 4H K 線都在")
-    some = "、".join(missing[:4]) + ("…" if len(missing) > 4 else "")
+    problems = []
+    for name in MARKET_DIRS:
+        swap = name.endswith("-SWAP")
+        candles = _data_rows(root / name / "candles_4h.csv")
+        funding = _data_rows(root / name / "funding_full.csv") if swap else 1
+        if candles < 0:
+            problems.append(f"{name} 沒有 K 線")
+        elif candles < (MIN_DAYS * BARS_PER_DAY if swap else 1):
+            problems.append(f"{name} 的 K 線只有 {candles} 列" + (f"（要 {MIN_DAYS} 天以上）" if swap else ""))
+        elif funding < 1:
+            problems.append(f"{name} 沒有資金費")
+    if not problems:
+        return Check("market_data", OK, "組合歷史資料", f"{len(MARKET_DIRS)} 個標的的 4H K 線與資金費都在")
+    some = "、".join(problems[:4]) + ("…" if len(problems) > 4 else "")
     return Check("market_data", WARN, "組合歷史資料",
-                 f"缺 {len(missing)}/{len(MARKET_DIRS)} 個標的（{some}）；四大策略的歷史回測與 Paper 步進會讀不到資料",
+                 f"{len(problems)}/{len(MARKET_DIRS)} 個標的不完整（{some}）；資料不夠時四大策略的回測與 Paper 會改用"
+                 f"內建 420 日合成樣本（不是真實行情），OKX 模擬盤的組合調倉會被擋下",
                  "資料夾被 git 忽略，要自己抓（OKX 公開端點，不用金鑰，約 5 年 4H K 線與資金費）：" + FETCH_COMMAND
-                 + "。單幣研究、local-sim 與內建合成資料不受影響。")
+                 + "。單幣研究與 local-sim 不受影響。")
+
+
+@dataclass(frozen=True)
+class KeySource:
+    label: str
+    path: Path
+    kind: str  # "env" (an environment variable names it), "home" (~/.catos) or "desktop"
+
+    def exists(self):
+        return self.path.exists()
 
 
 def credential_sources(probe):
-    """(label, path, is_desktop_fallback) in the order the code looks. Existence only: never opened."""
+    """Every place a key file can live. Existence only: never opened."""
     home = probe.home_dir()
-    sources = []
-    for env_name in ("CATOS_PORTFOLIO_DEMO_CREDENTIALS", "CATOS_OKX_DEMO_CREDENTIALS"):
-        if probe.env(env_name):
-            sources.append((f"環境變數 {env_name} 指到的檔案", Path(probe.env(env_name)), False))
-    sources += [
-        ("~/.catos/okx-demo-portfolio.json", home / ".catos" / "okx-demo-portfolio.json", False),
-        ("~/.catos/okx-demo-portfolio.txt", home / ".catos" / "okx-demo-portfolio.txt", False),
-        ("~/.catos/okx-demo.json", home / ".catos" / "okx-demo.json", False),
-        ("桌面的 OKX_API.txt", home / "Desktop" / "OKX_API.txt", True),
-    ]
-    return sources
+    sources = [KeySource(f"環境變數 {name} 指到的檔案", Path(probe.env(name)), "env")
+               for name in (PORTFOLIO_KEY_ENV, SINGLE_KEY_ENV) if probe.env(name)]
+    return [*sources,
+            KeySource("~/.catos/okx-demo-portfolio.json", home / ".catos" / "okx-demo-portfolio.json", "home"),
+            KeySource("~/.catos/okx-demo-portfolio.txt", home / ".catos" / "okx-demo-portfolio.txt", "home"),
+            KeySource("~/.catos/okx-demo.json", home / ".catos" / "okx-demo.json", "home"),
+            KeySource("桌面的 OKX_API.txt", home / "Desktop" / "OKX_API.txt", "desktop")]
+
+
+def credential_plan(probe):
+    """The one file each engine would load: {"single": KeySource, "portfolio": KeySource}.
+
+    Same order as ``catos/okx_demo.py credentials_path()`` and ``catos_lite/okx_demo_broker.py
+    resolve_credentials_path()``; tests/test_selfhost_doctor.py compares the three on every layout.
+    An environment variable wins and is never backed up by another file.
+    """
+    by_label = {source.label: source for source in credential_sources(probe)}
+    primary, desktop = by_label["~/.catos/okx-demo.json"], by_label["桌面的 OKX_API.txt"]
+    single = by_label.get(f"環境變數 {SINGLE_KEY_ENV} 指到的檔案")
+    if single is None:
+        single = desktop if not primary.exists() and desktop.exists() else primary
+    dedicated = [by_label["~/.catos/okx-demo-portfolio.json"], by_label["~/.catos/okx-demo-portfolio.txt"]]
+    portfolio = by_label.get(f"環境變數 {PORTFOLIO_KEY_ENV} 指到的檔案")
+    if portfolio is None:
+        portfolio = next((source for source in dedicated if source.exists()),
+                         single if single.exists() else dedicated[0])
+    return {"single": single, "portfolio": portfolio}
 
 
 def check_credentials(probe):
-    present = [(label, desktop) for label, path, desktop in credential_sources(probe) if path.is_file()]
-    if not present:
+    plan = credential_plan(probe)
+    engines = (("單幣 Bot", plan["single"]), ("四大策略組合", plan["portfolio"]))
+    summary = "；".join(f"{engine}：{source.label}" if source.exists() else f"{engine}：沒有金鑰檔"
+                        for engine, source in engines)
+    dangling = [source.label for _, source in engines if source.kind == "env" and not source.exists()]
+    if dangling:
+        return Check("credentials", WARN, "OKX 模擬盤金鑰",
+                     f"{'、'.join(dict.fromkeys(dangling))}不存在；設了環境變數就只認那個檔，不會改找 ~/.catos 或桌面",
+                     "把環境變數改成正確的路徑，或拿掉它改用預設位置 ~/.catos/okx-demo.json。")
+    if not any(source.exists() for _, source in engines):
         return Check("credentials", INFO, "OKX 模擬盤金鑰", "沒有金鑰檔：研究、回測、local-sim 與 Paper 都能用，OKX 模擬盤不能",
                      "要接 OKX 模擬盤時，在 OKX 建一把模擬盤專用金鑰（不開提幣），自己存成 ~/.catos/okx-demo.json。"
                      "不要把金鑰貼給任何 AI Agent。")
-    names = "、".join(label for label, _ in present)
-    if all(desktop for _, desktop in present):
-        return Check("credentials", WARN, "OKX 模擬盤金鑰", f"只找到{names}（桌面上的明文檔）",
+    if any(source.kind == "desktop" for _, source in engines):
+        return Check("credentials", WARN, "OKX 模擬盤金鑰", f"{summary}（桌面上的明文檔）",
                      "桌面常被雲端硬碟同步或螢幕分享拍到；建議自己把檔案搬到 ~/.catos/okx-demo.json。")
-    return Check("credentials", OK, "OKX 模擬盤金鑰", f"找到 {names}（只確認檔案存在，沒有開啟）")
+    return Check("credentials", OK, "OKX 模擬盤金鑰", f"{summary}（只確認檔案存在，沒有開啟）")
 
 
 def check_alerts(probe):
@@ -219,7 +284,6 @@ def check_tasks(probe):
     if not any(name in by_name for name in TASKS):
         return [Check("tasks", INFO, "Windows 排程", "沒有註冊任何 CatOS 排程：看門狗、情報掃描與自動接續都不會自己跑",
                       "排程是選用的，需要再裝。安裝指令見 docs/selfhost-install.md「排程」。")]
-    here = _fold(probe.repo)
     checks = []
     for name, install in TASKS.items():
         row = by_name.get(name)
@@ -230,11 +294,20 @@ def check_tasks(probe):
         text = " ".join(str(action.get(key) or "") for action in actions if isinstance(action, dict)
                         for key in ("execute", "arguments", "workdir"))
         state = f"{row.get('logon') or '?'}／{row.get('state') or '?'}"
-        if here in _fold(text):
-            checks.append(Check(f"task:{name}", OK, name, f"指向這個資料夾（{state}）"))
-        else:
+        if not _mentions_folder(text, probe.repo):
             checks.append(Check(f"task:{name}", WARN, name, f"已註冊，但指向別的資料夾（{state}）；它跑的不是這份程式",
                                 "在這個資料夾重新註冊：" + install))
+        elif str(row.get("state") or "").lower() == "disabled":
+            checks.append(Check(f"task:{name}", WARN, name, f"指向這個資料夾，但已停用（{state}），不會執行",
+                                "要用就在「工作排程器」啟用它；不用可以不管。"))
+        elif name == DAEMON_TASK and probe.env(SCHEDULER_MODE_ENV).strip().lower() != "external":
+            checks.append(Check(f"task:{name}", WARN, name,
+                                f"指向這個資料夾（{state}），但這裡看不到 {SCHEDULER_MODE_ENV}=external；"
+                                "8770 用預設模式啟動時會自己排程並占住鎖，這個排程一啟動就結束（結束碼 3）",
+                                f"兩者只能擇一：用這個排程就先設 {SCHEDULER_MODE_ENV}=external 再執行 start.bat，"
+                                "不用就在「工作排程器」把它停用。"))
+        else:
+            checks.append(Check(f"task:{name}", OK, name, f"指向這個資料夾（{state}）"))
     return checks
 
 
@@ -292,8 +365,9 @@ def list_tasks_powershell(run=subprocess.run):
 def fetch_version(url, *, timeout=3.0):
     """One GET. ("json", body) from a CatOS, ("other", None) from anything else, ("closed", None) when nothing listens."""
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: never through a proxy
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # fixed loopback URL
+        with direct.open(request, timeout=timeout) as response:
             body = response.read(65536)
     except urllib.error.HTTPError:
         return "other", None

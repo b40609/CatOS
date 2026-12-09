@@ -8,7 +8,9 @@ PowerShell. Nothing here touches the real scheduled tasks, port 8770 or any cred
 import contextlib
 import http.server
 import io
+import itertools
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -19,8 +21,8 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from catos import intel_radar
-from catos_lite import portfolio_daemon
+from catos import intel_radar, okx_demo
+from catos_lite import okx_demo_broker, portfolio_daemon, portfolio_runtime
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
@@ -61,7 +63,10 @@ class _Base(unittest.TestCase):
         _touch(self.repo / "frontend" / "cat-os-vite" / "dist" / "index.html")
         _touch(self.repo / "catos" / "strategy_registry.py", b"import os\n")
         for name in doctor.MARKET_DIRS:
-            _touch(self.repo / "data" / "okx" / "btcdom-research" / name / "candles_4h.csv")
+            folder = self.repo / "data" / "okx" / "btcdom-research" / name
+            _touch(folder / "candles_4h.csv", b"open_time_ms\n" + b"0\n" * (doctor.MIN_DAYS * doctor.BARS_PER_DAY))
+            if name.endswith("-SWAP"):
+                _touch(folder / "funding_full.csv", b"funding_time_ms,funding_rate\n0,0\n")
 
 
 class EnvironmentChecks(_Base):
@@ -76,9 +81,11 @@ class EnvironmentChecks(_Base):
         self.assertEqual(doctor.check_python(self.probe(python_version=(3, 10, 14))).status, doctor.FAIL)
 
     def test_virtual_environment_missing_then_half_installed_then_ready(self):
-        self.assertIn("還沒有 .venv", doctor.check_venv(self.probe()).detail)
+        missing = doctor.check_venv(self.probe())
+        self.assertEqual((missing.status, "還沒有 .venv" in missing.detail), (doctor.WARN, True))
         _touch(self.repo / ".venv" / "Scripts" / "python.exe")
-        self.assertIn("還沒裝完", doctor.check_venv(self.probe()).detail)
+        half = doctor.check_venv(self.probe())
+        self.assertEqual((half.status, "還沒裝完" in half.detail), (doctor.WARN, True))
         _touch(self.repo / ".venv" / ".catos-requirements")
         self.assertEqual(doctor.check_venv(self.probe()).status, doctor.OK)
 
@@ -110,7 +117,9 @@ class MarketData(_Base):
     def test_fresh_clone_has_no_portfolio_history_and_is_told_how_to_fetch_it(self):
         check = doctor.check_market_data(self.probe())
         self.assertEqual(check.status, doctor.WARN)
-        self.assertIn(f"缺 {len(doctor.MARKET_DIRS)}/{len(doctor.MARKET_DIRS)}", check.detail)
+        self.assertIn(f"{len(doctor.MARKET_DIRS)}/{len(doctor.MARKET_DIRS)} 個標的不完整", check.detail)
+        self.assertIn("合成樣本", check.detail)
+        self.assertIn("OKX 模擬盤的組合調倉會被擋下", check.detail)
         self.assertIn("fetch_okx_multi_research.py", check.fix)
 
     def test_one_missing_symbol_is_named(self):
@@ -118,7 +127,32 @@ class MarketData(_Base):
         (self.repo / "data" / "okx" / "btcdom-research" / "TRX-USDT-SWAP" / "candles_4h.csv").unlink()
         check = doctor.check_market_data(self.probe())
         self.assertEqual(check.status, doctor.WARN)
-        self.assertIn("TRX-USDT-SWAP", check.detail)
+        self.assertIn("TRX-USDT-SWAP 沒有 K 線", check.detail)
+
+    def test_empty_short_or_fundingless_files_do_not_pass(self):
+        self.ready_repo()
+        root = self.repo / "data" / "okx" / "btcdom-research"
+        (root / "ETH-USDT-SWAP" / "candles_4h.csv").write_bytes(b"")
+        (root / "SOL-USDT-SWAP" / "candles_4h.csv").write_bytes(
+            b"open_time_ms\n" + b"0\n" * (doctor.MIN_DAYS * doctor.BARS_PER_DAY - 1))
+        (root / "XRP-USDT-SWAP" / "funding_full.csv").unlink()
+        (root / "ADA-USDT-SWAP" / "funding_full.csv").write_bytes(b"funding_time_ms,funding_rate\n")
+        (root / "DOGE-USDT" / "candles_4h.csv").write_bytes(b"open_time_ms\n")
+        check = doctor.check_market_data(self.probe())
+        self.assertEqual(check.status, doctor.WARN)
+        self.assertIn("5/13 個標的不完整", check.detail)
+        self.assertIn("ETH-USDT-SWAP 的 K 線只有 0 列", check.detail)
+        self.assertIn(f"SOL-USDT-SWAP 的 K 線只有 {doctor.MIN_DAYS * doctor.BARS_PER_DAY - 1} 列", check.detail)
+        self.assertIn("XRP-USDT-SWAP 沒有資金費", check.detail)
+        self.assertIn("ADA-USDT-SWAP 沒有資金費", check.detail)
+
+    def test_thresholds_are_the_ones_the_portfolio_loader_uses(self):
+        ledger = (REPO / "catos_lite" / "ledger.py").read_text(encoding="utf-8")
+        self.assertIn(f"len(self.common_days) >= {doctor.MIN_DAYS}", ledger)
+        self.assertIn(f"if len(pts) < {doctor.BARS_PER_DAY}:", ledger)
+        self.assertIn('"funding_full.csv"', ledger)
+        self.assertIn('if src == "synthetic_fallback"',
+                      (REPO / "catos_lite" / "okx_demo_broker.py").read_text(encoding="utf-8"))
 
     def test_complete_archive_passes_and_the_override_folder_is_honoured(self):
         self.ready_repo()
@@ -155,7 +189,27 @@ class Credentials(_Base):
     def test_key_file_under_dot_catos_passes(self):
         _touch(self.home / ".catos" / "okx-demo.json", SECRET.encode())
         _touch(self.home / "Desktop" / "OKX_API.txt", SECRET.encode())
-        self.assertEqual(doctor.check_credentials(self.probe()).status, doctor.OK)
+        check = doctor.check_credentials(self.probe())
+        self.assertEqual(check.status, doctor.OK)
+        self.assertNotIn("桌面", check.detail)
+
+    def test_portfolio_key_alone_leaves_the_single_bot_reading_the_desktop_file(self):
+        _touch(self.home / ".catos" / "okx-demo-portfolio.json", SECRET.encode())
+        _touch(self.home / "Desktop" / "OKX_API.txt", SECRET.encode())
+        check = doctor.check_credentials(self.probe())
+        self.assertEqual(check.status, doctor.WARN)
+        self.assertIn("單幣 Bot：桌面的 OKX_API.txt", check.detail)
+        self.assertIn("四大策略組合：~/.catos/okx-demo-portfolio.json", check.detail)
+
+    def test_environment_variable_naming_a_missing_file_is_a_warning_even_with_other_keys_present(self):
+        for name in ("okx-demo.json", "okx-demo-portfolio.json"):
+            _touch(self.home / ".catos" / name, SECRET.encode())
+        gone = str(self.tmp / "vault" / "gone.json")
+        for variable in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV):
+            check = doctor.check_credentials(self.probe(environ={variable: gone}))
+            self.assertEqual(check.status, doctor.WARN, variable)
+            self.assertIn(f"環境變數 {variable} 指到的檔案不存在", check.detail)
+            self.assertNotIn("gone.json", check.detail + check.fix)
 
     def test_environment_override_counts_and_its_value_is_not_printed(self):
         key = _touch(self.tmp / "vault" / "my-keys.json", SECRET.encode())
@@ -163,18 +217,37 @@ class Credentials(_Base):
         self.assertEqual(check.status, doctor.OK)
         self.assertNotIn("my-keys.json", check.detail + check.fix)
 
-    def test_lookup_order_matches_the_code_that_loads_the_keys(self):
-        single = (REPO / "catos" / "okx_demo.py").read_text(encoding="utf-8")
-        broker = (REPO / "catos_lite" / "okx_demo_broker.py").read_text(encoding="utf-8")
-        for needle in ('"okx-demo.json"', '"OKX_API.txt"', 'CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"'):
-            self.assertIn(needle, single)
-        for needle in ('"okx-demo-portfolio.json"', '"okx-demo-portfolio.txt"',
-                       'PORTFOLIO_CREDENTIALS_ENV = "CATOS_PORTFOLIO_DEMO_CREDENTIALS"'):
-            self.assertIn(needle, broker)
+    def test_chosen_file_equals_what_the_two_engines_resolve_on_every_layout(self):
+        """Every mix of the four files and the two variables, against the functions that load the keys."""
+        self.assertEqual((doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV),
+                         (okx_demo.CREDENTIALS_ENV, okx_demo_broker.PORTFOLIO_CREDENTIALS_ENV))
+        files = [self.home / ".catos" / "okx-demo-portfolio.json", self.home / ".catos" / "okx-demo-portfolio.txt",
+                 self.home / ".catos" / "okx-demo.json", self.home / "Desktop" / "OKX_API.txt"]
+        there, gone = _touch(self.tmp / "vault" / "there.json"), self.tmp / "vault" / "gone.json"
+        compared = 0
+        for present in itertools.product((False, True), repeat=len(files)):
+            for path, wanted in zip(files, present, strict=True):
+                if wanted:
+                    _touch(path)
+                else:
+                    path.unlink(missing_ok=True)
+            for single_env, portfolio_env in itertools.product((None, there, gone), repeat=2):
+                environ = {name: str(value) for name, value in ((doctor.SINGLE_KEY_ENV, single_env),
+                                                                (doctor.PORTFOLIO_KEY_ENV, portfolio_env)) if value}
+                plan = doctor.credential_plan(self.probe(environ=environ))
+                with mock.patch.dict("os.environ", environ), mock.patch.object(Path, "home", lambda: self.home):
+                    for name in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV):
+                        if name not in environ:
+                            os.environ.pop(name, None)
+                    expected = {"single": okx_demo.credentials_path(),
+                                "portfolio": okx_demo_broker.resolve_credentials_path()}
+                self.assertEqual({key: source.path for key, source in plan.items()}, expected, (present, environ))
+                compared += 1
+        self.assertEqual(compared, 16 * 9)
 
     def test_credential_files_are_never_opened(self):
         self.ready_repo()
-        paths = [_touch(path, SECRET.encode()) for _, path, _ in doctor.credential_sources(self.probe())]
+        paths = [_touch(source.path, SECRET.encode()) for source in doctor.credential_sources(self.probe())]
         _touch(self.home / ".catos" / "owner-alert.json", SECRET.encode())
         guarded = {str(path.resolve()).lower() for path in paths}
         guarded.add(str((self.home / ".catos" / "owner-alert.json").resolve()).lower())
@@ -266,18 +339,64 @@ class ScheduledTasks(_Base):
         self.assertIn("--install-task", checks["CatOS-Portfolio-SoakGuard-10m"].fix)
         self.assertEqual(checks["CatOS-IntelRadar-Scan-5m"].status, doctor.OK)
 
+    def test_sibling_folder_sharing_the_prefix_is_another_checkout(self):
+        for sibling in (f"{self.repo}-old", f"{self.repo}2", f"{self.repo}.bak"):
+            row = self.task("CatOS-Portfolio-SoakGuard-10m", sibling)
+            check = doctor.check_tasks(self.probe(list_tasks=lambda row=row: [row]))[0]
+            self.assertEqual(check.status, doctor.WARN, sibling)
+            self.assertIn("指向別的資料夾", check.detail)
+        quoted = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "Interactive", "actions": [
+            {"execute": "cmd.exe", "arguments": f'/c "{self.repo}\\run.bat"', "workdir": ""}]}
+        self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [quoted]))[0].status, doctor.OK)
+
+    def test_disabled_task_is_a_warning_because_it_will_not_run(self):
+        row = self.task("CatOS-IntelRadar-Scan-5m", self.repo, state="Disabled")
+        check = doctor.check_tasks(self.probe(list_tasks=lambda: [row]))[0]
+        self.assertEqual(check.status, doctor.WARN)
+        self.assertIn("已停用", check.detail)
+
+    def test_daemon_task_needs_the_web_process_in_external_scheduler_mode(self):
+        self.assertEqual((doctor.DAEMON_TASK, doctor.SCHEDULER_MODE_ENV),
+                         (portfolio_daemon.TASK_NAME, portfolio_runtime.SCHEDULER_MODE_ENV))
+        row = self.task(doctor.DAEMON_TASK, self.repo)
+        clash = doctor.check_tasks(self.probe(list_tasks=lambda: [row]))[0]
+        self.assertEqual(clash.status, doctor.WARN)
+        self.assertIn("結束碼 3", clash.detail)
+        self.assertEqual(portfolio_daemon.EXIT_LOCK_BUSY, 3)
+        external = self.probe(list_tasks=lambda: [row], environ={doctor.SCHEDULER_MODE_ENV: "external"})
+        self.assertEqual(doctor.check_tasks(external)[0].status, doctor.OK)
+
     def test_single_action_collapsed_to_an_object_by_powershell_is_read(self):
         row = self.task("CatOS-DemoBot-Run", self.repo)
         row["actions"] = row["actions"][0]
         self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [row]))[0].status, doctor.OK)
 
-    def test_install_commands_exist(self):
-        guard = (REPO / "tools" / "portfolio_soak_guard.py").read_text(encoding="utf-8")
-        radar = (REPO / "catos" / "intel_radar.py").read_text(encoding="utf-8")
-        daemon = (REPO / "catos_lite" / "portfolio_daemon.py").read_text(encoding="utf-8")
-        self.assertIn('"--install-task"', guard)
-        self.assertIn('add_parser("install-task"', radar)
-        self.assertIn('add_parser("install-task"', daemon)
+    def test_each_install_command_is_accepted_by_the_tool_it_names(self):
+        """Run every command with ``--help`` added: the tool must parse it, and nothing gets registered."""
+        prefix = ".venv\\Scripts\\python.exe "
+        commands = {name: text for name, text in doctor.TASKS.items() if text.startswith(prefix)}
+        self.assertEqual(set(commands), {portfolio_soak_guard.TASK_NAME, intel_radar.TASK_NAME,
+                                         portfolio_daemon.TASK_NAME})
+        targets = {portfolio_soak_guard.TASK_NAME: ["tools\\portfolio_soak_guard.py"],
+                   intel_radar.TASK_NAME: ["-m", intel_radar.__name__],
+                   portfolio_daemon.TASK_NAME: ["-m", portfolio_daemon.__name__]}
+        for name, text in commands.items():
+            argv = text[len(prefix):].split()
+            target, rest = argv[:len(targets[name])], argv[len(targets[name]):]
+            self.assertEqual(target, targets[name], name)
+            usage = subprocess.run([sys.executable, "-B", *target, "--help"], cwd=REPO, capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+            self.assertEqual(usage.returncode, 0, usage.stderr)
+            self.assertEqual(len(rest), 1, text)
+            self.assertIn(rest[0], usage.stdout, name)  # the flag or subcommand the tool itself lists
+            if not rest[0].startswith("-"):
+                sub = subprocess.run([sys.executable, "-B", *target, rest[0], "--help"], cwd=REPO,
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     timeout=120, check=False)
+                self.assertEqual(sub.returncode, 0, sub.stderr)
+        for name, text in doctor.TASKS.items():
+            if name not in commands:
+                self.assertIn("README", text)
 
 
 class PowerShellQuery(unittest.TestCase):
@@ -346,6 +465,12 @@ class Port(_Base):
             free.bind(("127.0.0.1", 0))
             closed = free.getsockname()[1]
         self.assertEqual(doctor.fetch_version(f"http://127.0.0.1:{closed}/api/research/version"), ("closed", None))
+
+    def test_loopback_probe_ignores_a_configured_proxy(self):
+        url = self.serve(json.dumps({"workspace": "w"}).encode())
+        with mock.patch.dict("os.environ", {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9",
+                                            "NO_PROXY": "", "no_proxy": ""}):
+            self.assertEqual(doctor.fetch_version(url), ("json", {"workspace": "w"}))
 
     def test_port_verdicts(self):
         def verdict(answer):
