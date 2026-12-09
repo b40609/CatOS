@@ -26,6 +26,8 @@ start.bat
 
 第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；之後只會啟動服務。在視窗按 Ctrl+C 停止。
 
+裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、目前的限制）見 `docs/selfhost-install.md`。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
+
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
 ### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
@@ -300,6 +302,7 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 ## 文件索引
 
 - `AGENTS.md`：專案規則、不變量、授權邊界與工作流程。
+- `docs/selfhost-install.md`：在自己的電腦安裝：需求、金鑰位置、組合歷史資料、排程與限制；`tools/selfhost_doctor.py` 是配套的唯讀自檢。
 - `docs/simulation-api-contract-draft.md`：local-sim 控制面投影 HTTP 契約與第 3／4 步、v1.1 實作紀錄。
 - `docs/next-steps.md`：v1 之後的候選工作包、建議順序與收尾雜項。
 - `docs/research-real-data-plan.md`：研究線（真實歷史 K 線）方案、採集授權範圍與實作紀錄。

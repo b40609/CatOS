@@ -1,0 +1,96 @@
+# 在自己的電腦安裝 CatOS
+
+CatOS 是本機專用的程式：每個人裝在自己的 Windows 電腦上，用自己的交易所金鑰，資料都留在自己的電腦。沒有帳號系統，也沒有伺服器替你代跑。
+
+這份文件給第一次安裝的人看。裝完後先跑一次自檢，它會告訴你這台電腦還缺什麼：
+
+```bat
+.venv\Scripts\python.exe -B tools\selfhost_doctor.py
+```
+
+自檢只看、不改任何東西；金鑰檔只確認在不在，不會開啟。加 `--offline` 會跳過「排程」與「8770 埠」兩項，加 `--json` 輸出給程式讀。結束碼 0 表示沒有擋住啟動的問題，2 表示有「失敗」項目要先處理。還沒有 `.venv` 時可以用系統的 Python 跑：`py -3 -B tools\selfhost_doctor.py`。
+
+## 需要什麼
+
+| 項目 | 需求 | 為什麼 |
+| --- | --- | --- |
+| 作業系統 | Windows 10／11 | 帳戶鎖用 Windows 的檔案鎖（`catos/account_lock.py`），一鍵啟動與排程也是 Windows 專用。macOS、Linux 目前不能用 |
+| Python | 3.11 以上 | 執行與儲存只用 Python 與 SQLite |
+| Node.js | 18 以上 | 只用來建置介面，執行時不需要 |
+| Git | 任何近期版本 | 取得程式。不要用會轉換換行字元的方式複製資料夾，策略的雜湊會對不上 |
+
+## 安裝與啟動
+
+```bat
+git clone https://github.com/b40609/CatOS.git
+cd CatOS
+start.bat
+```
+
+第一次會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`。之後再執行 `start.bat` 只會啟動服務；在視窗按 Ctrl+C 停止。
+
+一台電腦只能跑一份 CatOS（固定用 8770 埠）。8770 被別的程式占用時 `start.bat` 會停下來告訴你，不會替你關掉那個程式。
+
+想要桌面捷徑：
+
+```bat
+.venv\Scripts\python.exe scripts\setup_desktop_shortcut.py
+```
+
+它會在桌面建立「CatOS 網頁一鍵啟動」的 `.lnk` 與 `.bat`，只覆寫這兩個檔，桌面上其他檔案不動。
+
+## 裝完就能用的，和還要自己補的
+
+不用金鑰、不用額外資料就能用：歷史回測、參數優化、滾動驗證（內建合成資料）、本機模擬（local-sim）。
+
+**四大策略組合的歷史回測與 Paper 步進需要一份歷史資料**，放在 `data\okx\btcdom-research\`。這個資料夾被 git 忽略，`git clone` 拿不到，要自己抓：
+
+```bat
+.venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
+```
+
+- 只呼叫 OKX 的公開端點，不用金鑰、不碰帳戶；每次請求間隔至少 0.25 秒。
+- 內容是 10 檔 USDT 永續與 3 檔現貨約 5 年的 4H K 線，永續另有歷史資金費。資料量大，中斷後用同一個指令（`--resume`）接著抓。
+- 抓完再跑一次自檢，「組合歷史資料」那一項會變成 OK。
+
+## 接 OKX 模擬盤（選用）
+
+CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
+
+1. 在 OKX 網頁切到「模擬交易」，建立一把模擬盤專用的 API 金鑰：權限勾「讀取」和「交易」，**不要勾「提幣」**。詳細步驟見 README「OKX 模擬盤」。
+2. 自己把金鑰存成檔案，不要貼給任何 AI Agent：
+   - 單幣 Bot：`%USERPROFILE%\.catos\okx-demo.json`
+   - 四大策略組合：`%USERPROFILE%\.catos\okx-demo-portfolio.json`（沒有這個檔時，組合會改用單幣 Bot 的金鑰）
+   - 想放別的位置：設環境變數 `CATOS_OKX_DEMO_CREDENTIALS`（單幣）或 `CATOS_PORTFOLIO_DEMO_CREDENTIALS`（組合）指向檔案。
+3. 檔案是 JSON，三個欄位：`api_key`、`secret`、`passphrase`。
+
+程式也會找桌面上的 `OKX_API.txt`，這是原作者自己的習慣。桌面常被雲端硬碟同步，建議用上面 `.catos` 底下的位置；自檢看到只有桌面那個檔時會提醒。
+
+## 告警
+
+出狀況時 CatOS 會跳這台電腦的 Windows 通知。要有人登入桌面才看得到；鎖定畫面或勿擾模式下不一定看得到。
+
+手機告警目前只有一條路：經 OmniKeep（原作者的另一個自架工具）轉發，設定檔是 `%USERPROFILE%\.catos\owner-alert.json`，格式見 README「OKX 模擬盤」。沒有 OmniKeep 的話就沒有手機告警，請自己定時看介面的系統事件。
+
+## 排程（選用）
+
+沒有排程 CatOS 也能用，只是關掉視窗後不會有東西替你看著。排程都是 Windows 工作排程器的工作，註冊時會記下**當下這個資料夾**的路徑；之後搬動資料夾要重新註冊，自檢會指出哪個排程還指著舊位置。
+
+| 排程 | 做什麼 | 註冊指令 |
+| --- | --- | --- |
+| `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task` |
+| `CatOS-IntelRadar-Scan-5m` | 每 5 分鐘掃描公開行情情報 | `.venv\Scripts\python.exe -m catos.intel_radar install-task` |
+| `CatOS-Portfolio-Daemon` | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
+| `CatOS-DemoBot-Guardian-5m`、`CatOS-DemoBot-Autostart-5m`、`CatOS-DemoBot-Run` | 單幣模擬盤 Bot 的監看與自動接續 | 目前沒有註冊指令，要照 README「OKX 模擬盤」的排程表在工作排程器手動建立 |
+
+- 預設是「登入後才執行」（`--logon-type interactive`）。電腦重開機後要有人登入 Windows，排程才會跑。
+- `--logon-type s4u` 可以不登入就跑、也不存密碼，但註冊時要用系統管理員身分開終端機。
+- 看門狗的 14 天觀察起算日預設是原作者的日期，自己用時加 `--soak-start-day YYYY-MM-DD`。
+- 單幣 Bot 的自動接續只認 repo 內建的那一份部署設定（`catos/deployment_profiles/core-tsmom-1d-btc-5k.json`），目前不能換成自己的。
+
+## 目前的限制
+
+- **只能本機開。** 服務只聽 `127.0.0.1:8770`，沒有登入機制，從手機或別台電腦連不進來。請不要自己架反向代理把它開到區域網路或網際網路：介面上有啟動、停止與調倉的按鈕，任何連得到的人都能按。
+- **時間固定用台北時間（UTC+8）。** 日損的切日（00:00）與組合每日調倉（08:05）都是台北時間。在其他時區可以照常使用，介面與紀錄裡的「每日」請自己換算。
+- **一台電腦一個使用者、一組金鑰。** 帳本、核准紀錄與 Kill-Switch 都是單一份，沒有多帳號。
+- **介面偏好存在瀏覽器裡。** 主題、版面與追蹤清單換瀏覽器或清除網站資料後要重設。

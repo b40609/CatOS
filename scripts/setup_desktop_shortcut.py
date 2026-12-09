@@ -1,48 +1,78 @@
-import os
-import subprocess
+"""Put the "CatOS 網頁一鍵啟動" shortcut (a .lnk and a .bat) on the Windows desktop.
+
+Only the two files this script creates are replaced. Anything else on the desktop is left
+alone, including files whose name happens to start with "CatOS".
+
+The desktop folder is asked from Windows, so a desktop moved into OneDrive is found too.
+
+Usage (repo root):
+    .venv/Scripts/python.exe scripts/setup_desktop_shortcut.py
+"""
+
 import base64
+import subprocess
+import sys
+from pathlib import Path
 
-current_dir = os.path.dirname(os.path.abspath(__file__))
-project_root = os.path.abspath(os.path.join(current_dir, ".."))
-script_path = os.path.join(current_dir, "start.ps1")
+SCRIPTS = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPTS.parent
+START_SCRIPT = SCRIPTS / "start.ps1"
+LNK_NAME = "CatOS 網頁一鍵啟動.lnk"
+BAT_NAME = "CatOS 網頁一鍵啟動.bat"
 
-desktop = os.path.expanduser("~/Desktop")
 
-# Remove any old/garbled files
-for f in os.listdir(desktop):
-    if f.startswith("CatOS") and (f.endswith(".bat") or f.endswith(".lnk")):
-        try:
-            os.remove(os.path.join(desktop, f))
-        except Exception:
-            pass
+def _encoded(script):
+    return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
-lnk_name = "CatOS \u7db2\u9801\u4e00\u9375\u555f\u52d5.lnk"  # CatOS 網頁一鍵啟動.lnk
-lnk_path = os.path.join(desktop, lnk_name)
 
-# PowerShell script to create .lnk with dynamic paths
-ps_script = f"""
-$wsh = New-Object -ComObject WScript.Shell
-$shortcut = $wsh.CreateShortcut('{lnk_path}')
-$shortcut.TargetPath = 'powershell.exe'
-$shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "{script_path}"'
-$shortcut.WorkingDirectory = '{project_root}'
-$shortcut.Description = 'CatOS Launcher (http://127.0.0.1:8770/)'
-$shortcut.IconLocation = 'shell32.dll,220'
-$shortcut.Save()
-"""
+def _quote(value):
+    """A PowerShell single-quoted literal."""
+    return "'" + str(value).replace("'", "''") + "'"
 
-encoded_ps = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", encoded_ps], check=True)
-print(f"Successfully created: {lnk_path}")
 
-# Also create a .bat file with dynamic script path
-bat_name = "CatOS \u7db2\u9801\u4e00\u9375\u555f\u52d5.bat"
-bat_path = os.path.join(desktop, bat_name)
-bat_content = f"""@echo off
-chcp 65001 >nul
-echo 正在啟動 CatOS 並開啟瀏覽器...
-powershell -NoProfile -ExecutionPolicy Bypass -File "{script_path}"
-"""
-with open(bat_path, "w", encoding="utf-8-sig") as f:
-    f.write(bat_content)
-print(f"Successfully created: {bat_path}")
+def desktop_dir(run=subprocess.run):
+    """The current user's desktop as Windows knows it; ``~/Desktop`` when Windows does not answer."""
+    script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('Desktop')"
+    try:
+        done = run(["powershell", "-NoProfile", "-EncodedCommand", _encoded(script)], capture_output=True,
+                   text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
+        answer = (done.stdout or "").strip() if done.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        answer = ""
+    return Path(answer) if answer and Path(answer).is_dir() else Path.home() / "Desktop"
+
+
+def install(desktop, *, run=subprocess.run):
+    """Create or replace the two shortcut files in ``desktop``; returns their paths."""
+    desktop = Path(desktop)
+    lnk_path, bat_path = desktop / LNK_NAME, desktop / BAT_NAME
+    arguments = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File "{START_SCRIPT}"'
+    script = (
+        "$wsh = New-Object -ComObject WScript.Shell\n"
+        f"$shortcut = $wsh.CreateShortcut({_quote(lnk_path)})\n"
+        "$shortcut.TargetPath = 'powershell.exe'\n"
+        f"$shortcut.Arguments = {_quote(arguments)}\n"
+        f"$shortcut.WorkingDirectory = {_quote(PROJECT_ROOT)}\n"
+        "$shortcut.Description = 'CatOS Launcher (http://127.0.0.1:8770/)'\n"
+        "$shortcut.IconLocation = 'shell32.dll,220'\n"
+        "$shortcut.Save()\n"
+    )
+    run(["powershell", "-NoProfile", "-EncodedCommand", _encoded(script)], check=True)
+    bat_path.write_text(
+        "@echo off\n"
+        "chcp 65001 >nul\n"
+        "echo 正在啟動 CatOS 並開啟瀏覽器...\n"
+        f'powershell -NoProfile -ExecutionPolicy Bypass -File "{START_SCRIPT}"\n',
+        encoding="utf-8-sig",
+    )
+    return [lnk_path, bat_path]
+
+
+def main():
+    for path in install(desktop_dir()):
+        print(f"Successfully created: {path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
