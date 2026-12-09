@@ -7,7 +7,7 @@
  *   - 多空（direction）：預設 diverging（雙向多空曝險軸），可切 dual（父子多空雙環）
  *   - 矩陣（matrix）：策略 × 幣種交叉曝險矩陣
  * - 雙環提供三款經實證之機構結構：nested（D1 父子對齊）/ target（D2 目標×實倉）/ bezel（D3 光學切面襯環）
- * - 預設鎖定使用者已定案之三軸骨架：頂部 KPI（top）＋ 髮絲底軌（hairline）＋ 無持倉收至待機列（tray）
+ * - 摘要建築格提供「卡片下（footer，預設）」與「卡片上（top）」兩款純文字零進度條架構，以及「隱藏（none）」
  */
 
 export type AllocationDimension = "coin" | "bot" | "direction" | "matrix";
@@ -108,7 +108,7 @@ export const DEFAULT_ALLOCATION_STYLE: AllocationStyleConfig = {
   dualVariant: "target",
   listStyle: "hairline",
   idleMode: "tray",
-  summaryBand: "top",
+  summaryBand: "footer",
 };
 
 const VALID_DUAL = new Set<AllocationDualVariant>(["nested", "target", "bezel"]);

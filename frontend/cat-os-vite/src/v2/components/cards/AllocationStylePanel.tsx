@@ -47,9 +47,9 @@ const IDLE_OPTIONS: ReadonlyArray<{ id: AllocationIdleMode; label: string }> = [
 ];
 
 const BAND_OPTIONS: ReadonlyArray<{ id: AllocationSummaryBand; label: string }> = [
-  { id: "top", label: "頂部 KPI" },
-  { id: "none", label: "圓心切換" },
-  { id: "footer", label: "底部足列" },
+  { id: "footer", label: "卡片下" },
+  { id: "top", label: "卡片上" },
+  { id: "none", label: "隱藏" },
 ];
 
 export default function AllocationStylePanel({
@@ -93,7 +93,7 @@ export default function AllocationStylePanel({
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const w = Math.min(324, vw - 20);
-      const estH = showAdvanced ? 440 : showDualPicker ? 360 : 280;
+      const estH = showAdvanced ? 460 : showDualPicker ? 420 : 340;
       let left = rect.right - w;
       if (left < 10) left = 10;
       if (left + w > vw - 10) left = Math.max(10, vw - w - 10);
@@ -241,7 +241,24 @@ export default function AllocationStylePanel({
           </div>
         </div>
 
-        {/* 2. 雙環結構（僅於選中雙環視圖時展開） */}
+        {/* 2. 摘要建築列位置（直接暴露於頂層，便於即時切換比較「卡片下」與「卡片上」） */}
+        <div
+          className="pt-2.5 space-y-1.5"
+          style={{ borderTop: "1px solid var(--v2-border)" }}
+        >
+          <StyleAxisRow
+            label="摘要位置"
+            testIdPrefix="v2-allocation-band"
+            options={BAND_OPTIONS}
+            value={styleCfg.summaryBand}
+            onChange={(summaryBand) => onUpdateStyle({ summaryBand })}
+          />
+          <div className="px-1 text-t1 leading-snug text-muted-foreground/85">
+            卡片下：大主圖＋貼底 3 欄建築底座；卡片上：頂部 3 欄＋底線封口
+          </div>
+        </div>
+
+        {/* 3. 雙環結構（僅於選中雙環視圖時展開） */}
         {showDualPicker && (
           <div
             className="pt-2.5 space-y-1"
@@ -289,7 +306,7 @@ export default function AllocationStylePanel({
           </div>
         )}
 
-        {/* 3. 進階骨架微調（預設收合，預設鎖定已定案之頂部 KPI + 髮絲底軌 + 收至待機列） */}
+        {/* 4. 進階骨架微調（預設收合：髮絲底軌＋無持倉收至待機列） */}
         <div
           className="pt-2"
           style={{ borderTop: "1px solid var(--v2-border)" }}
@@ -301,7 +318,7 @@ export default function AllocationStylePanel({
             onClick={() => setShowAdvanced((v) => !v)}
             className="flex w-full items-center justify-between rounded-md px-1 py-1 text-t1 font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
           >
-            <span>骨架微調（預設：頂部 KPI · 髮絲底軌 · 待機列）</span>
+            <span>細項微調（髮絲底軌 · 待機列）</span>
             {showAdvanced ? (
               <ChevronDown className="size-3.5 shrink-0" />
             ) : (
@@ -311,13 +328,6 @@ export default function AllocationStylePanel({
 
           {showAdvanced && (
             <div className="mt-2 space-y-2">
-              <StyleAxisRow
-                label="風險總覽帶"
-                testIdPrefix="v2-allocation-band"
-                options={BAND_OPTIONS}
-                value={styleCfg.summaryBand}
-                onChange={(summaryBand) => onUpdateStyle({ summaryBand })}
-              />
               <StyleAxisRow
                 label="雙環列表軌"
                 testIdPrefix="v2-allocation-list"

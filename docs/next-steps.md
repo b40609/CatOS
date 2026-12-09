@@ -2,6 +2,11 @@
 
 更新：2026-12-09。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **CatOS v2「曝險與配置」卡同時落地「方案 1（卡片下 3 欄純文字建築底座，預設）」與「方案 2（卡片上 3 欄純文字建築格線＋底線封口）」並解鎖雙環尺寸上線 `:8770`（2026-12-09，純前端零碰 `catos/` 與 `catos_lite/`，未重啟 `:8770`，未經獨立驗收）**：
+  - **消除截圖上下大片死黑**：`V2AllocationCard.tsx` 將 `maxDonutSide` 由 `156px` 解鎖至隨卡高自適應（`204px / 224px`、`estBodyH * 0.92`、`estBodyW * 0.40`），右側 3–5 列與圓環上下緣齊平（`<= 2` 活躍 Bot 置中聚攏防裂縫、待機列貼底）；同步讓 `AllocationChartViews.tsx` 與 `AllocationSecondaryViews.tsx` 隨卡高彈性撐滿高度。
+  - **雙方案零額外長條、零主題跳色、一鍵切換**：`allocation-style.ts` 將預設 `summaryBand` 設為 `"footer"`（方案 1 卡片下 3 欄純文字建築底座），同步於 `summaryBand === "top"` 實作方案 2（卡片上 3 欄純文字建築格線＋雙環視圖貼底單行封口線＋圓心智慧去重，幣種頁報最大單幣、Bot 頁報持倉策略數）；`AllocationStylePanel.tsx` 將「摘要位置：`卡片下｜卡片上｜隱藏`」提升至面板頂層便於即時實機對照。
+  - **驗證**：`wiring_audit.py` 0 異常（1,501 檔）、`typecheck` 0 錯、`npm test`（含 `check:tokens` 與更新後 `v2_allocation_card_test.mjs`）**127/127 PASS**、`vite build` 成功（`main-B7WiO_ya.js` 已即時生效於 `:8770`）、隔離埠（`19871/19891`）`simulation_integration_test.mjs` **19/19 PASS**，並完成 `:8770` 桌機 Chromium（`1536×864`、`1920×1080`，含冷藍 `--v2-accent` 零跳色）＋手機 WebKit（`390×844`，`overflowX=0`、`smallInputs=0`、`scrollAfter=480`）實拍目檢。未重跑後端 Python `unittest`（零改動後端）、未於實體 iPhone 實測、未重刷 `check:ui` 視覺基準圖（待使用者實機比較方案 1 與 2 定案後再更新），純前端未經獨立驗收。
+
 - **CatOS v2 三合一自動化 UI 自檢閘門（精選版 A + B）＋全站 10 頁 WCAG 2.1/2.2 AA 修復＋總覽互動回歸整合上線 `:8770`（2026-12-09，純前端＋測試工具，零碰 `catos/` 與 `catos_lite/`，未重啟 `:8770`，未經獨立驗收）**：
   - **升級 `npm run check:ui`（`scripts/ui-self-check.mjs`）＋新增 `npm run check:ui:update-baselines`**：以純本機原生 Playwright 整合三層防呆（全程網路層攔截非 GET/HEAD `/api/**` 保護模擬盤）：
     1. **Bombadil 風格自主探索＋5 條全域不變量**：以暫時 `data-ui-explore-id` 鎖定目標防 DOM 漂移、過濾寫入／離頁鈕並於跳頁時自動回頁，逐一點擊總覽與 8 個主要子頁互動控制項，搭配點前 rAF 逐幀監控攔截首幀 `(0,0)` 飛角、祖先 `overflow` 裁切（可見率 `>= 90%`）、視口外溢、遮擋、橫向溢位與手機輸入框 `>= 16px`。

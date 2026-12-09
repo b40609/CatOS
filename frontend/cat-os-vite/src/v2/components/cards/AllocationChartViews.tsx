@@ -107,9 +107,22 @@ export function BulletExposureView({
     const z3 = Math.max(0, 100 - z1 - z2);
     const overCount = coins.filter((c) => c.overLimit).length;
 
+    const stretchRows = !isCompact && coins.length <= 5;
+
     return (
-      <div data-testid="v2-allocation-bullet" className="w-full flex flex-col gap-2">
-        <div className={isCompact ? "space-y-2" : "space-y-2.5"}>
+      <div
+        data-testid="v2-allocation-bullet"
+        className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2"
+      >
+        <div
+          className={
+            stretchRows
+              ? "flex-1 flex flex-col justify-evenly gap-1"
+              : isCompact
+              ? "space-y-2"
+              : "space-y-2.5"
+          }
+        >
           {coins.slice(0, 6).map((c) => {
             const metric = effectiveCap ? c.eqPct ?? 0 : c.sharePct;
             const fillW = axisMax > 0 ? Math.min(100, (metric / axisMax) * 100) : 0;
@@ -244,9 +257,22 @@ export function BulletExposureView({
   const maxUtil = Math.max(...bots.map((b) => b.utilPct ?? 0), 115);
   const targetPos = (100 / maxUtil) * 100;
 
+  const stretchBotRows = !isCompact && primaryBots.length <= 4;
+
   return (
-    <div data-testid="v2-allocation-bullet" className="w-full flex flex-col gap-2">
-      <div className={isCompact ? "space-y-2" : "space-y-2.5"}>
+    <div
+      data-testid="v2-allocation-bullet"
+      className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2"
+    >
+      <div
+        className={
+          stretchBotRows
+            ? "flex-1 flex flex-col justify-evenly gap-1"
+            : isCompact
+            ? "space-y-2"
+            : "space-y-2.5"
+        }
+      >
         {primaryBots.map((b) => {
           const util = b.utilPct ?? 0;
           const fillW = maxUtil > 0 ? Math.min(100, (util / maxUtil) * 100) : 0;

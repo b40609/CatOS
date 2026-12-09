@@ -672,14 +672,29 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
       const longPct = totalV > 0 ? Math.round((riskSummary.longNotional / totalV) * 100) : 0;
       const shortPct = totalV > 0 ? 100 - longPct : 0;
 
+      const topCoin = coinRows[0];
+      const topSummaryActive = styleCfg.summaryBand === "top";
+
       let hudLabel =
         variant === "nested"
           ? "內多空 · 外幣種"
+          : topSummaryActive && topCoin?.eqPct !== null && topCoin?.eqPct !== undefined
+          ? "最大單幣"
+          : styleCfg.summaryBand === "footer"
+          ? "實倉名目"
           : variant === "target"
           ? "內佔權益 · 外佔倉"
           : "持倉總名目";
       let hudValue =
-        variant === "target" && usedEqPct !== null ? `${usedEqPct.toFixed(1)}%` : totText;
+        variant === "nested"
+          ? totText
+          : topSummaryActive && topCoin?.eqPct !== null && topCoin?.eqPct !== undefined
+          ? `${topCoin.eqPct.toFixed(1)}%`
+          : styleCfg.summaryBand === "footer"
+          ? totText
+          : variant === "target" && usedEqPct !== null
+          ? `${usedEqPct.toFixed(1)}%`
+          : totText;
       let hudSubRuns: TextRun[] =
         variant === "nested"
           ? [
@@ -687,10 +702,20 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
               { text: " · " },
               { text: `多 ${longPct}`, num: true, tone: "up" },
             ]
+          : topSummaryActive && topCoin?.eqPct !== null && topCoin?.eqPct !== undefined
+          ? [
+              { text: topCoin.coin },
+              ...(capPct !== null ? [{ text: " · 上限 " }, { text: `${capPct.toFixed(0)}%`, num: true }] : []),
+            ]
+          : styleCfg.summaryBand === "footer"
+          ? [{ text: `${slices.length}`, num: true }, { text: " 幣 · " }, { text: levText, num: true }]
           : variant === "target" && usedEqPct !== null
           ? [{ text: "緩衝 " }, { text: `${Math.max(0, 100 - usedEqPct).toFixed(1)}%`, num: true }]
           : [{ text: `${slices.length}`, num: true }, { text: " 幣 · " }, { text: levText, num: true }];
-      let hudColor = "var(--v2-fg)";
+      let hudColor =
+        variant !== "nested" && topSummaryActive && (topCoin?.overLimit || topCoin?.nearLimit)
+          ? "var(--v2-warn)"
+          : "var(--v2-fg)";
 
       if (hudUnit === "leverage") {
         hudLabel = "有效槓桿";
@@ -854,18 +879,39 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
       }
 
       const grossText = fmtUsdt(anyNotional ? totalBotV : riskSummary.grossNotional, { digits: 0 }) ?? "$0";
-      let hudLabel = variant === "target" ? "內核定 · 外實倉" : variant === "nested" ? "內 Bot · 外各倉" : "策略實倉";
-      let hudValue = variant === "target" ? levText : grossText;
+      const topSummaryActive = styleCfg.summaryBand === "top";
+      let hudLabel =
+        variant === "target"
+          ? topSummaryActive
+            ? "持倉策略"
+            : "內核定 · 外實倉"
+          : variant === "nested"
+          ? "內 Bot · 外各倉"
+          : "策略實倉";
+      let hudValue =
+        variant === "target"
+          ? topSummaryActive
+            ? `${riskSummary.activeBotCount}/${riskSummary.totalBotCount}`
+            : grossText
+          : grossText;
       let hudSubRuns: TextRun[] =
         variant === "target"
-          ? [{ text: "配比 " }, { text: allocText, num: true, tone: "warn" }]
+          ? topSummaryActive
+            ? [{ text: "槓桿 " }, { text: levText, num: true }]
+            : [{ text: levText, num: true }, { text: " · " }, { text: allocText, num: true }]
           : [{ text: `${riskSummary.activeBotCount}/${riskSummary.totalBotCount}`, num: true }, { text: " 運行" }];
       let hudColor = "var(--v2-fg)";
 
       if (hudUnit === "money") {
-        hudLabel = variant === "target" ? "內核定 · 外實倉" : "策略實倉";
-        hudValue = grossText;
-        hudSubRuns = [{ text: levText, num: true }, { text: " · " }, { text: allocText, num: true }];
+        if (topSummaryActive && variant === "target") {
+          hudLabel = "持倉策略";
+          hudValue = `${riskSummary.activeBotCount}/${riskSummary.totalBotCount}`;
+          hudSubRuns = [{ text: "槓桿 " }, { text: levText, num: true }];
+        } else {
+          hudLabel = variant === "target" ? "內核定 · 外實倉" : "策略實倉";
+          hudValue = grossText;
+          hudSubRuns = [{ text: levText, num: true }, { text: " · " }, { text: allocText, num: true }];
+        }
       } else if (hudUnit === "pct") {
         hudLabel = "資金已配比";
         hudValue = allocText;
@@ -873,7 +919,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
           { text: "持倉 " },
           { text: `${riskSummary.activeBotCount}/${riskSummary.totalBotCount}`, num: true },
         ];
-        hudColor = "var(--v2-accent)";
+        hudColor = "var(--v2-fg)";
       } else if (hudUnit === "leverage") {
         hudLabel = "有效槓桿";
         hudValue = levText;
@@ -905,23 +951,35 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
     equity,
     capPct,
     hudUnit,
+    styleCfg.summaryBand,
   ]);
 
   const showTopBand = styleCfg.summaryBand === "top" && !isMicroH;
   const showFooterBand = styleCfg.summaryBand === "footer" && !isMicroH;
-  const isNarrowTopBand = cardSize.w < 340;
-  const bandOverhead = showTopBand ? (isNarrowTopBand ? 44 : 30) : showFooterBand ? 38 : 0;
+  const showTopBottomRail = showTopBand && activeView === "dual" && !isCompactH;
+  const isCompactArchBand = cardSize.w < 430;
+  const isTightArchBand = cardSize.w < 530;
+  const bandOverhead = showTopBand
+    ? (isCompactArchBand ? 52 : 58) + (showTopBottomRail ? 28 : 0)
+    : showFooterBand
+    ? isCompactArchBand
+      ? 52
+      : 58
+    : 0;
 
-  const estBodyH = Math.max(76, cardSize.h - (isMicroH ? 50 : isCompactH ? 62 : 76) - bandOverhead);
+  const estBodyH = Math.max(76, cardSize.h - (isMicroH ? 50 : isCompactH ? 60 : 70) - bandOverhead);
   const estBodyW = Math.max(120, cardSize.w - (isMicroH ? 28 : isCompactH ? 32 : 40));
-  const maxDonutSide = showTopBand || showFooterBand ? 156 : cardSize.w < 540 ? 162 : 178;
+  const maxDonutSide = isMicroH ? 116 : showTopBand ? 204 : 224;
   const donutPx = sideBySide
-    ? Math.max(84, Math.min(maxDonutSide, Math.floor(Math.min(estBodyH, estBodyW * 0.33))))
-    : Math.max(96, Math.min(164, Math.floor(Math.min(estBodyH * 0.52, estBodyW * 0.48))));
+    ? Math.max(
+        84,
+        Math.min(maxDonutSide, Math.floor(Math.min(estBodyH * 0.92, estBodyW * 0.4)))
+      )
+    : Math.max(104, Math.min(184, Math.floor(Math.min(estBodyH * 0.56, estBodyW * 0.5))));
   const innerCirclePx = (104 / 180) * donutPx;
   const hudCirclePx = Math.max(48, Math.round(innerCirclePx * 0.94));
   const isTinyDonut = donutPx < 114;
-  const isMidDonut = donutPx < 148;
+  const isMidDonut = donutPx < 156;
 
   const showInlineMicroBar = styleCfg.listStyle === "micro" && !isMicroH && cardSize.w >= 580;
   const showSubMicroBar = styleCfg.listStyle === "micro" && !isMicroH && !showInlineMicroBar;
@@ -997,6 +1055,22 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
     : riskSummary.netExposure >= 0
     ? "var(--v2-up)"
     : "var(--v2-down)";
+  const grossEqPct = equity && equity > 0 ? (alignedGross / equity) * 100 : null;
+  const grossEqPctText = grossEqPct !== null ? `${grossEqPct.toFixed(1)}%` : null;
+  const grossEqIntText = grossEqPct !== null ? `${Math.round(grossEqPct)}%` : null;
+  const allocRemainPct =
+    riskSummary.allocUsedPct !== null ? Math.max(0, Math.round(100 - riskSummary.allocUsedPct)) : null;
+  const longShortTotal = riskSummary.longNotional + riskSummary.shortNotional;
+  const longRatioPct =
+    longShortTotal > 0 ? Math.round((riskSummary.longNotional / longShortTotal) * 100) : 0;
+  const shortRatioPct = longShortTotal > 0 ? 100 - longRatioPct : 0;
+  const netEqPct =
+    equity && equity > 0 && riskSummary.hasPositions
+      ? (riskSummary.netExposure / equity) * 100
+      : null;
+  const overLimitCount = coinRows.filter((c) => c.overLimit).length;
+  const longText = masked ? "••••" : fmtUsdt(riskSummary.longNotional, { digits: 0 }) ?? "$0";
+  const shortText = masked ? "••••" : fmtUsdt(riskSummary.shortNotional, { digits: 0 }) ?? "$0";
 
   const renderStateDot = (s: SliceItem) => {
     if (s.rowState === "idle") {
@@ -1085,111 +1159,125 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
         }
       />
 
-      {/* 已定案 K4：極薄單行微台帳（零豎線・左右收斂・去主題跳色；<340px 極窄卡固定 2×2 防 CLS 與撞字） */}
-      {showTopBand &&
-        (isNarrowTopBand ? (
-          <div
-            data-testid="v2-allocation-top-band"
-            data-no-drag
-            className={`grid shrink-0 grid-cols-2 items-baseline gap-x-3 gap-y-1 ${
-              isCompactH ? "mx-4 pb-1.5" : "mx-5 pb-2 pt-0.5"
-            }`}
-            style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)" }}
-          >
-            <span className="inline-flex items-baseline gap-1 min-w-0">
-              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">實倉</span>
-              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
-                {summaryGrossText}
-              </span>
-            </span>
-            <span className="inline-flex items-baseline justify-end gap-1 min-w-0">
-              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">槓桿</span>
-              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
-                {summaryLevText}
-              </span>
-            </span>
-            <span className="inline-flex items-baseline gap-1 min-w-0">
-              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">配比</span>
-              <span className="v2-num text-t2 font-semibold text-foreground/95 truncate">
-                {summaryAllocText}
-              </span>
-            </span>
-            <span className="inline-flex items-baseline justify-end gap-1 min-w-0">
-              <span className="text-t1 font-medium text-muted-foreground/80 shrink-0">淨敞口</span>
-              <span
-                className="v2-num text-t2 font-semibold truncate"
-                style={{ color: summaryNetColor }}
-              >
-                {summaryNetText}
-              </span>
-            </span>
-          </div>
-        ) : (
-          <div
-            data-testid="v2-allocation-top-band"
-            data-no-drag
-            className={`flex shrink-0 flex-nowrap items-baseline justify-between gap-x-2 ${
-              isCompactH ? "mx-4 pb-1.5" : "mx-5 pb-2 pt-0.5"
-            }`}
-            style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.05)" }}
-          >
-            <div
-              className={`flex items-baseline min-w-0 ${
-                cardSize.w < 420 ? "gap-x-2.5" : "gap-x-4"
-              }`}
-            >
-              <span
-                className={`inline-flex items-baseline whitespace-nowrap ${
-                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
-                }`}
-              >
-                <span className="text-t1 font-medium text-muted-foreground/80">實倉</span>
-                <span className="v2-num text-t2 font-semibold text-foreground/95">
-                  {summaryGrossText}
+      {/* 方案 2（卡片上）：純文字 3 欄瑞士建築格線（零進度長條、滿高細縱線、零主題跳色） */}
+      {showTopBand && (
+        <div
+          data-testid="v2-allocation-top-band"
+          data-no-drag
+          className={`grid shrink-0 grid-cols-3 ${
+            isCompactH ? "mx-4 py-1.5" : "mx-5 py-2"
+          }`}
+          style={{
+            borderTop: "1px solid rgba(255, 255, 255, 0.055)",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
+          }}
+        >
+          <div className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "pr-2" : "pr-3"}`}>
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">實倉名目</span>
+              {!isCompactArchBand && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  {grossEqIntText ? (
+                    <>
+                      <span className="v2-num">{grossEqIntText}</span> 權益
+                    </>
+                  ) : null}
+                  {grossEqIntText && riskSummary.effectiveLeverage !== null ? " · " : ""}
+                  {riskSummary.effectiveLeverage !== null ? (
+                    <span className="v2-num">{summaryLevText}</span>
+                  ) : null}
                 </span>
-              </span>
-              <span
-                className={`inline-flex items-baseline whitespace-nowrap ${
-                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
-                }`}
-              >
-                <span className="text-t1 font-medium text-muted-foreground/80">槓桿</span>
-                <span className="v2-num text-t2 font-semibold text-foreground/95">
-                  {summaryLevText}
-                </span>
-              </span>
-              <span
-                className={`inline-flex items-baseline whitespace-nowrap ${
-                  cardSize.w < 420 ? "gap-1" : "gap-1.5"
-                }`}
-              >
-                <span className="text-t1 font-medium text-muted-foreground/80">配比</span>
-                <span className="v2-num text-t2 font-semibold text-foreground/95">
-                  {summaryAllocText}
-                </span>
-              </span>
+              )}
             </div>
-            <span
-              className={`inline-flex items-baseline shrink-0 whitespace-nowrap ${
-                cardSize.w < 420 ? "gap-1" : "gap-1.5"
+            <div
+              className={`v2-num font-semibold text-foreground leading-tight tracking-tight truncate ${
+                isCompactArchBand ? "text-t4" : "text-t5"
               }`}
             >
-              <span className="text-t1 font-medium text-muted-foreground/80">淨敞口</span>
-              <span className="v2-num text-t2 font-semibold" style={{ color: summaryNetColor }}>
-                {summaryNetText}
-              </span>
-            </span>
+              {summaryGrossText}
+            </div>
           </div>
-        ))}
 
-      {/* 主內容區（依當前分頁語意視圖分流渲染） */}
+          <div
+            className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "px-2" : "px-3.5"}`}
+            style={{ borderLeft: "1px solid rgba(255, 255, 255, 0.06)" }}
+          >
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">資金配比</span>
+              {!isCompactArchBand && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  {!isTightArchBand && riskSummary.totalBotCount > 0 ? (
+                    <>
+                      <span className="v2-num">
+                        {riskSummary.activeBotCount}/{riskSummary.totalBotCount}
+                      </span>{" "}
+                      Bot
+                    </>
+                  ) : null}
+                  {!isTightArchBand && riskSummary.totalBotCount > 0 && allocRemainPct !== null
+                    ? " · "
+                    : ""}
+                  {allocRemainPct !== null ? (
+                    allocRemainPct > 0 ? (
+                      <>
+                        餘 <span className="v2-num">{allocRemainPct}%</span>
+                      </>
+                    ) : (
+                      "已滿"
+                    )
+                  ) : null}
+                </span>
+              )}
+            </div>
+            <div
+              className={`v2-num font-semibold text-foreground leading-tight tracking-tight truncate ${
+                isCompactArchBand ? "text-t4" : "text-t5"
+              }`}
+            >
+              {summaryAllocText}
+            </div>
+          </div>
+
+          <div
+            className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "pl-2" : "pl-3.5"}`}
+            style={{ borderLeft: "1px solid rgba(255, 255, 255, 0.06)" }}
+          >
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">{isTightArchBand ? "淨敞口" : "多空淨敞口"}</span>
+              {!isCompactArchBand && longShortTotal > 0 && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  多 <span className="v2-num">{longRatioPct}%</span> / 空{" "}
+                  <span className="v2-num">{shortRatioPct}%</span>
+                </span>
+              )}
+            </div>
+            <div
+              className={`v2-num font-semibold leading-tight tracking-tight truncate ${
+                isCompactArchBand ? "text-t4" : "text-t5"
+              }`}
+              style={{ color: summaryNetColor }}
+            >
+              {summaryNetText}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 主內容區（依當前分頁語意視圖分流渲染；雙環解鎖尺寸＋列表等高舒展，子彈列彈性撐滿） */}
       <div
         data-scale-tier={heightTier}
         className={`v2-scroll flex flex-1 min-h-0 flex-col overflow-y-auto ${
-          isMicroH ? "px-3.5 py-1.5" : isCompactH ? "px-4 py-2" : "px-5 pt-2.5 pb-3"
+          isMicroH ? "px-3.5 py-1.5" : isCompactH ? "px-4 py-2" : "px-5 pt-2 pb-2"
         }`}
       >
-        <div className={activeView === "dual" ? "my-auto w-full" : "w-full"} data-no-drag>
+        <div
+          className={
+            activeView === "dual"
+              ? "my-auto w-full"
+              : "flex flex-1 min-h-0 flex-col w-full"
+          }
+          data-no-drag
+        >
           {activeView === "bullet" && (
             <BulletExposureView
               mode={dim === "bot" ? "bot" : "coin"}
@@ -1231,8 +1319,8 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                   ? isMicroH
                     ? "flex-row gap-3"
                     : isCompactH || cardSize.w < 540
-                    ? "flex-row gap-4 min-h-[178px]"
-                    : "flex-row gap-6 min-h-[178px]"
+                    ? "flex-row gap-4"
+                    : "flex-row gap-6"
                   : "flex-col gap-3.5"
               }`}
             >
@@ -1424,8 +1512,15 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                 </div>
               </div>
 
-              {/* 右側：定案髮絲底軌列表（零彩底藥丸、低飽和純字）＋ 動靜待機列 */}
-              <div className="flex-1 min-w-0 w-full flex flex-col">
+              {/* 右側：定案髮絲底軌列表（與雙環上下緣精準齊平，消除上下浮空黑洞）＋ 動靜待機列 */}
+              <div
+                className="flex-1 min-w-0 w-full flex flex-col justify-between"
+                style={
+                  sideBySide && !isMicroH && dualModel.slices.length > 0
+                    ? { minHeight: donutPx }
+                    : undefined
+                }
+              >
                 {dualModel.slices.length === 0 ? (
                   <p className="text-t2 text-muted-foreground text-center py-4">目前無持倉曝險</p>
                 ) : (
@@ -1434,6 +1529,14 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                       className={
                         isMicroH && sideBySide && cardSize.w >= 468
                           ? "grid grid-cols-2 gap-x-2.5 gap-y-0.5"
+                          : sideBySide &&
+                            !isMicroH &&
+                            primaryRows.length >= 3 &&
+                            primaryRows.length <= 5 &&
+                            trayRows.length === 0
+                          ? "flex flex-1 flex-col justify-between gap-1"
+                          : sideBySide && !isMicroH && primaryRows.length <= 2
+                          ? "flex flex-1 flex-col justify-center gap-3"
                           : styleCfg.listStyle === "hairline"
                           ? "space-y-1.5"
                           : styleCfg.listStyle === "micro"
@@ -1545,10 +1648,10 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                                   </div>
                                 )}
 
-                                <div className="flex items-baseline gap-2 shrink-0">
+                                <div className="flex items-baseline gap-2.5 shrink-0">
                                   {!isMicroH && (
                                     <span
-                                      className="v2-num text-t2 font-semibold text-right min-w-[54px]"
+                                      className="v2-num text-t2 font-semibold text-right min-w-[58px]"
                                       style={{
                                         color: s.value <= 0 ? "var(--v2-dim)" : "var(--v2-fg)",
                                       }}
@@ -1557,7 +1660,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                                     </span>
                                   )}
                                   <span
-                                    className="v2-num text-t1 font-semibold text-right min-w-[30px]"
+                                    className="v2-num text-t1 font-semibold text-right min-w-[38px]"
                                     style={{
                                       color: s.nearLimit
                                         ? "var(--v2-warn)"
@@ -1594,7 +1697,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                     {trayRows.length > 0 && (
                       <div
                         data-testid="v2-allocation-idle-tray"
-                        className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pt-2"
+                        className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pt-2"
                         style={{ borderTop: "1px dashed rgba(255, 255, 255, 0.08)" }}
                       >
                         {trayRows.map((s) => {
@@ -1629,52 +1732,145 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
         </div>
       </div>
 
-      {/* 可選底部 3 欄風險足列（summaryBand === "footer"） */}
+      {/* 方案 2 貼底極簡 1 行封口線（僅雙環視圖顯示，避免與子彈列／多空軸既有底列重複） */}
+      {showTopBottomRail && (
+        <div
+          data-testid="v2-allocation-bottom-rail"
+          data-no-drag
+          className="mx-5 flex shrink-0 items-center justify-between gap-2 pb-2.5 pt-2 text-t1 text-muted-foreground"
+          style={{ borderTop: "1px solid rgba(255, 255, 255, 0.055)" }}
+        >
+          <span className="truncate">
+            多{" "}
+            <span className="v2-num" style={{ color: "var(--v2-up)" }}>
+              {longText}
+            </span>{" "}
+            · 空{" "}
+            <span className="v2-num" style={{ color: "var(--v2-down)" }}>
+              {shortText}
+            </span>
+            {cardSize.w >= 520 && effectiveDualVariant === "target" && dim === "coin" && (
+              <span className="text-muted-foreground/75"> · 內環佔權益 / 外環佔實倉</span>
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap">
+            {overLimitCount > 0 ? (
+              <span className="font-medium" style={{ color: "var(--v2-warn)" }}>
+                <span className="v2-num">{overLimitCount}</span> 幣逾單幣上限
+              </span>
+            ) : riskSummary.totalBotCount > 0 ? (
+              <>
+                <span className="v2-num">
+                  {riskSummary.activeBotCount}/{riskSummary.totalBotCount}
+                </span>{" "}
+                Bot 運行
+              </>
+            ) : null}
+          </span>
+        </div>
+      )}
+
+      {/* 方案 1（卡片下）：貼底 3 欄純文字建築底座（零額外長條、滿高細縱線、零主題跳色） */}
       {showFooterBand && (
         <div
           data-testid="v2-allocation-footer-band"
           data-no-drag
-          className={`shrink-0 ${
-            sideBySide && cardSize.w >= 480
-              ? "grid grid-cols-3"
-              : "flex flex-wrap items-center gap-x-4 gap-y-1"
-          } ${isCompactH ? "mx-4 pt-2 pb-2" : "mx-5 pt-2.5 pb-3"}`}
-          style={{ borderTop: "1px solid rgba(255, 255, 255, 0.055)" }}
+          className={`grid shrink-0 grid-cols-3 ${
+            isCompactH ? "mx-4 pt-2 pb-2" : "mx-5 pt-2.5 pb-3"
+          }`}
+          style={{ borderTop: "1px solid rgba(255, 255, 255, 0.065)" }}
         >
-          <div className="flex items-baseline gap-2 pr-2 min-w-0">
-            <span className="text-t1 text-muted-foreground whitespace-nowrap">資金已配比</span>
-            <span className="v2-num text-t2 font-semibold text-foreground/95 whitespace-nowrap">
-              {summaryAllocText}
-            </span>
-          </div>
-          <div
-            className={`flex items-baseline gap-2 min-w-0 ${sideBySide && cardSize.w >= 480 ? "px-3" : ""}`}
-            style={
-              sideBySide && cardSize.w >= 480
-                ? { borderLeft: "1px solid rgba(255, 255, 255, 0.07)" }
-                : undefined
-            }
-          >
-            <span className="text-t1 text-muted-foreground whitespace-nowrap">有效槓桿</span>
-            <span className="v2-num text-t2 font-semibold text-foreground whitespace-nowrap">
-              {summaryLevText}
-              {summaryCapLevText && cardSize.w >= 540 && (
-                <span className="text-t1 font-normal text-muted-foreground"> / {summaryCapLevText}</span>
+          <div className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "pr-2" : "pr-3"}`}>
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">{grossEqPctText ? "實倉佔權益" : "實倉名目"}</span>
+              {!isCompactArchBand && summaryCapLevText && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  上限 <span className="v2-num">{summaryCapLevText}</span>
+                </span>
               )}
-            </span>
+            </div>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span
+                className={`v2-num font-semibold text-foreground leading-tight tracking-tight truncate ${
+                  isCompactArchBand ? "text-t4" : "text-t5"
+                }`}
+              >
+                {grossEqPctText ?? summaryGrossText}
+              </span>
+              {!isCompactArchBand && grossEqPctText && riskSummary.effectiveLeverage !== null && (
+                <span className="v2-num text-t1 text-muted-foreground/70 shrink-0 whitespace-nowrap">
+                  · {summaryLevText}
+                </span>
+              )}
+            </div>
           </div>
+
           <div
-            className={`flex items-baseline gap-2 min-w-0 ${sideBySide && cardSize.w >= 480 ? "pl-3" : ""}`}
-            style={
-              sideBySide && cardSize.w >= 480
-                ? { borderLeft: "1px solid rgba(255, 255, 255, 0.07)" }
-                : undefined
-            }
+            className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "px-2" : "px-3.5"}`}
+            style={{ borderLeft: "1px solid rgba(255, 255, 255, 0.06)" }}
           >
-            <span className="text-t1 text-muted-foreground whitespace-nowrap">多空淨敞口</span>
-            <span className="v2-num text-t2 font-semibold whitespace-nowrap" style={{ color: summaryNetColor }}>
-              {summaryNetText}
-            </span>
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">資金配比</span>
+              {!isCompactArchBand && riskSummary.totalBotCount > 0 && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  <span className="v2-num">
+                    {riskSummary.activeBotCount}/{riskSummary.totalBotCount}
+                  </span>{" "}
+                  {isTightArchBand ? "Bot" : "Bot 運行"}
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span
+                className={`v2-num font-semibold text-foreground leading-tight tracking-tight truncate ${
+                  isCompactArchBand ? "text-t4" : "text-t5"
+                }`}
+              >
+                {summaryAllocText}
+              </span>
+              {!isCompactArchBand && allocRemainPct !== null && (
+                <span className="text-t1 text-muted-foreground/70 shrink-0 whitespace-nowrap">
+                  {allocRemainPct > 0 ? (
+                    <>
+                      · 餘 <span className="v2-num">{allocRemainPct}%</span>
+                    </>
+                  ) : (
+                    "· 已滿"
+                  )}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div
+            className={`min-w-0 flex flex-col gap-0.5 ${isCompactArchBand ? "pl-2" : "pl-3.5"}`}
+            style={{ borderLeft: "1px solid rgba(255, 255, 255, 0.06)" }}
+          >
+            <div className="flex items-baseline justify-between gap-1 text-t1 text-muted-foreground min-w-0">
+              <span className="truncate">{isTightArchBand ? "淨敞口" : "多空淨敞口"}</span>
+              {!isCompactArchBand && longShortTotal > 0 && (
+                <span className="text-muted-foreground/65 shrink-0 whitespace-nowrap">
+                  多 <span className="v2-num">{longRatioPct}%</span> / 空{" "}
+                  <span className="v2-num">{shortRatioPct}%</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span
+                className={`v2-num font-semibold leading-tight tracking-tight truncate ${
+                  isCompactArchBand ? "text-t4" : "text-t5"
+                }`}
+                style={{ color: summaryNetColor }}
+              >
+                {summaryNetText}
+              </span>
+              {!isCompactArchBand && netEqPct !== null && (
+                <span className="v2-num text-t1 text-muted-foreground/70 shrink-0 whitespace-nowrap">
+                  ({netEqPct > 0 ? "+" : ""}
+                  {Math.round(netEqPct)}%)
+                </span>
+              )}
+            </div>
           </div>
         </div>
       )}

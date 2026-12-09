@@ -66,7 +66,7 @@ test('allocation-style ships Plan A semantic defaults and locked three-axis skel
     dualVariant: 'target',
     listStyle: 'hairline',
     idleMode: 'tray',
-    summaryBand: 'top',
+    summaryBand: 'footer',
   });
   assert.equal(mod.isDefaultAllocationStyle(mod.DEFAULT_ALLOCATION_STYLE), true);
   assert.equal(mod.ALLOCATION_DUAL_OPTIONS.length, 3);
@@ -131,7 +131,7 @@ test('allocation-style persists per-tab views, dual variants, and sanitizes corr
     dualVariant: 'target',
     listStyle: 'micro',
     idleMode: 'inline',
-    summaryBand: 'top',
+    summaryBand: 'footer',
   });
 });
 
@@ -208,16 +208,24 @@ test('V2AllocationCard, AllocationChartViews and style popover uphold Swiss Noir
   assert.ok(hudBtnChunk.includes('width: hudCirclePx, height: hudCirclePx'), 'center HUD toggle button must lock equal width and height');
   assert.ok(!hudBtnChunk.includes('rounded-lg'), 'center HUD toggle button must not render as a rounded square');
 
-  // 頂部 K4 極薄單行微台帳契約：零浮空豎線、靜態配比不套 --v2-accent 跳色、左右收斂精簡標籤
+  // 方案 1（卡片下）與方案 2（卡片上）3 欄純文字建築格線契約：零浮空豎線、零主題跳色、無多餘進度條、圓環突破 156px 上限
   const topBandStart = cardSrc.indexOf('{showTopBand &&');
   const topBandEnd = cardSrc.indexOf('{/* 主內容區');
-  assert.ok(topBandStart > 0 && topBandEnd > topBandStart, 'must locate top KPI micro-ledger section');
+  assert.ok(topBandStart > 0 && topBandEnd > topBandStart, 'must locate top 3-column architectural summary band');
   const topBandChunk = cardSrc.slice(topBandStart, topBandEnd);
-  assert.ok(!topBandChunk.includes('w-px'), 'top micro-ledger must not render floating vertical dividers');
-  assert.ok(!topBandChunk.includes('var(--v2-accent)'), 'top micro-ledger must keep neutral monochrome values without accent jump');
-  assert.ok(topBandChunk.includes('>實倉<') && topBandChunk.includes('>槓桿<') && topBandChunk.includes('>配比<') && topBandChunk.includes('>淨敞口<'), 'top micro-ledger must render concise K4 labels');
+  assert.ok(!topBandChunk.includes('w-px'), 'top band must not render floating short vertical dividers');
+  assert.ok(!topBandChunk.includes('var(--v2-accent)'), 'top band must keep neutral monochrome values without accent jump');
+  assert.ok(topBandChunk.includes('grid-cols-3'), 'top band must use 3-column Swiss architectural grid');
+  assert.ok(topBandChunk.includes('實倉名目') && topBandChunk.includes('資金配比') && topBandChunk.includes('多空淨敞口'), 'top band must expose 3 zero-duplicate institutional KPI columns');
 
   const footerStart = cardSrc.indexOf('data-testid="v2-allocation-footer-band"');
+  assert.ok(footerStart > 0, 'must locate bottom 3-column architectural footer band');
   const footerChunk = cardSrc.slice(footerStart);
-  assert.ok(!footerChunk.includes('var(--v2-accent)'), 'footer risk strip must not jump to theme accent color on static allocation pct');
+  assert.ok(!footerChunk.includes('var(--v2-accent)'), 'footer architectural band must not jump to theme accent color');
+  assert.ok(footerChunk.includes('grid-cols-3'), 'footer band must use 3-column Swiss architectural grid');
+  assert.ok(footerChunk.includes('實倉佔權益') && footerChunk.includes('資金配比') && footerChunk.includes('多空淨敞口'), 'footer band must expose 3 architectural KPI columns');
+
+  assert.ok(cardSrc.includes('v2-allocation-bottom-rail'), 'Plan 2 top mode must include subtle bottom rail for dual view');
+  assert.ok(cardSrc.includes('maxDonutSide = isMicroH ? 116 : showTopBand ? 204 : 224'), 'dual donut must unlock 156px ceiling to eliminate vertical void');
+  assert.ok(panelSrc.includes('{ id: "footer", label: "卡片下" }') && panelSrc.includes('{ id: "top", label: "卡片上" }'), 'style panel must expose direct 1-click toggle between Plan 1 (footer) and Plan 2 (top)');
 });

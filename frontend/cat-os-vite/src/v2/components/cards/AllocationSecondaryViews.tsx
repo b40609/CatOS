@@ -51,7 +51,7 @@ export function DivergingExposureView({
   const shortPct = tot > 0 ? 100 - longPct : 0;
 
   return (
-    <div data-testid="v2-allocation-diverging" className="w-full flex flex-col gap-2">
+    <div data-testid="v2-allocation-diverging" className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2">
       <div className="grid grid-cols-[44px_1fr_76px] items-center gap-2 px-1 text-t1 text-muted-foreground">
         <span>幣種</span>
         <div className="relative h-4">
@@ -78,7 +78,7 @@ export function DivergingExposureView({
         <span className="text-right">佔權益 / 名目</span>
       </div>
 
-      <div className="space-y-1">
+      <div className="flex-1 flex flex-col justify-evenly gap-1">
         {coins.slice(0, 6).map((c) => {
           const val = effectiveCap ? c.eqPct ?? 0 : c.sharePct;
           const halfW = scaleMax > 0 ? Math.min(50, (val / scaleMax) * 50) : 0;
@@ -236,9 +236,9 @@ export function TreemapExposureView({
     const idleBots = bots.filter((b) => b.notional <= 0);
 
     return (
-      <div data-testid="v2-allocation-treemap" className="w-full flex flex-col gap-2">
+      <div data-testid="v2-allocation-treemap" className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2">
         <div
-          className="grid gap-1.5 w-full"
+          className="grid flex-1 gap-1.5 w-full"
           style={{ gridTemplateColumns: cols, minHeight: 158 }}
         >
           {activeBots.map((b) => {
@@ -402,14 +402,14 @@ export function TreemapExposureView({
   };
 
   return (
-    <div data-testid="v2-allocation-treemap" className="w-full flex flex-col gap-2">
+    <div data-testid="v2-allocation-treemap" className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2">
       {rest.length === 0 ? (
-        <div className="grid w-full" style={{ minHeight: 146 }}>
+        <div className="grid flex-1 w-full" style={{ minHeight: 146 }}>
           {renderTile(first, true)}
         </div>
       ) : (
         <div
-          className="grid gap-1 w-full"
+          className="grid flex-1 gap-1 w-full"
           style={{
             gridTemplateColumns: `${firstRatio.toFixed(1)}fr ${(100 - firstRatio).toFixed(1)}fr`,
             minHeight: 148,
@@ -483,8 +483,8 @@ export function CrossExposureMatrixView({
   }
 
   return (
-    <div data-testid="v2-allocation-matrix" className="w-full flex flex-col gap-2">
-      <div className="w-full overflow-x-auto">
+    <div data-testid="v2-allocation-matrix" className="w-full flex-1 min-h-0 flex flex-col justify-between gap-2">
+      <div className="my-auto w-full overflow-x-auto">
         <table className="w-full border-separate" style={{ borderSpacing: "3px" }}>
           <thead>
             <tr className="text-t1 text-muted-foreground">
