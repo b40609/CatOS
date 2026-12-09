@@ -733,12 +733,13 @@ export function WorkspaceGrid({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "grabbing";
 
-    // 首幀立即定位浮動跟手卡片（依實際自適應寬高置中並夾限視口邊界）
+    // 首幀立即定位浮動跟手卡片（H1：游標小手精準對齊左側白點圓心 16px，右方兩行文字零遮擋）
+    const GHOST_DOT_ANCHOR_X = 16;
     const clampGhostCoords = (cx: number, cy: number) => {
       const gw = ghostRef.current?.offsetWidth || 144;
-      const gh = ghostRef.current?.offsetHeight || 44;
+      const gh = ghostRef.current?.offsetHeight || 48;
       return {
-        gx: Math.round(Math.max(8, Math.min(window.innerWidth - gw - 8, cx - gw / 2))),
+        gx: Math.round(Math.max(8, Math.min(window.innerWidth - gw - 8, cx - GHOST_DOT_ANCHOR_X))),
         gy: Math.round(Math.max(8, Math.min(window.innerHeight - gh - 8, cy - gh / 2))),
       };
     };
@@ -1352,6 +1353,7 @@ export function WorkspaceGrid({
               style={{
                 opacity: tabReorderPreview || tabInsertPreview ? 0 : 1,
                 transition: "opacity 100ms ease-out",
+                transformOrigin: "16px 50%",
               }}
             >
               <span
