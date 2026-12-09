@@ -304,25 +304,51 @@ export function computeCleanXTicks(
   return picked;
 }
 
-/** 依左欄淨高度、字體縮放（支援 85–125 百分比或 0.85–1.25 倍率）與是否顯示虧損進度條，計算安全無裁切的漸進細節層級（0..4） */
+/**
+ * 9 階連續無斷崖高度分級（0..8），消滅正常態與極微態之間 180px 大斷層（杜絕一縮就裁切、再縮變大空白）：
+ * - L0 (<138):  極微單行（總權益同行 + 資金純色條 + 槓桿/日損耗）
+ * - L1 (138+):  微縮雙摘要（單行總權益 + 資金條含圖例 + 槓桿/日損耗 + 未實現/掛單）
+ * - L2 (192+):  緊湊核心（雙行總權益 + 資金條 + 精簡安全墊無基準行 + 上排2格未實現/槓桿）
+ * - L3 (252+):  緊湊全量（雙行總權益 + 資金條 + 完整安全墊含日切基準 + 完整2×2四格帳本）
+ * - L4 (312+):  標準舒展（大字總權益 + 完整安全墊 + 舒展2×2四格帳本）
+ * - L5 (368+):  ＋剩餘停機緩衝
+ * - L6 (438+):  ＋底部沉底區間高/低點與最大回撤
+ * - L7 (525+):  ＋資金條展開3行精確金額明細
+ * - L8 (645+):  ＋組合執行與持倉概況（滿版全量）
+ */
+export function computeEquityLayoutLevel(
+  leftClientH: number,
+  fontScale: number,
+  hasRiskBar: boolean
+): 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 {
+  const normalized =
+    Number.isFinite(fontScale) && fontScale > 0
+      ? fontScale > 10
+        ? fontScale / 100
+        : fontScale
+      : 1;
+  const scale = Math.max(0.85, normalized);
+  const riskBarReserve = hasRiskBar ? 16 : 0;
+  const normH = (leftClientH - riskBarReserve) / scale;
+  if (normH >= 645) return 8;
+  if (normH >= 525) return 7;
+  if (normH >= 438) return 6;
+  if (normH >= 368) return 5;
+  if (normH >= 312) return 4;
+  if (normH >= 252) return 3;
+  if (normH >= 184) return 2;
+  if (normH >= 134) return 1;
+  return 0;
+}
+
+/** 向下相容別名：將 9 階對映為放大詳情層級 0..4 */
 export function computeLeftDetailTier(
   leftClientH: number,
   fontScale: number,
   hasRiskBar: boolean
 ): 0 | 1 | 2 | 3 | 4 {
-  const normalized = Number.isFinite(fontScale) && fontScale > 0
-    ? fontScale > 10
-      ? fontScale / 100
-      : fontScale
-    : 1;
-  const scale = Math.max(0.85, normalized);
-  const riskBarReserve = hasRiskBar ? 18 : 0;
-  const normH = (leftClientH - riskBarReserve) / scale;
-  if (normH >= 640) return 4;
-  if (normH >= 510) return 3;
-  if (normH >= 425) return 2;
-  if (normH >= 340) return 1;
-  return 0;
+  const lv = computeEquityLayoutLevel(leftClientH, fontScale, hasRiskBar);
+  return Math.max(0, lv - 4) as 0 | 1 | 2 | 3 | 4;
 }
 
 /**
@@ -448,50 +474,30 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const leftBoxRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
-  const stableLeftSize = useStableSize(leftBoxRef, { width: 260, height: 326 }, 2);
   const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
-  const [heightTier, setHeightTier] = useState<"expanded" | "full" | "compact" | "micro">("compact");
+  // 左欄高度直接用 ResizeObserver 即時同步（零 rAF 延遲，拖拉分割條每一幀都跟手防裁切）
+  const [leftLiveH, setLeftLiveH] = useState(300);
 
   useEffect(() => {
-    const h = stableCardSize.height;
-    if (h <= 0) return;
-    // 依左欄可用淨高與字體縮放同步判定四段遲滯高度檔位，避免字體放大或警示條導致臨界裁切
-    const normCardH = h / Math.max(0.85, fontScale);
-    setHeightTier((prev) => {
-      if (prev === "micro") {
-        if (normCardH >= 560) return "expanded";
-        if (normCardH >= 400) return "full";
-        if (normCardH >= 302) return "compact";
-        return "micro";
+    const el = leftBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const h = Math.round(el.clientHeight);
+      if (h > 0) {
+        setLeftLiveH((prev) => (Math.abs(prev - h) >= 2 ? h : prev));
       }
-      if (prev === "compact") {
-        if (normCardH < 284) return "micro";
-        if (normCardH >= 560) return "expanded";
-        if (normCardH >= 400) return "full";
-        return "compact";
-      }
-      if (prev === "full") {
-        if (normCardH < 284) return "micro";
-        if (normCardH < 384) return "compact";
-        if (normCardH >= 560) return "expanded";
-        return "full";
-      }
-      // expanded
-      if (normCardH < 284) return "micro";
-      if (normCardH < 384) return "compact";
-      if (normCardH < 540) return "full";
-      return "expanded";
-    });
-  }, [stableCardSize.height, fontScale]);
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const cardW = stableCardSize.width;
   const chartSize = {
     w: Math.max(200, stableChartSize.width),
     h: Math.max(72, stableChartSize.height),
   };
-  const isMicroH = heightTier === "micro";
-  const isCompactH = heightTier === "compact" || isMicroH;
-  const isExpandedH = heightTier === "expanded";
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -1414,52 +1420,51 @@ export const V2EquityCard = memo(function V2EquityCard() {
     Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
     (baselineKnown && dayPct !== null && dayPct < 0);
 
-  // 雙重零裁切防線：1) 依左欄真實淨高與字體縮放計算漸進詳情層級 0..4；2) 掛載/縮放後同步實測 scrollHeight，溢位自動退階，連 tier 0 仍溢位則強制退入 micro 態
-  const [overflowClamp, setOverflowClamp] = useState(0);
-  const [forceMicro, setForceMicro] = useState(false);
-  const effectiveMicroH = isMicroH || forceMicro;
-  const rawDetailTier: 0 | 1 | 2 | 3 | 4 = effectiveMicroH
-    ? 0
-    : !isWide
-    ? 2
-    : computeLeftDetailTier(stableLeftSize.height, fontScale, showRiskProgressBar);
+  // 統一 9 階連續高度引擎（0..8）：每降 1 階僅平緩收斂 ~45px 內容，零大斷崖空白；並以 useLayoutEffect 實測溢位逐階精準微調，零裁切
+  const [levelClamp, setLevelClamp] = useState(0);
+  const rawLayoutLevel: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 = !isWide
+    ? 6
+    : computeEquityLayoutLevel(leftLiveH, fontScale, showRiskProgressBar);
 
   useEffect(() => {
-    setOverflowClamp(0);
-    setForceMicro(false);
-  }, [
-    stableLeftSize.height,
-    stableLeftSize.width,
-    showRiskProgressBar,
-    fontScale,
-    isWide,
-    isMicroH,
-    Boolean(freshness?.alertMessage),
-  ]);
+    setLevelClamp(0);
+  }, [leftLiveH, cardW, showRiskProgressBar, fontScale, isWide, Boolean(freshness?.alertMessage)]);
 
-  const effectiveDetailTier = Math.max(0, rawDetailTier - overflowClamp) as 0 | 1 | 2 | 3 | 4;
+  const effectiveLevel = Math.max(0, rawLayoutLevel - levelClamp) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
-  // 在瀏覽器繪製前同步檢核左欄實際內容高度，任何邊界組合（含字體放大＋斷線橫幅＋虧損條）絕不發生底部削頭裁切
   const useSafeLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
   useSafeLayoutEffect(() => {
-    if (!isWide || effectiveMicroH) return;
+    if (!isWide) return;
     const el = leftBoxRef.current;
     if (!el || el.clientHeight <= 0) return;
-    if (el.scrollHeight > el.clientHeight + 1) {
-      if (effectiveDetailTier > 0) {
-        setOverflowClamp((c) => c + 1);
-      } else {
-        setForceMicro(true);
-      }
+    if (el.scrollHeight > el.clientHeight + 1 && effectiveLevel > 0) {
+      setLevelClamp((c) => c + 1);
     }
   });
 
-  const showRiskBuffer = effectiveDetailTier >= 1;
-  const showRangeStats = effectiveDetailTier >= 2;
-  const showStructureDetails = effectiveDetailTier >= 3;
-  const showPortfolioBrief = effectiveDetailTier >= 4;
-  const isSpacious = effectiveDetailTier >= 2;
-  const isTallExpanded = effectiveDetailTier >= 4;
+  // 由單一 effectiveLevel (0..8) 推導全部漸進呈現旗標，徹底杜絕雙系統打架
+  const isMicroH = effectiveLevel <= 1;
+  const isCompactH = effectiveLevel <= 3;
+  const isExpandedH = effectiveLevel >= 7;
+  const showStructureLegend = effectiveLevel >= 1;
+  const showMicroSecondRow = effectiveLevel === 1;
+  const showRiskBaselineRow = effectiveLevel >= 3;
+  const showSecondLedgerRow = effectiveLevel >= 3;
+  const showRiskBuffer = effectiveLevel >= 5;
+  const showRangeStats = effectiveLevel >= 6;
+  const showStructureDetails = effectiveLevel >= 7;
+  const showPortfolioBrief = effectiveLevel >= 8;
+  const isSpacious = effectiveLevel >= 6;
+  const isTallExpanded = effectiveLevel >= 8;
+  const effectiveDetailTier = Math.max(0, effectiveLevel - 4) as 0 | 1 | 2 | 3 | 4;
+  const scaleTierLabel =
+    effectiveLevel <= 1
+      ? "micro"
+      : effectiveLevel <= 3
+      ? "compact"
+      : effectiveLevel <= 6
+      ? "full"
+      : "expanded";
 
   // 日損風控狀態語意色（虧損消耗中不再與正收益共用翠綠，也不出現「灰點＋綠條」矛盾）
   const riskTone = useMemo(() => {
@@ -1533,14 +1538,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
     <div
       ref={wrapRef}
       data-testid="v2-equity-card"
-      data-scale-tier={effectiveMicroH ? "micro" : heightTier}
+      data-scale-tier={scaleTierLabel}
+      data-layout-level={effectiveLevel}
       className="flex h-full min-h-0 flex-col"
     >
-      {/* 卡片標頭：整合環境副標籤去重複行，底部極細收束線與左欄分隔線連成完整結構 */}
+      {/* 卡片標頭：整合環境副標籤去重複行，高度僅依外層卡片高度判定以斷開與左欄 ResizeObserver 之回饋振盪 */}
       <div
         data-card-subbar="true"
         className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none border-b border-white/[0.055] ${
-          isCompactH ? "px-4 py-2" : "px-5 py-3"
+          stableCardSize.height < 280 ? "px-4 py-2" : "px-5 py-2.5"
         }`}
       >
         <div className="flex items-baseline gap-2 min-w-0">
@@ -1670,20 +1676,21 @@ export const V2EquityCard = memo(function V2EquityCard() {
             : undefined
         }
       >
-        {/* 左欄：總權益與沉靜資金條 → 精簡/條件展開日損安全墊 → 2×2 工整帳本 →（放大態）漸進細節 */}
+        {/* 左欄：總權益與沉靜資金條 → 9階平滑漸進細節（每縮一階僅收斂~45px，杜絕裁切與大空白） */}
         <div
           ref={leftBoxRef}
           data-testid="v2-equity-left"
           data-detail-tier={effectiveDetailTier}
+          data-layout-level={effectiveLevel}
           className={`${
             isWide
               ? "flex min-h-0 flex-col overflow-hidden border-r border-white/[0.055]"
               : "border-b border-white/[0.055]"
           } ${
-            isMicroH
+            effectiveLevel <= 1
               ? "px-4 py-2 gap-2"
-              : isCompactH
-              ? "px-4 py-2.5 gap-2.5"
+              : effectiveLevel <= 3
+              ? "px-4 py-2 gap-2"
               : isTallExpanded
               ? "px-5 py-5 gap-4"
               : isExpandedH
@@ -1693,7 +1700,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
         >
           {/* 1. 總權益與今日損益（金額同行右側接隱私小眼睛，零多餘重複小標） */}
           <div>
-            {effectiveMicroH ? (
+            {isMicroH ? (
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-baseline gap-2 flex-wrap min-w-0">
                   <span className="v2-num v2-display text-lg font-bold tracking-tight text-foreground leading-none">
@@ -1776,10 +1783,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
               </>
             )}
 
-            {/* 沉靜瑞士色階 100% 資金結構條（中文無襯線、僅數字套 .v2-num；放大態自動展開精準金額明細） */}
+            {/* 沉靜瑞士色階 100% 資金結構條（L0 僅純色條、L1-L6 含圖例、L7+ 展開 3 行金額明細） */}
             {!focusedInstance && structureSegments.length > 0 && (
               <div
-                className={`${effectiveMicroH ? "mt-2 space-y-1" : isCompactH ? "mt-2 space-y-1" : "mt-3 space-y-1.5"}`}
+                className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-1.5 space-y-1" : "mt-2.5 space-y-1.5"}`}
                 data-testid="v2-equity-structure-bar"
               >
                 <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.05]">
@@ -1830,7 +1837,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       );
                     })}
                   </div>
-                ) : (
+                ) : showStructureLegend ? (
                   <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground">
                     {activeScaleSeg ? (
                       <>
@@ -1874,70 +1881,106 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       </div>
                     )}
                   </div>
-                )}
+                ) : null}
               </div>
             )}
           </div>
 
-          {/* 微型態 (< 284px 或極端防裁切退讓)：單行精簡風控摘要，絕不截斷 */}
-          {effectiveMicroH ? (
-            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.055] text-t1">
-              <span className="text-muted-foreground truncate">
-                槓桿{" "}
-                <strong className="v2-num text-foreground font-semibold">
-                  {pf
-                    ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
-                      ? `${fig.effectiveLeverage.toFixed(2)}x`
-                      : "—"
-                    : summary?.effective_leverage
-                    ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
-                    : "—"}
-                </strong>
-              </span>
-              <span
-                data-testid="v2-equity-loss-usage-micro"
-                className="shrink-0 font-medium"
-                style={{
-                  color:
-                    (pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
-                    (lossUsedRatio !== null && lossUsedRatio >= 85)
-                      ? "var(--v2-down)"
-                      : lossUsedRatio !== null && lossUsedRatio >= 50
-                      ? "var(--v2-warn)"
-                      : hardLimitPct === null || !baselineKnown || dayPct === null
-                      ? "var(--v2-muted)"
-                      : "var(--v2-up)",
-                }}
-              >
-                {pf && pfData?.kill_switch_engaged ? (
-                  "Kill-Switch 鎖定"
-                ) : pf && pfData?.disaster_latched ? (
-                  "災難日損鎖定"
-                ) : hardLimitPct === null ? (
-                  "門檻未知"
-                ) : !baselineKnown || dayPct === null ? (
-                  <>
-                    日損耗 <span className="v2-num">—</span>
-                  </>
-                ) : dayPct >= 0 ? (
-                  "風控安全"
-                ) : lossUsedRatio !== null ? (
-                  <>
-                    日損耗 <span className="v2-num">{lossUsedRatio.toFixed(0)}%</span>
-                  </>
-                ) : (
-                  <>
-                    日損耗 <span className="v2-num">—</span>
-                  </>
-                )}
-              </span>
+          {/* 微型態（L0 單行 / L1 雙行緊湊摘要，統一 riskTone 語意色不再微虧亮綠） */}
+          {isMicroH ? (
+            <div className="pt-1.5 border-t border-white/[0.055] space-y-1.5 text-t1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground truncate">
+                  槓桿{" "}
+                  <strong className="v2-num text-foreground font-semibold">
+                    {pf
+                      ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
+                        ? `${fig.effectiveLeverage.toFixed(2)}x`
+                        : "—"
+                      : summary?.effective_leverage
+                      ? `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                      : "—"}
+                  </strong>
+                </span>
+                <div className="inline-flex items-center gap-1.5 shrink-0">
+                  <span className="size-1.5 rounded-full shrink-0" style={{ background: riskTone.dot }} />
+                  <span
+                    data-testid="v2-equity-loss-usage-micro"
+                    className="font-medium"
+                    style={{ color: riskTone.text }}
+                  >
+                    {pf && pfData?.kill_switch_engaged ? (
+                      "Kill-Switch 鎖定"
+                    ) : pf && pfData?.disaster_latched ? (
+                      "災難日損鎖定"
+                    ) : hardLimitPct === null ? (
+                      "門檻未知"
+                    ) : !baselineKnown || dayPct === null ? (
+                      <>
+                        日損耗 <data className="v2-num">—</data>
+                      </>
+                    ) : dayPct >= 0 ? (
+                      "風控安全"
+                    ) : lossUsedRatio !== null ? (
+                      <>
+                        日損耗{" "}
+                        <data className="v2-num">
+                          {lossUsedRatio > 0 && lossUsedRatio < 1
+                            ? "<1%"
+                            : `${lossUsedRatio.toFixed(0)}%`}
+                        </data>
+                      </>
+                    ) : (
+                      <>
+                        日損耗 <data className="v2-num">—</data>
+                      </>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              {showMicroSecondRow && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground truncate">
+                    未實現{" "}
+                    <strong
+                      className="v2-num font-semibold"
+                      style={{
+                        color:
+                          (fig?.upl ?? 0) > 0
+                            ? "var(--v2-up)"
+                            : (fig?.upl ?? 0) < 0
+                            ? "var(--v2-down)"
+                            : "var(--v2-fg)",
+                      }}
+                    >
+                      {pf
+                        ? maskMoney(fig?.upl ?? null, true)
+                        : maskMoney(
+                            summary?.unrealized_pnl ? toPlotNumber(summary.unrealized_pnl) : null,
+                            true
+                          )}
+                    </strong>
+                  </span>
+                  {pf && (
+                    <span className="text-muted-foreground whitespace-nowrap shrink-0">
+                      掛單{" "}
+                      <strong className="v2-num text-foreground font-semibold">
+                        {fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined
+                          ? `${fig.pendingOrderCount} / ${fig.algoOrderCount ?? 0}`
+                          : "—"}
+                      </strong>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <>
-              {/* 2. 日損風控安全墊（正收益精簡呈現零 0% 空槽；虧損/鎖定/本機雙閾值才展開進度尺；放大態顯示剩餘緩衝金額） */}
+              {/* 2. 日損風控安全墊（L2 精簡無基準行；L3+ 含日切基準；L5+ 顯示剩餘停機緩衝） */}
               <div
                 className={`border-t border-white/[0.055] ${
-                  isCompactH ? "pt-2 space-y-1" : "pt-3 space-y-1.5"
+                  isCompactH ? "pt-1.5 space-y-1" : "pt-2.5 space-y-1.5"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-t1 min-w-0">
@@ -2038,12 +2081,14 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/80 min-w-0">
-                  <span className="truncate">日切基準 </span>
-                  <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
-                    {maskMoney(dayBaseline)}
-                  </span>
-                </div>
+                {showRiskBaselineRow && (
+                  <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/80 min-w-0">
+                    <span className="truncate">日切基準 </span>
+                    <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
+                      {maskMoney(dayBaseline)}
+                    </span>
+                  </div>
+                )}
 
                 {showRiskBuffer && remainingLossBufferUsd !== null && hardLimitPct !== null && (
                   <div
@@ -2063,10 +2108,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 )}
               </div>
 
-              {/* 3. 核心帳務 2×2 工整網格（右欄微加寬讓 $56.28 / -$0.87 永不折行，淡化分隔斜線） */}
+              {/* 3. 核心帳務網格（L2 僅保留上排核心2格防裁切；L3+ 完整 2×2 四格） */}
               <div
                 className={`grid grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] border-t border-white/[0.055] ${
-                  isCompactH ? "pt-2 gap-x-3 gap-y-2" : isExpandedH ? "pt-3.5 gap-x-4 gap-y-3" : "pt-3 gap-x-3.5 gap-y-2.5"
+                  isCompactH ? "pt-1.5 gap-x-3 gap-y-1.5" : isExpandedH ? "pt-3.5 gap-x-4 gap-y-3" : "pt-2.5 gap-x-3.5 gap-y-2.5"
                 }`}
               >
                 <div className="min-w-0">
@@ -2111,78 +2156,82 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   </div>
                 </div>
 
-                <div className="min-w-0">
-                  <div className="text-t1 text-muted-foreground truncate">
-                    {pf ? "掛單 / 保護單" : "有效槓桿"}
-                  </div>
-                  <V2Tooltip
-                    label={
-                      pf
-                        ? fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined
-                          ? `現行掛單 ${fig.pendingOrderCount} 筆 · 保護單 ${fig.algoOrderCount ?? 0} 筆${
-                              fig.ordersCount !== null ? `（累計委託 ${fig.ordersCount} 筆）` : ""
-                            }`
-                          : "尚未取得帳戶掛單與保護單快照"
-                        : ""
-                    }
-                    disabled={!pf}
-                    side="top"
-                  >
-                    <div
-                      data-testid="v2-equity-pending-orders"
-                      className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap"
-                    >
-                      {pf ? (
-                        fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined ? (
-                          <>
-                            <span>{fig.pendingOrderCount}</span>
-                            <span className="mx-1 text-muted-foreground/40 font-normal">/</span>
-                            <span>{fig.algoOrderCount ?? 0}</span>
-                          </>
-                        ) : (
-                          <span className="text-muted-foreground font-normal">—</span>
-                        )
-                      ) : summary?.effective_leverage ? (
-                        `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                  </V2Tooltip>
-                </div>
-
-                <div className="min-w-0">
-                  <div className="text-t1 text-muted-foreground truncate">累計費 / 資費</div>
-                  <V2Tooltip
-                    label={`手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
-                      fig?.funding ?? null,
-                      true
-                    )}`}
-                    side="top"
-                  >
-                    <div
-                      className={`v2-num mt-0.5 flex items-baseline gap-x-1 font-semibold text-foreground/90 leading-snug whitespace-nowrap ${
-                        cardW < 960 ? "text-t2" : "text-t3"
-                      }`}
-                    >
-                      <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
-                      <span className="text-muted-foreground/40 font-normal">/</span>
-                      <span
-                        className="whitespace-nowrap"
-                        style={{
-                          color:
-                            (fig?.funding ?? 0) > 0
-                              ? "var(--v2-up)"
-                              : (fig?.funding ?? 0) < 0
-                              ? "var(--v2-down)"
-                              : "var(--v2-muted)",
-                        }}
+                {showSecondLedgerRow && (
+                  <>
+                    <div className="min-w-0">
+                      <div className="text-t1 text-muted-foreground truncate">
+                        {pf ? "掛單 / 保護單" : "有效槓桿"}
+                      </div>
+                      <V2Tooltip
+                        label={
+                          pf
+                            ? fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined
+                              ? `現行掛單 ${fig.pendingOrderCount} 筆 · 保護單 ${fig.algoOrderCount ?? 0} 筆${
+                                  fig.ordersCount !== null ? `（累計委託 ${fig.ordersCount} 筆）` : ""
+                                }`
+                              : "尚未取得帳戶掛單與保護單快照"
+                            : ""
+                        }
+                        disabled={!pf}
+                        side="top"
                       >
-                        {maskMoney(fig?.funding ?? null, true)}
-                      </span>
+                        <div
+                          data-testid="v2-equity-pending-orders"
+                          className="v2-num mt-0.5 text-t3 font-semibold text-foreground whitespace-nowrap"
+                        >
+                          {pf ? (
+                            fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined ? (
+                              <>
+                                <span>{fig.pendingOrderCount}</span>
+                                <span className="mx-1 text-muted-foreground/40 font-normal">/</span>
+                                <span>{fig.algoOrderCount ?? 0}</span>
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground font-normal">—</span>
+                            )
+                          ) : summary?.effective_leverage ? (
+                            `${toPlotNumber(summary.effective_leverage).toFixed(2)}x`
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                      </V2Tooltip>
                     </div>
-                  </V2Tooltip>
-                </div>
+
+                    <div className="min-w-0">
+                      <div className="text-t1 text-muted-foreground truncate">累計費 / 資費</div>
+                      <V2Tooltip
+                        label={`手續費 ${maskMoney(fig?.fees ?? null)} · 資金費 ${maskMoney(
+                          fig?.funding ?? null,
+                          true
+                        )}`}
+                        side="top"
+                      >
+                        <div
+                          className={`v2-num mt-0.5 flex items-baseline gap-x-1 font-semibold text-foreground/90 leading-snug whitespace-nowrap ${
+                            cardW < 960 ? "text-t2" : "text-t3"
+                          }`}
+                        >
+                          <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
+                          <span className="text-muted-foreground/40 font-normal">/</span>
+                          <span
+                            className="whitespace-nowrap"
+                            style={{
+                              color:
+                                (fig?.funding ?? 0) > 0
+                                  ? "var(--v2-up)"
+                                  : (fig?.funding ?? 0) < 0
+                                  ? "var(--v2-down)"
+                                  : "var(--v2-muted)",
+                            }}
+                          >
+                            {maskMoney(fig?.funding ?? null, true)}
+                          </span>
+                        </div>
+                      </V2Tooltip>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* 4. 超高滿版態（tier 4）專屬：組合執行與持倉概況（全讀既有真實帳本，零額外請求、讓滿屏左欄自然飽滿） */}

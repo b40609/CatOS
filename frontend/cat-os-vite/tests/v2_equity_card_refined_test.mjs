@@ -226,17 +226,22 @@ test('V2EquityCard 方案 A 行為：正收益不渲染 0% 空進度槽、虧損
   assert.ok(!barSeg.includes('var(--v2-up)'), '虧損態進度條不可使用代表正收益的翠綠 --v2-up');
 });
 
-test('computeLeftDetailTier：依左欄真實淨高、字體縮放與虧損條預扣安全分級，杜絕臨界高度裁切', async () => {
-  const { computeLeftDetailTier } = await server.ssrLoadModule('/src/v2/components/cards/V2EquityCard.tsx');
+test('computeEquityLayoutLevel 與 computeLeftDetailTier：9 階連續平滑分級杜絕斷崖空白與臨界裁切', async () => {
+  const { computeEquityLayoutLevel, computeLeftDetailTier } = await server.ssrLoadModule('/src/v2/components/cards/V2EquityCard.tsx');
 
-  // 模擬使用者截圖臨界高度（卡片 ~435px -> 左欄淨高 ~389px，遇虧損條，同時驗證 v2ThemeStore 百分比 100 與倍率 1）
+  // 連續高度必須平滑逐級上升（0..8），無跳級大斷崖
+  const samples = [120, 165, 220, 280, 340, 400, 470, 560, 700];
+  const levels = samples.map((h) => computeEquityLayoutLevel(h, 100, true));
+  assert.deepEqual(levels, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+  // 模擬使用者截圖臨界高度（左欄淨高 ~389px，遇虧損條，相容 100 百分比與 1 倍率）只開到 detailTier 1（level 5）
   assert.equal(computeLeftDetailTier(389, 100, true), 1);
   assert.equal(computeLeftDetailTier(389, 1, true), 1);
-  // 高度放寬至 450px 淨高（含虧損條 432px >= 425）才展開 tier 2（區間高低點）
-  assert.equal(computeLeftDetailTier(450, 100, true), 2);
+  // 高度放寬至 460px 淨高（含虧損條 444px >= 438）才展開 detailTier 2（區間高低點）
+  assert.equal(computeLeftDetailTier(460, 100, true), 2);
   // 字體放大至 125% 時同高度自動降檔保底零裁切
-  assert.equal(computeLeftDetailTier(450, 125, true), 1);
-  assert.equal(computeLeftDetailTier(450, 1.25, true), 1);
-  // 單卡全高滿版（750px 淨高）完整展開 tier 4
+  assert.equal(computeLeftDetailTier(460, 125, true), 0);
+  assert.equal(computeLeftDetailTier(460, 1.25, true), 0);
+  // 單卡全高滿版（750px 淨高）完整展開 detailTier 4
   assert.equal(computeLeftDetailTier(750, 100, true), 4);
 });
