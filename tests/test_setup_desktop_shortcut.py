@@ -102,6 +102,20 @@ class Install(unittest.TestCase):
             self.assertEqual(shortcut.main(run=self.fake_run), 0)
         self.assertIn(str(self.desktop / shortcut.BAT_NAME), out.getvalue())
 
+    def test_main_does_not_crash_when_output_is_a_pipe_that_cannot_show_the_path(self):
+        """Redirected output on an English Windows is cp437 or cp1252; the Chinese file name is not in either."""
+        for answer, code in ((self.fake_run, 0), (None, 1)):
+            def run(command, answer=answer, **kwargs):
+                if answer is None:
+                    raise subprocess.CalledProcessError(1, command)
+                return answer(command, **kwargs)
+            raw = io.BytesIO()
+            pipe = io.TextIOWrapper(raw, encoding="cp437", errors="strict")
+            with mock.patch.object(shortcut, "desktop_dir", lambda run: self.desktop), contextlib.redirect_stdout(pipe):
+                self.assertEqual(shortcut.main(run=run), code)
+                pipe.flush()
+            self.assertIn(b"CatOS", raw.getvalue())
+
     def test_bat_has_no_byte_order_mark_and_doubles_percent_signs(self):
         with mock.patch.object(shortcut, "START_SCRIPT", self.desktop / "100% mine" / "start.ps1"):
             shortcut.install(self.desktop, run=self.fake_run)
@@ -191,12 +205,15 @@ class DesktopFolder(unittest.TestCase):
         return run
 
     def test_uses_the_folder_windows_reports(self):
-        moved = Path(tempfile.mkdtemp()) / "OneDrive" / "桌面"
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        moved = root / "OneDrive" / "桌面"
         moved.mkdir(parents=True)
         self.assertEqual(shortcut.desktop_dir(self.answer(f"{moved}\r\n")), moved)
 
     def test_falls_back_to_home_desktop(self):
         home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, True)
         with mock.patch.object(Path, "home", lambda: home):
             self.assertEqual(shortcut.desktop_dir(self.answer("", returncode=1)), home / "Desktop")
             self.assertEqual(shortcut.desktop_dir(self.answer("Z:/no/such/folder")), home / "Desktop")

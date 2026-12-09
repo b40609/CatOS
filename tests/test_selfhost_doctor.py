@@ -407,6 +407,17 @@ class ScheduledTasks(_Base):
         both = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U",
                 "actions": [here, cases["working directory elsewhere"]]}
         self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [both]))[0].status, doctor.WARN)
+        bare = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": [
+            {"execute": "cmd.exe", "arguments": f"/c {self.repo}\\run.bat", "workdir": ""}]}
+        self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [bare]))[0].status, doctor.OK)
+        empty = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": []}
+        self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [empty]))[0].status, doctor.WARN)
+        for workdir, status in ((f"{self.repo.parent}\\other\\..\\{self.repo.name}", doctor.OK),
+                                (f"{self.repo}\\..\\elsewhere", doctor.WARN)):  # ".." is resolved before comparing
+            dotted = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": [
+                {"execute": "cmd.exe", "arguments": "/c run.bat", "workdir": workdir}]}
+            probe = self.probe(list_tasks=lambda dotted=dotted: [dotted])
+            self.assertEqual(doctor.check_tasks(probe)[0].status, status, workdir)
         system = {"name": "CatOS-DemoBot-Run", "state": "Ready", "logon": "S4U", "actions": [
             {"execute": "C:\\Windows\\System32\\cmd.exe", "arguments": f"/c '{self.repo}\\run.bat'", "workdir": ""}]}
         self.assertEqual(doctor.check_tasks(self.probe(list_tasks=lambda: [system]))[0].status, doctor.OK)

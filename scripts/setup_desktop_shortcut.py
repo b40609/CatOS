@@ -93,6 +93,9 @@ def install(desktop, *, run=subprocess.run):
 
 
 def main(run=subprocess.run):
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # a redirected cp437 or cp950 pipe must not crash on a path
     desktop = desktop_dir(run)
     try:
         created = install(desktop, run=run)

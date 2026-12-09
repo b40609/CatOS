@@ -113,8 +113,11 @@ def _same_path(a, b):
 
 def _inside(path, folder):
     """True when ``path`` is ``folder`` or something in it. ``folder-old`` and ``folder - Copy`` are neither."""
-    path, folder = _fold(str(path).strip().strip("\"'")), _fold(folder)
-    return bool(path) and (path == folder or path.startswith(folder + "\\"))
+    raw = str(path).strip().strip("\"'")
+    if not raw:
+        return False
+    path, folder = _fold(os.path.normpath(raw)), _fold(os.path.normpath(str(folder)))
+    return path == folder or path.startswith(folder + "\\")
 
 
 def _action_points_here(action, repo):
