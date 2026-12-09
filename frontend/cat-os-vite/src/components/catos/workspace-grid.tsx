@@ -733,14 +733,18 @@ export function WorkspaceGrid({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "grabbing";
 
-    // 首幀立即定位浮動跟手卡片（對應 w-[212px] 含視口邊界夾限）
-    const clampGhostCoords = (cx: number, cy: number) => ({
-      gx: Math.round(Math.max(8, Math.min(window.innerWidth - 220, cx - 106))),
-      gy: Math.round(Math.max(8, Math.min(window.innerHeight - 60, cy - 22))),
-    });
+    // 首幀立即定位浮動跟手卡片（依實際自適應寬高置中並夾限視口邊界）
+    const clampGhostCoords = (cx: number, cy: number) => {
+      const gw = ghostRef.current?.offsetWidth || 144;
+      const gh = ghostRef.current?.offsetHeight || 44;
+      return {
+        gx: Math.round(Math.max(8, Math.min(window.innerWidth - gw - 8, cx - gw / 2))),
+        gy: Math.round(Math.max(8, Math.min(window.innerHeight - gh - 8, cy - gh / 2))),
+      };
+    };
     if (ghostRef.current) {
       const { gx, gy } = clampGhostCoords(draggingInfo.initialX, draggingInfo.initialY);
-      ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
+      ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
     }
 
     const srcBarSnapshot = draggingInfo.fromTabBar
@@ -773,7 +777,7 @@ export function WorkspaceGrid({
         }
         if (ghostRef.current) {
           const { gx, gy } = clampGhostCoords(st.x, st.y);
-          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
+          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
         }
         st.lastX = st.x;
         st.tilt = 0;
@@ -798,7 +802,7 @@ export function WorkspaceGrid({
         }
         if (ghostRef.current) {
           const { gx, gy } = clampGhostCoords(st.x, st.y);
-          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0) scale(1.02)`;
+          ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
         }
         st.lastX = st.x;
         st.tilt = 0;
@@ -814,7 +818,7 @@ export function WorkspaceGrid({
       st.tilt = Math.abs(vx) > 0.25 ? st.tilt * 0.5 + targetTilt * 0.5 : st.tilt * 0.72;
       if (Math.abs(st.tilt) < 0.05) st.tilt = 0;
       const { gx, gy } = clampGhostCoords(st.x, st.y);
-      el.style.transform = `translate3d(${gx}px, ${gy}px, 0) rotate(${st.tilt.toFixed(2)}deg) scale(1.02)`;
+      el.style.transform = `translate3d(${gx}px, ${gy}px, 0) rotate(${st.tilt.toFixed(2)}deg)`;
       if (st.tilt !== 0) {
         st.rafId = requestAnimationFrame(updateVisualPosition);
       }
@@ -1340,22 +1344,31 @@ export function WorkspaceGrid({
               }}
             />
 
-            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（同列頁籤排序或已吸進目標頁籤列時靜默隱藏；已移除冗餘六點圖示） */}
+            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（左側狀態亮點＋右側靠左雙行文字，gap 18px / px 11px / py 11px） */}
             <div
               ref={ghostRef}
               data-testid="v2-drag-ghost"
-              className="v2-drag-ghost flex w-[212px] items-center justify-between gap-2.5 px-3.5 py-2.5 select-none"
+              className="v2-drag-ghost inline-flex w-fit max-w-[244px] items-center gap-[18px] px-[11px] py-[11px] select-none"
               style={{
                 opacity: tabReorderPreview || tabInsertPreview ? 0 : 1,
                 transition: "opacity 100ms ease-out",
               }}
             >
-              <div className="min-w-0 flex-1">
-                <div className="text-t2 font-semibold text-foreground truncate">
+              <span
+                className="size-2 rounded-full shrink-0"
+                style={{
+                  background: dropTarget
+                    ? "rgba(255, 255, 255, 0.9)"
+                    : "rgba(255, 255, 255, 0.28)",
+                  boxShadow: dropTarget ? "0 0 8px rgba(255, 255, 255, 0.4)" : "none",
+                }}
+              />
+              <div className="min-w-0 flex flex-col items-start text-left">
+                <div className="text-t2 font-semibold text-foreground leading-snug truncate max-w-full">
                   {CARD_TITLES[draggingInfo.sourceCardId]?.zh ?? draggingInfo.sourceCardId}
                 </div>
                 <div
-                  className="flex items-center gap-1 text-t1 truncate"
+                  className="mt-0.5 inline-flex items-center justify-start gap-1 text-t1 leading-snug truncate max-w-full"
                   style={{
                     color: dropTarget
                       ? "rgba(241, 245, 249, 0.88)"
@@ -1385,15 +1398,6 @@ export function WorkspaceGrid({
                   )}
                 </div>
               </div>
-              <span
-                className="size-2 rounded-full shrink-0"
-                style={{
-                  background: dropTarget
-                    ? "rgba(255, 255, 255, 0.86)"
-                    : "rgba(255, 255, 255, 0.24)",
-                  boxShadow: dropTarget ? "0 0 8px rgba(255, 255, 255, 0.35)" : "none",
-                }}
-              />
             </div>
           </>,
           document.body
