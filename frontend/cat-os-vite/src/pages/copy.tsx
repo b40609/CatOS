@@ -121,7 +121,7 @@ function CopyMirrorPage() {
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
                     placeholder="例如：Hyperliquid 主力趨勢大戶 #1"
-                    className="h-9 w-full rounded border border-border bg-background/80 px-2.5 text-t3 text-foreground outline-none focus:border-primary/60"
+                    className="h-9 w-full rounded border border-border bg-background/80 px-2.5 text-base sm:text-t3 text-foreground outline-none focus:border-primary/60"
                   />
                 </div>
                 <div className="space-y-1">
@@ -130,7 +130,7 @@ function CopyMirrorPage() {
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="0x..."
-                    className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-t3 text-foreground outline-none focus:border-primary/60"
+                    className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-base sm:text-t3 text-foreground outline-none focus:border-primary/60"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
@@ -168,7 +168,7 @@ function CopyMirrorPage() {
                       max={50}
                       value={allocPct}
                       onChange={(e) => setAllocPct(e.target.value)}
-                      className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-t3 text-foreground outline-none focus:border-primary/60"
+                      className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-base sm:text-t3 text-foreground outline-none focus:border-primary/60"
                     />
                   </div>
                   <div className="space-y-1">
@@ -178,7 +178,7 @@ function CopyMirrorPage() {
                       min={10}
                       value={maxOrderUsdt}
                       onChange={(e) => setMaxOrderUsdt(e.target.value)}
-                      className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-t3 text-foreground outline-none focus:border-primary/60"
+                      className="h-9 w-full rounded border border-border bg-background/80 px-2.5 font-mono text-base sm:text-t3 text-foreground outline-none focus:border-primary/60"
                     />
                   </div>
                 </div>

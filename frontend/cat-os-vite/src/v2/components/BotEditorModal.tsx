@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
-import { Check, Trash2, X } from "lucide-react";
+import { Check, Info, Trash2, X } from "lucide-react";
 import {
   BOT_COLOR_PALETTE,
+  LOCAL_VIEW_GROUP_STORAGE_NOTICE,
   useV2BotRosterStore,
   type BotIconKey,
   type V2TraderBot,
@@ -27,11 +28,11 @@ interface BotEditorModalProps {
 }
 
 /**
- * 新增／編輯 Bot 交易員彈窗
+ * 新增／編輯「本機檢視分組」彈窗（僅寫入瀏覽器 localStorage，不建立真實後端交易 Bot）
  * - 遵守 omnikit-mobile-web：表單彈窗禁止點暗幕誤關、按鈕寫具體動作
  * - 補齊 Esc 鍵關閉、平滑進出場動畫、V2Tooltip 與移除後 Undo Toast
  */
-export function BotEditorModal({
+export function BotEditorModalContent({
   editingBot,
   availableStrategies,
   onClose,
@@ -73,13 +74,13 @@ export function BotEditorModal({
     const sid = strategyId || null;
     if (isNew) {
       const created = createBot({
-        name: name.trim() || `Agent #${bots.length + 1}`,
-        role: role.trim() || "自主策略交易員",
+        name: name.trim() || `檢視分組 #${bots.length + 1}`,
+        role: role.trim() || "本機檢視分組",
         icon,
         color,
         strategyId: sid,
       });
-      toast.success(`已建立「${created.name}」`);
+      toast.success(`已建立本機檢視分組「${created.name}」（僅儲存於瀏覽器，不建立真實交易 Bot）`);
     } else {
       updateBot(editingBot.id, {
         name: name.trim() || editingBot.name,
@@ -88,7 +89,7 @@ export function BotEditorModal({
         color,
         strategyId: sid,
       });
-      toast.success("已更新交易員設定");
+      toast.success("已更新本機檢視分組設定（僅儲存於瀏覽器）");
     }
     requestClose();
   };
@@ -97,7 +98,7 @@ export function BotEditorModal({
     if (!editingBot) return;
     const removed = { ...editingBot };
     deleteBot(editingBot.id);
-    toast(`已移除「${removed.name}」`, {
+    toast(`已移除本機檢視分組「${removed.name}」（不影響後端策略）`, {
       action: {
         label: "復原",
         onClick: () => restoreBot(removed),
@@ -106,12 +107,12 @@ export function BotEditorModal({
     requestClose();
   };
 
-  return createPortal(
+  return (
     <div
       className="fixed inset-0 z-[96] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={isNew ? "新增交易員 Bot" : `編輯 ${editingBot.name}`}
+      aria-label={isNew ? "新增本機檢視分組" : `編輯本機檢視分組 ${editingBot.name}`}
     >
       {/* 禁止點暗幕誤關表單 */}
       <div data-state={state} className="v2-backdrop absolute inset-0 bg-black/68 backdrop-blur-[3px]" />
@@ -134,11 +135,11 @@ export function BotEditorModal({
             <BotAvatarBadge icon={icon} color={color} size="lg" statusDot={strategyId ? "running" : "idle"} />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground truncate">
-                {isNew ? "新增 Bot 交易員" : "編輯 Bot 交易員"}
+                {isNew ? "新增本機檢視分組" : "編輯本機檢視分組"}
               </h2>
-              {name.trim() && (
-                <p className="text-t1 text-muted-foreground truncate">{name.trim()}</p>
-              )}
+              <p className="text-t1 text-muted-foreground truncate">
+                {name.trim() ? `${name.trim()} · 僅儲存於瀏覽器` : LOCAL_VIEW_GROUP_STORAGE_NOTICE}
+              </p>
             </div>
           </div>
 
@@ -155,8 +156,23 @@ export function BotEditorModal({
 
         {/* 表單捲動內容 */}
         <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+          <div
+            data-testid="bot-editor-local-notice"
+            className="flex items-start gap-2 rounded-lg px-3 py-2 text-t1 text-muted-foreground leading-relaxed"
+            style={{
+              background: "var(--v2-accent-soft)",
+              border: "1px solid var(--v2-accent-ring)",
+            }}
+          >
+            <Info className="mt-0.5 size-3.5 shrink-0" style={{ color: "var(--v2-accent)" }} />
+            <span>
+              <strong className="font-medium text-foreground">{LOCAL_VIEW_GROUP_STORAGE_NOTICE}</strong>
+              。此設定僅用於自訂總覽顯示名稱、圖示與歸類檢視既有後端策略；實際啟停策略請至「策略中心」。
+            </span>
+          </div>
+
           <div className="space-y-1.5">
-            <label className="text-t2 font-medium text-foreground/90">名稱</label>
+            <label className="text-t2 font-medium text-foreground/90">分組名稱</label>
             <input
               type="text"
               value={name}
@@ -174,7 +190,7 @@ export function BotEditorModal({
               type="text"
               value={role}
               onChange={(e) => setRole(e.target.value)}
-              placeholder="例：專責 BTC 主動能與波段防守"
+              placeholder="例：BTC 主動能觀察分組（本機備註）"
               maxLength={48}
               className="w-full rounded-lg px-3 py-2 text-base sm:text-t3 text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
               style={{ border: "1px solid var(--v2-border-strong)", background: "var(--v2-surface)" }}
@@ -237,7 +253,7 @@ export function BotEditorModal({
           </div>
 
           <div className="space-y-2">
-            <label className="text-t2 font-medium text-foreground/90">指派策略</label>
+            <label className="text-t2 font-medium text-foreground/90">關聯檢視策略（僅影響畫面歸類）</label>
             <div className="space-y-1.5">
               <button
                 type="button"
@@ -248,7 +264,7 @@ export function BotEditorModal({
                   background: strategyId === "" ? "var(--v2-accent-soft)" : "var(--v2-surface)",
                 }}
               >
-                <span className="text-foreground">暫不指派（待命）</span>
+                <span className="text-foreground">暫不關聯策略（僅本機標籤）</span>
                 {strategyId === "" && <Check className="size-3.5" style={{ color: "var(--v2-accent)" }} />}
               </button>
 
@@ -271,7 +287,7 @@ export function BotEditorModal({
                         {STRATEGY_SHORT_NAME[st.id] ?? st.label}
                       </div>
                       <div className="text-t1 text-muted-foreground">
-                        {holder ? `目前由「${holder.name}」執行` : st.id}
+                        {holder ? `目前由分組「${holder.name}」檢視` : st.id}
                       </div>
                     </div>
                     {on && <Check className="size-3.5 shrink-0" style={{ color: "var(--v2-accent)" }} />}
@@ -289,14 +305,14 @@ export function BotEditorModal({
         >
           <div>
             {!isNew && (
-              <V2Tooltip label="移除此交易員（可復原）" side="top">
+              <V2Tooltip label="移除此本機檢視分組（可復原，不影響後端策略）" side="top">
                 <button
                   type="button"
                   onClick={handleDelete}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-t2 text-down hover:bg-down/10 cursor-pointer transition-colors"
                 >
                   <Trash2 className="size-3.5" />
-                  <span>移除</span>
+                  <span>移除分組</span>
                 </button>
               </V2Tooltip>
             )}
@@ -317,12 +333,18 @@ export function BotEditorModal({
               className="rounded-lg px-4 py-1.5 text-t2 font-semibold cursor-pointer"
               style={{ background: "var(--v2-accent)", color: "var(--v2-accent-ink)" }}
             >
-              {isNew ? "建立交易員" : "儲存變更"}
+              {isNew ? "建立本機分組" : "儲存分組設定"}
             </button>
           </div>
         </div>
       </div>
-    </div>,
-    document.body
+    </div>
   );
+}
+
+export function BotEditorModal(props: BotEditorModalProps) {
+  if (typeof document === "undefined") {
+    return <BotEditorModalContent {...props} />;
+  }
+  return createPortal(<BotEditorModalContent {...props} />, document.body);
 }

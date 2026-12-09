@@ -71,6 +71,9 @@ const FlowsPage = lazy(() =>
 const NewsPage = lazy(() =>
   routeChunkLoaders.news().then((m) => ({ default: m.Route.component }))
 );
+const CopyPage = lazy(() =>
+  routeChunkLoaders.copy().then((m) => ({ default: m.Route.component }))
+);
 const BotStudioPage = lazy(() =>
   routeChunkLoaders.botStudio().then((m) => ({ default: m.Route.component }))
 );
@@ -118,6 +121,7 @@ const LEGACY_ROUTES: Record<string, React.ComponentType> = {
   "/us-stocks": IntelUsStocksRoutePage,
   "/macro": IntelMacroRoutePage,
   "/news": NewsPage,
+  "/copy": CopyPage,
   "/bot-studio": BotStudioPage,
   "/ai-lab": AiLabPage,
   "/research-lab": ResearchLabPage,
@@ -136,6 +140,23 @@ function LoadingView() {
   );
 }
 
+export function resolveV2RouteTarget(path: string):
+  | { kind: "performance" }
+  | { kind: "legacy"; component: React.ComponentType }
+  | { kind: "dashboard" } {
+  if (path === "/performance" || path === "/review") {
+    return { kind: "performance" };
+  }
+  if (path === "/") {
+    return { kind: "dashboard" };
+  }
+  const legacy = LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
+  if (legacy) {
+    return { kind: "legacy", component: legacy };
+  }
+  return { kind: "dashboard" };
+}
+
 function V2RouterView() {
   const { path, isPending } = useRouter();
   const config = useV2ThemeStore((s) => s.config);
@@ -150,11 +171,9 @@ function V2RouterView() {
     return attachV2PerfBridge();
   }, []);
 
-  const isPerformance = path === "/performance" || path === "/review";
-  const LegacyComp =
-    path === "/" || isPerformance
-      ? null
-      : LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
+  const target = resolveV2RouteTarget(path);
+  const isPerformance = target.kind === "performance";
+  const LegacyComp = target.kind === "legacy" ? target.component : null;
 
   return (
     <V2Shell>

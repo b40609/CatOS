@@ -467,6 +467,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
     return Number.isFinite(v) ? v : null;
   }, [pf, fig, risk, summary]);
 
+  const baselineKnown = pf
+    ? Boolean(fig?.baselineKnown)
+    : dayBaseline !== null && dayBaseline > 0;
+
   // 組合帳戶只有單一帳戶級災難日損門檻（disaster_daily_loss_pct），沒有 Soft，缺值顯示「門檻未知」、絕不退回 10%
   const { softLimitPct, hardLimitPct } = useMemo(() => {
     if (pf) {
@@ -1140,7 +1144,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const isNarrowLeftCol = isWide && cardW < 760;
   const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
-    hardLimitPct !== null && hardLimitPct > 0 && dayPct !== null && dayPct < 0
+    baselineKnown && hardLimitPct !== null && hardLimitPct > 0 && dayPct !== null && dayPct < 0
       ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100)
       : null;
 
@@ -1475,6 +1479,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 </strong>
               </span>
               <span
+                data-testid="v2-equity-loss-usage-micro"
                 className="shrink-0 font-medium"
                 style={{
                   color:
@@ -1483,7 +1488,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       ? "var(--v2-down)"
                       : lossUsedRatio !== null && lossUsedRatio >= 50
                       ? "var(--v2-warn)"
-                      : hardLimitPct === null || dayPct === null
+                      : hardLimitPct === null || !baselineKnown || dayPct === null
                       ? "var(--v2-muted)"
                       : "var(--v2-up)",
                 }}
@@ -1494,11 +1499,13 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   ? "災難日損鎖定"
                   : hardLimitPct === null
                   ? "門檻未知"
-                  : dayPct === null
-                  ? "基準未建立"
+                  : !baselineKnown || dayPct === null
+                  ? "日損耗 —"
                   : dayPct >= 0
                   ? "風控安全"
-                  : `日損耗 ${(lossUsedRatio ?? 0).toFixed(0)}%`}
+                  : lossUsedRatio !== null
+                  ? `日損耗 ${lossUsedRatio.toFixed(0)}%`
+                  : "日損耗 —"}
               </span>
             </div>
           ) : (
@@ -1558,12 +1565,13 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 </div>
                 <div className="flex items-center justify-between gap-1.5 text-t1 text-muted-foreground v2-num min-w-0">
                   <span
+                    data-testid="v2-equity-loss-usage"
                     className="whitespace-nowrap truncate"
                     style={{
                       color:
                         pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
                           ? "var(--v2-down)"
-                          : hardLimitPct !== null && dayPct !== null && dayPct >= 0
+                          : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
                           ? "var(--v2-up)"
                           : undefined,
                     }}
@@ -1574,13 +1582,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       ? "災難日損已鎖定"
                       : hardLimitPct === null
                       ? "門檻未知"
-                      : dayPct === null
-                      ? "基準未建立"
+                      : !baselineKnown || dayPct === null
+                      ? "基準未知 · 已消耗 —"
                       : dayPct >= 0
                       ? isNarrowLeftCol
                         ? "正收益 · 安全"
                         : "今日正收益 · 安全"
-                      : `已消耗 ${(lossUsedRatio ?? 0).toFixed(0)}%`}
+                      : lossUsedRatio !== null
+                      ? `已消耗 ${lossUsedRatio.toFixed(0)}%`
+                      : "已消耗 —"}
                   </span>
                   <span className="whitespace-nowrap shrink-0">基準 {maskMoney(dayBaseline)}</span>
                 </div>
@@ -1595,6 +1605,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 <div className="min-w-0">
                   <div className="text-t1 text-muted-foreground truncate">未實現盈虧</div>
                   <div
+                    data-testid="v2-equity-upl"
                     className="v2-num mt-0.5 text-t3 font-semibold truncate"
                     style={{
                       color:
@@ -1618,7 +1629,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   <div className="text-t1 text-muted-foreground truncate">
                     {pf ? "有效槓桿" : "已實現損益"}
                   </div>
-                  <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground truncate">
+                  <div
+                    data-testid="v2-equity-leverage"
+                    className="v2-num mt-0.5 text-t3 font-semibold text-foreground truncate"
+                  >
                     {pf
                       ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
                         ? `${fig.effectiveLeverage.toFixed(2)}x`

@@ -77,9 +77,56 @@ test('基準只在 day_baseline_known 時使用，日損與槓桿從帳戶快照
   assert.equal(known.dayPnl, -500);
   assert.ok(Math.abs(known.dayPct - (-500 / 10500) * 100) < 1e-9);
   assert.equal(known.grossNotional, 50010, '永續 + 非 USDT 現貨');
-  assert.ok(Math.abs(known.effectiveLeverage - 5.001) < 1e-9);
+  assert.ok(Math.abs(known.effectiveLeverage - 5) < 1e-9, 'L2：有效槓桿僅納入永續合約名目，排除現貨');
   assert.equal(known.fees, 1.5);
   assert.equal(known.ordersCount, 3);
+});
+
+test('L1/L2：account.upl_usdt 為 0 或缺失時精確累加持倉 upl_usdt（杜絕 -0.00），有效槓桿排除現貨且不影響總估值', async () => {
+  const mod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
+  const account = {
+    ts: '2026-12-09T01:00:00Z',
+    equity_usdt: '65024.07',
+    avail_usdt: '40000',
+    imr_usdt: '12000',
+    mmr_usdt: '1200',
+    upl_usdt: '0.00',
+    mgn_ratio: '20',
+    margin_usage_pct: '18.45',
+    positions: [
+      { inst_id: 'BTC-USDT-SWAP', contracts: '20', qty: '-0.2', avg_px: '98000', mark_px: '99500', notional_usdt: '19900', upl_usdt: '-1000.55', upl_ratio: '-0.05', imr_usdt: '6633', liq_px: '', lever: '3', mgn_mode: 'cross' },
+      { inst_id: 'ETH-USDT-SWAP', contracts: '30', qty: '3', avg_px: '3500', mark_px: '3270', notional_usdt: '9810', upl_usdt: '-690.42', upl_ratio: '-0.06', imr_usdt: '3270', liq_px: '', lever: '3', mgn_mode: 'cross' },
+    ],
+    spot: [
+      { ccy: 'OKB', qty: '100', eq_usd: '5200.00' },
+      { ccy: 'ETH', qty: '1', eq_usd: '3450.00' },
+      { ccy: 'USDT', qty: '40000', eq_usd: '40000' },
+    ],
+    pending_orders: [],
+    algo_orders: [],
+    marks: { 'BTC-USDT-SWAP': '99500', 'ETH-USDT-SWAP': '3270' },
+  };
+  const fig = mod.portfolioFigures(emptyPortfolio({ account, day_baseline_known: true, day_baseline_usdt: '66000' }));
+  assert.equal(fig.upl, -1690.97, 'account.upl_usdt 為 0.00 時應精確累加持倉 upl_usdt');
+  assert.equal(mod.fmtUsdt(fig.upl, { sign: true }), '-$1,690.97');
+  assert.equal(fig.grossNotional, 38360, '持倉總估值維持納入永續 + 非 USDT 現貨');
+  assert.ok(Math.abs(fig.effectiveLeverage - (29710 / 65024.07)) < 1e-12, '有效槓桿僅計 SWAP 名目，排除 OKB/ETH 現貨');
+
+  // 浮點抵銷與極小負數不得產出 -0 / -$0.00
+  const cancelOut = mod.portfolioFigures(emptyPortfolio({
+    account: {
+      ...account,
+      upl_usdt: '',
+      positions: [
+        { ...account.positions[0], upl_usdt: '0.1' },
+        { ...account.positions[1], upl_usdt: '0.2' },
+        { ...account.positions[0], inst_id: 'SOL-USDT-SWAP', upl_usdt: '-0.3' },
+      ],
+    },
+  }));
+  assert.equal(Object.is(cancelOut.upl, 0), true, '0.1 + 0.2 - 0.3 應精確歸零而非 -0 或浮點殘差');
+  assert.equal(mod.fmtUsdt(cancelOut.upl, { sign: true }), '$0.00');
+  assert.equal(mod.fmtUsdt(-0.0004, { sign: true }), '$0.00');
 });
 
 test('策略份額價值與待處理事項只從帳本事實推導', async () => {
