@@ -170,7 +170,7 @@ test("A2: RiskManagement 依頂欄 envMode 動態調整 OKX 模擬與本機 R1 �
   const { RouterProvider } = await server.ssrLoadModule("/src/lib/router.tsx");
   const { AppShellBypassProvider } = await server.ssrLoadModule("/src/lib/app-shell-bypass.tsx");
 
-  const renderRisk = async (mode) => {
+  const renderRisk = async (mode, props = {}) => {
     await loadWorkspaceModulesForEnv(mode);
     const { RiskManagement } = await server.ssrLoadModule("/src/pages/risk.tsx");
     globalThis.window.location.hash = "#/risk";
@@ -178,7 +178,7 @@ test("A2: RiskManagement 依頂欄 envMode 動態調整 OKX 模擬與本機 R1 �
       React.createElement(
         RouterProvider,
         null,
-        React.createElement(AppShellBypassProvider, null, React.createElement(RiskManagement)),
+        React.createElement(AppShellBypassProvider, null, React.createElement(RiskManagement, props)),
       ),
     );
   };
@@ -195,8 +195,16 @@ test("A2: RiskManagement 依頂欄 envMode 動態調整 OKX 模擬與本機 R1 �
   assert.ok(localIdxL > 0 && demoIdxL > 0, "local 模式下兩大風控區均須存在");
   assert.ok(localIdxL < demoIdxL, "local 模式下本機 R1 須置頂於 OKX 模擬盤之前");
 
-  const liveHtml = await renderRisk("live");
-  assert.ok(liveHtml.includes('data-testid="risk-live-lock-banner"'), "live 模式下須顯示實盤程式層硬鎖橫幅");
+  const liveDirectHtml = await renderRisk("live");
+  assert.ok(
+    liveDirectHtml.includes('aria-selected="true"') && liveDirectHtml.includes("實盤檢核"),
+    "帶著 live 環境跨頁進入 /risk 須直接開啟實盤檢核分頁",
+  );
+  const liveOverviewHtml = await renderRisk("live", { initialTab: "overview" });
+  assert.ok(
+    liveOverviewHtml.includes('data-testid="risk-live-lock-banner"'),
+    "live 模式下於風控總覽分頁須顯示實盤程式層硬鎖橫幅",
+  );
 
   await loadWorkspaceModulesForEnv("demo");
 });
@@ -205,7 +213,7 @@ test("A2: StrategyCenter 依頂欄 envMode 呈現實盤硬鎖或虛擬環境聯�
   const { RouterProvider } = await server.ssrLoadModule("/src/lib/router.tsx");
   const { AppShellBypassProvider } = await server.ssrLoadModule("/src/lib/app-shell-bypass.tsx");
 
-  const renderStrat = async (mode) => {
+  const renderStrat = async (mode, props = {}) => {
     await loadWorkspaceModulesForEnv(mode);
     const { StrategyCenter } = await server.ssrLoadModule("/src/pages/strategies.tsx");
     globalThis.window.location.hash = "#/strategies";
@@ -213,7 +221,7 @@ test("A2: StrategyCenter 依頂欄 envMode 呈現實盤硬鎖或虛擬環境聯�
       React.createElement(
         RouterProvider,
         null,
-        React.createElement(AppShellBypassProvider, null, React.createElement(StrategyCenter)),
+        React.createElement(AppShellBypassProvider, null, React.createElement(StrategyCenter, props)),
       ),
     );
   };
@@ -222,8 +230,16 @@ test("A2: StrategyCenter 依頂欄 envMode 呈現實盤硬鎖或虛擬環境聯�
   assert.ok(liveHtml.includes('data-testid="strategies-live-lock-banner"'), "live 模式須呈現實盤硬鎖提示條");
   assert.ok(!liveHtml.includes("組合參數與核准"), "H1 邊界不可回退");
 
-  const localHtml = await renderStrat("local");
-  assert.ok(localHtml.includes('data-testid="strategies-local-hint-banner"'), "local 模式於策略庫分頁須呈現虛擬環境提示與快切鍵");
+  const localDirectHtml = await renderStrat("local");
+  assert.ok(
+    localDirectHtml.includes('aria-selected="true"') && localDirectHtml.includes("本機模擬盤"),
+    "帶著 local 環境跨頁進入 /strategies 須直接開啟本機模擬盤分頁",
+  );
+  const localCatalogHtml = await renderStrat("local", { initialTab: "catalog" });
+  assert.ok(
+    localCatalogHtml.includes('data-testid="strategies-local-hint-banner"'),
+    "local 模式於策略庫分頁須呈現虛擬環境提示與快切鍵",
+  );
 
   await loadWorkspaceModulesForEnv("demo");
 });

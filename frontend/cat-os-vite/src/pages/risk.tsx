@@ -107,13 +107,18 @@ function qty(value: DecimalString | null | undefined): string {
   return value === null || value === undefined ? "不適用" : formatDecimal(value, { digits: 0 }, value);
 }
 
-export function RiskManagement({ initialTab = "overview" }: { initialTab?: RiskHubTab } = {}) {
+export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {}) {
   const envMode = useV2WorkspaceStore((s) => s.envMode);
   const setEnvMode = useV2WorkspaceStore((s) => s.setEnvMode);
-  const [tab, setTab] = useState<RiskHubTab>(initialTab);
+  const [tab, setTab] = useState<RiskHubTab>(() => {
+    if (initialTab !== undefined) return initialTab;
+    return envMode === "live" ? "live" : "overview";
+  });
   const prevEnvRef = useRef(envMode);
   useEffect(() => {
-    setTab(initialTab);
+    if (initialTab !== undefined) {
+      setTab(initialTab);
+    }
   }, [initialTab]);
   // 頂欄環境切換即時聯動：切 OKX 實盤自動開啟實盤檢核；切回虛擬／OKX 模擬回到風控總覽並重排主角
   useEffect(() => {

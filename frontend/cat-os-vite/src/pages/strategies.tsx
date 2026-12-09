@@ -131,14 +131,16 @@ export const STRATEGY_TABS: { id: StrategyHubTab; label: string; icon: typeof La
   { id: "local", label: "本機模擬盤", icon: Cpu },
 ];
 
-export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: StrategyHubTab | string } = {}) {
+export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | string } = {}) {
   const envMode = useV2WorkspaceStore((s) => s.envMode);
   const setEnvMode = useV2WorkspaceStore((s) => s.setEnvMode);
   const pendingStrategyTab = useV2WorkspaceStore((s) => s.pendingStrategyTab);
   const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
-  const [tab, setTab] = useState<StrategyHubTab>(() =>
-    normalizeStrategyHubTab(pendingStrategyTab ?? initialTab),
-  );
+  const [tab, setTab] = useState<StrategyHubTab>(() => {
+    if (pendingStrategyTab) return normalizeStrategyHubTab(pendingStrategyTab);
+    if (initialTab !== undefined) return normalizeStrategyHubTab(initialTab);
+    return envMode === "local" ? "local" : "catalog";
+  });
   const prevEnvRef = useRef(envMode);
   useEffect(() => {
     if (pendingStrategyTab) {
@@ -146,7 +148,9 @@ export function StrategyCenter({ initialTab = "catalog" }: { initialTab?: Strate
       setPendingStrategyTab(null);
       return;
     }
-    setTab(normalizeStrategyHubTab(initialTab));
+    if (initialTab !== undefined) {
+      setTab(normalizeStrategyHubTab(initialTab));
+    }
   }, [initialTab, pendingStrategyTab, setPendingStrategyTab]);
   // 頂欄環境切換即時聯動：在策略頁切換 虛擬 ↔ OKX 模擬 時自動對應分頁
   useEffect(() => {
