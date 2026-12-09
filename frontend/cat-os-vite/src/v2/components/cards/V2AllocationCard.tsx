@@ -69,10 +69,10 @@ interface AccountRiskSummary {
 const SWISS_PALETTE = [
   "#C8A96E",
   "#6EA8E5",
-  "#9E8CE8",
   "#35B37E",
   "#DF9452",
-  "#DC6A7D",
+  "#4CC3D1",
+  "#94A3B8",
   "#7D8590",
 ];
 
@@ -138,7 +138,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
   const lang = useV2ThemeStore((s) => s.config.language);
   const isZh = lang !== "en";
 
-  const [dim, setDim] = useState<Dimension>("bot");
+  const [dim, setDim] = useState<Dimension>("coin");
   const [styleCfg, setStyleCfg] = useState<AllocationStyleConfig>(() => loadAllocationStyle());
   const [hudUnit, setHudUnit] = useState<HudUnit>(() =>
     loadAllocationStyle().ringStyle === "dual" ? "leverage" : "money"
@@ -463,7 +463,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
       if (dim === "coin") {
         const held = heldRows(pfData);
         const rows: SliceItem[] = held
-          .map((r, idx) => {
+          .map((r) => {
             const v = Math.abs(toPlotNumber(r.position?.notional_usdt ?? "0"));
             const c = coinOf(r.inst_id);
             const isLong = toPlotNumber(r.qty) >= 0;
@@ -485,7 +485,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
               value: v,
               displayValue: fmtUsdt(v, { digits: 0 }) ?? "—",
               exactValue: fmtUsdt(v) ?? "—",
-              color: SWISS_PALETTE[idx % SWISS_PALETTE.length],
+              color: SWISS_PALETTE[0],
               rowState: "active" as RowState,
               nearLimit,
               tag: overLimit
@@ -496,7 +496,11 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
             };
           })
           .filter((x) => x.value > 0)
-          .sort((a, b) => b.value - a.value);
+          .sort((a, b) => b.value - a.value)
+          .map((row, rank) => ({
+            ...row,
+            color: SWISS_PALETTE[rank % SWISS_PALETTE.length],
+          }));
 
         const totalCoinV = rows.reduce((a, b) => a + b.value, 0);
         const topCoin = rows[0];
@@ -628,7 +632,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
 
     // 本機虛擬模擬 fallback
     const localRows: SliceItem[] = positions
-      .map((p, idx) => {
+      .map((p) => {
         const qty = Math.abs(toPlotNumber(p.position));
         const px = toPlotNumber(p.mark ?? p.average_entry ?? "0");
         const notional = p.notional ? Math.abs(toPlotNumber(p.notional)) : qty * px;
@@ -641,11 +645,16 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
           value: Number.isFinite(notional) ? notional : 0,
           displayValue: fmtUsdt(notional, { digits: 0 }) ?? "$0",
           exactValue: fmtUsdt(notional) ?? "$0.00",
-          color: SWISS_PALETTE[idx % SWISS_PALETTE.length],
+          color: SWISS_PALETTE[0],
           rowState: (notional > 0 ? "active" : "idle") as RowState,
         };
       })
-      .filter((x) => x.value > 0);
+      .filter((x) => x.value > 0)
+      .sort((a, b) => b.value - a.value)
+      .map((row, rank) => ({
+        ...row,
+        color: SWISS_PALETTE[rank % SWISS_PALETTE.length],
+      }));
 
     const localTotal = localRows.reduce((a, b) => a + b.value, 0);
     const localTotalText = fmtUsdt(localTotal, { digits: 0 }) ?? "$0";
@@ -849,8 +858,8 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
           <div className="v2-seg shrink-0" role="tablist">
             {(
               [
-                { id: "bot", label: "Bot 交易員" },
                 { id: "coin", label: "幣種" },
+                { id: "bot", label: "Bot" },
                 { id: "direction", label: "多空" },
               ] as const
             ).map((t) => {

@@ -2,10 +2,10 @@
 
 更新：2026-12-09。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
-- **CatOS v2「曝險與配置」卡甜甜圈全面翻新（5 款預設＋4 軸自由混搭）上線 `:8770`（2026-12-09，純前端零碰 `catos_lite/` 與 `catos/`，未重啟 `:8770`，未經獨立驗收）**：
+- **CatOS v2「曝險與配置」卡甜甜圈全面翻新（5 款預設＋4 軸自由混搭、分頁改「幣種｜Bot｜多空」與去紫排序色序）上線 `:8770`（2026-12-09，純前端零碰 `catos_lite/` 與 `catos/`，未重啟 `:8770`，未經獨立驗收）**：
   - **全樣式與自由混搭引擎**：新增 `src/v2/lib/allocation-style.ts`、按需懶載入之 `AllocationStylePopover.tsx` / `AllocationStylePanel.tsx`（`6.06 kB` 拆出首屏、Portal `z-[130]` 零裁切，持久化至 `catos_v2_allocation_style_v1`），右上「樣式」鈕支援 5 款一鍵切換（瑞士精密錶盤 60 格微刻度預設、雙環同心儀錶、頂部 KPI＋動靜分層、混搭 A 錶盤×分層、混搭 B 雙環×純淨列表）與 4 軸正交自由混搭（圓環外觀／右側比例條／無持倉處理／風險總覽帶，共 54 組合）。
-  - **視覺與口徑修正（`V2AllocationCard.tsx`）**：統一實倉名目口徑（與持倉列表加總 0 尾差，不混入非策略閒置現貨）、移除圓心迷你 `%·x·$` 膠囊改點圓心三點循環切換、移除色點霓虹發光與重複粗進度條、以空心環「待機空倉」與沉靜灰點「已停用」區分 $0 策略、490px 窄卡不截斷名稱、精密錶盤 60 格刻度改採 2 圓環 dasharray 減少 58 個 SVG DOM 節點。
-  - **驗證**：`typecheck` 0 錯、`npm test`（含 `check:tokens` 與新增 `v2_allocation_card_test.mjs`）**104/104 PASS**、`vite build` 成功（`dist/assets/main-BXlj2hv-.js` `374.65 kB` / gzip `114.54 kB`，`AllocationStylePanel-WQD-Aq9R.js` `6.06 kB` 按需拆分，已即時生效於 `:8770`）、隔離埠 `simulation_integration_test.mjs` **14/14 PASS**、正式 `:8770` 桌機 Chromium（`1536×864`）＋手機 WebKit（`390×844`）雙引擎實拍目檢全過（5 款預設＋自由混搭＋F5 持久化＋0 錯／0 溢位／0 小輸入框）；`perf:gate` 5/7 通過（CLS `0.0039`、外殼 `13/13`、閃爍 `0`、0 錯、WebKit 5 頁全過；首屏 JS `665 KB > 650 KB` 係疊加前次 `3d92ff89` `V2EquityCard` 擴增，側欄展開本機實測 `57.5/55 fps`）。未在 iPhone 真機實測，純前端未經獨立驗收。
+  - **視覺、分頁與口徑修正（`V2AllocationCard.tsx`）**：分頁由「Bot 交易員｜幣種｜多空」改為「幣種｜Bot｜多空」且預設進入「幣種」；修復幣種與本機模擬分頁排序前先配 `idx` 色導致首順位跳出亮紫 `#9E8CE8` 的問題，改先依名目降冪排序再以香檳金 `#C8A96E` 領銜之去紫 `SWISS_PALETTE` 配色；統一實倉名目口徑（與持倉列表加總 0 尾差，不混入非策略閒置現貨）、移除圓心迷你 `%·x·$` 膠囊改點圓心三點循環切換、移除色點霓虹發光與重複粗進度條、以空心環「待機空倉」與沉靜灰點「已停用」區分 $0 策略、490px 窄卡不截斷名稱、精密錶盤 60 格刻度改採 2 圓環 dasharray 減少 58 個 SVG DOM 節點。
+  - **驗證**：`typecheck` 0 錯、`npm test`（含 `check:tokens` 與更新 `v2_allocation_card_test.mjs`）**104/104 PASS**、`vite build` 成功（`dist/assets/main-nziw5UJu.js` `374.74 kB` / gzip `114.57 kB`，`AllocationStylePanel-9sKvVxrY.js` `6.06 kB` 按需拆分，已即時生效於 `:8770`）、隔離埠 `simulation_integration_test.mjs` **14/14 PASS**、正式 `:8770` 桌機 Chromium（`1536×864`）＋手機 WebKit（`390×844`）雙引擎實拍目檢全過（預設「幣種」首位 `#C8A96E`、分頁「幣種｜Bot｜多空」、Bot 頁動靜分層待機列正常、0 錯／0 溢位／0 小輸入框）。未在 iPhone 真機實測，純前端未經獨立驗收。
 
 - **CatOS v2 頂欄設定齒輪移右上與可設定紅底數字通知徽章上線 `:8770`（2026-12-09，純前端零碰 `catos_lite/` 與 `catos/`，未重啟 `:8770`，未經獨立驗收）**：
   - **頂欄右上角單一設定齒輪**：桌機將「設定中心」齒輪移至頂欄右上與通知鈴鐺並排（`V2Shell.tsx` `data-settings-trigger`，`Ctrl+,` 同步），移除 `V2Sidebar.tsx` 左下重複入口避免雙入口打架；手機維持底欄第 5 槽設定防窄螢幕擁擠。

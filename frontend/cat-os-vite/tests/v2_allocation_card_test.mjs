@@ -129,4 +129,20 @@ test('V2AllocationCard and AllocationStylePopover uphold Swiss Noir craft rules'
   assert.ok(popSrc.includes('v2-allocation-style-trigger'), 'must expose style trigger testid');
   assert.ok(panelSrc.includes('createPortal'), 'style panel must render in a Portal to avoid card clipping');
   assert.ok(panelSrc.includes('v2-allocation-style-popover'), 'must expose style popover testid');
+
+  // 分頁順序為「幣種 → Bot → 多空」，預設進入幣種且不再出現冗長「Bot 交易員」
+  assert.ok(!cardSrc.includes('Bot 交易員'), 'tab label must be concise "Bot" instead of "Bot 交易員"');
+  assert.ok(cardSrc.includes('useState<Dimension>("coin")'), 'default tab must follow first tab "coin"');
+  const coinIdx = cardSrc.indexOf('{ id: "coin", label: "幣種" }');
+  const botIdx = cardSrc.indexOf('{ id: "bot", label: "Bot" }');
+  const dirIdx = cardSrc.indexOf('{ id: "direction", label: "多空" }');
+  assert.ok(coinIdx > 0 && botIdx > coinIdx && dirIdx > botIdx, 'tabs must be ordered coin -> bot -> direction');
+
+  // 幣種與模擬色盤第一順位不用突兀紫色，且依排序後名次配色
+  assert.ok(!cardSrc.includes('#9E8CE8'), 'SWISS_PALETTE must not assign jarring bright purple');
+  const paletteMatch = cardSrc.match(/const SWISS_PALETTE = \[\s*"([^"]+)"/);
+  assert.equal(paletteMatch?.[1], '#C8A96E', 'first slice color must lead with warm champagne gold');
+  const sortIdx = cardSrc.indexOf('.sort((a, b) => b.value - a.value)');
+  const rankColorIdx = cardSrc.indexOf('SWISS_PALETTE[rank % SWISS_PALETTE.length]');
+  assert.ok(sortIdx > 0 && rankColorIdx > sortIdx, 'coin slice colors must be assigned after descending sort');
 });
