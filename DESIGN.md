@@ -220,7 +220,8 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 - **Ghost & Row Actions:** 圖示鈕套 `.v2-icon-hover`（hover `rgba(255, 255, 255, 0.06)`），`:focus-visible` 為 `1.5px solid var(--v2-accent)`；列表低頻操作（聚焦、編輯、詳情）退至列 hover 或展開抽屜。
 
 ### Chips & Segmented Controls
-- **Segmented & ModeCapsule:** `.v2-seg`（`9px`）配 `.v2-seg-btn`（`7px` 選中 `rgba(255, 255, 255, 0.095)`）。`ModeCapsule` 於交易頁顯示三段環境滑塊（`live` 為緋紅鎖頭態），於研究／看盤／系統頁退化為唯讀作用域徽章。
+- **Segmented & ModeCapsule:** 全站頁內分頁與卡片分段控制統一採用 `.v2-seg`（`9px`）配 `.v2-seg-btn`（`7px` 選中 `rgba(255, 255, 255, 0.095)`，前導圖示可點亮香檳金），禁用散落 `rounded-full` 圓藥丸分頁。`ModeCapsule` 於交易頁顯示三段環境滑塊（`live` 為緋紅鎖頭態），於研究／看盤／系統頁退化為唯讀作用域徽章。
+- **Tab Counters（方案 1 · 靜音降階等寬數字）:** 全站分頁與篩選計數統一使用 `<TabCount>`（`.v2-tab-count`）：去括號、無底塊零盒中盒、獨立等寬 `tabular-nums` 且字級與明度永遠低於標籤一階（選中時仍不搶標籤）；一般數量一律冷灰，僅非零告警／異常亮 `--bad`／`--v2-warn`；告警分頁 `0` 隱藏，資料清單分頁 `0` 降暗保留。
 - **Strategy Identity:** 單色低對比線條微圖示（`14px`–`16px`）配單一極小策略色點（同步曲線色），狀態僅保留單一標記。
 
 ### Cards / Containers
@@ -230,7 +231,7 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 - **Controls:** 輸入框採 `--v2-surface` 底與 `--v2-border-strong` 框（手機 `>= 16px`）。下拉選單統一用 Portal `V2Select`（`z-[130]` 防裁切，`Escape` 不誤關外層彈窗）。開關用 `.v2-switch`（`38×22px`）／`.v2-switch-sm`（`30×17px`），滑桿用 `.v2-slider-track`。
 
 ### Navigation
-- **Shell Nav:** `V2Sidebar` 常駐「帳戶總覽」與三大分組（交易執行／策略研發／行情看盤共 9 項），選中態為無框 `rgba(255, 255, 255, 0.085)` 配香檳金圖示，`onPointerDown` 瞬切。桌機頂欄含 `ModeCapsule`、`Ctrl+K` 搜尋、總覽「版面」鈕、右上角「設定中心」齒輪（`Ctrl+,`）與「通知與告警」鈴鐺（採 `--bad` 紅底白字圓形數字徽章配純黑切邊，預設僅對致命告警顯示數字、一般警告顯示琥珀微點，可於設定中心「守護與通知」切換為全部系統告警或含市場異動）；手機底欄固定 5 槽（含設定）。
+- **Shell Nav:** `V2Sidebar` 常駐「帳戶總覽」與三大分組（交易執行／策略研發／行情看盤共 9 項），選中態為無框 `rgba(255, 255, 255, 0.085)` 配香檳金圖示，`onPointerDown` 瞬切。桌機頂欄含 `ModeCapsule`、`Ctrl+K` 搜尋，以及右上三顆統一 `18px / 1.75` 無框純圖示：總覽版面（`Alt+M`）、設定中心齒輪（`Ctrl+,`）與通知鈴鐺（採 `--bad` `14px` 迷你紅底白字角標配 `1.5px` 純黑切邊，預設僅對致命告警顯示數字、一般警告顯示琥珀微點，可於設定中心「守護與通知」切換為全部系統告警或含市場異動）；手機底欄固定 5 槽（含設定）。
 
 ### Financial Visualizations & Overlays
 - **SVG Charts (`V2EquityCard`, `V2AllocationCard`):** 首屏零 Recharts 純 SVG。權益卡含資金結構尺、On-Chart 圖層膠囊、防碰撞末端籤與水下回撤副圖；圓環卡透明圓心守「上小標 → 正圓心動態字級主值 → 下 `% · x · $`」，左圓環滑過不閃爍（僅點擊鎖定），右側無盒排行條 hover 聯動聚焦。

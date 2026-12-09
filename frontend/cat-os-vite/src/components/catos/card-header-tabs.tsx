@@ -1,5 +1,6 @@
 import { isPrimaryMousePress } from "@/lib/router";
 import { cn } from "@/lib/utils";
+import { TabCount } from "@/v2/components/TabCount";
 
 export interface CardHeaderTabItem<T extends string = string> {
   id: T;
@@ -16,8 +17,8 @@ interface CardHeaderTabsProps<T extends string = string> {
 }
 
 /**
- * 系統總覽卡片右上角統一分段控制器（對標 Sentrix 實機 1H/4H/12H/24H 分段膠囊）
- * - 深黑圓角軌道 + 選中態柔亮浮層塊，無襯線清晰排版配 tabular-nums
+ * 系統總覽與各卡片右上角統一分段控制器（與 .v2-seg / .v2-seg-btn 100% 同源）：
+ * - 深黑圓角軌道 + 選中態微亮浮塊，中文標籤採無襯線、計數數字獨立套用 TabCount（方案 1 靜音降階等寬數字）
  */
 export function CardHeaderTabs<T extends string>({
   items,
@@ -27,19 +28,24 @@ export function CardHeaderTabs<T extends string>({
 }: CardHeaderTabsProps<T>) {
   return (
     <div
+      role="tablist"
       className={cn(
-        "flex items-center gap-[2px] rounded-[9px] border border-white/[0.055] bg-white/[0.028] p-[2px] shrink-0 whitespace-nowrap select-none",
+        "v2-seg shrink-0 whitespace-nowrap select-none",
         className
       )}
     >
       {items.map((item) => {
         const isActive = item.id === value;
-        const text = item.count !== undefined ? `${item.label} ${item.count}` : item.label;
+        const countTone =
+          item.tone === "critical" ? "critical" : item.tone === "alert" ? "warn" : "default";
 
         return (
           <button
             key={item.id}
             type="button"
+            role="tab"
+            aria-selected={isActive}
+            data-active={isActive}
             onPointerDown={(e) => {
               if (item.id !== value && isPrimaryMousePress(e)) {
                 onChange(item.id);
@@ -48,18 +54,10 @@ export function CardHeaderTabs<T extends string>({
             onClick={() => {
               if (item.id !== value) onChange(item.id);
             }}
-            className={cn(
-              "px-2.5 py-1 rounded-[7px] text-t1 leading-none transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
-              isActive
-                ? "bg-white/[0.095] text-foreground font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
-                : item.tone === "critical"
-                ? "text-rose-400 hover:text-rose-300 hover:bg-white/[0.05] font-semibold"
-                : item.tone === "alert"
-                ? "text-amber-400 hover:text-amber-300 hover:bg-white/[0.05] font-medium"
-                : "text-muted-foreground hover:text-foreground hover:bg-white/[0.05]"
-            )}
+            className="v2-seg-btn shrink-0"
           >
-            {text}
+            <span>{item.label}</span>
+            <TabCount value={item.count} active={isActive} tone={countTone} />
           </button>
         );
       })}

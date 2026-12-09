@@ -3,6 +3,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { CardHeaderTitle } from "./card-header-title";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 import { useCatStore } from "@/state/catStore";
 import type { BotControlState, PositionDTO } from "@/contracts";
 import { formatDecimal, signOf, toneOf } from "@/lib/format";
@@ -203,30 +204,28 @@ export function ActivityPanel({ className, showHeader = true }: ActivityPanelPro
             title="持倉明細與交易所風控"
           />
 
-          <div className="flex items-center gap-0.5 bg-background/60 border border-border/60 rounded p-0.5 shrink-0 whitespace-nowrap flex-nowrap">
+          <div role="tablist" className="v2-seg shrink-0 whitespace-nowrap flex-nowrap">
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === "positions"}
+              data-active={tab === "positions"}
               onClick={() => setTab("positions")}
-              className={cn(
-                "px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer whitespace-nowrap shrink-0",
-                tab === "positions"
-                  ? "bg-secondary text-foreground font-semibold shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
+              className="v2-seg-btn shrink-0"
             >
-              持倉({positions.length})
+              <span>持倉</span>
+              <TabCount value={positions.length} active={tab === "positions"} />
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === "orders"}
+              data-active={tab === "orders"}
               onClick={() => setTab("orders")}
-              className={cn(
-                "px-2 py-0.5 text-t2 font-mono rounded transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0",
-                tab === "orders"
-                  ? "bg-secondary text-foreground font-semibold shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
+              className="v2-seg-btn shrink-0"
             >
-              <span className="whitespace-nowrap">掛單(0)</span>
+              <span>掛單</span>
+              <TabCount value={0} active={tab === "orders"} />
             </button>
           </div>
         </div>

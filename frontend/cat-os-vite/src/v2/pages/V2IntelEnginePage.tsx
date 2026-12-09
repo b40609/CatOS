@@ -168,38 +168,38 @@ export function V2IntelEnginePage({
           </div>
         </div>
 
-        {/* 6 大分頁切換列 */}
+        {/* 6 大分頁切換列（統一 .v2-seg 軌道語彙，選中態中性微亮＋前導香檳金圖示） */}
         <div
-          className="flex items-center gap-1.5 overflow-x-auto pt-2.5 sm:pt-3 pb-0.5 md:flex-wrap md:overflow-visible"
-          style={{ borderTop: "1px solid var(--v2-border)", scrollbarWidth: "none" }}
-          role="tablist"
-          aria-label="情報引擎分頁"
+          className="pt-2.5 sm:pt-3"
+          style={{ borderTop: "1px solid var(--v2-border)" }}
         >
-          {TABS.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                ref={(el) => {
-                  tabBtnRefs.current[t.id] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(t.id)}
-                className="inline-flex h-9 md:h-8 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[9px] px-3 text-t2 font-medium transition-colors cursor-pointer"
-                style={{
-                  background: active ? "rgba(255, 255, 255, 0.095)" : "rgba(255, 255, 255, 0.025)",
-                  border: active ? "1px solid var(--v2-accent-ring)" : "1px solid var(--v2-border)",
-                  color: active ? "var(--v2-accent)" : "var(--v2-muted)",
-                }}
-              >
-                <Icon className="size-3.5 shrink-0" />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
+          <div
+            className="v2-seg max-w-full overflow-x-auto no-scrollbar"
+            role="tablist"
+            aria-label="情報引擎分頁"
+          >
+            {TABS.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  ref={(el) => {
+                    tabBtnRefs.current[t.id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active}
+                  onClick={() => setTab(t.id)}
+                  className="v2-seg-btn min-h-[30px] gap-1.5 px-3 text-t2 shrink-0"
+                >
+                  <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 

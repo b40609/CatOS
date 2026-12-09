@@ -1057,29 +1057,24 @@ function PerformanceInner() {
                 <Clock className="size-4" style={{ color: "var(--v2-accent)" }} />
                 <h2 className="text-t4 font-semibold text-foreground">時段熱力圖 (UTC+8)</h2>
               </div>
-              <div
-                className="inline-flex rounded-lg p-0.5 text-t1"
-                style={{ border: "1px solid var(--v2-border)" }}
-              >
+              <div className="v2-seg" role="tablist" aria-label="時段熱力圖模式">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={heatMode === "pnl"}
+                  data-active={heatMode === "pnl"}
                   onClick={() => setHeatMode("pnl")}
-                  className="rounded px-2 py-0.5 cursor-pointer"
-                  style={{
-                    background: heatMode === "pnl" ? "var(--v2-accent-soft)" : "transparent",
-                    color: heatMode === "pnl" ? "var(--v2-accent)" : "var(--v2-muted)",
-                  }}
+                  className="v2-seg-btn"
                 >
                   損益變化
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={heatMode === "fills"}
+                  data-active={heatMode === "fills"}
                   onClick={() => setHeatMode("fills")}
-                  className="rounded px-2 py-0.5 cursor-pointer"
-                  style={{
-                    background: heatMode === "fills" ? "var(--v2-accent-soft)" : "transparent",
-                    color: heatMode === "fills" ? "var(--v2-accent)" : "var(--v2-muted)",
-                  }}
+                  className="v2-seg-btn"
                 >
                   調倉活躍度
                 </button>

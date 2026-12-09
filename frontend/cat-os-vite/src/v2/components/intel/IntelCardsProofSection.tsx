@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Award, CheckCircle2, Radar, Search } from "lucide-react";
+import { TabCount } from "@/v2/components/TabCount";
 import {
   fetchIntelV2CardsData,
   fetchIntelV2Proof,
@@ -111,38 +112,42 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-[9px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-            {([30, 90, 180] as const).map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setProofDays(d)}
-                className="rounded-[7px] px-2 py-0.5 text-t1 font-medium cursor-pointer"
-                style={{
-                  background: proofDays === d ? "rgba(255,255,255,0.10)" : "transparent",
-                  color: proofDays === d ? "var(--v2-fg)" : "var(--v2-muted)",
-                }}
-              >
-                {d}D
-              </button>
-            ))}
+          <div className="v2-seg" role="tablist" aria-label="回看天數">
+            {([30, 90, 180] as const).map((d) => {
+              const on = proofDays === d;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setProofDays(d)}
+                  className="v2-seg-btn v2-num"
+                >
+                  {d}D
+                </button>
+              );
+            })}
           </div>
 
-          <div className="inline-flex items-center rounded-[9px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-            {([10, 20, 30] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setProofMovePct(m)}
-                className="rounded-[7px] px-2 py-0.5 text-t1 font-medium cursor-pointer"
-                style={{
-                  background: proofMovePct === m ? "rgba(255,255,255,0.10)" : "transparent",
-                  color: proofMovePct === m ? "var(--v2-fg)" : "var(--v2-muted)",
-                }}
-              >
-                ±{m}%
-              </button>
-            ))}
+          <div className="v2-seg" role="tablist" aria-label="達標門檻">
+            {([10, 20, 30] as const).map((m) => {
+              const on = proofMovePct === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setProofMovePct(m)}
+                  className="v2-seg-btn v2-num"
+                >
+                  ±{m}%
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -252,71 +257,75 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
         <div className="flex flex-wrap items-center gap-2">
           <Radar className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
           <h2 className="text-t3 font-semibold text-foreground">5m → 4h 異動卡與事後檢討</h2>
-          <div className="inline-flex items-center rounded-[9px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
+          <div className="v2-seg" role="tablist" aria-label="異動卡狀態">
             {(
               [
                 { id: "open" as const, label: "開啟中" },
                 { id: "closed" as const, label: "已結案" },
               ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setCardState(s.id)}
-                className="rounded-[7px] px-2.5 py-0.5 text-t1 font-medium cursor-pointer"
-                style={{
-                  background: cardState === s.id ? "rgba(255,255,255,0.10)" : "transparent",
-                  color: cardState === s.id ? "var(--v2-fg)" : "var(--v2-muted)",
-                }}
-              >
-                {s.label}
-              </button>
-            ))}
+            ).map((s) => {
+              const on = cardState === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setCardState(s.id)}
+                  className="v2-seg-btn"
+                >
+                  <span>{s.label}</span>
+                  {on ? <TabCount value={filteredCards.length} active /> : null}
+                </button>
+              );
+            })}
           </div>
-          <span className="v2-num text-t1 text-muted-foreground">{filteredCards.length} 張</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1">
+          <div className="v2-seg" role="tablist" aria-label="方向篩選">
             {(
               [
                 { id: "all" as const, label: "全方向" },
                 { id: "long" as const, label: "偏多" },
                 { id: "short" as const, label: "偏空" },
               ] as const
-            ).map((d) => (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => setDirFilter(d.id)}
-                className="h-7 rounded-[7px] px-2 text-t1 font-medium cursor-pointer"
-                style={{
-                  background: dirFilter === d.id ? "var(--v2-accent-soft)" : "rgba(255,255,255,0.03)",
-                  color: dirFilter === d.id ? "var(--v2-accent)" : "var(--v2-muted)",
-                  border: "1px solid var(--v2-border)",
-                }}
-              >
-                {d.label}
-              </button>
-            ))}
+            ).map((d) => {
+              const on = dirFilter === d.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setDirFilter(d.id)}
+                  className="v2-seg-btn"
+                >
+                  {d.label}
+                </button>
+              );
+            })}
           </div>
 
-          <div className="inline-flex items-center gap-1">
-            {["all", "5m", "15m", "1h", "4h"].map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStageFilter(st)}
-                className="h-7 rounded-[7px] px-2 text-t1 font-medium cursor-pointer v2-num"
-                style={{
-                  background: stageFilter === st ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.03)",
-                  color: stageFilter === st ? "var(--v2-fg)" : "var(--v2-muted)",
-                  border: "1px solid var(--v2-border)",
-                }}
-              >
-                {st === "all" ? "全階" : st}
-              </button>
-            ))}
+          <div className="v2-seg" role="tablist" aria-label="階段篩選">
+            {["all", "5m", "15m", "1h", "4h"].map((st) => {
+              const on = stageFilter === st;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setStageFilter(st)}
+                  className={`v2-seg-btn${st !== "all" ? " v2-num" : ""}`}
+                >
+                  {st === "all" ? "全階" : st}
+                </button>
+              );
+            })}
           </div>
 
           <div className="relative">

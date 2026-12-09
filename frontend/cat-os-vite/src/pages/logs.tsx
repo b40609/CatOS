@@ -5,6 +5,7 @@ import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { PulseBeacon } from "@/components/catos/pulse-beacon";
 import { eventTitle } from "@/components/catos/unified-incident-activity-card";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 import { MAX_STORED_EVENTS, useCatStore } from "@/state/catStore";
 import type { EventDTO, EventLevel } from "@/contracts";
 import { formatClock, formatDateTime, shortId } from "@/lib/format";
@@ -136,22 +137,31 @@ export function LogsContent() {
         }
       >
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          {FILTERS.map((lv) => (
-            <button
-              key={lv}
-              type="button"
-              onClick={() => setFilter(lv)}
-              className={cn(
-                "border px-2.5 py-1 font-mono text-t2 tracking-[0.14em] transition-colors",
-                filter === lv
-                  ? "border-gold bg-accent text-gold-bright"
-                  : "border-border text-muted-foreground hover:bg-secondary/70",
-              )}
-            >
-              {lv}
-            </button>
-          ))}
-          <label className="ml-auto flex items-center gap-2 border border-border px-2.5 py-1">
+          <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="日誌等級篩選">
+            {FILTERS.map((lv) => {
+              const active = filter === lv;
+              const lvCount = events.filter((ev) => matchesFilter(ev, lv)).length;
+              const tone = lv === "ERROR" ? "critical" : lv === "WARN" ? "warn" : "default";
+              return (
+                <button
+                  key={lv}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active}
+                  onClick={() => setFilter(lv)}
+                  className="v2-seg-btn shrink-0"
+                >
+                  <span>{lv}</span>
+                  <TabCount value={lvCount} active={active} tone={tone} />
+                </button>
+              );
+            })}
+          </div>
+          <label
+            className="ml-auto flex items-center gap-2 rounded-[8px] px-2.5 py-1"
+            style={{ background: "var(--v2-surface)", border: "1px solid var(--v2-border-strong)" }}
+          >
             <Search className="size-3.5 text-muted-foreground" />
             <input
               value={query}

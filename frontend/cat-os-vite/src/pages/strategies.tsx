@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { ArrowUpRight, Cpu, Layers, Lock, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
 import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
 import { LightweightAreaChart } from "@/components/catos/lightweight-svg-charts";
@@ -273,9 +274,9 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
 
   return (
     <AppShell>
-      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤（移除無確認字組合預設套用分頁） */}
+      {/* 頁內三分頁：策略庫 · OKX 模擬盤 · 本機模擬盤（統一 .v2-seg 軌道語彙） */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="策略中心分頁">
+        <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="策略中心分頁">
           {STRATEGY_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -285,6 +286,7 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
                 type="button"
                 role="tab"
                 aria-selected={active}
+                data-active={active}
                 onClick={() => {
                   setTab(t.id);
                   if (t.id === "local" && envMode !== "local") {
@@ -295,14 +297,9 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
                     setEnvMode("demo");
                   }
                 }}
-                className={cn(
-                  "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                  active
-                    ? "border-primary/60 bg-primary/15 text-primary font-semibold"
-                    : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
-                )}
+                className="v2-seg-btn min-h-[30px] gap-1.5 px-3 text-t2 shrink-0"
               >
-                <Icon className="size-3.5" />
+                <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
                 <span>{t.label}</span>
               </button>
             );
@@ -541,31 +538,30 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
         <Panel
           title="研究與官方範例策略庫"
           meta={
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="num mr-1 text-t2 text-muted-foreground">
-                共 {researchStrategies.length} 個（範例與資料夾 {folderCount} · 內建研究 {builtinCount}）
-              </span>
+            <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="策略來源篩選">
               {(
                 [
-                  { key: "all", label: "全部" },
-                  { key: "folder", label: "範例與資料夾" },
-                  { key: "builtin", label: "內建研究" },
+                  { key: "all", label: "全部", count: researchStrategies.length },
+                  { key: "folder", label: "範例與資料夾", count: folderCount },
+                  { key: "builtin", label: "內建研究", count: builtinCount },
                 ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setOriginFilter(tab.key)}
-                  className={cn(
-                    "min-h-[36px] rounded-full border px-2.5 py-1 text-t2 transition-colors sm:min-h-0",
-                    originFilter === tab.key
-                      ? "border-primary/70 bg-primary/15 text-primary font-semibold"
-                      : "border-white/[0.08] text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              ).map((item) => {
+                const active = originFilter === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active}
+                    onClick={() => setOriginFilter(item.key)}
+                    className="v2-seg-btn shrink-0"
+                  >
+                    <span>{item.label}</span>
+                    <TabCount value={item.count} active={active} />
+                  </button>
+                );
+              })}
             </div>
           }
         >

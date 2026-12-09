@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 
 export interface CatSubTabItem<T extends string = string> {
   id: T;
@@ -39,7 +40,6 @@ export function CatSubTabs<T extends string>({
     >
       {items.map((item) => {
         const isActive = item.id === value;
-        const text = item.count !== undefined ? `${item.label}(${item.count})` : item.label;
         const statusDot =
           item.status === "live" || item.status === "local" ? (
             <V2Tooltip label={item.status === "live" ? "即時連線" : "本機真實數據"} side="bottom">
@@ -52,19 +52,26 @@ export function CatSubTabs<T extends string>({
           ) : null;
 
         const cls = cn(
-          "inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-t2 font-mono leading-snug transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
+          "inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-t2 font-sans leading-snug transition-colors cursor-pointer whitespace-nowrap shrink-0 outline-none focus-visible:ring-1 focus-visible:ring-primary/60",
           isActive
-            ? "border-primary/50 bg-primary/15 text-primary font-semibold shadow-xs"
+            ? "bg-white/[0.095] text-foreground font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
             : item.status === "planned"
-              ? "border-transparent text-muted-foreground/75 hover:bg-white/[0.04] hover:text-foreground"
-              : "border-transparent text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
+              ? "text-muted-foreground/75 hover:bg-white/[0.045] hover:text-foreground font-medium"
+              : "text-muted-foreground hover:bg-white/[0.045] hover:text-foreground font-medium",
+        );
+
+        const content = (
+          <>
+            {statusDot}
+            <span>{item.label}</span>
+            <TabCount value={item.count} active={isActive} />
+          </>
         );
 
         if (item.to) {
           return (
             <Link key={item.id} to={item.to} role="tab" aria-selected={isActive} className={cls}>
-              {statusDot}
-              <span>{text}</span>
+              {content}
             </Link>
           );
         }
@@ -78,8 +85,7 @@ export function CatSubTabs<T extends string>({
             onClick={() => onChange?.(item.id)}
             className={cls}
           >
-            {statusDot}
-            <span>{text}</span>
+            {content}
           </button>
         );
       })}

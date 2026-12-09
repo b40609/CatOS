@@ -37,6 +37,7 @@ import {
   type SystemAlertItem,
 } from "@/v2/hooks/systemAlerts";
 import { V2IconButton } from "./V2Tooltip";
+import { TabCount } from "./TabCount";
 
 export { useNotificationAlertBadge, type SystemAlertItem };
 
@@ -395,17 +396,12 @@ export function V2NotificationCenter() {
             >
               <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
               <span>{item.label}</span>
-              {item.badge > 0 && (
-                <span
-                  className="v2-num px-1.5 rounded text-t1 leading-tight"
-                  style={{
-                    background: item.danger ? "var(--v2-down-soft)" : "var(--v2-accent-soft)",
-                    color: item.danger ? "var(--v2-down)" : "var(--v2-accent)",
-                  }}
-                >
-                  {item.badge}
-                </span>
-              )}
+              <TabCount
+                value={item.badge}
+                active={active}
+                tone={item.danger ? "critical" : item.id === "alerts" && item.badge > 0 ? "warn" : "default"}
+                hideZero
+              />
               {active && (
                 <span
                   className="absolute left-3 right-3 bottom-0 h-[2px] rounded-full"

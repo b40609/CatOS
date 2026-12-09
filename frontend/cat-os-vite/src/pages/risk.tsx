@@ -449,9 +449,9 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
 
   return (
     <AppShell>
-      {/* 頁內三分頁：風控總覽 · 實盤檢核 · 事件日誌 */}
+      {/* 頁內三分頁：風控總覽 · 實盤檢核 · 事件日誌（統一 .v2-seg 軌道語彙） */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="帳戶風控系統分頁">
+        <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="帳戶風控系統分頁">
           {RISK_TABS.map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -461,15 +461,11 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
                 type="button"
                 role="tab"
                 aria-selected={active}
+                data-active={active}
                 onClick={() => setTab(t.id)}
-                className={cn(
-                  "inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                  active
-                    ? "border-primary/60 bg-primary/15 text-primary font-semibold"
-                    : "border-white/[0.08] bg-white/[0.03] text-muted-foreground hover:text-foreground",
-                )}
+                className="v2-seg-btn min-h-[30px] gap-1.5 px-3 text-t2 shrink-0"
               >
-                <Icon className="size-3.5" />
+                <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
                 <span>{t.label}</span>
               </button>
             );

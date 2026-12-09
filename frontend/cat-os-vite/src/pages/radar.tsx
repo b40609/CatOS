@@ -231,30 +231,29 @@ function RadarPage() {
               <div
                 role="radiogroup"
                 aria-label="報價疊加模式"
-                className="inline-flex h-8 items-center rounded-full border border-white/[0.10] bg-white/[0.04] p-0.5"
+                className="v2-seg"
               >
                 <button
                   type="button"
                   role="radio"
                   aria-checked={useLiveOverlay}
+                  data-active={useLiveOverlay}
                   onClick={() => setUseLiveOverlay(true)}
-                  className={cn(
-                    "inline-flex h-full items-center gap-1 rounded-full px-2.5 text-t1 font-medium cursor-pointer",
-                    useLiveOverlay ? "bg-primary/20 text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
-                  )}
+                  className="v2-seg-btn"
                 >
-                  <Radio className="size-3" />
+                  <Radio
+                    className="size-3 shrink-0"
+                    style={{ color: useLiveOverlay ? "var(--v2-accent)" : undefined }}
+                  />
                   <span>含 OKX 即時報價</span>
                 </button>
                 <button
                   type="button"
                   role="radio"
                   aria-checked={!useLiveOverlay}
+                  data-active={!useLiveOverlay}
                   onClick={() => setUseLiveOverlay(false)}
-                  className={cn(
-                    "inline-flex h-full items-center rounded-full px-2.5 text-t1 font-medium cursor-pointer",
-                    !useLiveOverlay ? "bg-white/[0.14] text-foreground font-semibold" : "text-muted-foreground hover:text-foreground"
-                  )}
+                  className="v2-seg-btn"
                 >
                   <span>僅本機資料</span>
                 </button>
@@ -271,22 +270,25 @@ function RadarPage() {
             </div>
           </div>
 
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto border-t border-white/[0.07] pt-3 pb-0.5 md:flex-wrap md:overflow-visible">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={cn(
-                  "h-9 md:h-8 shrink-0 whitespace-nowrap rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                  tab === t.id
-                    ? "bg-primary/20 text-primary font-semibold"
-                    : "bg-white/[0.04] text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {t.label}
-              </button>
-            ))}
+          <div className="mt-3 border-t border-white/[0.07] pt-3">
+            <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="行情雷達視圖">
+              {tabs.map((t) => {
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active}
+                    onClick={() => setTab(t.id)}
+                    className="v2-seg-btn shrink-0"
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 
@@ -588,32 +590,38 @@ function RadarPage() {
           <section className="panel overflow-hidden">
             {/* 手機版排序條 ＋ 卡片清單（避免 9 欄硬塞造成直排折字與切半） */}
             <div className="md:hidden">
-              <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
+              <div className="flex items-center gap-2 overflow-x-auto border-b border-white/[0.07] bg-white/[0.02] px-3 py-2">
                 <span className="shrink-0 text-t1 text-muted-foreground">排序：</span>
-                {(
-                  [
-                    { key: "change_24h_pct", label: "24H" },
-                    { key: "change_7d_pct", label: "7D" },
-                    { key: "rsi_4h", label: "RSI(4H)" },
-                    { key: "funding_apr_pct", label: "費率年化" },
-                    { key: "atr_pct_4h", label: "ATR%" },
-                  ] as const
-                ).map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    onClick={() => toggleSort(s.key)}
-                    className={cn(
-                      "inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-t1 font-medium cursor-pointer",
-                      sortKey === s.key
-                        ? "bg-primary/20 text-primary font-semibold"
-                        : "bg-white/[0.04] text-muted-foreground"
-                    )}
-                  >
-                    <span>{s.label}</span>
-                    <ArrowUpDown className="size-3" />
-                  </button>
-                ))}
+                <div className="v2-seg shrink-0" role="tablist" aria-label="排序欄位">
+                  {(
+                    [
+                      { key: "change_24h_pct", label: "24H" },
+                      { key: "change_7d_pct", label: "7D" },
+                      { key: "rsi_4h", label: "RSI(4H)" },
+                      { key: "funding_apr_pct", label: "費率年化" },
+                      { key: "atr_pct_4h", label: "ATR%" },
+                    ] as const
+                  ).map((s) => {
+                    const active = sortKey === s.key;
+                    return (
+                      <button
+                        key={s.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-active={active}
+                        onClick={() => toggleSort(s.key)}
+                        className="v2-seg-btn shrink-0"
+                      >
+                        <span>{s.label}</span>
+                        <ArrowUpDown
+                          className="size-3 shrink-0"
+                          style={{ color: active ? "var(--v2-accent)" : undefined }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="divide-y divide-white/[0.06]">

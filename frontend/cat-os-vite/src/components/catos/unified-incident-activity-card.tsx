@@ -11,6 +11,7 @@ import { usePortfolioDashboard } from '@/state/dashboardData';
 import { PortfolioActivityCard } from './portfolio-activity-card';
 import { CardHeaderTitle } from './card-header-title';
 import { CardHeaderTabs } from './card-header-tabs';
+import { TabCount } from '@/v2/components/TabCount';
 import { V2Tooltip } from '@/v2/components/V2Tooltip';
 import { ArrowRight, Check, ChevronDown, Copy, Inbox } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -997,13 +998,14 @@ function LocalSimIncidentActivityCard({ className }: UnifiedIncidentActivityCard
                 type="button"
                 onClick={() => setShowHeartbeats((v) => !v)}
                 className={cn(
-                  'px-2.5 py-1 rounded-lg text-t1 font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 outline-none',
+                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-t1 font-sans font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 outline-none',
                   showHeartbeats
                     ? 'bg-primary/15 text-primary'
                     : 'bg-white/[0.05] text-muted-foreground hover:text-foreground hover:bg-white/[0.1]'
                 )}
               >
-                {showHeartbeats ? '隱藏 K 線心跳' : `顯示 K 線心跳 (${quietHeartbeatCount})`}
+                <span>{showHeartbeats ? '隱藏 K 線心跳' : '顯示 K 線心跳'}</span>
+                {!showHeartbeats && <TabCount value={quietHeartbeatCount} />}
               </button>
             </div>
           )}

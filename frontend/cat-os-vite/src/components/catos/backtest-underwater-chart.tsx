@@ -150,44 +150,44 @@ export function BacktestUnderwaterChart({
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 bg-background/60 border border-border/60 rounded p-0.5">
+        <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="回測圖表視圖">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "curve"}
+            data-active={activeTab === "curve"}
             onClick={() => setActiveTab("curve")}
-            className={cn(
-              "px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer",
-              activeTab === "curve"
-                ? "bg-secondary text-primary font-bold shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
+            className="v2-seg-btn shrink-0"
           >
-            雙層淨值與回撤曲線
+            <span>雙層淨值與回撤曲線</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "heatmap"}
+            data-active={activeTab === "heatmap"}
             onClick={() => setActiveTab("heatmap")}
-            className={cn(
-              "px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer flex items-center gap-1",
-              activeTab === "heatmap"
-                ? "bg-secondary text-primary font-bold shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
+            className="v2-seg-btn shrink-0"
           >
-            <Calendar className="size-3" />
-            月度收益熱力矩陣
+            <Calendar
+              className="size-3 shrink-0"
+              style={{ color: activeTab === "heatmap" ? "var(--v2-accent)" : undefined }}
+            />
+            <span>月度收益熱力矩陣</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === "kline"}
+            data-active={activeTab === "kline"}
             onClick={() => setActiveTab("kline")}
-            className={cn(
-              "px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer flex items-center gap-1",
-              activeTab === "kline"
-                ? "bg-secondary text-primary font-bold shadow-xs"
-                : "text-muted-foreground hover:text-foreground"
-            )}
+            className="v2-seg-btn shrink-0"
           >
-            <CandlestickChart className="size-3" />
-            KLineChart 互動視圖
+            <CandlestickChart
+              className="size-3 shrink-0"
+              style={{ color: activeTab === "kline" ? "var(--v2-accent)" : undefined }}
+            />
+            <span>KLineChart 互動視圖</span>
           </button>
         </div>
       </div>

@@ -28,7 +28,6 @@ import {
   type LiveOptionsResponse,
   type LiveUsStocksResponse,
 } from "@/adapters/pro-analytics-adapter";
-import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/intel-hub")({
   component: IntelHubPage,
@@ -135,29 +134,27 @@ export function IntelHubPage({ initialTab = "macro" }: { initialTab?: IntelTab }
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] pt-3" role="tablist" aria-label="即時市場情報分頁">
-            {INTEL_TABS.map((t) => {
-              const Icon = t.icon;
-              const active = tab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setTab(t.id)}
-                  className={cn(
-                    "inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                    active
-                      ? "bg-primary/20 text-primary font-semibold"
-                      : "bg-white/[0.04] text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Icon className="size-3.5" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+          <div className="border-t border-white/[0.07] pt-3">
+            <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="即時市場情報分頁">
+              {INTEL_TABS.map((t) => {
+                const Icon = t.icon;
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active}
+                    onClick={() => setTab(t.id)}
+                    className="v2-seg-btn min-h-[30px] gap-1.5 px-3 text-t2 shrink-0"
+                  >
+                    <Icon className="size-3.5 shrink-0" style={{ color: active ? "var(--v2-accent)" : undefined }} />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 

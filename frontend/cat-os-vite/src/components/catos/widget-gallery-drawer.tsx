@@ -17,6 +17,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { useV2LayoutLabStore } from "@/v2/store/v2LayoutLabStore";
 import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 import { ALL_CARDS } from "./card-registry";
 
 interface WidgetGalleryDrawerProps {
@@ -250,7 +251,7 @@ export function WidgetGalleryDrawer({
             >
               <Icon className="size-3.5 shrink-0" style={{ color: on ? "var(--v2-accent)" : undefined }} />
               <span>{t.label}</span>
-              {t.count && <span className="v2-num text-t1 text-muted-foreground">{t.count}</span>}
+              <TabCount value={t.count} active={on} />
               {on && (
                 <span
                   className="absolute left-3 right-3 bottom-0 h-[2px] rounded-full"

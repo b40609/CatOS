@@ -24,6 +24,7 @@ import { EnableDialog, StopDialog } from "./instance-dialogs";
 import type { DemoBotRunSummaryDTO } from "@/contracts";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { TabCount } from "@/v2/components/TabCount";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 export { useInstances, useSingleBot, useNow, untilText, Pill, StatusPill, InstanceActions, StopDialog, EnableDialog };
@@ -354,26 +355,34 @@ export function ExposureCard({ data, className }: { data: InstancesResponse; cla
   );
 }
 
-export function SegTabs({ value, onChange, items }: { value: string; onChange: (v: string) => void; items: Array<{ id: string; label: ReactNode }> }) {
+export function SegTabs({
+  value,
+  onChange,
+  items,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  items: Array<{ id: string; label: ReactNode; count?: number }>;
+}) {
   return (
-    <div role="tablist" className="inline-flex items-center gap-0.5 rounded-md border border-border bg-background/80 p-0.5 select-none">
-      {items.map((it) => (
-        <button
-          key={it.id}
-          type="button"
-          role="tab"
-          aria-selected={value === it.id}
-          onClick={() => onChange(it.id)}
-          className={cn(
-            "cursor-pointer whitespace-nowrap rounded border px-2 py-0.5 font-mono text-t2 leading-snug transition-colors tabular-nums",
-            value === it.id
-              ? "border-primary/50 bg-primary/15 text-primary font-semibold shadow-xs"
-              : "border-transparent text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
-          )}
-        >
-          {it.label}
-        </button>
-      ))}
+    <div role="tablist" className="v2-seg select-none">
+      {items.map((it) => {
+        const active = value === it.id;
+        return (
+          <button
+            key={it.id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            data-active={active}
+            onClick={() => onChange(it.id)}
+            className="v2-seg-btn"
+          >
+            <span>{it.label}</span>
+            <TabCount value={it.count} active={active} />
+          </button>
+        );
+      })}
     </div>
   );
 }

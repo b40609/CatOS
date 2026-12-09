@@ -14,6 +14,7 @@ import {
   trendCellTone,
 } from "./intel-format";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 
 type MatrixSortKey = "smf" | "chg24h_pct" | "funding_apr" | "resonance" | "rs_24h";
 type SubView = "matrix" | "funding" | "oi" | "desync";
@@ -218,21 +219,23 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
                 </span>
               )}
             </div>
-            <div className="inline-flex items-center rounded-[9px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-              {([24, 48, 168] as const).map((h) => (
-                <button
-                  key={h}
-                  type="button"
-                  onClick={() => setRegimeHours(h)}
-                  className="rounded-[7px] px-2 py-0.5 text-t1 font-medium cursor-pointer transition-colors"
-                  style={{
-                    background: regimeHours === h ? "rgba(255,255,255,0.10)" : "transparent",
-                    color: regimeHours === h ? "var(--v2-fg)" : "var(--v2-muted)",
-                  }}
-                >
-                  {h === 168 ? "7D" : `${h}H`}
-                </button>
-              ))}
+            <div className="v2-seg" role="tablist" aria-label="市況回溯視窗">
+              {([24, 48, 168] as const).map((h) => {
+                const on = regimeHours === h;
+                return (
+                  <button
+                    key={h}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    data-active={on}
+                    onClick={() => setRegimeHours(h)}
+                    className="v2-seg-btn v2-num"
+                  >
+                    {h === 168 ? "7D" : `${h}H`}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -363,13 +366,13 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
           className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
           style={{ borderBottom: "1px solid var(--v2-border)" }}
         >
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:overflow-visible" role="tablist" aria-label="全市場雷達子視圖">
+          <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="全市場雷達子視圖">
             {(
               [
-                { id: "matrix" as const, label: `SMF 評分矩陣 (${radar.matrix?.length ?? 0})` },
-                { id: "funding" as const, label: `極端資金費 (${radar.funding?.extreme_count ?? 0})` },
-                { id: "oi" as const, label: `OI/市值水位 (${radar.oi_water?.count ?? 0})` },
-                { id: "desync" as const, label: `相對 BTC 脫鉤 (${radar.desync?.length ?? 0})` },
+                { id: "matrix" as const, label: "SMF 評分矩陣", count: radar.matrix?.length ?? 0 },
+                { id: "funding" as const, label: "極端資金費", count: radar.funding?.extreme_count ?? 0 },
+                { id: "oi" as const, label: "OI/市值水位", count: radar.oi_water?.count ?? 0 },
+                { id: "desync" as const, label: "相對 BTC 脫鉤", count: radar.desync?.length ?? 0 },
               ] as const
             ).map((t) => {
               const active = subView === t.id;
@@ -379,15 +382,12 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  data-active={active}
                   onClick={() => setSubView(t.id)}
-                  className="h-8 shrink-0 whitespace-nowrap rounded-[8px] px-3 text-t2 font-medium transition-colors cursor-pointer"
-                  style={{
-                    background: active ? "rgba(255, 255, 255, 0.095)" : "transparent",
-                    border: active ? "1px solid var(--v2-accent-ring)" : "1px solid transparent",
-                    color: active ? "var(--v2-fg)" : "var(--v2-muted)",
-                  }}
+                  className="v2-seg-btn shrink-0"
                 >
-                  {t.label}
+                  <span>{t.label}</span>
+                  <TabCount value={t.count} active={active} />
                 </button>
               );
             })}
@@ -395,42 +395,44 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
 
           <div className="flex flex-wrap items-center gap-2">
             {subView === "matrix" && (
-              <div className="inline-flex items-center gap-1">
-                {["ALL", "S", "A", "B", "C", "D"].map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => setGradeFilter(g)}
-                    className="h-7 rounded-[7px] px-2 text-t1 font-semibold cursor-pointer transition-colors"
-                    style={{
-                      background: gradeFilter === g ? "var(--v2-accent-soft)" : "rgba(255,255,255,0.03)",
-                      color: gradeFilter === g ? "var(--v2-accent)" : "var(--v2-muted)",
-                      border: "1px solid var(--v2-border)",
-                    }}
-                  >
-                    {g === "ALL" ? "全部" : g}
-                  </button>
-                ))}
+              <div className="v2-seg" role="tablist" aria-label="評級篩選">
+                {["ALL", "S", "A", "B", "C", "D"].map((g) => {
+                  const on = gradeFilter === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      role="tab"
+                      aria-selected={on}
+                      data-active={on}
+                      onClick={() => setGradeFilter(g)}
+                      className="v2-seg-btn"
+                    >
+                      {g === "ALL" ? "全部" : g}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
             {subView === "funding" && (
-              <div className="inline-flex items-center gap-1">
-                {["all", "1h", "4h", "8h"].map((iv) => (
-                  <button
-                    key={iv}
-                    type="button"
-                    onClick={() => setFundingIntervalFilter(iv)}
-                    className="h-7 rounded-[7px] px-2 text-t1 font-medium cursor-pointer"
-                    style={{
-                      background: fundingIntervalFilter === iv ? "var(--v2-accent-soft)" : "rgba(255,255,255,0.03)",
-                      color: fundingIntervalFilter === iv ? "var(--v2-accent)" : "var(--v2-muted)",
-                      border: "1px solid var(--v2-border)",
-                    }}
-                  >
-                    {iv === "all" ? "全週期" : iv}
-                  </button>
-                ))}
+              <div className="v2-seg" role="tablist" aria-label="費率週期篩選">
+                {["all", "1h", "4h", "8h"].map((iv) => {
+                  const on = fundingIntervalFilter === iv;
+                  return (
+                    <button
+                      key={iv}
+                      type="button"
+                      role="tab"
+                      aria-selected={on}
+                      data-active={on}
+                      onClick={() => setFundingIntervalFilter(iv)}
+                      className={`v2-seg-btn${iv !== "all" ? " v2-num" : ""}`}
+                    >
+                      {iv === "all" ? "全週期" : iv}
+                    </button>
+                  );
+                })}
               </div>
             )}
 

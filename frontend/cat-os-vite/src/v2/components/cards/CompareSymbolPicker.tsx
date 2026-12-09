@@ -4,6 +4,7 @@ import { Check, Plus, Search, X } from "lucide-react";
 import type { LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 
 export interface OverlaySymbolItem {
   /** OKX instId，例如 BTC-USDT-SWAP 或 BTC-USDT */
@@ -338,10 +339,11 @@ export function CompareSymbolPicker({
                 <button
                   type="button"
                   onClick={onClearAll}
-                  className="hover:text-foreground cursor-pointer"
+                  className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer"
                   style={{ color: "var(--v2-accent)" }}
                 >
-                  清除已選 ({selected.length})
+                  <span>清除已選</span>
+                  <TabCount value={selected.length} active />
                 </button>
               )}
             </div>

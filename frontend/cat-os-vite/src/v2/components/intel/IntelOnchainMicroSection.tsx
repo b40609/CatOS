@@ -353,21 +353,24 @@ export function IntelOnchainMicroSection() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {["BTC", "ETH", "SOL", "DOGE", "LINK"].map((sym) => (
-              <button
-                key={sym}
-                type="button"
-                onClick={() => queryMicro(sym)}
-                className="h-8 rounded-[8px] px-2.5 text-t1 font-semibold cursor-pointer"
-                style={{
-                  background: baseCoin === sym ? "var(--v2-accent-soft)" : "rgba(255,255,255,0.03)",
-                  color: baseCoin === sym ? "var(--v2-accent)" : "var(--v2-muted)",
-                  border: "1px solid var(--v2-border)",
-                }}
-              >
-                {sym}
-              </button>
-            ))}
+            <div className="v2-seg" role="tablist" aria-label="熱門微結構幣種">
+              {["BTC", "ETH", "SOL", "DOGE", "LINK"].map((sym) => {
+                const on = baseCoin === sym;
+                return (
+                  <button
+                    key={sym}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    data-active={on}
+                    onClick={() => queryMicro(sym)}
+                    className="v2-seg-btn"
+                  >
+                    {sym}
+                  </button>
+                );
+              })}
+            </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();

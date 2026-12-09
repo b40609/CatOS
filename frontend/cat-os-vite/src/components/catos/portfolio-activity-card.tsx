@@ -13,6 +13,7 @@ import { useRouter } from "@/lib/router";
 import type { PortfolioDashboard } from "@/state/dashboardData";
 import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs, type CardHeaderTabItem } from "./card-header-tabs";
+import { TabCount } from "@/v2/components/TabCount";
 import { formatClock } from "@/lib/format";
 import {
   fmtUsdt,
@@ -610,11 +611,8 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
             )}
           >
             {showCanceled ? <EyeOff className="size-3 shrink-0" /> : <Eye className="size-3 shrink-0" />}
-            <span>
-              {showCanceled
-                ? `隱藏撤單 (${feed.canceledNoiseCount})`
-                : `顯示撤單 (${feed.canceledNoiseCount})`}
-            </span>
+            <span>{showCanceled ? "隱藏撤單" : "顯示撤單"}</span>
+            <TabCount value={feed.canceledNoiseCount} active={showCanceled} />
           </button>
         ) : (
           <span className="text-muted-foreground/75 truncate">{pf.envLabel}</span>

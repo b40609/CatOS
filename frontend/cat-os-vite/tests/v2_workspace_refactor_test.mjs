@@ -227,3 +227,84 @@ test('H1/H2: unconfirmed portfolio preset tab and misleading demo portfolio pane
   assert.ok(!demoBotSrc.includes('CorePortfolioDemoPanel'), 'demo-bot tab must not mount misleading CorePortfolioDemoPanel');
   assert.ok(riskSrc.includes('OkxDemoPortfolioRiskPanel'), 'risk page must mount OkxDemoPortfolioRiskPanel');
 });
+
+test('TabCount enforces Option 1 muted tabular numeral states and hideZero semantics', async () => {
+  const mod = await server.ssrLoadModule('/src/v2/components/TabCount.tsx');
+
+  assert.deepEqual(mod.resolveTabCountState({ value: undefined }), { visible: false, text: '', state: 'idle' });
+  assert.deepEqual(mod.resolveTabCountState({ value: null }), { visible: false, text: '', state: 'idle' });
+  assert.deepEqual(mod.resolveTabCountState({ value: '' }), { visible: false, text: '', state: 'idle' });
+  assert.deepEqual(mod.resolveTabCountState({ value: Number.NaN }), { visible: false, text: '', state: 'idle' });
+
+  // Alert/notification tabs hide 0; list tabs keep dimmed 0
+  assert.deepEqual(mod.resolveTabCountState({ value: 0, hideZero: true }), { visible: false, text: '', state: 'idle' });
+  assert.deepEqual(mod.resolveTabCountState({ value: 0, hideZero: false }), { visible: true, text: '0', state: 'zero' });
+  assert.deepEqual(mod.resolveTabCountState({ value: 0, active: true, tone: 'critical' }), { visible: true, text: '0', state: 'zero' });
+
+  // Non-zero neutral counts step down below tab label regardless of active state
+  assert.deepEqual(mod.resolveTabCountState({ value: 24, active: false }), { visible: true, text: '24', state: 'idle' });
+  assert.deepEqual(mod.resolveTabCountState({ value: 24, active: true }), { visible: true, text: '24', state: 'active' });
+  assert.deepEqual(mod.resolveTabCountState({ value: '4/6', active: true }), { visible: true, text: '4/6', state: 'active' });
+
+  // Semantic accents reserved strictly for non-zero alerts/warnings
+  assert.deepEqual(mod.resolveTabCountState({ value: 6, tone: 'alert' }), { visible: true, text: '6', state: 'warn' });
+  assert.deepEqual(mod.resolveTabCountState({ value: 2, tone: 'critical' }), { visible: true, text: '2', state: 'critical' });
+});
+
+test('all frontend tab and filter counters unify on TabCount without legacy parentheses or gold boxes', async () => {
+  const filesToCheck = [
+    'src/v2/components/V2NotificationCenter.tsx',
+    'src/components/catos/card-header-tabs.tsx',
+    'src/v2/components/cards/V2StrategiesCard.tsx',
+    'src/v2/components/intel/IntelRadarSection.tsx',
+    'src/v2/components/intel/IntelCardsProofSection.tsx',
+    'src/v2/components/cards/CompareSymbolPicker.tsx',
+    'src/components/catos/cat-subtabs.tsx',
+    'src/components/catos/instance-widgets.tsx',
+    'src/components/catos/v0-bot-table.tsx',
+    'src/components/catos/activity-panel.tsx',
+    'src/components/catos/widget-gallery-drawer.tsx',
+    'src/pages/strategies.tsx',
+    'src/pages/logs.tsx',
+  ];
+  for (const rel of filesToCheck) {
+    const src = await fs.readFile(path.join(frontend, rel), 'utf8');
+    assert.ok(src.includes('<TabCount'), `${rel} must render tab/filter counters via unified <TabCount>`);
+  }
+
+  const segmentedPages = [
+    'src/v2/pages/V2PerformancePage.tsx',
+    'src/v2/pages/V2IntelEnginePage.tsx',
+    'src/v2/components/intel/IntelRadarSection.tsx',
+    'src/v2/components/intel/IntelCardsProofSection.tsx',
+    'src/v2/components/intel/IntelOptionsLabSection.tsx',
+    'src/v2/components/intel/IntelOnchainMicroSection.tsx',
+    'src/components/catos/live-intel-panels.tsx',
+    'src/components/catos/backtest-underwater-chart.tsx',
+    'src/pages/strategies.tsx',
+    'src/pages/risk.tsx',
+    'src/pages/intel-hub.tsx',
+    'src/pages/logs.tsx',
+    'src/pages/radar.tsx',
+    'src/pages/pro-chart.tsx',
+    'src/pages/ai-lab.tsx',
+    'src/pages/research-lab.tsx',
+  ];
+  for (const rel of segmentedPages) {
+    const src = await fs.readFile(path.join(frontend, rel), 'utf8');
+    assert.ok(src.includes('v2-seg') && src.includes('v2-seg-btn'), `${rel} must unify tab/filter switches on .v2-seg / .v2-seg-btn`);
+  }
+
+  const strategiesCardSrc = await fs.readFile(path.join(frontend, 'src/v2/components/cards/V2StrategiesCard.tsx'), 'utf8');
+  assert.ok(!strategiesCardSrc.includes('Bot (${'), 'V2StrategiesCard must not use parenthesized Bot (N)');
+  assert.ok(!strategiesCardSrc.includes('委託 (${'), 'V2StrategiesCard must not use parenthesized 委託 (N)');
+
+  const radarSrc = await fs.readFile(path.join(frontend, 'src/v2/components/intel/IntelRadarSection.tsx'), 'utf8');
+  assert.ok(!radarSrc.includes('SMF 評分矩陣 (${'), 'IntelRadarSection must not use parenthesized tab counters');
+
+  const notifSrc = await fs.readFile(path.join(frontend, 'src/v2/components/V2NotificationCenter.tsx'), 'utf8');
+  assert.ok(!notifSrc.includes('var(--v2-accent-soft)"\n                    color: item.danger'), 'V2NotificationCenter must not use gold pill boxes for routine tab counts');
+
+  const subtabsSrc = await fs.readFile(path.join(frontend, 'src/components/catos/cat-subtabs.tsx'), 'utf8');
+  assert.ok(!subtabsSrc.includes('`${item.label}(${item.count})`'), 'CatSubTabs must not wrap counts in parentheses');
+});

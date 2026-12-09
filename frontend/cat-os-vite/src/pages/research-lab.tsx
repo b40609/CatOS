@@ -171,26 +171,30 @@ function ResearchLabPage() {
           <p className="mt-0.5 text-t2 text-muted-foreground">
             完整對標 Sentrix 研究模組：以本機 5 年真實 OKX 歷史資料實算肥尾槓桿強平存活率、歷年月報熱力矩陣、多幣相關係數與極端壓力事件。
           </p>
-          <div className="mt-3 flex flex-wrap gap-1.5 border-t border-white/[0.07] pt-3">
-            {navTabs.map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSection(t.id)}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                    section === t.id
-                      ? "bg-primary/20 text-primary font-semibold"
-                      : "bg-white/[0.04] text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Icon className="size-3.5" />
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+          <div className="mt-3 border-t border-white/[0.07] pt-3">
+            <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="量化研究實驗室分頁">
+              {navTabs.map((t) => {
+                const Icon = t.icon;
+                const active = section === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active}
+                    onClick={() => setSection(t.id)}
+                    className="v2-seg-btn shrink-0"
+                  >
+                    <Icon
+                      className="size-3.5 shrink-0"
+                      style={{ color: active ? "var(--v2-accent)" : undefined }}
+                    />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 

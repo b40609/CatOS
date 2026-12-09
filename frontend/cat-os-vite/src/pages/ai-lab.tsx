@@ -207,28 +207,29 @@ function AiLabPage() {
                 完整移植 Sentrix AI 分析引擎：6 匯流 8 指標 SMC 結構判讀、8 維加權計畫評分（含強平與扣費 R:R）及研究早報對帳日誌——100% 本機零點數消耗實算。
               </p>
             </div>
-            <div className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5">
+            <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="AI 結構分析分頁">
               {(
                 [
                   { id: "smc", label: "SMC 圖表分析" },
                   { id: "plan", label: "8 維計畫審查" },
                   { id: "brief", label: "早報與對帳日誌" },
                 ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={cn(
-                    "h-8 rounded-full px-3.5 text-t2 font-medium transition-colors cursor-pointer",
-                    tab === t.id
-                      ? "bg-primary/20 text-primary font-semibold"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {t.label}
-                </button>
-              ))}
+              ).map((t) => {
+                const active = tab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-active={active}
+                    onClick={() => setTab(t.id)}
+                    className="v2-seg-btn shrink-0"
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </section>

@@ -275,21 +275,23 @@ export function IntelOptionsLabSection() {
       {/* 幣種切換與即時重算 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-3" style={cardStyle}>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center rounded-[9px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-            {(["BTC", "ETH"] as const).map((sym) => (
-              <button
-                key={sym}
-                type="button"
-                onClick={() => setCurrency(sym)}
-                className="rounded-[7px] px-3 py-1 text-t2 font-semibold cursor-pointer"
-                style={{
-                  background: currency === sym ? "rgba(255,255,255,0.10)" : "transparent",
-                  color: currency === sym ? "var(--v2-accent)" : "var(--v2-muted)",
-                }}
-              >
-                {sym} 期權實驗室
-              </button>
-            ))}
+          <div className="v2-seg" role="tablist" aria-label="期權幣種切換">
+            {(["BTC", "ETH"] as const).map((sym) => {
+              const on = currency === sym;
+              return (
+                <button
+                  key={sym}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setCurrency(sym)}
+                  className="v2-seg-btn"
+                >
+                  {sym} 期權實驗室
+                </button>
+              );
+            })}
           </div>
           {data && (
             <span className="v2-num text-t1 text-muted-foreground">
@@ -412,26 +414,28 @@ export function IntelOptionsLabSection() {
                   <FileText className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
                   <h3 className="text-t3 font-semibold text-foreground">8H 確定性期權解讀</h3>
                 </div>
-                <div className="inline-flex items-center rounded-[8px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
+                <div className="v2-seg" role="tablist" aria-label="期權解讀模式">
                   {(
                     [
                       { id: "plain" as const, label: "白話重點" },
                       { id: "advanced" as const, label: "原始參數" },
                     ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setReportMode(m.id)}
-                      className="rounded-[6px] px-2 py-0.5 text-t1 font-medium cursor-pointer"
-                      style={{
-                        background: reportMode === m.id ? "rgba(255,255,255,0.10)" : "transparent",
-                        color: reportMode === m.id ? "var(--v2-fg)" : "var(--v2-muted)",
-                      }}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
+                  ).map((m) => {
+                    const on = reportMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={on}
+                        data-active={on}
+                        onClick={() => setReportMode(m.id)}
+                        className="v2-seg-btn"
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -463,38 +467,42 @@ export function IntelOptionsLabSection() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <div className="inline-flex items-center rounded-[8px] p-0.5" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-                    {(["gamma", "delta", "vanna", "charm", "volga"] as OptionGreekKind[]).map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => setGreek(g)}
-                        className="rounded-[6px] px-2 py-0.5 text-t1 font-medium uppercase cursor-pointer"
-                        style={{
-                          background: greek === g ? "rgba(255,255,255,0.10)" : "transparent",
-                          color: greek === g ? "var(--v2-accent)" : "var(--v2-muted)",
-                        }}
-                      >
-                        {g}
-                      </button>
-                    ))}
+                  <div className="v2-seg" role="tablist" aria-label="Greeks 選擇">
+                    {(["gamma", "delta", "vanna", "charm", "volga"] as OptionGreekKind[]).map((g) => {
+                      const on = greek === g;
+                      return (
+                        <button
+                          key={g}
+                          type="button"
+                          role="tab"
+                          aria-selected={on}
+                          data-active={on}
+                          onClick={() => setGreek(g)}
+                          className="v2-seg-btn uppercase"
+                        >
+                          {g}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="inline-flex items-center rounded-[8px] p-0.5 v2-num" style={{ background: "rgba(255,255,255,0.04)", border: "1px solid var(--v2-border)" }}>
-                    {[-2, -1, 0, 1, 2].map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setIvShift(s)}
-                        className="rounded-[6px] px-1.5 py-0.5 text-t1 font-medium cursor-pointer"
-                        style={{
-                          background: ivShift === s ? "rgba(255,255,255,0.10)" : "transparent",
-                          color: ivShift === s ? "var(--v2-fg)" : "var(--v2-muted)",
-                        }}
-                      >
-                        {s > 0 ? `+${s}` : s}v
-                      </button>
-                    ))}
+                  <div className="v2-seg" role="tablist" aria-label="IV 壓力平移">
+                    {[-2, -1, 0, 1, 2].map((s) => {
+                      const on = ivShift === s;
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          role="tab"
+                          aria-selected={on}
+                          data-active={on}
+                          onClick={() => setIvShift(s)}
+                          className="v2-seg-btn v2-num"
+                        >
+                          {s > 0 ? `+${s}` : s}v
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

@@ -542,34 +542,29 @@ function ProChartPage() {
             <div
               role="radiogroup"
               aria-label="K 線資料來源"
-              className="inline-flex h-7 items-center rounded-full border border-white/[0.10] bg-white/[0.04] p-0.5"
+              className="v2-seg"
             >
               <button
                 type="button"
                 role="radio"
                 aria-checked={dataSource === "live"}
+                data-active={dataSource === "live"}
                 onClick={() => switchDataSource("live")}
-                className={cn(
-                  "inline-flex h-full items-center gap-1.5 rounded-full px-2.5 text-t1 font-medium cursor-pointer transition-colors",
-                  dataSource === "live"
-                    ? "bg-primary/20 text-primary font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
+                className="v2-seg-btn"
               >
-                <Radio className="size-3" />
+                <Radio
+                  className="size-3 shrink-0"
+                  style={{ color: dataSource === "live" ? "var(--v2-accent)" : undefined }}
+                />
                 <span>{isZh ? "OKX 即時公開" : "OKX Live"}</span>
               </button>
               <button
                 type="button"
                 role="radio"
                 aria-checked={dataSource === "archive"}
+                data-active={dataSource === "archive"}
                 onClick={() => switchDataSource("archive")}
-                className={cn(
-                  "inline-flex h-full items-center gap-1 rounded-full px-2.5 text-t1 font-medium cursor-pointer transition-colors",
-                  dataSource === "archive"
-                    ? "bg-white/[0.14] text-foreground font-semibold"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
+                className="v2-seg-btn"
               >
                 <span>{isZh ? "本機歸檔" : "Archive"}</span>
               </button>
@@ -741,22 +736,25 @@ function ProChartPage() {
           <section className="panel flex flex-col overflow-hidden xl:col-span-9">
             {/* 圖表工具列（手機單行橫滑精簡不疊三層） */}
             <div className="flex flex-col gap-1.5 border-b border-white/[0.07] px-2.5 py-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-2 md:px-3">
-              <div className="flex items-center gap-0.5 overflow-x-auto pb-0.5 md:flex-wrap md:gap-1 md:overflow-visible md:pb-0">
-                {availableIntervals.map((iv) => (
-                  <button
-                    key={iv}
-                    type="button"
-                    onClick={() => updateActiveTab({ interval: iv })}
-                    className={cn(
-                      "h-7 shrink-0 rounded-md px-2 text-t2 font-medium transition-colors cursor-pointer num md:px-2.5",
-                      activeTab.interval === iv
-                        ? "bg-primary/18 text-primary font-semibold"
-                        : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
-                    )}
-                  >
-                    {iv}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:overflow-visible md:pb-0">
+                <div className="v2-seg shrink-0" role="tablist" aria-label="K 線週期">
+                  {availableIntervals.map((iv) => {
+                    const active = activeTab.interval === iv;
+                    return (
+                      <button
+                        key={iv}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-active={active}
+                        onClick={() => updateActiveTab({ interval: iv })}
+                        className="v2-seg-btn v2-num shrink-0"
+                      >
+                        {iv}
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <span className="mx-0.5 h-4 w-px shrink-0 bg-white/[0.09] md:mx-1" />
 
@@ -789,22 +787,25 @@ function ProChartPage() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 overflow-x-auto md:overflow-visible">
-                {CANDLE_STYLES.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setCandleStyle(st.id)}
-                    className={cn(
-                      "h-7 shrink-0 whitespace-nowrap rounded-md px-2 text-t1 font-medium transition-colors cursor-pointer",
-                      candleStyle === st.id
-                        ? "bg-white/[0.14] text-foreground"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {st.labelZh}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 overflow-x-auto md:overflow-visible">
+                <div className="v2-seg shrink-0" role="tablist" aria-label="K 線樣式">
+                  {CANDLE_STYLES.map((st) => {
+                    const active = candleStyle === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-active={active}
+                        onClick={() => setCandleStyle(st.id)}
+                        className="v2-seg-btn shrink-0"
+                      >
+                        {st.labelZh}
+                      </button>
+                    );
+                  })}
+                </div>
                 <V2IconButton
                   size="sm"
                   tooltip="重新載入圖表"

@@ -509,22 +509,23 @@ export function OptionsGexPanel({
         loading={loading}
         onRefresh={onRefresh}
         extra={
-          <div className="inline-flex h-7 items-center rounded-full border border-white/[0.10] bg-white/[0.04] p-0.5">
-            {(["BTC", "ETH"] as const).map((cur) => (
-              <button
-                key={cur}
-                type="button"
-                onClick={() => onCurrencyChange(cur)}
-                className={cn(
-                  "h-full rounded-full px-2.5 text-t1 font-semibold cursor-pointer num",
-                  currency === cur
-                    ? "bg-primary/20 text-primary"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {cur}
-              </button>
-            ))}
+          <div className="v2-seg" role="tablist" aria-label="期權標的切換">
+            {(["BTC", "ETH"] as const).map((cur) => {
+              const active = currency === cur;
+              return (
+                <button
+                  key={cur}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active}
+                  onClick={() => onCurrencyChange(cur)}
+                  className="v2-seg-btn"
+                >
+                  {cur}
+                </button>
+              );
+            })}
           </div>
         }
       />

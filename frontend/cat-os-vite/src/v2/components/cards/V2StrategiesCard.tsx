@@ -30,6 +30,7 @@ import {
 } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 import { InstanceActions } from "@/components/catos/instance-controls";
 
 const LazyBotEditorModal = lazy(() =>
@@ -208,9 +209,9 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
           <div className="v2-seg" role="tablist">
             {(
               [
-                { id: "bots", label: `Bot (${rosterBots.length})` },
-                { id: "positions", label: `持倉 (${pf ? held.length : positions.length})` },
-                { id: "orders", label: `委託 (${pendingOrders.length})` },
+                { id: "bots", label: "Bot", count: rosterBots.length },
+                { id: "positions", label: "持倉", count: pf ? held.length : positions.length },
+                { id: "orders", label: "委託", count: pendingOrders.length },
               ] as const
             ).map((t) => {
               const on = subTab === t.id;
@@ -224,7 +225,8 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                   onClick={() => setSubTab(t.id)}
                   className="v2-seg-btn"
                 >
-                  {t.label}
+                  <span>{t.label}</span>
+                  <TabCount value={t.count} active={on} />
                 </button>
               );
             })}

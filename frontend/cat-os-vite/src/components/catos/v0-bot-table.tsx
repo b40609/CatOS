@@ -9,6 +9,7 @@ import { formatDecimal, formatRatioPct, formatTimeframe, toPlotNumber, toneOf } 
 import { useRouter } from "@/lib/router";
 import { ArrowUpRight } from "lucide-react";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { TabCount } from "@/v2/components/TabCount";
 
 interface V0BotTableProps {
   className?: string;
@@ -110,18 +111,28 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
       {showHeader && (
         <div className="flex items-center justify-between px-4 h-11 border-b border-white/[0.06] shrink-0 gap-2">
           <CardHeaderTitle cardId="bots" title="策略實例監控矩陣" />
-          <div className="flex items-center gap-0.5 bg-background/60 border border-border/60 rounded p-0.5 shrink-0 whitespace-nowrap flex-nowrap">
+          <div role="tablist" className="v2-seg shrink-0 whitespace-nowrap flex-nowrap">
             {[
-              { id: "all", label: `全部(${bots.length})` },
-              { id: "running", label: `運作(${runningCount})` },
-              { id: "stopped", label: `停止(${bots.length - runningCount})` },
-            ].map((f) => (
-              <button key={f.id} type="button" onClick={() => setBotFilter(f.id as typeof botFilter)}
-                className={cn("px-2 py-0.5 text-t2 font-mono rounded transition-colors cursor-pointer whitespace-nowrap shrink-0",
-                  botFilter === f.id ? "bg-secondary text-foreground font-semibold shadow-xs" : "text-muted-foreground hover:text-foreground")}>
-                {f.label}
-              </button>
-            ))}
+              { id: "all", label: "全部", count: bots.length },
+              { id: "running", label: "運作", count: runningCount },
+              { id: "stopped", label: "停止", count: bots.length - runningCount },
+            ].map((f) => {
+              const active = botFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-active={active}
+                  onClick={() => setBotFilter(f.id as typeof botFilter)}
+                  className="v2-seg-btn shrink-0"
+                >
+                  <span>{f.label}</span>
+                  <TabCount value={f.count} active={active} />
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

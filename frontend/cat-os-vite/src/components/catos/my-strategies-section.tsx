@@ -149,9 +149,9 @@ export function MyStrategiesSection({ data, error, onChanged, singleBot }: { dat
           value={tab}
           onChange={(v) => setTab(v as typeof tab)}
           items={[
-            { id: "all", label: `全部(${data.instances.length})` },
-            { id: "active", label: `運行(${active.length})` },
-            { id: "stopped", label: `已停(${stopped.length})` },
+            { id: "all", label: "全部", count: data.instances.length },
+            { id: "active", label: "運行", count: active.length },
+            { id: "stopped", label: "已停", count: stopped.length },
           ]}
         />
       </div>
