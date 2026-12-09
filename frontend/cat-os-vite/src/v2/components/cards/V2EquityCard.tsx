@@ -171,8 +171,141 @@ const DEFAULT_LAYER_FLAGS: ChartLayerFlags = {
   logScale: false,
 };
 
+/** 最大餘數法：確保資金結構整數百分比恆加總為 100% */
+export function largestRemainderPcts<T extends { value: number }>(
+  items: T[]
+): Array<T & { pct: number; pctInt: number }> {
+  if (items.length === 0) return [];
+  const total = items.reduce((acc, it) => acc + Math.max(0, it.value), 0);
+  if (total <= 1e-9) {
+    return items.map((it, idx) => ({
+      ...it,
+      pct: idx === items.length - 1 ? 100 : 0,
+      pctInt: idx === items.length - 1 ? 100 : 0,
+    }));
+  }
+  const raw = items.map((it) => {
+    const exact = (Math.max(0, it.value) / total) * 100;
+    const floor = Math.floor(exact);
+    return { ...it, pct: exact, pctInt: floor, rem: exact - floor };
+  });
+  let rest = 100 - raw.reduce((acc, it) => acc + it.pctInt, 0);
+  const order = raw
+    .map((it, idx) => ({ idx, rem: it.rem }))
+    .sort((a, b) => b.rem - a.rem);
+  for (let i = 0; i < rest && i < order.length; i++) {
+    raw[order[i].idx].pctInt += 1;
+  }
+  return raw.map(({ rem: _rem, ...restItem }) => restItem as T & { pct: number; pctInt: number });
+}
+
+/** 金融級 Nice Numbers Y 軸刻度計算（避免生硬四等分與上下大片留白） */
+export function computeNiceYAxis(
+  minVal: number,
+  maxVal: number,
+  desiredTicks = 5,
+  isPct = false
+): { yMin: number; yMax: number; ticks: number[]; step: number } {
+  const minSpan = isPct ? 0.4 : Math.max(20, Math.abs(maxVal) * 0.0025);
+  const rawSpan = Math.max(maxVal - minVal, minSpan);
+  const pad = Math.max(rawSpan * 0.11, isPct ? 0.15 : 8);
+  const lo = minVal - pad;
+  const hi = maxVal + pad;
+  const roughStep = (hi - lo) / Math.max(2, desiredTicks - 1);
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1e-9, roughStep))));
+  const norm = roughStep / mag;
+  const niceNorm =
+    norm <= 1.15 ? 1 : norm <= 2.3 ? 2 : norm <= 3.2 ? 2.5 : norm <= 5.5 ? 5 : 10;
+  const step = niceNorm * mag;
+  const yMin = Math.floor(lo / step) * step;
+  const yMax = Math.ceil(hi / step) * step;
+  const ticks: number[] = [];
+  const guard = Math.min(12, Math.round((yMax - yMin) / step) + 2);
+  for (let i = 0; i < guard; i++) {
+    const v = yMax - i * step;
+    if (v < yMin - step * 0.01) break;
+    const clean = Math.abs(v) < 1e-9 ? 0 : Math.round(v * 1e6) / 1e6;
+    ticks.push(clean);
+  }
+  return { yMin, yMax, ticks, step };
+}
+
+/** 金融級整點 X 軸刻度計算（台北時區 UTC+8，過短合成跨度自動優雅回退） */
+export function computeCleanXTicks(
+  minT: number,
+  maxT: number,
+  maxCount: number,
+  multiDay: boolean
+): Array<{ t: number; text: string }> {
+  const spanMs = maxT - minT;
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return [];
+  const tzOffsetMs = 8 * 3600 * 1000;
+  const spanHrs = spanMs / 3600_000;
+
+  // 極短合成資料（< 90 分鐘）：以乾淨分鐘刻度呈現
+  if (spanHrs < 1.5) {
+    const count = Math.max(3, Math.min(maxCount, 5));
+    const out: Array<{ t: number; text: string }> = [];
+    for (let k = 0; k < count; k++) {
+      const t = minT + (k / (count - 1)) * spanMs;
+      out.push({ t, text: formatClock(t, false) });
+    }
+    return out;
+  }
+
+  const candidateHrs =
+    spanHrs <= 8
+      ? [1, 2]
+      : spanHrs <= 26
+      ? [3, 4, 6]
+      : spanHrs <= 78
+      ? [6, 12, 24]
+      : spanHrs <= 240
+      ? [24, 48]
+      : [24 * 3, 24 * 5, 24 * 7, 24 * 14];
+
+  let picked: Array<{ t: number; text: string }> = [];
+  for (const stepHrs of candidateHrs) {
+    const stepMs = stepHrs * 3600_000;
+    const firstLocal = Math.ceil((minT + tzOffsetMs) / stepMs) * stepMs;
+    const list: Array<{ t: number; text: string }> = [];
+    for (let lt = firstLocal; lt <= maxT + tzOffsetMs; lt += stepMs) {
+      const utcT = lt - tzOffsetMs;
+      const d = new Date(lt);
+      const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(d.getUTCDate()).padStart(2, "0");
+      const hh = String(d.getUTCHours()).padStart(2, "0");
+      const text = !multiDay
+        ? `${hh}:00`
+        : hh === "00" || stepHrs >= 24
+        ? `${mm}/${dd}`
+        : `${mm}/${dd} ${hh}:00`;
+      list.push({ t: utcT, text });
+    }
+    picked = list;
+    if (list.length <= maxCount) break;
+  }
+
+  if (picked.length < 2) {
+    const count = Math.max(3, Math.min(maxCount, 4));
+    const out: Array<{ t: number; text: string }> = [];
+    for (let k = 0; k < count; k++) {
+      const t = minT + (k / (count - 1)) * spanMs;
+      const dt = formatDateTime(t);
+      out.push({ t, text: multiDay ? dt.slice(0, 11) : formatClock(t, false) });
+    }
+    return out;
+  }
+
+  if (picked.length > maxCount) {
+    const stride = Math.ceil(picked.length / maxCount);
+    return picked.filter((_, idx) => idx % stride === 0);
+  }
+  return picked;
+}
+
 /**
- * 需求 4（2A）：帳戶權益進階卡片（統一圖層選單 + On-Chart HUD + 水下回撤副圖 + HWM + 成交打點 + Alpha）
+ * 需求 4（2A）：帳戶權益進階卡片（方案 A 靜謐雙欄精修 + 放大漸進細節 + 圖層選單 + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
 function formatLimitPctClean(pct: number): string {
   const rounded = Math.round(pct * 100) / 100;
@@ -223,7 +356,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const [masked, setMasked] = useState(false);
   const [hoveredScale, setHoveredScale] = useState<string | null>(null);
 
-  // 帳戶資金結構細條（100% 總權益拆解：歸位至總權益正下方，與右卡曝險圓餅徹底分工）
+  // 帳戶資金結構細條（沉靜瑞士色階 + 最大餘數 100% 整數化，歸位至總權益正下方）
   const structureSegments = useMemo(() => {
     if (pf && pfData?.account && fig && fig.equity && fig.equity > 0) {
       const equity = fig.equity;
@@ -236,26 +369,24 @@ export const V2EquityCard = memo(function V2EquityCard() {
       const spotClamped = Math.max(0, Math.min(equity - imr, spotNonUsdt));
       const availClamped = Math.max(0, Math.min(equity - imr - spotClamped, fig.availUsdt ?? 0));
       const reserved = Math.max(0, equity - imr - spotClamped - availClamped);
-      const total = Math.max(1e-6, equity);
 
-      const segs: Array<{ id: string; label: string; value: number; pct: number; color: string }> = [];
+      const segs: Array<{ id: string; label: string; value: number; color: string }> = [];
       if (imr > 0.01) {
-        segs.push({ id: "imr", label: "保證金", value: imr, pct: (imr / total) * 100, color: "#C8A96E" });
+        segs.push({ id: "imr", label: "保證金", value: imr, color: "#d4b272" });
       }
       if (spotClamped > 0.01) {
-        segs.push({ id: "spot", label: "現貨", value: spotClamped, pct: (spotClamped / total) * 100, color: "#6E9EC9" });
+        segs.push({ id: "spot", label: "現貨", value: spotClamped, color: "#7c93ab" });
       }
       if (reserved > 1) {
-        segs.push({ id: "reserved", label: "凍結", value: reserved, pct: (reserved / total) * 100, color: "#9E8CE8" });
+        segs.push({ id: "reserved", label: "凍結", value: reserved, color: "#bfa16b" });
       }
       segs.push({
         id: "avail",
         label: "可用",
         value: availClamped,
-        pct: (availClamped / total) * 100,
-        color: "rgba(244,236,220,0.22)",
+        color: "rgba(245,247,250,0.18)",
       });
-      return segs;
+      return largestRemainderPcts(segs);
     }
 
     const eq = summary?.equity ? toPlotNumber(summary.equity) : 0;
@@ -265,11 +396,10 @@ export const V2EquityCard = memo(function V2EquityCard() {
     );
     const used = Math.min(eq, Math.max(0, notionalUsed));
     const avail = Math.max(0, eq - used);
-    const total = Math.max(1e-6, eq);
-    return [
-      { id: "used", label: "占用", value: used, pct: eq > 0 ? (used / total) * 100 : 0, color: "#C8A96E" },
-      { id: "avail", label: "可用", value: avail, pct: eq > 0 ? (avail / total) * 100 : 100, color: "rgba(244,236,220,0.22)" },
-    ];
+    return largestRemainderPcts([
+      { id: "used", label: "占用", value: used, color: "#bfa16b" },
+      { id: "avail", label: "可用", value: avail, color: "rgba(245,247,250,0.18)" },
+    ]);
   }, [pf, pfData, fig, summary, positions]);
   const activeScaleSeg = structureSegments.find((s) => s.id === hoveredScale) ?? null;
 
@@ -286,36 +416,50 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const chartBoxRef = useRef<HTMLDivElement>(null);
   const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
   const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
-  const [heightTier, setHeightTier] = useState<"full" | "compact" | "micro">("compact");
+  const [heightTier, setHeightTier] = useState<"expanded" | "full" | "compact" | "micro">("compact");
 
   useEffect(() => {
     const h = stableCardSize.height;
     if (h <= 0) return;
-    // 遲滯區間防止 3C / 臨界高度反覆切檔，並確保 216–274px 矮卡切入精簡 micro 態、不腰斬安全墊與四格帳本
+    // 四段遲滯區間（micro / compact / full / expanded）：防止臨界縮放抖動，放大時自動釋放更多細節
     setHeightTier((prev) => {
       if (prev === "micro") {
-        if (h >= 400) return "full";
+        if (h >= 504) return "expanded";
+        if (h >= 392) return "full";
         if (h >= 290) return "compact";
         return "micro";
       }
       if (prev === "compact") {
         if (h < 274) return "micro";
-        if (h >= 400) return "full";
+        if (h >= 504) return "expanded";
+        if (h >= 392) return "full";
         return "compact";
       }
+      if (prev === "full") {
+        if (h < 274) return "micro";
+        if (h < 376) return "compact";
+        if (h >= 504) return "expanded";
+        return "full";
+      }
+      // expanded
       if (h < 274) return "micro";
-      if (h < 384) return "compact";
-      return "full";
+      if (h < 376) return "compact";
+      if (h < 484) return "full";
+      return "expanded";
     });
   }, [stableCardSize.height]);
 
   const cardW = stableCardSize.width;
+  const cardH = stableCardSize.height;
   const chartSize = {
     w: Math.max(200, stableChartSize.width),
     h: Math.max(72, stableChartSize.height),
   };
   const isMicroH = heightTier === "micro";
   const isCompactH = heightTier === "compact" || isMicroH;
+  const isExpandedH = heightTier === "expanded";
+  const isTallExpanded = isExpandedH && cardH >= 600;
+  const isSpacious = isExpandedH || (heightTier === "full" && cardW >= 960 && cardH >= 425);
 
   const botByStrategy = useMemo(() => {
     const m = new Map<string, (typeof rosterBots)[number]>();
@@ -653,8 +797,57 @@ export const V2EquityCard = memo(function V2EquityCard() {
     return out.slice(-48);
   }, [flags.showFills, hiddenLayerIds, times, pf, pfData, events]);
 
-  // 計算 Y 軸上下界與對數座標資格
-  const { yMin, yMax, riskLines, useLogY } = useMemo(() => {
+  // 1:1 像素級雙窗格幾何（前置於 Y 軸計算，讓 Nice Numbers 依實際高度決定最佳刻度密度）
+  const showDdPane =
+    flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2 && chartSize.h >= 125;
+  const W = chartSize.w;
+  const H = chartSize.h;
+  const padL = 6;
+  const padR = compareMode ? 78 : 66;
+  const padT = H < 140 ? 11 : 14;
+  const padB = H < 140 ? 16 : 22;
+  const plotW = Math.max(80, W - padL - padR);
+  const availH = Math.max(42, H - padT - padB);
+  const paneGap = showDdPane ? 10 : 0;
+  const ddH = showDdPane ? Math.max(32, Math.round((availH - paneGap) * 0.3)) : 0;
+  const plotH = Math.max(36, availH - ddH - paneGap);
+  const ddTop = padT + plotH + paneGap;
+
+  const minT = times.length >= 2 ? times[0] : 0;
+  const maxT = times.length >= 2 ? times[times.length - 1] : 0;
+  const timeSpanMs = maxT - minT;
+  const multiDay = times.length >= 2 && timeSpanMs > 36 * 3600 * 1000;
+
+  // 區間極值與淨變動（放大態提供區間高/低點、振幅與圖內極值標記，全部同源於真實曲線）
+  const curveStats = useMemo(() => {
+    if (primaryValues.length < 2) return null;
+    let hiVal = -Infinity;
+    let hiIdx = 0;
+    let loVal = Infinity;
+    let loIdx = 0;
+    for (let i = 0; i < primaryValues.length; i++) {
+      const v = primaryValues[i];
+      if (!Number.isFinite(v)) continue;
+      if (v > hiVal) {
+        hiVal = v;
+        hiIdx = i;
+      }
+      if (v < loVal) {
+        loVal = v;
+        loIdx = i;
+      }
+    }
+    if (!Number.isFinite(hiVal) || !Number.isFinite(loVal)) return null;
+    const first = primaryValues[0];
+    const last = primaryValues[primaryValues.length - 1];
+    const netDelta = last - first;
+    const rangePct = Math.abs(first) > 1e-6 ? (netDelta / Math.abs(first)) * 100 : 0;
+    const ampPct = !compareMode && loVal > 1e-6 ? ((hiVal - loVal) / loVal) * 100 : null;
+    return { hiVal, hiIdx, loVal, loIdx, netDelta, rangePct, ampPct };
+  }, [primaryValues, compareMode]);
+
+  // 計算 Y 軸上下界（線性座標採金融級 Nice Numbers 整數刻度，對數座標維持平滑對數刻度）
+  const { yMin, yMax, riskLines, useLogY, niceYTicks } = useMemo(() => {
     const allVals: number[] = [...primaryValues];
     for (const s of benchmarkSeries) {
       for (const v of s.values) if (v !== null && Number.isFinite(v)) allVals.push(v);
@@ -688,33 +881,48 @@ export const V2EquityCard = memo(function V2EquityCard() {
             dashed: false,
           });
         }
-      } else if (dayBaseline && dayBaseline > 0) {
-        rLines.push({
-          label: "日切基準",
-          yVal: dayBaseline,
-          color: "rgba(244,236,220,0.32)",
-          dashed: true,
-        });
-        if (softLimitPct !== null) {
+      } else {
+        // 多日視圖（ALL/7D/30D）基準改對照區間期初點，避免將「今日日切」橫切前幾天曲線；24H 則標示今日日切基準
+        if (multiDay && primaryValues.length >= 2 && Number.isFinite(primaryValues[0])) {
+          const openVal = primaryValues[0];
           rLines.push({
-            label: `Soft -${formatLimitPctClean(softLimitPct)}`,
-            yVal: dayBaseline * (1 - softLimitPct / 100),
-            color: "#E0A84B",
+            label: masked ? "期初 •••" : `期初 $${Math.round(openVal).toLocaleString("en-US")}`,
+            yVal: openVal,
+            color: "rgba(244,236,220,0.22)",
+            dashed: true,
+          });
+        } else if (dayBaseline && dayBaseline > 0) {
+          rLines.push({
+            label: "日切基準",
+            yVal: dayBaseline,
+            color: "rgba(244,236,220,0.32)",
             dashed: true,
           });
         }
-        if (hardLimitPct !== null) {
-          rLines.push({
-            label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
-            yVal: dayBaseline * (1 - hardLimitPct / 100),
-            color: "#D95360",
-            dashed: false,
-          });
+        if (dayBaseline && dayBaseline > 0) {
+          if (softLimitPct !== null) {
+            rLines.push({
+              label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+              yVal: dayBaseline * (1 - softLimitPct / 100),
+              color: "#E0A84B",
+              dashed: true,
+            });
+          }
+          if (hardLimitPct !== null) {
+            rLines.push({
+              label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
+              yVal: dayBaseline * (1 - hardLimitPct / 100),
+              color: "#D95360",
+              dashed: false,
+            });
+          }
         }
       }
     }
 
-    if (allVals.length === 0) return { yMin: 0, yMax: 1, riskLines: rLines, useLogY: false };
+    if (allVals.length === 0) {
+      return { yMin: 0, yMax: 1, riskLines: rLines, useLogY: false, niceYTicks: [1, 0.5, 0] };
+    }
     let lo = Math.min(...allVals);
     let hi = Math.max(...allVals);
     const spanRaw = Math.max(hi - lo, Math.abs(hi) * 0.004, compareMode ? 0.4 : 20);
@@ -724,11 +932,28 @@ export const V2EquityCard = memo(function V2EquityCard() {
         hi = Math.max(hi, rl.yVal);
       }
     }
-    const pad = Math.max((hi - lo) * 0.14, compareMode ? 0.2 : 10);
-    const finLo = lo - pad;
-    const finHi = hi + pad;
-    const canLog = flags.logScale && !compareMode && finLo > 0 && finHi > finLo;
-    return { yMin: finLo, yMax: finHi, riskLines: rLines, useLogY: canLog };
+
+    const canLog = flags.logScale && !compareMode && lo > 0 && hi > lo;
+    if (canLog) {
+      const pad = Math.max((hi - lo) * 0.14, 10);
+      const finLo = Math.max(1e-6, lo - pad);
+      const finHi = hi + pad;
+      const fracs = plotH < 105 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
+      const logMin = Math.log(finLo);
+      const logMax = Math.log(finHi);
+      const ticks = fracs.map((f) => Math.exp(logMax - f * (logMax - logMin)));
+      return { yMin: finLo, yMax: finHi, riskLines: rLines, useLogY: true, niceYTicks: ticks };
+    }
+
+    const desiredTicks = plotH < 115 ? 3 : plotH < 215 ? 5 : plotH < 320 ? 6 : 7;
+    const nice = computeNiceYAxis(lo, hi, desiredTicks, compareMode);
+    return {
+      yMin: nice.yMin,
+      yMax: nice.yMax,
+      riskLines: rLines,
+      useLogY: false,
+      niceYTicks: nice.ticks,
+    };
   }, [
     primaryValues,
     benchmarkSeries,
@@ -740,28 +965,22 @@ export const V2EquityCard = memo(function V2EquityCard() {
     focusedInstance,
     compareMode,
     dayBaseline,
+    multiDay,
+    masked,
     pf,
     softLimitPct,
     hardLimitPct,
+    plotH,
   ]);
 
-  // 1:1 像素級雙窗格幾何（主圖 + 選配水下回撤副圖，完整支援矮卡高度縮放不裁切）
-  const showDdPane = flags.showDrawdown && !hiddenLayerIds.has("layer:dd") && drawdownValues.length >= 2 && chartSize.h >= 125;
-  const W = chartSize.w;
-  const H = chartSize.h;
-  const padL = 6;
-  const padR = compareMode ? 78 : 64;
-  const padT = H < 140 ? 11 : 14;
-  const padB = H < 140 ? 16 : 20;
-  const plotW = Math.max(80, W - padL - padR);
-  const availH = Math.max(42, H - padT - padB);
-  const paneGap = showDdPane ? 10 : 0;
-  const ddH = showDdPane ? Math.max(32, Math.round((availH - paneGap) * 0.3)) : 0;
-  const plotH = Math.max(36, availH - ddH - paneGap);
-  const ddTop = padT + plotH + paneGap;
+  const toXByTime = (t: number) =>
+    timeSpanMs > 0 ? padL + ((t - minT) / timeSpanMs) * plotW : padL;
 
-  const toX = (i: number) =>
-    primaryValues.length <= 1 ? padL : padL + (i / (primaryValues.length - 1)) * plotW;
+  const toX = (i: number) => {
+    if (primaryValues.length <= 1) return padL;
+    if (timeSpanMs > 0 && times[i] !== undefined) return toXByTime(times[i]);
+    return padL + (i / (primaryValues.length - 1)) * plotW;
+  };
 
   const toY = (v: number) => {
     if (useLogY && v > 0) {
@@ -1140,40 +1359,75 @@ export const V2EquityCard = memo(function V2EquityCard() {
     masked ? "••••••" : fmtUsdt(v, { sign }) ?? "未取得";
 
   const isWide = cardW >= 520;
-  const isTightWide = isWide && cardW < 640;
+  const isTightWide = isWide && cardW < 680;
   const isNarrowLeftCol = isWide && cardW < 760;
-  const multiDay = times.length >= 2 && times[times.length - 1] - times[0] > 36 * 3600 * 1000;
   const lossUsedRatio =
     baselineKnown && hardLimitPct !== null && hardLimitPct > 0 && dayPct !== null && dayPct < 0
       ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100)
       : null;
 
-  // X 軸等距刻度
+  // 距災難/Hard 日損觸發線之剩餘美元緩衝（僅於基準與門檻已知、且未鎖定時計算）
+  const remainingLossBufferUsd = useMemo(() => {
+    if (!baselineKnown || dayBaseline === null || dayBaseline <= 0 || hardLimitPct === null) return null;
+    if (headlineEquity === null || focusedInstance) return null;
+    const stopEquity = dayBaseline * (1 - hardLimitPct / 100);
+    return Math.max(0, headlineEquity - stopEquity);
+  }, [baselineKnown, dayBaseline, hardLimitPct, headlineEquity, focusedInstance]);
+
+  const showRiskProgressBar =
+    softLimitPct !== null ||
+    Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
+    (baselineKnown && dayPct !== null && dayPct < 0);
+
+  // X 軸金融整點刻度（依圖表寬度自適應 3–7 格，放大時自然展開更多時間標尺）
   const xTicks = useMemo(() => {
     if (times.length < 2) return [];
-    const count = plotW >= 420 ? 5 : 3;
-    const out: Array<{ idx: number; x: number; text: string }> = [];
+    const maxCount = plotW >= 720 ? 7 : plotW >= 520 ? 6 : plotW >= 360 ? 5 : 3;
+    if (timeSpanMs > 0) {
+      return computeCleanXTicks(minT, maxT, maxCount, multiDay).map((tk) => {
+        const x = toXByTime(tk.t);
+        const anchor: "start" | "middle" | "end" =
+          x < padL + 36 ? "start" : x > padL + plotW - 36 ? "end" : "middle";
+        return { x, text: tk.text, anchor };
+      });
+    }
+    const count = Math.min(maxCount, times.length);
+    const out: Array<{ x: number; text: string; anchor: "start" | "middle" | "end" }> = [];
     for (let k = 0; k < count; k++) {
-      const idx = Math.round((k / (count - 1)) * (times.length - 1));
+      const idx = Math.round((k / Math.max(1, count - 1)) * (times.length - 1));
       const t = times[idx];
-      const text = multiDay ? formatDateTime(t) : formatClock(t, false);
-      out.push({ idx, x: toX(idx), text: multiDay ? text.slice(0, 11) : text });
+      const text = multiDay ? formatDateTime(t).slice(0, 11) : formatClock(t, false);
+      out.push({
+        x: toX(idx),
+        text,
+        anchor: k === 0 ? "start" : k === count - 1 ? "end" : "middle",
+      });
     }
     return out;
-  }, [times, plotW, multiDay]);
+  }, [times, minT, maxT, timeSpanMs, plotW, multiDay]);
 
-  // 主圖 Y 軸刻度（矮圖表自動收斂為 3 條防重疊）
-  const yTickValues = useMemo(() => {
-    const fracs = plotH < 105 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
-    return fracs.map((frac) => {
-      if (useLogY) {
-        const logMin = Math.log(yMin);
-        const logMax = Math.log(yMax);
-        return { frac, val: Math.exp(logMax - frac * (logMax - logMin)) };
-      }
-      return { frac, val: yMax - frac * (yMax - yMin) };
-    });
-  }, [yMin, yMax, useLogY, plotH]);
+  // 主圖 Y 軸刻度（來自 Nice Numbers / 對數座標）
+  const yTickValues = useMemo(
+    () =>
+      niceYTicks.map((val) => ({
+        val,
+        y: Math.round(toY(val)) + 0.5,
+      })),
+    [niceYTicks, yMin, yMax, useLogY, plotH, padT]
+  );
+
+  // 環境副標籤（正常態精簡整合進標題列去重複行；斷線／過期舊快照時顯示完整警語防誤判為即時）
+  const headerSubLabel = focusedInstance
+    ? isZh
+      ? "策略累計損益"
+      : "Bot PnL"
+    : pf?.showcase
+    ? "OKX 實盤預覽 · 示範"
+    : pf
+    ? freshness?.isOffline || freshness?.isStale
+      ? "模擬盤總權益（USDT · 舊快照）"
+      : "模擬盤 · USDT"
+    : "本機模擬 · USDT";
 
   return (
     <div
@@ -1182,14 +1436,14 @@ export const V2EquityCard = memo(function V2EquityCard() {
       data-scale-tier={heightTier}
       className="flex h-full min-h-0 flex-col"
     >
-      {/* 卡片標頭：去硬底線，乾淨留白＋現代膠囊分段控制 */}
+      {/* 卡片標頭：整合環境副標籤去重複行，底部極細收束線與左欄分隔線連成完整結構 */}
       <div
         data-card-subbar="true"
-        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none border-b border-white/[0.055] ${
+          isCompactH ? "px-4 py-2" : "px-5 py-3"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-baseline gap-2 min-w-0">
           <h3
             data-card-title-text={focusedInstance ? undefined : "true"}
             className="text-sm font-semibold text-foreground tracking-tight truncate"
@@ -1200,6 +1454,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
               ? "帳戶權益"
               : "Account Equity"}
           </h3>
+          {!focusedInstance && (
+            <span className="text-t1 font-medium text-muted-foreground/75 truncate shrink-0">
+              {headerSubLabel}
+            </span>
+          )}
           {focusedInstance && (
             <button
               type="button"
@@ -1218,7 +1477,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
               data-testid="v2-equity-freshness-badge"
               onClick={() => pf?.reload()}
               title={freshness.alertMessage ?? freshness.badgeLabel}
-              className="v2-num inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
               style={{
                 background: freshness.isOffline ? "var(--v2-down-soft)" : "var(--v2-warn-soft, rgba(224,168,75,0.16))",
                 border: `1px solid ${freshness.isOffline ? "rgba(217,83,96,0.4)" : "rgba(224,168,75,0.4)"}`,
@@ -1271,7 +1530,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
         <div
           role={freshness.isOffline ? "alert" : "status"}
           data-testid="v2-equity-error-alert"
-          className="mx-4 mb-1 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
+          className="mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
           style={{
             background: freshness.isOffline ? "rgba(217, 83, 96, 0.12)" : "rgba(224, 168, 75, 0.12)",
             border: `1px solid ${freshness.isOffline ? "rgba(217, 83, 96, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
@@ -1280,7 +1539,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
         >
           <span className="inline-flex items-center gap-1.5 min-w-0">
             {freshness.isOffline ? <WifiOff className="size-3.5 shrink-0" /> : <AlertTriangle className="size-3.5 shrink-0" />}
-            <span className="v2-num">{freshness.alertMessage}</span>
+            <span>{freshness.alertMessage}</span>
           </span>
           {pf && !pf.showcase && (
             <button
@@ -1296,85 +1555,104 @@ export const V2EquityCard = memo(function V2EquityCard() {
         </div>
       )}
 
-      {/* 主體（零內盒、零厚重灰方塊，直接於透明／純黑／玻璃卡面以留白與字級分層） */}
+      {/* 主體：靜謐雙欄精修（左欄彈性上下限 clamp(248px, 28%, 356px) 配 1px 收束縱線，放大不空洞不拉散） */}
       <div
         className={`flex-1 min-h-0 grid ${
-          isWide ? "grid-cols-12 overflow-hidden" : "grid-cols-1 overflow-y-auto v2-scroll"
+          isWide ? "overflow-hidden" : "grid-cols-1 overflow-y-auto v2-scroll"
         }`}
+        style={
+          isWide
+            ? {
+                gridTemplateColumns: isTightWide
+                  ? "minmax(212px, 40%) minmax(0, 1fr)"
+                  : "clamp(248px, 28%, 356px) minmax(0, 1fr)",
+              }
+            : undefined
+        }
       >
-        {/* 左欄：純淨無框總權益 ＋ 日損安全墊細條 ＋ 2×2 無盒對齊關鍵指標 */}
+        {/* 左欄：總權益與沉靜資金條 → 精簡/條件展開日損安全墊 → 2×2 工整帳本 →（放大態）區間績效統計 */}
         <div
           data-testid="v2-equity-left"
           className={`${
             isWide
-              ? `${isTightWide ? "col-span-5" : "col-span-4"} flex min-h-0 flex-col justify-between overflow-y-auto v2-scroll`
-              : ""
+              ? "flex min-h-0 flex-col overflow-y-auto v2-scroll border-r border-white/[0.055]"
+              : "border-b border-white/[0.055]"
           } ${
             isMicroH
-              ? "px-4 py-1.5 gap-1.5"
+              ? "px-4 py-2 gap-2"
               : isCompactH
-              ? "px-4 py-1.5 gap-1.5"
-              : "pl-5 pr-4 pt-2.5 pb-4 gap-3.5"
+              ? "px-4 py-2.5 gap-2.5"
+              : isTallExpanded
+              ? "px-5 py-5 gap-5"
+              : isExpandedH
+              ? "px-5 py-4 gap-4"
+              : "px-5 py-3.5 gap-3.5"
           }`}
         >
-          {/* 總權益與今日損益（直接印於卡面，無套娃內盒） */}
+          {/* 1. 總權益與今日損益（金額同行右側接隱私小眼睛，零多餘重複小標） */}
           <div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-t1 font-medium text-muted-foreground truncate">
-                {focusedInstance
-                  ? "Bot 累計損益"
-                  : pf?.showcase
-                  ? "OKX 實盤預覽（示範）"
-                  : pf
-                  ? freshness?.isOffline || freshness?.isStale
-                    ? "模擬盤總權益（USDT · 舊快照）"
-                    : "模擬盤總權益（USDT）"
-                  : "本機模擬權益（USDT）"}
-              </span>
-              <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
-                <button
-                  type="button"
-                  onClick={() => setMasked((v) => !v)}
-                  aria-label="隱藏或顯示金額"
-                  className="rounded-md p-0.5 -mr-1 text-muted-foreground hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
-                >
-                  {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                </button>
-              </V2Tooltip>
-            </div>
-
             {isMicroH ? (
-              <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                <span className="v2-num v2-display text-lg font-bold tracking-tight text-foreground leading-none">
-                  {maskMoney(headlineEquity, Boolean(focusedInstance))}
-                </span>
-                <span
-                  className="v2-num text-t1 font-semibold leading-none"
-                  style={{
-                    color:
-                      dayPnl === null
-                        ? "var(--v2-muted)"
-                        : dayPnl >= 0
-                        ? "var(--v2-up)"
-                        : "var(--v2-down)",
-                  }}
-                >
-                  {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-baseline gap-2 flex-wrap min-w-0">
+                  <span className="v2-num v2-display text-lg font-bold tracking-tight text-foreground leading-none">
+                    {maskMoney(headlineEquity, Boolean(focusedInstance))}
+                  </span>
+                  <span
+                    className="v2-num text-t1 font-semibold leading-none"
+                    style={{
+                      color:
+                        dayPnl === null
+                          ? "var(--v2-muted)"
+                          : dayPnl >= 0
+                          ? "var(--v2-up)"
+                          : "var(--v2-down)",
+                    }}
+                  >
+                    {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
+                  </span>
+                </div>
+                <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                  <button
+                    type="button"
+                    onClick={() => setMasked((v) => !v)}
+                    aria-label="隱藏或顯示金額"
+                    className="rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                  >
+                    {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                  </button>
+                </V2Tooltip>
               </div>
             ) : (
               <>
-                <div
-                  className={`v2-num v2-display font-bold tracking-tight text-foreground leading-none ${
-                    isCompactH ? "mt-1 text-xl" : "mt-2 text-2xl xl:text-3xl"
-                  }`}
-                >
-                  {maskMoney(headlineEquity, Boolean(focusedInstance))}
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`v2-num v2-display font-bold tracking-tight text-foreground leading-none truncate ${
+                      isCompactH
+                        ? "text-xl"
+                        : isExpandedH || cardW >= 1020
+                        ? "text-3xl"
+                        : "text-2xl"
+                    }`}
+                  >
+                    {maskMoney(headlineEquity, Boolean(focusedInstance))}
+                  </div>
+                  <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                    <button
+                      type="button"
+                      onClick={() => setMasked((v) => !v)}
+                      aria-label="隱藏或顯示金額"
+                      className="rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                    >
+                      {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                    </button>
+                  </V2Tooltip>
                 </div>
 
-                <div className={`${isCompactH ? "mt-1" : "mt-2"} flex items-center gap-1.5 flex-wrap`}>
+                <div className={`${isCompactH ? "mt-1.5" : "mt-2"} flex items-baseline gap-1.5 flex-wrap`}>
                   <span
-                    className="v2-num inline-flex items-center gap-1 text-t2 font-semibold whitespace-nowrap"
+                    className={`v2-num inline-flex items-center gap-1 font-semibold whitespace-nowrap ${
+                      isSpacious ? "text-t3" : "text-t2"
+                    }`}
                     style={{
                       color:
                         dayPnl === null
@@ -1388,21 +1666,21 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     <span>({fmtPct(dayPct, { sign: true }) ?? "—"})</span>
                   </span>
                   {!(isCompactH && isNarrowLeftCol) && (
-                    <span className="text-t1 text-muted-foreground whitespace-nowrap">
-                      {isZh ? "今日損益" : "Today"}
+                    <span className="text-t1 text-muted-foreground/80 whitespace-nowrap">
+                      {isZh ? "今日" : "Today"}
                     </span>
                   )}
                 </div>
               </>
             )}
 
-            {/* 精簡資金結構比例條（歸位至總權益正下方：一眼看總額與停泊分布） */}
+            {/* 沉靜瑞士色階 100% 資金結構條（中文無襯線、僅數字套 .v2-num；放大態自動展開精準金額明細） */}
             {!focusedInstance && structureSegments.length > 0 && (
               <div
-                className={`${isMicroH ? "mt-1.5 space-y-1" : isCompactH ? "mt-1.5 space-y-1" : "mt-3 space-y-1.5"}`}
+                className={`${isMicroH ? "mt-2 space-y-1" : isCompactH ? "mt-2 space-y-1" : "mt-3 space-y-1.5"}`}
                 data-testid="v2-equity-structure-bar"
               >
-                <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.06]">
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full gap-[2px] bg-white/[0.05]">
                   {structureSegments.map((seg) => (
                     <V2Tooltip
                       key={seg.id}
@@ -1415,60 +1693,96 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         style={{
                           width: `${Math.max(seg.pct, seg.value > 0 ? 2 : 0)}%`,
                           background: seg.color,
-                          opacity: hoveredScale && hoveredScale !== seg.id ? 0.35 : 0.95,
+                          opacity: hoveredScale && hoveredScale !== seg.id ? 0.3 : 0.96,
                         }}
                         className="h-full rounded-full transition-opacity cursor-pointer"
                       />
                     </V2Tooltip>
                   ))}
                 </div>
-                <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground v2-num">
-                  {activeScaleSeg ? (
-                    <>
-                      <span className="inline-flex items-center gap-1.5 text-foreground">
-                        <span
-                          className="size-1.5 rounded-full shrink-0"
-                          style={{ background: activeScaleSeg.color }}
-                        />
-                        <span>{activeScaleSeg.label}</span>
-                      </span>
-                      <span className="text-foreground">
-                        {masked ? "••••" : fmtUsdt(activeScaleSeg.value, { digits: 0 }) ?? "—"} (
-                        {activeScaleSeg.pct.toFixed(1)}%)
-                      </span>
-                    </>
-                  ) : (
-                    <div
-                      className={`flex items-center w-full ${
-                        isCompactH && isNarrowLeftCol
-                          ? "flex-nowrap gap-x-2 overflow-hidden"
-                          : "flex-wrap gap-x-2.5 gap-y-0.5"
-                      }`}
-                    >
-                      {structureSegments.slice(0, isMicroH || (isCompactH && isNarrowLeftCol) ? 3 : 4).map((seg) => (
-                        <span key={seg.id} className="inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+
+                {isExpandedH ? (
+                  <div className="pt-1 space-y-1" data-testid="v2-equity-structure-details">
+                    {structureSegments.map((seg) => {
+                      const active = hoveredScale === seg.id;
+                      return (
+                        <div
+                          key={seg.id}
+                          onMouseEnter={() => setHoveredScale(seg.id)}
+                          onMouseLeave={() => setHoveredScale(null)}
+                          className="flex items-center justify-between gap-2 text-t1 transition-opacity cursor-pointer"
+                          style={{ opacity: hoveredScale && !active ? 0.45 : 1 }}
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-muted-foreground min-w-0 truncate">
+                            <span
+                              className="size-1.5 rounded-full shrink-0"
+                              style={{ background: seg.color }}
+                            />
+                            <span className={active ? "text-foreground" : undefined}>{seg.label}</span>
+                          </span>
+                          <span className="v2-num text-foreground/90 whitespace-nowrap shrink-0">
+                            {masked ? "••••" : fmtUsdt(seg.value, { digits: 0 }) ?? "—"}
+                            <span className="ml-1.5 text-muted-foreground">{seg.pctInt}%</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground">
+                    {activeScaleSeg ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 text-foreground">
                           <span
                             className="size-1.5 rounded-full shrink-0"
-                            style={{ background: seg.color }}
+                            style={{ background: activeScaleSeg.color }}
                           />
-                          <span>
-                            {seg.label} {seg.pct.toFixed(0)}%
-                          </span>
+                          <span>{activeScaleSeg.label}</span>
                         </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                        <span className="v2-num text-foreground">
+                          {masked ? "••••" : fmtUsdt(activeScaleSeg.value, { digits: 0 }) ?? "—"} (
+                          {activeScaleSeg.pct.toFixed(1)}%)
+                        </span>
+                      </>
+                    ) : (
+                      <div
+                        className={`flex items-center w-full ${
+                          isCompactH && isNarrowLeftCol
+                            ? "flex-nowrap gap-x-2 overflow-hidden"
+                            : "flex-wrap gap-x-3 gap-y-0.5"
+                        }`}
+                      >
+                        {structureSegments
+                          .slice(0, isMicroH || (isCompactH && isNarrowLeftCol) ? 3 : 4)
+                          .map((seg) => (
+                            <span
+                              key={seg.id}
+                              onMouseEnter={() => setHoveredScale(seg.id)}
+                              onMouseLeave={() => setHoveredScale(null)}
+                              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer hover:text-foreground transition-colors"
+                            >
+                              <span
+                                className="size-1.5 rounded-full shrink-0"
+                                style={{ background: seg.color }}
+                              />
+                              <span>{seg.label}</span>
+                              <span className="v2-num text-foreground/85">{seg.pctInt}%</span>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* 微型態 (< 220px)：單行精簡風控摘要，絕不截斷 */}
+          {/* 微型態 (< 274px)：單行精簡風控摘要，絕不截斷 */}
           {isMicroH ? (
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.06] text-t1 v2-num">
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.055] text-t1">
               <span className="text-muted-foreground truncate">
                 槓桿{" "}
-                <strong className="text-foreground font-semibold">
+                <strong className="v2-num text-foreground font-semibold">
                   {pf
                     ? fig?.effectiveLeverage !== null && fig?.effectiveLeverage !== undefined
                       ? `${fig.effectiveLeverage.toFixed(2)}x`
@@ -1493,113 +1807,187 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       : "var(--v2-up)",
                 }}
               >
-                {pf && pfData?.kill_switch_engaged
-                  ? "Kill-Switch 鎖定"
-                  : pf && pfData?.disaster_latched
-                  ? "災難日損鎖定"
-                  : hardLimitPct === null
-                  ? "門檻未知"
-                  : !baselineKnown || dayPct === null
-                  ? "日損耗 —"
-                  : dayPct >= 0
-                  ? "風控安全"
-                  : lossUsedRatio !== null
-                  ? `日損耗 ${lossUsedRatio.toFixed(0)}%`
-                  : "日損耗 —"}
+                {pf && pfData?.kill_switch_engaged ? (
+                  "Kill-Switch 鎖定"
+                ) : pf && pfData?.disaster_latched ? (
+                  "災難日損鎖定"
+                ) : hardLimitPct === null ? (
+                  "門檻未知"
+                ) : !baselineKnown || dayPct === null ? (
+                  <>
+                    日損耗 <span className="v2-num">—</span>
+                  </>
+                ) : dayPct >= 0 ? (
+                  "風控安全"
+                ) : lossUsedRatio !== null ? (
+                  <>
+                    日損耗 <span className="v2-num">{lossUsedRatio.toFixed(0)}%</span>
+                  </>
+                ) : (
+                  <>
+                    日損耗 <span className="v2-num">—</span>
+                  </>
+                )}
               </span>
             </div>
           ) : (
             <>
-              {/* 日損風控安全墊（純淨無盒，組合帳戶僅呈現實際災難日損門檻，絕不硬寫假 Soft -5% 或退回 10%） */}
+              {/* 2. 日損風控安全墊（正收益精簡呈現零 0% 空槽；虧損/鎖定/本機雙閾值才展開進度尺；放大態顯示剩餘緩衝金額） */}
               <div
-                className={`border-t border-white/[0.06] ${
-                  isCompactH ? "pt-1.5 space-y-1" : "pt-3 space-y-1.5"
+                className={`border-t border-white/[0.055] ${
+                  isCompactH ? "pt-2 space-y-1" : "pt-3 space-y-1.5"
                 }`}
               >
-                <div className="flex items-center justify-between gap-1.5 text-t1 min-w-0">
-                  <span className="text-muted-foreground font-medium whitespace-nowrap truncate">
-                    {isNarrowLeftCol ? "日損安全墊" : "日損風控安全墊"}
-                  </span>
+                <div className="flex items-center justify-between gap-2 text-t1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="size-1.5 rounded-full shrink-0"
+                      style={{
+                        background:
+                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                            ? "var(--v2-down)"
+                            : lossUsedRatio !== null && lossUsedRatio >= 85
+                            ? "var(--v2-down)"
+                            : lossUsedRatio !== null && lossUsedRatio >= 50
+                            ? "var(--v2-warn)"
+                            : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
+                            ? "var(--v2-up)"
+                            : "var(--v2-dim)",
+                      }}
+                    />
+                    <span
+                      data-testid="v2-equity-loss-usage"
+                      className="font-medium whitespace-nowrap truncate"
+                      style={{
+                        color:
+                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                            ? "var(--v2-down)"
+                            : lossUsedRatio !== null && lossUsedRatio >= 85
+                            ? "var(--v2-down)"
+                            : lossUsedRatio !== null && lossUsedRatio >= 50
+                            ? "var(--v2-warn)"
+                            : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
+                            ? "var(--v2-up)"
+                            : "var(--v2-muted)",
+                      }}
+                    >
+                      {pf && pfData?.kill_switch_engaged ? (
+                        "Kill-Switch 已鎖定"
+                      ) : pf && pfData?.disaster_latched ? (
+                        "災難日損已鎖定"
+                      ) : hardLimitPct === null ? (
+                        "門檻未知"
+                      ) : !baselineKnown || dayPct === null ? (
+                        <>
+                          基準未知 · 已消耗 <data className="v2-num">—</data>
+                        </>
+                      ) : dayPct >= 0 ? (
+                        isNarrowLeftCol ? "正收益 · 安全" : "今日正收益 · 安全"
+                      ) : lossUsedRatio !== null ? (
+                        <>
+                          已消耗 <data className="v2-num">{lossUsedRatio.toFixed(0)}%</data>
+                        </>
+                      ) : (
+                        <>
+                          已消耗 <data className="v2-num">—</data>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
                   <span
                     data-testid="v2-equity-risk-limit"
-                    className="v2-num text-muted-foreground whitespace-nowrap shrink-0"
+                    className="text-muted-foreground whitespace-nowrap shrink-0"
                   >
-                    {hardLimitPct === null
-                      ? "門檻未知"
-                      : softLimitPct !== null
-                      ? isNarrowLeftCol
-                        ? `-${formatLimitPctClean(softLimitPct)} / -${formatLimitPctClean(hardLimitPct)}`
-                        : `Soft -${formatLimitPctClean(softLimitPct)} · Hard -${formatLimitPctClean(hardLimitPct)}`
-                      : isNarrowLeftCol
-                      ? `災難 -${formatLimitPctClean(hardLimitPct)}`
-                      : `災難日損 -${formatLimitPctClean(hardLimitPct)}`}
+                    {hardLimitPct === null ? (
+                      "門檻未知"
+                    ) : softLimitPct !== null ? (
+                      isNarrowLeftCol ? (
+                        <data className="v2-num">
+                          -{formatLimitPctClean(softLimitPct)} / -{formatLimitPctClean(hardLimitPct)}
+                        </data>
+                      ) : (
+                        <>
+                          Soft <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> · Hard{" "}
+                          <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                        </>
+                      )
+                    ) : (
+                      <>
+                        {isNarrowLeftCol ? "災難 " : "災難日損 "}
+                        <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                      </>
+                    )}
                   </span>
                 </div>
-                <div
-                  className="relative h-1.5 w-full rounded-full overflow-hidden"
-                  style={{ background: "rgba(255,255,255,0.08)" }}
-                >
-                  {softLimitPct !== null && hardLimitPct !== null && hardLimitPct > 0 && (
-                    <span
-                      data-testid="v2-equity-soft-tick"
-                      className="absolute top-0 bottom-0 w-[1.5px] z-10"
-                      style={{ left: `${(softLimitPct / hardLimitPct) * 100}%`, background: "var(--v2-warn)" }}
-                    />
-                  )}
+
+                {showRiskProgressBar && (
                   <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${
-                        lossUsedRatio !== null
-                          ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)
-                          : 0
-                      }%`,
-                      background:
-                        (lossUsedRatio ?? 0) >= 85
-                          ? "var(--v2-down)"
-                          : (lossUsedRatio ?? 0) >= 50
-                          ? "var(--v2-warn)"
-                          : "var(--v2-up)",
-                    }}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-1.5 text-t1 text-muted-foreground v2-num min-w-0">
-                  <span
-                    data-testid="v2-equity-loss-usage"
-                    className="whitespace-nowrap truncate"
-                    style={{
-                      color:
-                        pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
-                          ? "var(--v2-down)"
-                          : hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0
-                          ? "var(--v2-up)"
-                          : undefined,
-                    }}
+                    data-testid="v2-equity-risk-bar"
+                    className="relative h-1.5 w-full rounded-full overflow-hidden"
+                    style={{ background: "rgba(255,255,255,0.08)" }}
                   >
-                    {pf && pfData?.kill_switch_engaged
-                      ? "Kill-Switch 已鎖定"
-                      : pf && pfData?.disaster_latched
-                      ? "災難日損已鎖定"
-                      : hardLimitPct === null
-                      ? "門檻未知"
-                      : !baselineKnown || dayPct === null
-                      ? "基準未知 · 已消耗 —"
-                      : dayPct >= 0
-                      ? isNarrowLeftCol
-                        ? "正收益 · 安全"
-                        : "今日正收益 · 安全"
-                      : lossUsedRatio !== null
-                      ? `已消耗 ${lossUsedRatio.toFixed(0)}%`
-                      : "已消耗 —"}
+                    {softLimitPct !== null && hardLimitPct !== null && hardLimitPct > 0 && (
+                      <span
+                        data-testid="v2-equity-soft-tick"
+                        className="absolute top-0 bottom-0 w-[1.5px] z-10"
+                        style={{
+                          left: `${(softLimitPct / hardLimitPct) * 100}%`,
+                          background: "var(--v2-warn)",
+                        }}
+                      />
+                    )}
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${
+                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                            ? 100
+                            : lossUsedRatio !== null
+                            ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 4 : 0)
+                            : 0
+                        }%`,
+                        background:
+                          (pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
+                          (lossUsedRatio ?? 0) >= 85
+                            ? "var(--v2-down)"
+                            : (lossUsedRatio ?? 0) >= 50
+                            ? "var(--v2-warn)"
+                            : "var(--v2-up)",
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/80 min-w-0">
+                  <span className="truncate">日切基準 </span>
+                  <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
+                    {maskMoney(dayBaseline)}
                   </span>
-                  <span className="whitespace-nowrap shrink-0">基準 {maskMoney(dayBaseline)}</span>
                 </div>
+
+                {isSpacious && remainingLossBufferUsd !== null && hardLimitPct !== null && (
+                  <div
+                    data-testid="v2-equity-risk-buffer"
+                    className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/75 min-w-0"
+                  >
+                    <span className="truncate">剩餘停機緩衝</span>
+                    <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
+                      {masked ? "••••" : fmtUsdt(remainingLossBufferUsd, { digits: 0 }) ?? "—"}
+                      {dayPct !== null && (
+                        <span className="ml-1 text-muted-foreground/70">
+                          ({Math.max(0, hardLimitPct + dayPct).toFixed(1)}%)
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {/* 2×2 無盒純文字統計網格（零灰方塊、右欄微加寬讓累計費/資費不截斷） */}
+              {/* 3. 核心帳務 2×2 工整網格（右欄微加寬讓 $56.28 / -$0.87 永不折行，淡化分隔斜線） */}
               <div
-                className={`grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] border-t border-white/[0.06] ${
-                  isCompactH ? "pt-1.5 gap-x-2.5 gap-y-1" : "pt-3 gap-x-3 gap-y-2.5"
+                className={`grid grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] border-t border-white/[0.055] ${
+                  isCompactH ? "pt-2 gap-x-3 gap-y-2" : isExpandedH ? "pt-3.5 gap-x-4 gap-y-3" : "pt-3 gap-x-3.5 gap-y-2.5"
                 }`}
               >
                 <div className="min-w-0">
@@ -1612,7 +2000,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         (fig?.upl ?? 0) > 0
                           ? "var(--v2-up)"
                           : (fig?.upl ?? 0) < 0
-                          ? "var(--v2-down)"
+                          ? "rgba(240, 90, 103, 0.92)"
                           : "var(--v2-fg)",
                     }}
                   >
@@ -1669,7 +2057,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         fig?.pendingOrderCount !== null && fig?.pendingOrderCount !== undefined ? (
                           <>
                             <span>{fig.pendingOrderCount}</span>
-                            <span className="mx-1 text-muted-foreground/50 font-normal">/</span>
+                            <span className="mx-1 text-muted-foreground/40 font-normal">/</span>
                             <span>{fig.algoOrderCount ?? 0}</span>
                           </>
                         ) : (
@@ -1693,9 +2081,13 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     )}`}
                     side="top"
                   >
-                    <div className="v2-num mt-0.5 flex flex-wrap items-baseline gap-x-1 text-t2 font-medium text-foreground/85 leading-snug">
+                    <div
+                      className={`v2-num mt-0.5 flex items-baseline gap-x-1 font-semibold text-foreground/90 leading-snug whitespace-nowrap ${
+                        cardW < 960 ? "text-t2" : "text-t3"
+                      }`}
+                    >
                       <span className="whitespace-nowrap">{maskMoney(fig?.fees ?? null)}</span>
-                      <span className="text-muted-foreground/50">/</span>
+                      <span className="text-muted-foreground/40 font-normal">/</span>
                       <span
                         className="whitespace-nowrap"
                         style={{
@@ -1713,115 +2105,239 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   </V2Tooltip>
                 </div>
               </div>
+
+              {/* 4. 超高滿版態（>= 600px）專屬：組合執行與持倉概況（全讀既有真實帳本，零額外請求、讓滿屏左欄自然飽滿） */}
+              {isTallExpanded && pf && fig && !focusedInstance && (
+                <div
+                  data-testid="v2-equity-portfolio-brief"
+                  className="border-t border-white/[0.055] pt-4 space-y-2 text-t1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">運行中策略</span>
+                    <span className="v2-num font-medium text-foreground/90">
+                      {fig.runningCount} / {pfData?.instances?.length ?? fig.runningCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">現行持倉 / 總估值</span>
+                    <span className="font-medium text-foreground/90 whitespace-nowrap">
+                      <span className="v2-num">{fig.openPositionCount}</span> 檔 ·{" "}
+                      <span className="v2-num">
+                        {masked ? "••••" : fmtUsdt(fig.grossNotional, { digits: 0 }) ?? "—"}
+                      </span>
+                    </span>
+                  </div>
+                  {fig.ordersCount !== null && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">累計委託紀錄</span>
+                      <span className="font-medium text-foreground/90 whitespace-nowrap">
+                        <span className="v2-num">{fig.ordersCount}</span> 筆
+                      </span>
+                    </div>
+                  )}
+                  {fig.taipeiDay && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">台北日結帳務日</span>
+                      <span className="v2-num text-muted-foreground">{fig.taipeiDay}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 5. 放大態專屬：區間高/低點與最大回撤摘要（自動沉底平衡左欄比例，零黑洞、零捏造） */}
+              {isSpacious && curveStats && (
+                <div
+                  data-testid="v2-equity-range-stats"
+                  className="mt-auto border-t border-white/[0.055] pt-3 grid grid-cols-2 gap-x-3.5 gap-y-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-t1 text-muted-foreground truncate">{range} 高 / 低點</div>
+                    <div className="v2-num mt-0.5 text-t2 font-medium text-foreground/90 whitespace-nowrap truncate">
+                      {compareMode ? (
+                        <>
+                          <span>
+                            {curveStats.hiVal >= 0 ? "+" : ""}
+                            {curveStats.hiVal.toFixed(1)}%
+                          </span>
+                          <span className="mx-1 text-muted-foreground/40">/</span>
+                          <span className="text-muted-foreground">
+                            {curveStats.loVal >= 0 ? "+" : ""}
+                            {curveStats.loVal.toFixed(1)}%
+                          </span>
+                        </>
+                      ) : masked ? (
+                        "•••• / ••••"
+                      ) : (
+                        <>
+                          <span>${Math.round(curveStats.hiVal).toLocaleString("en-US")}</span>
+                          <span className="mx-1 text-muted-foreground/40">/</span>
+                          <span className="text-muted-foreground">
+                            ${Math.round(curveStats.loVal).toLocaleString("en-US")}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-t1 text-muted-foreground truncate">{range} 最大回撤</div>
+                    <div
+                      className="v2-num mt-0.5 text-t2 font-semibold truncate"
+                      style={{
+                        color: maxDdPct < -0.05 ? "rgba(240, 90, 103, 0.92)" : "var(--v2-muted)",
+                      }}
+                    >
+                      {maxDdPct.toFixed(2)}%
+                    </div>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>
 
         {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表 */}
         <div
-          className={`${isWide ? (isTightWide ? "col-span-7" : "col-span-8") : ""} flex min-h-0 flex-col ${
-            isMicroH ? "px-3 py-1.5" : isCompactH ? "px-3.5 py-2" : "pl-2 pr-4 pt-2 pb-3.5"
+          className={`flex min-h-0 flex-col ${
+            isMicroH ? "px-3 py-1.5" : isCompactH ? "px-3.5 py-2" : "px-4 py-3"
           }`}
         >
           {/* On-Chart Layer HUD（微型態隱藏膠囊列，把 100% 高度讓給走勢曲線） */}
           {!isMicroH && (
             <div
               onMouseLeave={() => setIsolatedLayerId(null)}
-              className={`${isCompactH ? "mb-1" : "mb-1.5"} flex flex-wrap items-center gap-1.5 min-h-[20px] text-t1`}
+              className={`${isCompactH ? "mb-1" : "mb-1.5"} flex flex-wrap items-center justify-between gap-1.5 min-h-[22px] text-t1`}
               data-no-drag
             >
-            {/* 主曲線狀態膠囊 */}
-            <span
-              onMouseEnter={() => hudLayers.length > 0 && setIsolatedLayerId("__main__")}
-              onMouseLeave={() => setIsolatedLayerId(null)}
-              className="v2-num inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 cursor-default transition-opacity"
-              style={{
-                border: `1px solid ${mainStroke}55`,
-                background: `${mainStroke}14`,
-                color: "var(--v2-fg)",
-                opacity:
-                  effectiveIsolatedLayerId && effectiveIsolatedLayerId !== "__main__" ? 0.45 : 1,
-              }}
-            >
-              <span className="h-[2px] w-2.5 rounded-full" style={{ background: mainStroke }} />
-              <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶")}</span>
-              {!compareMode && firstVal !== null && lastVal !== null && Math.abs(firstVal) > 1e-6 && (
-                <span style={{ color: isPositiveTrend ? "var(--v2-up)" : "var(--v2-down)" }}>
-                  {((lastVal - firstVal) / Math.abs(firstVal)) * 100 >= 0 ? "+" : ""}
-                  {(((lastVal - firstVal) / Math.abs(firstVal)) * 100).toFixed(2)}%
-                </span>
-              )}
-              {compareMode && lastVal !== null && (
-                <span style={{ color: lastVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
-                  {lastVal >= 0 ? "+" : ""}
-                  {lastVal.toFixed(2)}%
-                </span>
-              )}
-            </span>
-
-            {/* 各啟用圖層膠囊（懸停獨立高亮、單擊眼眸暫隱、× 移除） */}
-            {hudLayers.map((layer) => {
-              const hidden = hiddenLayerIds.has(layer.id);
-              const canIsolate = !hidden && layer.isolatable !== false;
-              return (
-                <V2Tooltip
-                  key={layer.id}
-                  label={
-                    layer.error
-                      ? `載入異常：${layer.error}`
-                      : canIsolate
-                      ? `${layer.label}（懸停獨立高亮）`
-                      : layer.label
-                  }
-                  side="bottom"
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {/* 主曲線狀態膠囊（標明週期口徑如 ALL 區間，中文無襯線＋數值等寬） */}
+                <span
+                  onMouseEnter={() => hudLayers.length > 0 && setIsolatedLayerId("__main__")}
+                  onMouseLeave={() => setIsolatedLayerId(null)}
+                  className="inline-flex items-center gap-1.5 rounded px-2 py-0.5 cursor-default transition-opacity"
+                  style={{
+                    border: `1px solid ${mainStroke}4d`,
+                    background: `${mainStroke}12`,
+                    color: "var(--v2-fg)",
+                    opacity:
+                      effectiveIsolatedLayerId && effectiveIsolatedLayerId !== "__main__" ? 0.45 : 1,
+                  }}
                 >
-                  <span
-                    onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
-                    onMouseLeave={() => setIsolatedLayerId(null)}
-                    className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
-                    style={{
-                      border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
-                      background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
-                      color: layer.error ? "var(--v2-down)" : layer.color,
-                      opacity: hidden ? 0.4 : 1,
-                    }}
-                  >
-                    <span
-                      className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
-                      style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
-                    />
-                    <span className={hidden ? "line-through" : ""}>{layer.label}</span>
-                    {layer.valueText && !hidden && (
-                      <span className="opacity-90">{layer.valueText}</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => toggleHideLayer(layer.id)}
-                      aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
-                      className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
-                    >
-                      {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={layer.onRemove}
-                      aria-label={`移除圖層 ${layer.label}`}
-                      className="opacity-70 hover:opacity-100 cursor-pointer"
-                    >
-                      <X className="size-2.5" />
-                    </button>
+                  <span className="h-[2px] w-2.5 rounded-full" style={{ background: mainStroke }} />
+                  <span>
+                    {focusedBot?.name ??
+                      (focusedInstance ? "聚焦策略" : isZh ? `${range} 區間` : `${range} Range`)}
                   </span>
-                </V2Tooltip>
-              );
-            })}
-          </div>
+                  {!compareMode && firstVal !== null && lastVal !== null && Math.abs(firstVal) > 1e-6 && (
+                    <span
+                      className="v2-num font-semibold"
+                      style={{ color: isPositiveTrend ? "var(--v2-up)" : "var(--v2-down)" }}
+                    >
+                      {((lastVal - firstVal) / Math.abs(firstVal)) * 100 >= 0 ? "+" : ""}
+                      {(((lastVal - firstVal) / Math.abs(firstVal)) * 100).toFixed(2)}%
+                    </span>
+                  )}
+                  {compareMode && lastVal !== null && (
+                    <span
+                      className="v2-num font-semibold"
+                      style={{ color: lastVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}
+                    >
+                      {lastVal >= 0 ? "+" : ""}
+                      {lastVal.toFixed(2)}%
+                    </span>
+                  )}
+                </span>
+
+                {/* 各啟用圖層膠囊（懸停獨立高亮、單擊眼眸暫隱、× 移除） */}
+                {hudLayers.map((layer) => {
+                  const hidden = hiddenLayerIds.has(layer.id);
+                  const canIsolate = !hidden && layer.isolatable !== false;
+                  return (
+                    <V2Tooltip
+                      key={layer.id}
+                      label={
+                        layer.error
+                          ? `載入異常：${layer.error}`
+                          : canIsolate
+                          ? `${layer.label}（懸停獨立高亮）`
+                          : layer.label
+                      }
+                      side="bottom"
+                    >
+                      <span
+                        onMouseEnter={() => canIsolate && setIsolatedLayerId(layer.id)}
+                        onMouseLeave={() => setIsolatedLayerId(null)}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-opacity"
+                        style={{
+                          border: `1px solid ${layer.error ? "var(--v2-down)" : `${layer.color}66`}`,
+                          background: layer.error ? "var(--v2-down-soft)" : `${layer.color}16`,
+                          color: layer.error ? "var(--v2-down)" : layer.color,
+                          opacity: hidden ? 0.4 : 1,
+                        }}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${layer.loading ? "animate-pulse" : ""}`}
+                          style={{ background: layer.error ? "var(--v2-down)" : layer.color }}
+                        />
+                        <span className={hidden ? "line-through" : ""}>{layer.label}</span>
+                        {layer.valueText && !hidden && (
+                          <span className="v2-num opacity-90">{layer.valueText}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleHideLayer(layer.id)}
+                          aria-label={hidden ? `顯示 ${layer.label}` : `暫時隱藏 ${layer.label}`}
+                          className="ml-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+                        >
+                          {hidden ? <EyeOff className="size-2.5" /> : <Eye className="size-2.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={layer.onRemove}
+                          aria-label={`移除圖層 ${layer.label}`}
+                          className="opacity-70 hover:opacity-100 cursor-pointer"
+                        >
+                          <X className="size-2.5" />
+                        </button>
+                      </span>
+                    </V2Tooltip>
+                  );
+                })}
+              </div>
+
+              {/* 寬圖右側靜謐區間淨變動與振幅（讓放大後的圖表頂欄視覺均衡） */}
+              {!compareMode && hudLayers.length === 0 && plotW >= 460 && curveStats && (
+                <div className="flex items-center gap-2.5 text-t1 text-muted-foreground/80 shrink-0">
+                  <span>
+                    淨變動{" "}
+                    <span
+                      className="v2-num font-medium"
+                      style={{
+                        color: curveStats.netDelta >= 0 ? "var(--v2-up)" : "var(--v2-down)",
+                      }}
+                    >
+                      {maskMoney(curveStats.netDelta, true)}
+                    </span>
+                  </span>
+                  {curveStats.ampPct !== null && (
+                    <>
+                      <span className="text-muted-foreground/35">·</span>
+                      <span>
+                        振幅 <span className="v2-num text-muted-foreground">{curveStats.ampPct.toFixed(2)}%</span>
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
-          {/* 像素級雙窗格 SVG 畫布容器（桌機隨容器高度完整縮放；行動端單欄給予 200px 完整可視高度） */}
+          {/* 像素級雙窗格 SVG 畫布容器（桌機隨容器高度完整縮放；行動端單欄給予完整可視高度，矮單欄防裁切） */}
           <div
             ref={chartBoxRef}
             data-testid="v2-equity-chart-box"
-            className={`relative flex-1 w-full overflow-hidden ${isWide ? "min-h-0" : "min-h-[200px]"}`}
+            className={`relative flex-1 w-full overflow-hidden ${
+              isWide ? "min-h-0" : isMicroH ? "min-h-[120px]" : "min-h-[200px]"
+            }`}
           >
             {primaryCurve.length < 2 ? (
               <div className="grid h-full place-items-center text-t2 text-muted-foreground px-4 text-center">
@@ -1843,7 +2359,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     const mx = e.clientX - rect.left;
                     const my = e.clientY - rect.top;
                     const rx = Math.max(0, Math.min(1, (mx - padL) / plotW));
-                    setHoverIdx(Math.round(rx * (primaryCurve.length - 1)));
+                    if (timeSpanMs > 0) {
+                      const targetT = minT + rx * timeSpanMs;
+                      setHoverIdx(findNearestIndex(times, targetT));
+                    } else {
+                      setHoverIdx(Math.round(rx * (primaryCurve.length - 1)));
+                    }
                     setHoverClient({ x: mx, y: my });
                   }}
                   onMouseLeave={() => {
@@ -1853,8 +2374,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 >
                   <defs>
                     <linearGradient id="v2EqGradSharp" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={mainStroke} stopOpacity="0.28" />
-                      <stop offset="68%" stopColor={mainStroke} stopOpacity="0.05" />
+                      <stop offset="0%" stopColor={mainStroke} stopOpacity="0.25" />
+                      <stop offset="68%" stopColor={mainStroke} stopOpacity="0.045" />
                       <stop offset="100%" stopColor={mainStroke} stopOpacity="0.0" />
                     </linearGradient>
                     <linearGradient id="v2DdGrad" x1="0" y1="0" x2="0" y2="1">
@@ -1863,11 +2384,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     </linearGradient>
                   </defs>
 
-                  {/* 主圖水平細格線 + 1:1 銳利 Y 軸刻度 */}
-                  {yTickValues.map(({ frac, val }) => {
-                    const y = Math.round(padT + frac * plotH) + 0.5;
+                  {/* 主圖水平細格線 + 金融級 Nice Y 軸整數刻度（自動隱藏與右側現價藥丸碰撞 < 18px 之刻度文字） */}
+                  {yTickValues.map(({ val, y }) => {
+                    if (y < padT - 2 || y > padT + plotH + 2) return null;
+                    const overlapsEndTag = endTags.some((tg) => Math.abs(tg.py - y) < 18);
                     return (
-                      <g key={frac}>
+                      <g key={val}>
                         <line
                           x1={padL}
                           x2={padL + plotW}
@@ -1876,42 +2398,40 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           stroke="rgba(244,236,220,0.055)"
                           strokeWidth="1"
                         />
-                        <text
-                          x={padL + plotW + 8}
-                          y={y + 3.5}
-                          fill="var(--v2-dim)"
-                          fontSize="10.5"
-                          fontFamily="var(--v2-font-mono)"
-                        >
-                          {compareMode
-                            ? `${val >= 0 ? "+" : ""}${val.toFixed(1)}%`
-                            : masked
-                            ? "•••"
-                            : Math.round(val).toLocaleString("en-US")}
-                        </text>
+                        {!overlapsEndTag && (
+                          <text
+                            x={padL + plotW + 8}
+                            y={y + 3.5}
+                            fill="var(--v2-dim)"
+                            fontSize="10"
+                            fontFamily="var(--v2-font-mono)"
+                          >
+                            {compareMode
+                              ? `${val >= 0 ? "+" : ""}${val.toFixed(1)}%`
+                              : masked
+                              ? "•••"
+                              : Math.round(val).toLocaleString("en-US")}
+                          </text>
+                        )}
                       </g>
                     );
                   })}
 
-                  {/* 垂直時間參考線（貫穿主圖＋回撤副圖）+ 底部 X 軸時間刻度 */}
+                  {/* 垂直時間參考線（貫穿主圖＋回撤副圖）+ 底部 X 軸整點時間刻度 */}
                   {xTicks.map((tk, idx) => (
-                    <g key={idx}>
-                      {idx > 0 && idx < xTicks.length - 1 && (
-                        <line
-                          x1={Math.round(tk.x) + 0.5}
-                          x2={Math.round(tk.x) + 0.5}
-                          y1={padT}
-                          y2={showDdPane ? ddTop + ddH : padT + plotH}
-                          stroke="rgba(244,236,220,0.035)"
-                          strokeWidth="1"
-                        />
-                      )}
+                    <g key={`${tk.text}-${idx}`}>
+                      <line
+                        x1={Math.round(tk.x) + 0.5}
+                        x2={Math.round(tk.x) + 0.5}
+                        y1={padT}
+                        y2={showDdPane ? ddTop + ddH : padT + plotH}
+                        stroke="rgba(244,236,220,0.032)"
+                        strokeWidth="1"
+                      />
                       <text
                         x={tk.x}
-                        y={H - 4}
-                        textAnchor={
-                          idx === 0 ? "start" : idx === xTicks.length - 1 ? "end" : "middle"
-                        }
+                        y={H - 5}
+                        textAnchor={tk.anchor}
                         fill="var(--v2-dim)"
                         fontSize="10"
                         fontFamily="var(--v2-font-mono)"
@@ -2035,7 +2555,63 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     );
                   })}
 
-                  {/* 風控與基準線標籤膠囊（置於主曲線之上並加半透明深黑底墊，避免曲線壓字） */}
+                  {/* 放大態圖內高低極值微標記（僅於寬高充裕、非比較模式且不與末端撞位時呈現） */}
+                  {!compareMode &&
+                    plotW >= 540 &&
+                    plotH >= 240 &&
+                    curveStats &&
+                    curveStats.hiVal > curveStats.loVal &&
+                    !masked && (() => {
+                      const markers = [
+                        {
+                          key: "hi",
+                          idx: curveStats.hiIdx,
+                          val: curveStats.hiVal,
+                          prefix: "H ",
+                          above: true,
+                        },
+                        {
+                          key: "lo",
+                          idx: curveStats.loIdx,
+                          val: curveStats.loVal,
+                          prefix: "L ",
+                          above: false,
+                        },
+                      ];
+                      return markers.map((mk) => {
+                        const cx = toX(mk.idx);
+                        const cy = toY(mk.val);
+                        // 避開右側末端藥丸與最左端基準膠囊碰撞
+                        if (cx > padL + plotW - 58 || cx < padL + 72) return null;
+                        const labelY = mk.above
+                          ? Math.max(padT + 10, cy - 8)
+                          : Math.min(padT + plotH - 4, cy + 14);
+                        return (
+                          <g key={mk.key} opacity={seriesOpacity("__main__", 0.78)}>
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r="2.5"
+                              fill="var(--v2-leaf-bg)"
+                              stroke={mainStroke}
+                              strokeWidth="1.4"
+                            />
+                            <text
+                              x={cx}
+                              y={labelY}
+                              textAnchor="middle"
+                              fill="var(--v2-muted)"
+                              fontSize="9.5"
+                              fontFamily="var(--v2-font-mono)"
+                            >
+                              {mk.prefix}${Math.round(mk.val).toLocaleString("en-US")}
+                            </text>
+                          </g>
+                        );
+                      });
+                    })()}
+
+                  {/* 風控與基準線標籤膠囊（置於主曲線之上並加半透明深黑底墊，中文改無襯線字體） */}
                   {riskLines.map((rl) => {
                     if (rl.yVal < yMin || rl.yVal > yMax) return null;
                     const y = Math.round(toY(rl.yVal)) + 0.5;
@@ -2043,13 +2619,13 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     const pillW =
                       Math.ceil(
                         Array.from(rl.label).reduce(
-                          (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 10 : 6.2),
+                          (acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 9.6 : 5.8),
                           0
                         )
-                      ) + 10;
+                      ) + 12;
                     const pillY = y - pillH - 2 < padT ? y + 3 : y - pillH - 2;
                     const textFill = rl.color.startsWith("rgba(")
-                      ? "rgba(244,236,220,0.78)"
+                      ? "rgba(245,247,250,0.74)"
                       : rl.color;
                     return (
                       <g key={`lbl-${rl.label}`}>
@@ -2059,17 +2635,17 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           width={pillW}
                           height={pillH}
                           rx="3.5"
-                          fill="rgba(7, 9, 13, 0.86)"
+                          fill="rgba(7, 9, 13, 0.88)"
                           stroke={rl.color}
-                          strokeOpacity="0.28"
+                          strokeOpacity="0.32"
                           strokeWidth="0.75"
                         />
                         <text
-                          x={padL + 9}
+                          x={padL + 10}
                           y={pillY + 10.5}
                           fill={textFill}
                           fontSize="9.5"
-                          fontFamily="var(--v2-font-mono)"
+                          fontFamily="var(--v2-font-sans)"
                         >
                           {rl.label}
                         </text>
@@ -2300,18 +2876,37 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       >
                         {formatDateTime(activePoint.t)}
                       </div>
-                      <div className="space-y-1 v2-num">
+                      <div className="space-y-1">
                         <div className="flex items-center justify-between gap-3">
                           <span className="inline-flex items-center gap-1.5 text-foreground">
                             <span className="size-1.5 rounded-full" style={{ background: mainStroke }} />
                             <span>{focusedBot?.name ?? (focusedInstance ? "聚焦策略" : "帳戶權益")}</span>
                           </span>
-                          <span className="font-semibold text-foreground">
+                          <span className="v2-num font-semibold text-foreground">
                             {compareMode
                               ? `${primaryValues[activeIdx] >= 0 ? "+" : ""}${primaryValues[activeIdx].toFixed(2)}%`
                               : maskMoney(primaryValues[activeIdx])}
                           </span>
                         </div>
+
+                        {!compareMode && firstVal !== null && Math.abs(firstVal) > 1e-6 && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-muted-foreground">{range} 變化</span>
+                            {(() => {
+                              const dVal = primaryValues[activeIdx] - firstVal;
+                              const dPct = (dVal / Math.abs(firstVal)) * 100;
+                              return (
+                                <span
+                                  className="v2-num font-medium"
+                                  style={{ color: dVal >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}
+                                >
+                                  {maskMoney(dVal, true)} ({dPct >= 0 ? "+" : ""}
+                                  {dPct.toFixed(2)}%)
+                                </span>
+                              );
+                            })()}
+                          </div>
+                        )}
 
                         {showDdPane && drawdownValues[activeIdx] !== undefined && (
                           <div className="flex items-center justify-between gap-3">
@@ -2319,7 +2914,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                               <span className="size-1.5 rounded-full" style={{ background: "#D95360" }} />
                               <span>當下回撤</span>
                             </span>
-                            <span style={{ color: "#D95360" }}>
+                            <span className="v2-num" style={{ color: "#D95360" }}>
                               {drawdownValues[activeIdx].toFixed(2)}%
                             </span>
                           </div>
@@ -2335,7 +2930,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                                 <span className="size-1.5 rounded-full" style={{ background: bs.color }} />
                                 <span>{bs.label}</span>
                               </span>
-                              <span style={{ color: bs.color }}>
+                              <span className="v2-num" style={{ color: bs.color }}>
                                 {bv >= 0 ? "+" : ""}
                                 {bv.toFixed(2)}%
                                 <span className="ml-1 text-muted-foreground">
@@ -2356,7 +2951,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                                 <span className="size-1.5 rounded-full" style={{ background: ss.color }} />
                                 <span>{ss.label}</span>
                               </span>
-                              <span style={{ color: ss.color }}>
+                              <span className="v2-num" style={{ color: ss.color }}>
                                 {sv >= 0 ? "+" : ""}
                                 {sv.toFixed(2)}%
                               </span>
@@ -2378,7 +2973,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                                 <span>
                                   {f.side === "buy" ? "▲" : "▼"} {f.label}
                                 </span>
-                                <span className="text-muted-foreground">{f.priceText}</span>
+                                <span className="v2-num text-muted-foreground">{f.priceText}</span>
                               </div>
                             ))}
                           </div>
