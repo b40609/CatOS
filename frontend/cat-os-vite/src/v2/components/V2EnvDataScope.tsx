@@ -14,6 +14,8 @@ function LiveShowcaseBanner() {
   const { navigate } = useRouter();
   return (
     <div
+      data-testid="v2-live-showcase-banner"
+      role="status"
       className="mx-3 mt-2 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3.5 py-2 text-t1"
       style={{
         background: "rgba(217, 83, 96, 0.08)",

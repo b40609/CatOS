@@ -30,6 +30,7 @@ import {
 } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { InstanceActions } from "@/components/catos/instance-controls";
 
 const LazyBotEditorModal = lazy(() =>
   import("@/v2/components/BotEditorModal").then((m) => ({ default: m.BotEditorModal }))
@@ -326,15 +327,15 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                       }}
                     >
                       <div
-                        className={`flex items-center gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
-                          isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 gap-3"
+                        className={`flex flex-wrap items-center justify-between gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
+                          isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 sm:gap-3"
                         }`}
                       >
                         <button
                           type="button"
                           onClick={() => setExpandedId(expanded ? null : bot.id)}
                           aria-expanded={expanded}
-                          className={`flex flex-1 min-w-0 items-center text-left cursor-pointer ${
+                          className={`flex flex-1 min-w-[180px] items-center text-left cursor-pointer ${
                             isCompactH ? "gap-2" : "gap-2.5"
                           }`}
                         >
@@ -392,7 +393,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           </div>
                         </button>
 
-                        <div className="flex items-center gap-1.5 shrink-0" data-no-drag>
+                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0" data-no-drag>
                           {inst && pnl !== null ? (
                             <div className="text-right mr-1">
                               <div
@@ -424,6 +425,18 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             >
                               關聯策略
                             </button>
+                          )}
+
+                          {pf && inst && (
+                            <InstanceActions
+                              instance={inst}
+                              usedPct={pfData?.alloc_used_pct}
+                              onChanged={() => pf.reload()}
+                              size="sm"
+                              iconOnly
+                              disabled={Boolean(pf.showcase)}
+                              disabledReason="OKX 實盤硬鎖示範模式（唯讀，不送出委託）"
+                            />
                           )}
 
                           {sid && inst && (
@@ -558,17 +571,30 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             配比 {inst.alloc_pct}% · 損益 {fmtUsdt(toPlotNumber(inst.pnl_usdt), { sign: true }) ?? "$0"}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => openCreateModal(inst.strategy_id)}
-                          className="shrink-0 rounded px-2 py-1 text-t1 font-medium cursor-pointer"
-                          style={{
-                            border: "1px solid var(--v2-accent-ring)",
-                            color: "var(--v2-accent)",
-                          }}
-                        >
-                          建立本機分組檢視
-                        </button>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0" data-no-drag>
+                          {pf && (
+                            <InstanceActions
+                              instance={inst}
+                              usedPct={pfData?.alloc_used_pct}
+                              onChanged={() => pf.reload()}
+                              size="sm"
+                              iconOnly
+                              disabled={Boolean(pf.showcase)}
+                              disabledReason="OKX 實盤硬鎖示範模式（唯讀，不送出委託）"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openCreateModal(inst.strategy_id)}
+                            className="shrink-0 rounded px-2 py-1 text-t1 font-medium cursor-pointer"
+                            style={{
+                              border: "1px solid var(--v2-accent-ring)",
+                              color: "var(--v2-accent)",
+                            }}
+                          >
+                            建立本機分組檢視
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
