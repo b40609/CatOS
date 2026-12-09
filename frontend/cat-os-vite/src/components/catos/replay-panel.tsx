@@ -100,9 +100,9 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                 {data.eligible.map((e) => ` ${e.strategy_id}/${e.version}`).join("、")}
               </p>
             ) : (
-              <dl className="space-y-px">
+              <ul className="space-y-px">
                 {data.approvals.map((a) => (
-                  <div key={a.approval_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
+                  <li key={a.approval_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
                     <div className="flex items-center justify-between gap-2">
                       <V2Tooltip label={a.approval_id} side="top">
                         <span className="num truncate font-semibold text-foreground">
@@ -141,9 +141,9 @@ export function ReplayPanel({ onRevoked }: { onRevoked?: () => void } = {}) {
                       </V2Tooltip>
                       <span>id {shortId(a.approval_id, 12)}</span>
                     </div>
-                  </div>
+                  </li>
                 ))}
-              </dl>
+              </ul>
             )}
           </div>
 

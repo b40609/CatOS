@@ -510,9 +510,9 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
                   {bound.length === 0 ? (
                     <p className="py-4 text-center font-mono text-xs text-muted-foreground">尚無綁定實例</p>
                   ) : (
-                    <dl className="space-y-px">
+                    <ul className="space-y-px">
                       {bound.map((b) => (
-                        <div key={b.bot_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
+                        <li key={b.bot_id} className="border-b border-border/60 py-1.5 text-xs last:border-0">
                           <div className="flex items-center justify-between gap-2">
                             <span className="num font-semibold text-foreground">{b.bot_id}</span>
                             <span className="num text-primary">{BOT_STATE_LABEL[b.state] ?? b.state}</span>
@@ -523,9 +523,9 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
                             <span>成交 {b.fills}</span>
                             <span>權益 {formatDecimal(b.equity, { prefix: "$" }, "未啟動")}</span>
                           </div>
-                        </div>
+                        </li>
                       ))}
-                    </dl>
+                    </ul>
                   )}
                 </div>
               </div>

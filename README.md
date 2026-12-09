@@ -259,11 +259,13 @@ npm --prefix frontend/cat-os-vite test
 npm --prefix frontend/cat-os-vite run build
 ```
 
-端到端整合測試（以 `.venv` 的 Python 在 18870 起真實 local-sim 後端、18890 起 Vite proxy，用 headless Chrome 讀戰情台、實例監控、風控中心、系統日誌、策略中心與策略覆盤頁，驗證 Decimal 字串、無 NaN 與無展示假值；最後經代理送出一次合成資料的 SMA 滾動驗證、一次 Donchian 回測與一次 Donchian 滾動驗證，讀回測頁與滾動驗證頁核對參數、報酬與各窗淨損益；共 12 項）：
+端到端整合測試（以 `.venv` 的 Python 在 18870 起真實 local-sim 後端、18890 起 Vite proxy，用 headless Chrome 讀戰情台、實例監控、風控中心、系統日誌、策略中心與策略覆盤頁，驗證 Decimal 字串、無 NaN 與無展示假值；最後經代理送出一次合成資料的 SMA 滾動驗證、一次 Donchian 回測與一次 Donchian 滾動驗證，讀回測頁與滾動驗證頁核對參數、報酬與各窗淨損益）：
 
 ```bash
 node frontend/cat-os-vite/tests/simulation_integration_test.mjs
 ```
+
+同一指令也會以 Playwright Chromium 拖曳卡片分隔線、關閉與加回頁籤，並以手機寬度的 WebKit 開啟曝險與圖層面板、捲到頁底。互動案例失敗時，終端會印出對應的 Playwright trace 路徑。前端須可載入 Playwright（也可用 `PW_PATH` 指定模組路徑），並用相同版本的 Playwright 執行 `playwright install chromium webkit` 安裝瀏覽器。
 
 需要本機可用的 Chrome／Edge headless 與已建好的 `.venv`。Chrome 156（本機 156.0.8078.80 實測）的 `--dump-dom` 輸出空白，請用 `npx playwright install --only-shell chromium` 安裝 Playwright 的 `chrome-headless-shell`；測試會自動找 `%LOCALAPPDATA%\ms-playwright` 下的版本，也可用環境變數 `CATOS_CHROME` 指定路徑；截圖預設寫到系統暫存目錄的 `catos-screens`，可用 `CATOS_SCREENS` 覆寫。`frontend/cat-os-vite/tests/integration_baseline_test.mjs` 需要 playwright（未納入依賴），本輪未執行。
 

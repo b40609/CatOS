@@ -707,7 +707,11 @@ function BacktestPage() {
               title="歷史回測清單"
               meta={<span className="text-t2 text-muted-foreground font-mono">{backtestRuns.length} 項紀錄</span>}
             >
-              <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+              <div
+                tabIndex={0}
+                aria-label="歷史回測清單"
+                className="space-y-2 max-h-[300px] overflow-y-auto pr-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded"
+              >
                 {backtestRuns.length === 0 ? (
                   <p className="text-xs text-muted-foreground py-4 text-center">尚無回測任務紀錄</p>
                 ) : (
@@ -831,7 +835,11 @@ function BacktestPage() {
                 </span>
               }
             >
-              <div className="overflow-x-auto max-h-[380px]">
+              <div
+                tabIndex={0}
+                aria-label="模擬逐筆成交流"
+                className="overflow-x-auto max-h-[380px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded"
+              >
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="border-b border-border text-t2 text-muted-foreground bg-surface sticky top-0 z-10 whitespace-nowrap">
                     <tr>

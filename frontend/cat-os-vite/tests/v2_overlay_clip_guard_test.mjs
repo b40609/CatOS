@@ -74,10 +74,37 @@ test("V2Tooltip 採 React 19 相容之 childProps.ref 優先讀取，避免吞�
   assert.match(src, /childProps\.ref/, "V2Tooltip 必須優先讀取 childProps.ref 以相容 React 19");
 });
 
-test("專案已內建瀏覽器互動浮層自我檢查閘門 check:ui", () => {
+test("專案已內建三合一瀏覽器 UI 自我檢查閘門 check:ui（自主探索＋axe＋視覺基準回歸）", () => {
   const pkg = JSON.parse(read("package.json"));
   assert.equal(pkg.scripts?.["check:ui"], "node scripts/ui-self-check.mjs");
-  assert.ok(fs.existsSync(path.join(ROOT, "scripts/ui-self-check.mjs")), "scripts/ui-self-check.mjs 必須存在");
+  assert.ok(pkg.scripts?.["check:ui:update-baselines"], "package.json 必須提供 check:ui:update-baselines 指令");
+  const scriptSrc = read("scripts/ui-self-check.mjs");
+  assert.match(scriptSrc, /@axe-core\/playwright/, "ui-self-check.mjs 必須接入 @axe-core/playwright");
+  assert.match(scriptSrc, /pixelmatch/, "ui-self-check.mjs 必須接入 pixelmatch 視覺回歸比對");
+  assert.match(scriptSrc, /autonomousExploreRoute/, "ui-self-check.mjs 必須具備 Bombadil 風格自主探索函式");
+  assert.match(scriptSrc, /startOriginFlashMonitor/, "ui-self-check.mjs 必須具備 rAF 首幀 (0,0) 飛角監控");
+
+  const expectedBaselines = [
+    "tests/visual-baselines/desktop-overview.png",
+    "tests/visual-baselines/desktop-strategies.png",
+    "tests/visual-baselines/desktop-risk.png",
+    "tests/visual-baselines/mobile-overview.png",
+  ];
+  for (const rel of expectedBaselines) {
+    const abs = path.join(ROOT, rel);
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 1000, `視覺基準圖必須存在且非空：${rel}`);
+  }
+});
+
+test("首頁權益週期分頁列與核准列表遵守 WCAG 2.1/2.2 AA 結構語意（防回歸）", () => {
+  const equitySrc = read("src/v2/components/cards/V2EquityCard.tsx");
+  const tabBlock = equitySrc.match(/role="tablist"\s+aria-label="權益週期"[\s\S]{0,900}<\/button>/);
+  assert.ok(tabBlock, "V2EquityCard 應存在權益週期 tablist");
+  assert.match(tabBlock[0], /role="tab"/, "權益週期按鈕必須標記 role=\"tab\"");
+  assert.match(tabBlock[0], /aria-selected=/, "權益週期按鈕必須標記 aria-selected");
+
+  const replaySrc = read("src/components/catos/replay-panel.tsx");
+  assert.doesNotMatch(replaySrc, /<dl\b/, "replay-panel 核准清單不應誤用 <dl> 包覆無 <dt>/<dd> 的卡片項目");
 });
 
 test("使用 v2-popover-surface 或 v2-modal-surface 的元件必須搭配 data-state（或 Radix DialogContent）防隱形", () => {

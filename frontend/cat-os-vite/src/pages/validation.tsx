@@ -459,7 +459,11 @@ function ValidationPage() {
                   目前尚無驗證任務紀錄，點擊右上角發起新任務。
                 </p>
               ) : (
-                <div className="space-y-1.5 max-h-[480px] overflow-y-auto pr-1">
+                <div
+                  tabIndex={0}
+                  aria-label="滾動驗證任務清單"
+                  className="space-y-1.5 max-h-[480px] overflow-y-auto pr-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded"
+                >
                   {runs.map((r) => {
                     const isSelected = selectedRun?.run_id === r.run_id;
                     const runDataset = catalog?.datasets.find((d) => d.id === (r.request as ValidationRequest | undefined)?.backtest?.dataset_id);

@@ -1606,6 +1606,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   <button
                     key={r}
                     type="button"
+                    role="tab"
+                    aria-selected={on}
                     data-active={on}
                     onClick={() => setRange(r)}
                     className={`v2-seg-btn v2-num ${cardW < 340 ? "!px-1.5" : ""}`}

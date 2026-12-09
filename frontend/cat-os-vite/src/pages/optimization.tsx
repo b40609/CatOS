@@ -194,7 +194,11 @@ function OptimizationPage() {
                     目前尚無優化任務紀錄，點擊右上角發起新任務。
                   </p>
                 ) : (
-                  <div className="space-y-1.5 lg:max-h-[480px] lg:overflow-y-auto lg:pr-1">
+                  <div
+                    tabIndex={0}
+                    aria-label="參數優化任務清單"
+                    className="space-y-1.5 lg:max-h-[480px] lg:overflow-y-auto lg:pr-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded"
+                  >
                     {optRuns.map((r) => {
                       const isSelected = selectedRun?.run_id === r.run_id;
                       return (

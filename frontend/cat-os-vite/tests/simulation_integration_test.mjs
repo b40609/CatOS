@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer, loadConfigFromFile } from 'vite';
 import ts from 'typescript';
+import { checkDashboardInteractions } from './dashboard_interactions.mjs';
 
 const frontend = fileURLToPath(new URL('..', import.meta.url));
 const repo = path.resolve(process.env.CATOS_TEST_REPO_ROOT ?? path.join(frontend, '../..'));
@@ -73,6 +74,13 @@ try {
     plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort)],
     server: { host: '127.0.0.1', port: vitePort, strictPort: true } });
   await vite.listen();
+  let interactionFailure;
+  try {
+    await checkDashboardInteractions({ origin, evidence, check });
+  } catch (error) {
+    interactionFailure = error;
+    console.error(error.message);
+  }
 
   const { useCatStore: store } = await vite.ssrLoadModule('/src/state/catStore.ts');
   const { StateAdapter } = await vite.ssrLoadModule('/src/state/stateAdapter.ts');
@@ -333,9 +341,11 @@ try {
     const leaked = locksAfter.filter(name => !locksBefore.has(name));
     assert.deepEqual(leaked, [], `integration test leaked lock files into ~/.catos/local-simulation-locks: ${leaked.join(', ')}`);
   });
+  if (interactionFailure) throw interactionFailure;
   await fs.writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed, backendLog, ports: [backendPort, vitePort] }, null, 2));
   console.log(`Evidence: ${evidence}`);
 } catch (error) {
+  console.error(`Evidence: ${evidence}`);
   await fs.writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ passed, error: error.stack }, null, 2));
   throw error;
 } finally {

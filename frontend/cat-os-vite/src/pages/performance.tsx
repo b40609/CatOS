@@ -591,7 +591,11 @@ function PerformanceInner() {
                   <span>當日成交流水</span>
                   <span className="num">{selectedDay.orders.length} 筆</span>
                 </div>
-                <div className="max-h-[300px] flex-1 space-y-1.5 overflow-y-auto custom-scrollbar pr-1">
+                <div
+                  tabIndex={0}
+                  aria-label="當日成交流水"
+                  className="max-h-[300px] flex-1 space-y-1.5 overflow-y-auto custom-scrollbar pr-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 rounded"
+                >
                   {selectedDay.orders.length === 0 ? (
                     <div className="rounded-lg py-8 text-center text-t2 text-muted-foreground">
                       當日無委託異動（純持倉浮動損益）
