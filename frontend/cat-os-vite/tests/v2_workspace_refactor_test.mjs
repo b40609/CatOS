@@ -95,11 +95,15 @@ test('top bar hosts settings gear and red count badge while sidebar removes dupl
   const notifSrc = await fs.readFile(path.join(frontend, 'src/v2/components/V2NotificationCenter.tsx'), 'utf8');
 
   assert.ok(!shellSrc.includes('data-appearance-trigger'), 'top bar must not render standalone appearance trigger');
+  assert.ok(shellSrc.includes('data-layout-trigger'), 'top bar must host unified icon-only layout trigger');
   assert.ok(shellSrc.includes('data-settings-trigger'), 'top bar must host the desktop settings gear trigger');
+  assert.ok(!shellSrc.includes('<span>{isZh ? "版面" : "Layout"}</span>'), 'layout trigger must be icon-only without redundant text label');
+  assert.ok(shellSrc.includes('<LayoutGrid className="size-[18px]" strokeWidth={1.75} />'), 'layout icon must match 18px 1.75 stroke weight');
+  assert.ok(shellSrc.includes('<Settings className="size-[18px]" strokeWidth={1.75} />'), 'settings icon must match 18px 1.75 stroke weight');
+  assert.ok(shellSrc.includes('<Bell className="size-[18px]" strokeWidth={1.75} />'), 'bell icon must match 18px 1.75 stroke weight');
   assert.ok(shellSrc.includes('useNotificationAlertBadge'), 'bell badge must consume unified real alert badge');
   assert.ok(shellSrc.includes('data-testid="notif-alert-badge"'), 'bell must support high-contrast numeric counter badge');
   assert.ok(shellSrc.includes('background: "var(--bad)"'), 'numeric alert badge must use fixed --bad red independent of tw/intl PnL colors');
-  assert.ok(shellSrc.includes('版面'), 'overview layout trigger must include explicit text label');
   assert.ok(!sidebarSrc.includes('key: "__settings__"'), 'sidebar must not duplicate the top-right settings center entry');
   assert.ok(settingsSrc.includes('data-testid="notif-badge-scope-group"'), 'settings center ops tab must expose badge scope selector');
   assert.ok(notifSrc.includes('data-testid="notif-badge-settings-btn"'), 'notification center must offer quick shortcut to badge settings');

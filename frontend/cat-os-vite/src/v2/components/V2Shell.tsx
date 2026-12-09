@@ -369,35 +369,24 @@ export function V2Shell({ children }: V2ShellProps) {
                 onClick={() => setCommandPaletteOpen(true)}
                 className="v2-icon-hover touch-hit"
               >
-                <Search className="size-4" />
+                <Search className="size-[18px]" strokeWidth={1.75} />
               </V2IconButton>
             )}
 
-            {/* 總覽專屬：桌機多窗版面與卡片（加上明確文字標籤，避免與全域設定混淆） */}
+            {/* 總覽專屬：桌機多窗版面與卡片（與右上設定齒輪、通知鈴鐺統一為 18px 無框裸圖示，保留 Tooltip 與 Alt+M） */}
             {isDashboard && !isMobile && (
-              <V2Tooltip
-                label={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
-                desc={isZh ? "增減總覽卡片、切換預設佈局（與外觀主題獨立）" : "Toggle cards and layout presets"}
+              <V2IconButton
+                data-layout-trigger
+                active={editMode}
+                aria-expanded={editMode}
+                tooltip={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
+                tooltipDesc={isZh ? "增減總覽卡片、切換預設佈局（與外觀主題獨立）" : "Toggle cards and layout presets"}
                 shortcut="Alt+M"
-                side="bottom"
+                onClick={() => setEditMode(!editMode)}
+                className="v2-icon-hover"
               >
-                <button
-                  type="button"
-                  data-layout-trigger
-                  aria-expanded={editMode}
-                  aria-label={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
-                  onClick={() => setEditMode(!editMode)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-t2 font-medium transition-colors cursor-pointer"
-                  style={{
-                    background: editMode ? "rgba(255, 255, 255, 0.095)" : "rgba(255, 255, 255, 0.03)",
-                    border: editMode ? "1px solid var(--v2-accent-ring)" : "1px solid rgba(255, 255, 255, 0.065)",
-                    color: editMode ? "var(--v2-accent)" : "var(--v2-muted)",
-                  }}
-                >
-                  <LayoutGrid className="size-3.5 shrink-0" />
-                  <span>{isZh ? "版面" : "Layout"}</span>
-                </button>
-              </V2Tooltip>
+                <LayoutGrid className="size-[18px]" strokeWidth={1.75} />
+              </V2IconButton>
             )}
 
             {/* 桌機頂欄單一設定中心入口（移至右上角與鈴鐺並排；手機由底欄第 5 槽承接避免雙入口與窄屏擁擠） */}
