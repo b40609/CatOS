@@ -145,4 +145,11 @@ test('V2AllocationCard and AllocationStylePopover uphold Swiss Noir craft rules'
   const sortIdx = cardSrc.indexOf('.sort((a, b) => b.value - a.value)');
   const rankColorIdx = cardSrc.indexOf('SWISS_PALETTE[rank % SWISS_PALETTE.length]');
   assert.ok(sortIdx > 0 && rankColorIdx > sortIdx, 'coin slice colors must be assigned after descending sort');
+
+  // 圓心切換按鈕必須是等寬高正圓形，不可呈現突兀圓角方塊
+  const hudBtnIdx = cardSrc.indexOf('data-testid="v2-allocation-hud-toggle"');
+  const hudBtnChunk = cardSrc.slice(hudBtnIdx, hudBtnIdx + 420);
+  assert.ok(hudBtnChunk.includes('rounded-full'), 'center HUD toggle button must be circular (rounded-full)');
+  assert.ok(hudBtnChunk.includes('width: hudCirclePx, height: hudCirclePx'), 'center HUD toggle button must lock equal width and height');
+  assert.ok(!hudBtnChunk.includes('rounded-lg'), 'center HUD toggle button must not render as a rounded square');
 });

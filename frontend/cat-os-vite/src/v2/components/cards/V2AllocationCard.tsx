@@ -715,6 +715,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
     ? Math.max(82, Math.min(maxDonutSide, Math.floor(Math.min(estBodyH, estBodyW * 0.33))))
     : Math.max(92, Math.min(168, Math.floor(Math.min(estBodyH * 0.52, estBodyW * 0.48))));
   const innerCirclePx = ringGeom.innerRatio * donutPx;
+  const hudCirclePx = Math.max(44, Math.round(innerCirclePx * 0.96));
   const isTinyDonut = donutPx < 114;
   const isMidDonut = donutPx < 150;
   const showInlineMicroBar = styleCfg.listStyle === "micro" && !isMicroH && cardSize.w >= 580;
@@ -1072,8 +1073,8 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                         setFocusedStrategyId(null);
                       }
                     }}
-                    style={{ maxWidth: Math.round(innerCirclePx * 0.94) }}
-                    className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1.5 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                    style={{ width: hudCirclePx, height: hudCirclePx }}
+                    className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1.5 transition-colors hover:bg-white/[0.04] cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
                       isTinyDonut ? "gap-0.5 py-0" : "gap-1 py-1"
                     }`}
                   >
@@ -1113,10 +1114,10 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                     data-testid="v2-allocation-hud-toggle"
                     disabled={!canToggleUnit}
                     onClick={() => canToggleUnit && setHudUnit((u) => nextHudUnit(u))}
-                    style={{ maxWidth: Math.round(innerCirclePx * 0.94) }}
-                    className={`pointer-events-auto flex flex-col items-center justify-center rounded-lg px-1.5 py-1 transition-colors hover:bg-white/[0.035] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+                    style={{ width: hudCirclePx, height: hudCirclePx }}
+                    className={`pointer-events-auto flex flex-col items-center justify-center rounded-full px-1.5 py-1 transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
                       isTinyDonut ? "gap-0.5" : "gap-1"
-                    } ${canToggleUnit ? "cursor-pointer" : "cursor-default"}`}
+                    } ${canToggleUnit ? "cursor-pointer hover:bg-white/[0.04]" : "cursor-default"}`}
                   >
                     {!isTinyDonut && (
                       <span
