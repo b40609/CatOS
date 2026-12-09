@@ -23,7 +23,11 @@ import {
 import { formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
-import { useV2BotRosterStore, type V2TraderBot } from "@/v2/store/v2BotRosterStore";
+import {
+  LOCAL_VIEW_GROUP_STORAGE_NOTICE,
+  useV2BotRosterStore,
+  type V2TraderBot,
+} from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
@@ -225,11 +229,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
             })}
           </div>
 
-          <V2Tooltip label="新增 Bot 交易員" side="bottom">
+          <V2Tooltip label="新增本機檢視分組（僅儲存於瀏覽器）" side="bottom">
             <button
               type="button"
               onClick={() => openCreateModal()}
-              aria-label="新增 Bot 交易員"
+              aria-label="新增本機檢視分組"
               className="grid size-[26px] place-items-center rounded-[9px] transition-colors hover:bg-white/[0.08] cursor-pointer"
               style={{
                 background: "var(--v2-accent-soft)",
@@ -265,6 +269,13 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
         )}
         {subTab === "bots" && (
           <>
+            <div
+              data-testid="v2-roster-local-notice"
+              className="px-2.5 pb-1 text-t1 text-muted-foreground/85 truncate"
+              title={LOCAL_VIEW_GROUP_STORAGE_NOTICE}
+            >
+              {LOCAL_VIEW_GROUP_STORAGE_NOTICE}
+            </div>
             {pf && !pfData ? (
               <div className="p-6 text-center text-t2 text-muted-foreground" role={pf.error ? "alert" : undefined}>
                 {pf.loading ? "正在載入交易員與策略實例…" : pf.error ? `連線中斷：${pf.error}` : "尚無策略資料"}
@@ -375,7 +386,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                               </div>
                             ) : (
                               <div className="mt-0.5 text-t1 text-muted-foreground truncate">
-                                {bot.role} · 尚未指派策略
+                                {bot.role} · 尚未關聯策略
                               </div>
                             )}
                           </div>
@@ -411,7 +422,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                 color: "var(--v2-accent)",
                               }}
                             >
-                              指派策略
+                              關聯策略
                             </button>
                           )}
 
@@ -432,11 +443,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             </V2Tooltip>
                           )}
 
-                          <V2Tooltip label={`編輯 ${bot.name}`} side="top">
+                          <V2Tooltip label={`編輯本機檢視分組 ${bot.name}`} side="top">
                             <button
                               type="button"
                               onClick={() => setModalState({ open: true, editingBot: bot })}
-                              aria-label={`編輯 ${bot.name}`}
+                              aria-label={`編輯本機檢視分組 ${bot.name}`}
                               className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
                             >
                               <Pencil className="size-3.5" />
@@ -511,7 +522,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             )
                           ) : (
                             <span className="text-t1 text-muted-foreground">
-                              此交易員目前處於待命狀態，點擊右側「指派策略」即可接管執行
+                              此為本機檢視分組（僅儲存於瀏覽器），點擊右側「關聯策略」即可對應檢視既有後端策略
                             </span>
                           )}
 
@@ -527,11 +538,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                   );
                 })}
 
-                {/* 未歸屬任何 Bot 的真實後端策略（防止真實倉位隱藏） */}
+                {/* 未歸屬任何本機檢視分組的真實後端策略（防止真實倉位隱藏） */}
                 {unassignedInstances.length > 0 && (
                   <div className="px-4 py-2.5 space-y-2" style={{ background: "rgba(244,236,220,0.015)" }}>
                     <div className="text-t1 font-medium text-muted-foreground">
-                      尚未指派交易員的策略（{unassignedInstances.length}）
+                      尚未關聯本機檢視分組的策略（{unassignedInstances.length}）
                     </div>
                     {unassignedInstances.map((inst) => (
                       <div
@@ -556,7 +567,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             color: "var(--v2-accent)",
                           }}
                         >
-                          建立 Bot 接管
+                          建立本機分組檢視
                         </button>
                       </div>
                     ))}

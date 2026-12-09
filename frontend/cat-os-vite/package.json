@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "check:tokens": "node scripts/check-tokens.mjs",
     "perf:gate": "node scripts/perf-gate.mjs",
-    "test": "npm run check:tokens && node --test --test-concurrency=1 tests/state_adapter_test.mjs tests/validation_plan_test.mjs tests/status_truth_test.mjs tests/analytics_math_test.mjs tests/strategy_catalog_test.mjs tests/demo_bot_schedule_test.mjs tests/portfolio_dashboard_test.mjs tests/perf_foundation_test.mjs tests/v2_theme_store_test.mjs tests/layout_presets_test.mjs tests/v2_workspace_refactor_test.mjs tests/v2_perf_cache_test.mjs tests/v2_audit_1209_regression_test.mjs tests/v2_env_and_intel_test.mjs"
+    "test": "npm run check:tokens && node --test --test-concurrency=1 tests/state_adapter_test.mjs tests/validation_plan_test.mjs tests/status_truth_test.mjs tests/analytics_math_test.mjs tests/strategy_catalog_test.mjs tests/demo_bot_schedule_test.mjs tests/portfolio_dashboard_test.mjs tests/perf_foundation_test.mjs tests/v2_theme_store_test.mjs tests/layout_presets_test.mjs tests/v2_workspace_refactor_test.mjs tests/v2_perf_cache_test.mjs tests/v2_audit_1209_regression_test.mjs tests/v2_env_and_intel_test.mjs tests/v2_audit_1209_low_items_test.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.6",

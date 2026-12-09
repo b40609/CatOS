@@ -14,13 +14,20 @@ export type BotIconKey =
   | "anchor"
   | "scale";
 
+/**
+ * V2 本機檢視分組名冊（僅存於瀏覽器 localStorage，不建立或控制任何後端真實交易 Bot）。
+ * 用於在總覽畫面自訂檢視分組名稱、圖示、顏色與關聯既有後端策略實例。
+ */
+export const LOCAL_VIEW_GROUP_STORAGE_NOTICE =
+  "本機檢視分組（僅儲存於瀏覽器，不建立真實交易 Bot）";
+
 export interface V2TraderBot {
   id: string;
   name: string;
   role: string;
   icon: BotIconKey;
   color: string;
-  /** 指派執行的策略 ID（null 代表目前待命尚未分配策略） */
+  /** 關聯檢視的既有後端策略 ID（null 代表目前僅本機標籤、未關聯策略） */
   strategyId: string | null;
   isDefault?: boolean;
   createdAt: string;
@@ -122,8 +129,8 @@ export const useV2BotRosterStore = create<V2BotRosterStore>((set, get) => ({
     const bot: V2TraderBot = {
       ...input,
       id: `bot-${Date.now().toString(36)}`,
-      name: input.name.trim() || `Bot #${get().bots.length + 1}`,
-      role: input.role.trim() || "自訂策略交易員",
+      name: input.name.trim() || `檢視分組 #${get().bots.length + 1}`,
+      role: input.role.trim() || "本機檢視分組",
       createdAt: new Date().toISOString().slice(0, 10),
     };
     // 若指派了已被其他 Bot 佔用的策略，自動將原佔用者轉為待命（避免策略重複分身混淆）

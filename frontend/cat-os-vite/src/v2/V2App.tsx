@@ -74,6 +74,9 @@ const FlowsPage = lazy(() =>
 const NewsPage = lazy(() =>
   routeChunkLoaders.news().then((m) => ({ default: m.Route.component }))
 );
+const CopyPage = lazy(() =>
+  routeChunkLoaders.copy().then((m) => ({ default: m.Route.component }))
+);
 const BotStudioPage = lazy(() =>
   routeChunkLoaders.botStudio().then((m) => ({ default: m.Route.component }))
 );
@@ -121,6 +124,7 @@ const LEGACY_ROUTES: Record<string, React.ComponentType> = {
   "/us-stocks": IntelUsStocksRoutePage,
   "/macro": IntelMacroRoutePage,
   "/news": NewsPage,
+  "/copy": CopyPage,
   "/bot-studio": BotStudioPage,
   "/ai-lab": AiLabPage,
   "/research-lab": ResearchLabPage,
@@ -139,6 +143,49 @@ function LoadingView() {
   );
 }
 
+export function resolveV2RouteTarget(path: string):
+  | { kind: "performance" }
+  | {
+      kind: "intel";
+      tab: "radar" | "cards" | "options" | "onchain" | "macro" | "us-stocks";
+      focusProof: boolean;
+    }
+  | { kind: "legacy"; component: React.ComponentType }
+  | { kind: "dashboard" } {
+  if (path === "/performance" || path === "/review") {
+    return { kind: "performance" };
+  }
+  if (path === "/intel-hub" || path === "/intel-v2") {
+    return { kind: "intel", tab: "radar", focusProof: false };
+  }
+  if (path === "/intel-v2/cards") {
+    return { kind: "intel", tab: "cards", focusProof: false };
+  }
+  if (path === "/intel-v2/proof") {
+    return { kind: "intel", tab: "cards", focusProof: true };
+  }
+  if (path === "/intel-v2/options" || path === "/derivatives") {
+    return { kind: "intel", tab: "options", focusProof: false };
+  }
+  if (path === "/intel-v2/onchain") {
+    return { kind: "intel", tab: "onchain", focusProof: false };
+  }
+  if (path === "/macro") {
+    return { kind: "intel", tab: "macro", focusProof: false };
+  }
+  if (path === "/us-stocks") {
+    return { kind: "intel", tab: "us-stocks", focusProof: false };
+  }
+  if (path === "/") {
+    return { kind: "dashboard" };
+  }
+  const legacy = LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
+  if (legacy) {
+    return { kind: "legacy", component: legacy };
+  }
+  return { kind: "dashboard" };
+}
+
 function V2RouterView() {
   const { path, isPending } = useRouter();
   const config = useV2ThemeStore((s) => s.config);
@@ -153,27 +200,10 @@ function V2RouterView() {
     return attachV2PerfBridge();
   }, []);
 
-  const isPerformance = path === "/performance" || path === "/review";
-  const intelRouteConfig =
-    path === "/intel-hub" || path === "/intel-v2"
-      ? { tab: "radar" as const, focusProof: false }
-      : path === "/intel-v2/cards"
-      ? { tab: "cards" as const, focusProof: false }
-      : path === "/intel-v2/proof"
-      ? { tab: "cards" as const, focusProof: true }
-      : path === "/intel-v2/options" || path === "/derivatives"
-      ? { tab: "options" as const, focusProof: false }
-      : path === "/intel-v2/onchain"
-      ? { tab: "onchain" as const, focusProof: false }
-      : path === "/macro"
-      ? { tab: "macro" as const, focusProof: false }
-      : path === "/us-stocks"
-      ? { tab: "us-stocks" as const, focusProof: false }
-      : null;
-  const LegacyComp =
-    path === "/" || isPerformance || intelRouteConfig
-      ? null
-      : LEGACY_ROUTES[path] ?? (path.startsWith("/strategy/") ? StrategyDetailPage : null);
+  const target = resolveV2RouteTarget(path);
+  const isPerformance = target.kind === "performance";
+  const intelRouteConfig = target.kind === "intel" ? target : null;
+  const LegacyComp = target.kind === "legacy" ? target.component : null;
 
   return (
     <V2Shell>

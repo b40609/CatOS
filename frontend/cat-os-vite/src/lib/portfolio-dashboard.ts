@@ -7,7 +7,7 @@
  * - 這裡的加總與比例只供畫面顯示（toPlotNumber），不回流為帳務或風控依據。
  */
 import type { EventDTO } from '@/contracts';
-import type { DemoOrderRow, InstancesResponse, StrategyInstance } from '@/adapters/strategy-instances-adapter';
+import type { AccountPosition, DemoOrderRow, InstancesResponse, StrategyInstance } from '@/adapters/strategy-instances-adapter';
 import { toPlotNumber } from '@/lib/format';
 
 export const PORTFOLIO_ENV_LABEL = 'OKX 模擬盤 · 四大策略';
@@ -39,12 +39,14 @@ export function coinOf(instId: string): string {
   return instId.replace(/-USDT-SWAP$/, '').replace(/-USDT$/, '').replace(/-USD-SWAP$/, '');
 }
 
-/** 金額顯示：固定兩位小數、千分位；拿不到就回 null 讓呼叫端顯示「未取得」。 */
+/** 金額顯示：固定兩位小數、千分位；拿不到就回 null 讓呼叫端顯示「未取得」，且正規化 -0 避免印出 -$0.00。 */
 export function fmtUsdt(value: number | null, opts: { sign?: boolean; digits?: number } = {}): string | null {
   if (value === null || !Number.isFinite(value)) return null;
   const digits = opts.digits ?? 2;
-  const abs = Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-  const sign = value < 0 ? '-' : opts.sign && value > 0 ? '+' : '';
+  const rounded = Number(value.toFixed(digits));
+  const normalized = rounded === 0 ? 0 : rounded;
+  const abs = Math.abs(normalized).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const sign = normalized < 0 ? '-' : opts.sign && normalized > 0 ? '+' : '';
   return `${sign}$${abs}`;
 }
 
@@ -52,8 +54,9 @@ export function fmtPct(value: number | null, opts: { sign?: boolean; digits?: nu
   if (value === null || !Number.isFinite(value)) return null;
   const digits = opts.digits ?? 2;
   const rounded = Number(value.toFixed(digits));
-  const sign = rounded > 0 && opts.sign ? '+' : '';
-  return `${sign}${rounded.toFixed(digits)}%`;
+  const normalized = rounded === 0 ? 0 : rounded;
+  const sign = normalized > 0 && opts.sign ? '+' : '';
+  return `${sign}${normalized.toFixed(digits)}%`;
 }
 
 /** 依價格位階智慧格式化（避免 16 位浮點炸版，低價幣仍保留足夠精度） */
@@ -130,6 +133,100 @@ export interface PortfolioFigures {
   algoOrderCount: number | null;
 }
 
+type PositionWithOptionalType = AccountPosition & {
+  inst_type?: string | null;
+  instType?: string | null;
+};
+
+/** 判斷持倉是否屬於永續合約（SWAP）；有效槓桿僅納入永續合約，排除現貨持倉 */
+export function isSwapPosition(pos: PositionWithOptionalType): boolean {
+  const rawType = pos.inst_type ?? pos.instType;
+  if (typeof rawType === 'string' && rawType.trim() !== '') {
+    return rawType.trim().toUpperCase() === 'SWAP';
+  }
+  return typeof pos.inst_id === 'string' && pos.inst_id.trim().toUpperCase().endsWith('-SWAP');
+}
+
+/** 解析十進位字串（含科學記號）為整數值與小數位數，用於精確加總避免浮點誤差與 -0.00 */
+function parseDecimalToScaledBigInt(raw: string): { scaled: bigint; scale: number } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!match) return null;
+  const sign = match[1] === '-' ? -1n : 1n;
+  const intPart = match[2];
+  const fracPart = match[3] ?? '';
+  const exp = match[4] ? Number.parseInt(match[4], 10) : 0;
+  if (!Number.isFinite(exp) || Math.abs(exp) > 100) return null;
+  const digits = `${intPart}${fracPart}`.replace(/^0+(?=\d)/, '');
+  let value = BigInt(digits || '0') * sign;
+  let scale = fracPart.length - exp;
+  if (scale < 0) {
+    value *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  return { scaled: value, scale };
+}
+
+function sumDecimalStrings(values: Array<string | null | undefined>): {
+  sum: number;
+  hasValue: boolean;
+  hasNonZero: boolean;
+} {
+  const parsed: Array<{ scaled: bigint; scale: number }> = [];
+  let maxScale = 0;
+  let fallbackSum = 0;
+  let hasFallback = false;
+  let hasNonZero = false;
+
+  for (const raw of values) {
+    if (raw === null || raw === undefined || raw.trim() === '') continue;
+    const dec = parseDecimalToScaledBigInt(raw);
+    if (dec) {
+      parsed.push(dec);
+      if (dec.scale > maxScale) maxScale = dec.scale;
+      if (dec.scaled !== 0n) hasNonZero = true;
+    } else {
+      const f = num(raw);
+      if (f !== null) {
+        fallbackSum += f;
+        hasFallback = true;
+        if (Math.abs(f) >= 1e-12) hasNonZero = true;
+      }
+    }
+  }
+
+  if (parsed.length === 0 && !hasFallback) {
+    return { sum: 0, hasValue: false, hasNonZero: false };
+  }
+
+  let totalScaled = 0n;
+  for (const item of parsed) {
+    const mult = 10n ** BigInt(maxScale - item.scale);
+    totalScaled += item.scaled * mult;
+  }
+
+  let exactNum = 0;
+  if (totalScaled !== 0n) {
+    const neg = totalScaled < 0n;
+    const absStr = (neg ? -totalScaled : totalScaled).toString();
+    let decStr: string;
+    if (maxScale === 0) {
+      decStr = absStr;
+    } else if (absStr.length <= maxScale) {
+      decStr = `0.${'0'.repeat(maxScale - absStr.length)}${absStr}`;
+    } else {
+      const cut = absStr.length - maxScale;
+      decStr = `${absStr.slice(0, cut)}.${absStr.slice(cut)}`;
+    }
+    exactNum = Number(neg ? `-${decStr}` : decStr);
+  }
+
+  const combined = hasFallback ? exactNum + fallbackSum : exactNum;
+  const normalized = !Number.isFinite(combined) || Math.abs(combined) < 1e-12 ? 0 : combined;
+  return { sum: normalized, hasValue: true, hasNonZero };
+}
+
 export function portfolioFigures(data: InstancesResponse): PortfolioFigures {
   const acc = data.account;
   const equity = num(acc?.equity_usdt);
@@ -139,23 +236,44 @@ export function portfolioFigures(data: InstancesResponse): PortfolioFigures {
   const dayPct = dayPnl !== null && baseline ? (dayPnl / baseline) * 100 : null;
 
   let gross: number | null = null;
+  let swapNotional: number | null = null;
+  let upl: number | null = null;
   if (acc) {
     gross = 0;
+    swapNotional = 0;
     for (const p of acc.positions ?? []) {
       const n = num(p.notional_usdt);
-      if (n !== null) gross += Math.abs(n);
+      if (n !== null) {
+        const absN = Math.abs(n);
+        gross += absN;
+        if (isSwapPosition(p)) {
+          swapNotional += absN;
+        }
+      }
     }
     for (const s of acc.spot ?? []) {
       if (s.ccy === 'USDT') continue;
       const n = num(s.eq_usd);
       if (n !== null) gross += Math.abs(n);
     }
+
+    const accountUpl = num(acc.upl_usdt);
+    const posUpl = sumDecimalStrings((acc.positions ?? []).map((p) => p.upl_usdt));
+    if (
+      (accountUpl === null || Math.abs(accountUpl) < 1e-12) &&
+      posUpl.hasValue &&
+      (posUpl.hasNonZero || accountUpl === null)
+    ) {
+      upl = posUpl.sum;
+    } else if (accountUpl !== null) {
+      upl = Math.abs(accountUpl) < 1e-12 ? 0 : accountUpl;
+    }
   }
 
   return {
     accountTs: acc?.ts ?? null,
     equity,
-    upl: num(acc?.upl_usdt),
+    upl,
     availUsdt: num(acc?.avail_usdt),
     baselineKnown,
     baseline,
@@ -167,7 +285,7 @@ export function portfolioFigures(data: InstancesResponse): PortfolioFigures {
     funding: num(data.funding_total_usdt),
     ordersCount: typeof data.orders_total_count === 'number' ? data.orders_total_count : null,
     grossNotional: gross,
-    effectiveLeverage: gross !== null && equity !== null && equity > 0 ? gross / equity : null,
+    effectiveLeverage: swapNotional !== null && equity !== null && equity > 0 ? swapNotional / equity : null,
     marginUsagePct: num(acc?.margin_usage_pct),
     mgnRatio: num(acc?.mgn_ratio),
     imr: num(acc?.imr_usdt),
