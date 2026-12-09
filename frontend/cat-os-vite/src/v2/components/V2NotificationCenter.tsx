@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Radar,
   RefreshCw,
+  Settings,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -28,11 +29,13 @@ import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { usePresence } from "@/v2/hooks/usePresence";
 import {
-  buildSystemAlerts,
   useNotificationAlertBadge,
+} from "@/v2/hooks/useNotificationAlertBadge";
+import {
+  buildSystemAlerts,
   type SharedNotifState,
   type SystemAlertItem,
-} from "@/v2/hooks/useNotificationAlertBadge";
+} from "@/v2/hooks/systemAlerts";
 import { V2IconButton } from "./V2Tooltip";
 
 export { useNotificationAlertBadge, type SystemAlertItem };
@@ -236,6 +239,7 @@ export function V2NotificationCenter() {
       const target = e.target as Node | null;
       if (target instanceof Element) {
         if (target.closest("[data-notifications-trigger]")) return;
+        if (target.closest("[data-settings-trigger]")) return;
         if (target.closest("[data-sonner-toaster]")) return;
       }
       if (panelRef.current && !panelRef.current.contains(target)) {
@@ -317,6 +321,15 @@ export function V2NotificationCenter() {
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <V2IconButton
+            size="sm"
+            data-testid="notif-badge-settings-btn"
+            tooltip={isZh ? "通知徽章與守護設定" : "Badge & alert settings"}
+            onClick={() => openSettingsModal("ops")}
+            className="v2-icon-hover"
+          >
+            <Settings className="size-3.5" />
+          </V2IconButton>
           <V2IconButton
             size="sm"
             tooltip={isZh ? "重新整理通知與告警" : "Refresh"}

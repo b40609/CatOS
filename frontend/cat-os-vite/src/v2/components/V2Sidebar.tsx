@@ -10,7 +10,6 @@ import {
   LayoutDashboard,
   Radar,
   Repeat2,
-  Settings,
   Settings2,
   ShieldCheck,
   Telescope,
@@ -104,7 +103,7 @@ function isV2NavItemActive(itemTo: string, currentPath: string): boolean {
 /**
  * Swiss Noir 現代終端側邊欄（A1 無縫純黑 / A2 圓角浮島卡片雙模式即時切換）
  * - 全項目統一無框中性微亮選中態（前導圖標單一點亮輔色）、9 子項常駐直覺分組
- * - 完整保留收合、拖曳調寬、雙擊重設、V2Tooltip 與單一「設定中心」入口
+ * - 完整保留收合、拖曳調寬、雙擊重設與 V2Tooltip（設定中心齒輪統一置於頂欄右上角）
  */
 export function V2Sidebar({
   onNavigate,
@@ -116,7 +115,6 @@ export function V2Sidebar({
   const { path, navigate } = useRouter();
   const collapsed = useV2WorkspaceStore((s) => s.sidebarCollapsed);
   const width = useV2WorkspaceStore((s) => s.sidebarWidth);
-  const settingsModalOpen = useV2WorkspaceStore((s) => s.settingsModalOpen);
   const setCollapsed = useV2WorkspaceStore((s) => s.setSidebarCollapsed);
   const toggleCollapsedRaw = useV2WorkspaceStore((s) => s.toggleSidebarCollapsed);
   const toggleCollapsed = () => {
@@ -125,7 +123,6 @@ export function V2Sidebar({
   };
   const setWidth = useV2WorkspaceStore((s) => s.setSidebarWidth);
   const resetWidth = useV2WorkspaceStore((s) => s.resetSidebarWidth);
-  const openSettingsModal = useV2WorkspaceStore((s) => s.openSettingsModal);
 
   const lang = useV2ThemeStore((s) => s.config.language);
   const sidebarStyle = useV2ThemeStore((s) => s.config.sidebarStyle);
@@ -174,13 +171,7 @@ export function V2Sidebar({
     onNavigate?.();
   };
 
-  const handleOpenSettings = () => {
-    openSettingsModal("connection");
-    onNavigate?.();
-  };
-
   const currentWidth = isCompact ? V2_SIDEBAR_FOLDED_WIDTH : width;
-  const settingsActive = path === "/settings" || settingsModalOpen;
 
   const renderNavRow = (item: {
     key: string;
@@ -368,12 +359,12 @@ export function V2Sidebar({
         ))}
       </nav>
 
-      {/* 底部：單一「設定中心」（與上方導覽 100% 同語彙，零重複亮金入口） */}
-      <div
-        className="shrink-0 p-2 space-y-0.5"
-        style={{ borderTop: "1px solid rgba(255, 255, 255, 0.05)" }}
-      >
-        {isCompact && (
+      {/* 收合時底部提供展開鍵（設定中心齒輪已統一收斂至頂欄右上角） */}
+      {isCompact && (
+        <div
+          className="shrink-0 p-2"
+          style={{ borderTop: "1px solid rgba(255, 255, 255, 0.05)" }}
+        >
           <V2Tooltip label={isZh ? "展開側邊欄" : "Expand sidebar"} shortcut="Ctrl+B" side="right">
             <button
               type="button"
@@ -384,19 +375,8 @@ export function V2Sidebar({
               <ChevronsRight className="size-4" />
             </button>
           </V2Tooltip>
-        )}
-
-        {renderNavRow({
-          key: "__settings__",
-          label: isZh ? "設定中心" : "Settings",
-          desc: isZh ? "連線環境 · 風控基準 · 守護排程 · MCP · 外觀" : "System, risk, watchdogs, MCP & look",
-          shortcut: "Ctrl+,",
-          icon: Settings,
-          active: settingsActive,
-          onClick: handleOpenSettings,
-          alwaysTooltip: true,
-        })}
-      </div>
+        </div>
+      )}
     </aside>
   );
 }

@@ -17,6 +17,14 @@ export type V2AppearanceSubTab = "color" | "surface" | "type" | "profiles";
 export type V2StrategyTab = "catalog" | "demo" | "local";
 export type V2StrategyTabInput = V2StrategyTab | "portfolio";
 
+/**
+ * 頂欄通知鈴鐺紅底數字徽章觸發範圍（預設僅對致命告警顯示數字）：
+ * - critical：僅致命故障／鎖定（Kill-Switch、日損鎖定、斷線、未保護／逾時、日結鏈異常）顯示紅底數字；一般警告以琥珀微點提示
+ * - alerts：全部系統告警（致命＋一般警告）均顯示紅底數字
+ * - all：系統告警＋情報引擎開啟中市場異動卡數，全部計入紅底數字
+ */
+export type V2NotificationBadgeScope = "critical" | "alerts" | "all";
+
 export function resolveStrategyTab(input?: V2StrategyTabInput | string | null): V2StrategyTab | null {
   if (!input) return null;
   if (input === "demo" || input === "local") return input;
@@ -47,6 +55,16 @@ export const V2_SIDEBAR_COLLAPSE_THRESHOLD = 136;
 
 const STORAGE_ENV = "catos_v2_env_mode_v1";
 const STORAGE_SIDEBAR = "catos_v2_sidebar_v1";
+const STORAGE_NOTIF_BADGE_SCOPE = "catos_v2_notif_badge_scope_v1";
+
+function loadNotificationBadgeScope(): V2NotificationBadgeScope {
+  if (typeof window === "undefined") return "critical";
+  try {
+    const raw = localStorage.getItem(STORAGE_NOTIF_BADGE_SCOPE);
+    if (raw === "critical" || raw === "alerts" || raw === "all") return raw;
+  } catch {}
+  return "critical";
+}
 
 interface SidebarPersist {
   collapsed: boolean;
@@ -131,6 +149,8 @@ interface V2WorkspaceStore {
   setAppearanceSubTab: (sub: V2AppearanceSubTab) => void;
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
+  notificationBadgeScope: V2NotificationBadgeScope;
+  setNotificationBadgeScope: (scope: V2NotificationBadgeScope) => void;
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
   closeAllOverlays: () => void;
@@ -254,6 +274,16 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
       settingsModalOpen: open ? false : s.settingsModalOpen,
       commandPaletteOpen: open ? false : s.commandPaletteOpen,
     })),
+
+  notificationBadgeScope: loadNotificationBadgeScope(),
+  setNotificationBadgeScope: (scope) => {
+    set({ notificationBadgeScope: scope });
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.setItem(STORAGE_NOTIF_BADGE_SCOPE, scope);
+      } catch {}
+    }
+  },
 
   commandPaletteOpen: false,
   setCommandPaletteOpen: (open) =>

@@ -2,6 +2,11 @@
 
 更新：2026-12-09。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **CatOS v2 頂欄設定齒輪移右上與可設定紅底數字通知徽章上線 `:8770`（2026-12-09，純前端零碰 `catos_lite/` 與 `catos/`，未重啟 `:8770`，未經獨立驗收）**：
+  - **頂欄右上角單一設定齒輪**：桌機將「設定中心」齒輪移至頂欄右上與通知鈴鐺並排（`V2Shell.tsx` `data-settings-trigger`，`Ctrl+,` 同步），移除 `V2Sidebar.tsx` 左下重複入口避免雙入口打架；手機維持底欄第 5 槽設定防窄螢幕擁擠。
+  - **可設定紅底白字數字通知徽章**：`v2WorkspaceStore.ts` 新增 `notificationBadgeScope`（持久化 `catos_v2_notif_badge_scope_v1`），預設 `critical`（僅對 Kill-Switch／日損鎖定／斷線／未保護／日結鏈異常顯示固定 `--bad` 珊瑚紅白字數字章＋純黑切邊，不隨紅漲綠跌反轉；僅一般警告顯示低調琥珀微點），可於設定中心「守護與通知」分頁（或從通知抽屜快捷齒輪直達）即時切換為 `alerts`（全部系統告警）或 `all`（告警＋`/api/intel-v2/cards` 開啟中市場異動卡數，逾 99 顯示 `99+`）；抽離 `systemAlerts.ts` 保持首屏零膨脹。
+  - **驗證**：`typecheck` 0 錯、`npm test`（含 `check:tokens` 與 `countSystemAlerts`/`buildSystemAlerts` 口徑一致回歸）**101/101 PASS**、`vite build` 成功（`main-BrySwlks.js` `356.23 kB` / gzip `109.39 kB`）、`wiring_audit.py` 0 異常（1,501 檔）、隔離埠 `simulation_integration_test.mjs` **14/14 PASS**、正式 `:8770` `perf:gate` **7/7 PASS**（首屏 JS `648 KB` / 0 KB Recharts、CLS `0.0025`、側欄雙向 `60 fps`、WebKit 5 頁 0 錯），並完成桌機 Chromium（`1920×1080`）＋手機 WebKit（`390×844`／`375×812`）互動與 5 張截圖目檢。未在 iPhone 真機實測，純前端未經獨立驗收。
+
 - **CatOS v2 頂欄環境跨頁聯動（A2）、情報引擎 `intel-v2` 原生工作台（A3）與 12-09 稽核低優先細項（B 組 L1–L3／L6／L8／L10）合併上線 `:8770`（2026-12-09，純前端零碰 `catos_lite/` 與 `catos/`，未重啟 `:8770`，未經獨立驗收）**：
   - **A2 頂欄環境膠囊跨頁聯動**：新增 `src/v2/lib/env-scope.ts` 區分交易環境頁與共用唯讀頁；`ModeCapsule` 於 `/strategies`、`/risk`、`/strategy/:id` 與首頁／績效即時聯動（`/strategies` 切 `local` 自動開本機模擬盤、`live` 顯示實盤程式層硬鎖橫幅；`/risk` 切 `live` 自動開實盤檢核、切 `local`/`demo` 動態重排本機 R1 與 OKX 模擬盤組合風控上下主次且兩區常駐 DOM），於 `/backtest`、`/intel-hub`、`/intel-v2/*`、`/settings` 等共用頁改顯示唯讀作用域徽章（消除誤導性三段切換器），並支援帶著 `envMode` 跨頁進入時自動對齊初始分頁。
   - **A3 情報引擎 `intel-v2` 原生 V2 工作台**：新增按需載入之 `src/adapters/intel-v2-adapter.ts`、`src/v2/pages/V2IntelEnginePage.tsx` 及 5 個純 SVG 子模組（零 Recharts），完整覆蓋 17 條唯讀 `/api/intel-v2/*` 路由（全市場雷達＋五態市況與資金費光譜、SMF 矩陣、5m→4h 異動卡與不倖存者偏差勝率證明 `/proof`、Black-76／SABR 期權實驗室含二階 Greeks 曲面與到期損益避險試算、鏈上 ETF／巨鯨／Hyperliquid 分群／六所深度／幣安多空與 CVD／LIQ 4H 實證 Fail 誠實警示，並承接總經流動性與美股板塊輪動分頁）；通知中心與指令台直達 `/intel-v2/cards`、`/intel-v2/proof`、`/intel-v2/options`、`/intel-v2/onchain`。

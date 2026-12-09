@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowUpRight,
+  Bell,
   BellRing,
   Check,
   Copy,
@@ -33,7 +34,10 @@ import {
 } from "@/adapters/ops-status-adapter";
 import type { DemoBotOverviewDTO } from "@/contracts/demo-bot";
 import { useCatStore } from "@/state/catStore";
-import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
+import {
+  useV2WorkspaceStore,
+  type V2NotificationBadgeScope,
+} from "@/v2/store/v2WorkspaceStore";
 import { useRouter } from "@/lib/router";
 import { formatDateTime, formatDecimal, formatRatioPct } from "@/lib/format";
 import { backendSyncText } from "@/lib/status-truth";
@@ -245,11 +249,35 @@ function ownerAlertStatusLabel(status: string): { label: string; tone: "ok" | "w
   }
 }
 
+const NOTIFICATION_BADGE_SCOPE_OPTIONS: ReadonlyArray<{
+  id: V2NotificationBadgeScope;
+  title: string;
+  tag?: string;
+  desc: string;
+}> = [
+  {
+    id: "critical",
+    title: "僅致命告警",
+    tag: "預設",
+    desc: "僅於 Kill-Switch、極端日損鎖定、斷線或停損未確認顯示紅底數字；一般警告改為琥珀小點。",
+  },
+  {
+    id: "alerts",
+    title: "全部系統告警",
+    desc: "致命故障與排程、看門狗、調倉警告一併計入頂欄紅底數字徽章。",
+  },
+  {
+    id: "all",
+    title: "告警＋市場異動",
+    desc: "系統告警加上情報引擎開啟中的市場異動卡數，全部顯示為頂欄紅底數字。",
+  },
+];
+
 /**
  * 設定中心「環境與系統總管」四大真實後端分頁內容（置中視窗與 /settings 全頁共用）：
  * - connection：本機服務、資料源與 OKX 模擬盤環境就緒度
  * - risk：四大策略組合 vs 單幣 Bot 風控基準對照（唯讀總覽，不取代策略／風控頁操作）
- * - ops：排程器、SoakGuard 日結守護、單幣 Guardian、情報掃描器與推播通道
+ * - ops：頂欄通知數字徽章規則、排程器、SoakGuard 日結守護、單幣 Guardian、情報掃描器與推播通道
  * - mcp：AI Agent stdio MCP 設定片段、strategies/ 目錄與核准鏈狀態
  */
 export function SystemSettingsContent({
@@ -265,6 +293,8 @@ export function SystemSettingsContent({
   const data = snapshot ?? internalSnapshot;
   const { navigate } = useRouter();
   const setPendingStrategyTab = useV2WorkspaceStore((s) => s.setPendingStrategyTab);
+  const notificationBadgeScope = useV2WorkspaceStore((s) => s.notificationBadgeScope);
+  const setNotificationBadgeScope = useV2WorkspaceStore((s) => s.setNotificationBadgeScope);
   const defaultLimits = useCatStore((s) => s.killSwitch?.default_limits ?? null);
   const killSwitch = useCatStore((s) => s.killSwitch);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -527,6 +557,96 @@ export function SystemSettingsContent({
 
     return (
       <div className="space-y-6">
+        <section>
+          <SectionHead
+            icon={Bell}
+            title="頂欄通知數字徽章"
+            right={
+              <div className="inline-flex items-center gap-2 shrink-0">
+                <span className="text-t1 text-muted-foreground">樣式</span>
+                <span
+                  aria-hidden="true"
+                  className="relative inline-grid size-7 place-items-center rounded-[8px] text-muted-foreground"
+                  style={{ background: "rgba(255,255,255,0.03)", border: "1px solid var(--v2-border)" }}
+                >
+                  <Bell className="size-4" strokeWidth={1.75} />
+                  <span
+                    className="v2-num absolute -top-1 -right-1 flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-1 text-t1 font-bold leading-none"
+                    style={{
+                      background: "var(--bad)",
+                      color: "#ffffff",
+                      boxShadow: "0 0 0 2px var(--v2-popover)",
+                    }}
+                  >
+                    9
+                  </span>
+                </span>
+              </div>
+            }
+          />
+          <p className="mb-3 text-t1 text-muted-foreground leading-relaxed">
+            選擇右上角通知鈴鐺何時顯示紅底白字數字徽章；變更後立即生效並保存於本機瀏覽器。
+          </p>
+          <div
+            role="radiogroup"
+            aria-label="頂欄通知數字徽章顯示範圍"
+            data-testid="notif-badge-scope-group"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {NOTIFICATION_BADGE_SCOPE_OPTIONS.map((opt) => {
+              const active = notificationBadgeScope === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-badge-scope-option={opt.id}
+                  onClick={() => setNotificationBadgeScope(opt.id)}
+                  className="flex flex-col items-start gap-1.5 rounded-[10px] p-3 text-left transition-colors cursor-pointer"
+                  style={{
+                    background: active ? "rgba(255, 255, 255, 0.065)" : "rgba(255, 255, 255, 0.02)",
+                    border: active ? "1px solid var(--v2-accent-ring)" : "1px solid var(--v2-border)",
+                  }}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="text-t2 font-semibold truncate"
+                        style={{ color: active ? "var(--v2-fg)" : "var(--v2-muted)" }}
+                      >
+                        {opt.title}
+                      </span>
+                      {opt.tag && (
+                        <span
+                          className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0"
+                          style={{
+                            background: "var(--v2-accent-soft)",
+                            color: "var(--v2-accent)",
+                          }}
+                        >
+                          {opt.tag}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="grid size-4 shrink-0 place-items-center rounded-full"
+                      style={{
+                        background: active ? "var(--v2-accent)" : "transparent",
+                        border: active ? "1px solid var(--v2-accent)" : "1px solid var(--v2-border-strong)",
+                        color: "var(--v2-accent-ink)",
+                      }}
+                    >
+                      {active && <Check className="size-2.5" strokeWidth={3} />}
+                    </span>
+                  </div>
+                  <p className="text-t1 text-muted-foreground leading-relaxed">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         <section>
           <SectionHead
             icon={Timer}

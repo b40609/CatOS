@@ -88,11 +88,117 @@ test('useV2WorkspaceStore keeps overlays mutually exclusive and handles pendingS
   assert.equal(store.getState().pendingStrategyTab, null);
 });
 
-test('top bar removes appearance sliders button and adds explicit layout label', async () => {
+test('top bar hosts settings gear and red count badge while sidebar removes duplicate settings entry', async () => {
   const shellSrc = await fs.readFile(path.join(frontend, 'src/v2/components/V2Shell.tsx'), 'utf8');
+  const sidebarSrc = await fs.readFile(path.join(frontend, 'src/v2/components/V2Sidebar.tsx'), 'utf8');
+  const settingsSrc = await fs.readFile(path.join(frontend, 'src/v2/components/SystemSettingsContent.tsx'), 'utf8');
+  const notifSrc = await fs.readFile(path.join(frontend, 'src/v2/components/V2NotificationCenter.tsx'), 'utf8');
+
   assert.ok(!shellSrc.includes('data-appearance-trigger'), 'top bar must not render standalone appearance trigger');
+  assert.ok(shellSrc.includes('data-settings-trigger'), 'top bar must host the desktop settings gear trigger');
   assert.ok(shellSrc.includes('useNotificationAlertBadge'), 'bell badge must consume unified real alert badge');
+  assert.ok(shellSrc.includes('data-testid="notif-alert-badge"'), 'bell must support high-contrast numeric counter badge');
+  assert.ok(shellSrc.includes('background: "var(--bad)"'), 'numeric alert badge must use fixed --bad red independent of tw/intl PnL colors');
   assert.ok(shellSrc.includes('版面'), 'overview layout trigger must include explicit text label');
+  assert.ok(!sidebarSrc.includes('key: "__settings__"'), 'sidebar must not duplicate the top-right settings center entry');
+  assert.ok(settingsSrc.includes('data-testid="notif-badge-scope-group"'), 'settings center ops tab must expose badge scope selector');
+  assert.ok(notifSrc.includes('data-testid="notif-badge-settings-btn"'), 'notification center must offer quick shortcut to badge settings');
+});
+
+test('notificationBadgeScope defaults to critical, persists changes, and drives tiered badge display', async () => {
+  globalThis.localStorage.clear();
+  server.moduleGraph.invalidateAll();
+  const wsMod = await server.ssrLoadModule('/src/v2/store/v2WorkspaceStore.ts');
+  const badgeMod = await server.ssrLoadModule('/src/v2/hooks/useNotificationAlertBadge.ts');
+
+  const store = wsMod.useV2WorkspaceStore;
+  assert.equal(store.getState().notificationBadgeScope, 'critical', 'default badge scope must be critical-only');
+
+  store.getState().setNotificationBadgeScope('alerts');
+  assert.equal(store.getState().notificationBadgeScope, 'alerts');
+  assert.equal(globalThis.localStorage.getItem('catos_v2_notif_badge_scope_v1'), 'alerts');
+
+  store.getState().setNotificationBadgeScope('all');
+  assert.equal(globalThis.localStorage.getItem('catos_v2_notif_badge_scope_v1'), 'all');
+
+  // Re-evaluate store after invalid localStorage payload: must safely fall back to critical
+  globalThis.localStorage.setItem('catos_v2_notif_badge_scope_v1', 'unknown-mode');
+  server.moduleGraph.invalidateAll();
+  const wsModReloaded = await server.ssrLoadModule('/src/v2/store/v2WorkspaceStore.ts');
+  assert.equal(wsModReloaded.useV2WorkspaceStore.getState().notificationBadgeScope, 'critical');
+
+  // Critical-only (default): critical -> numeric count, warning-only -> quiet dot, intel-only -> none
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 0, warnCount: 0, intelCardCount: 45 }, 'critical'),
+    { mode: 'none', count: 0, label: '', tone: 'info' },
+  );
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 0, warnCount: 3, intelCardCount: 45 }, 'critical'),
+    { mode: 'dot', count: 3, label: '', tone: 'warn' },
+  );
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 2, warnCount: 3, intelCardCount: 45 }, 'critical'),
+    { mode: 'count', count: 2, label: '2', tone: 'critical' },
+  );
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 120, warnCount: 0, intelCardCount: 0 }, 'critical'),
+    { mode: 'count', count: 120, label: '99+', tone: 'critical' },
+  );
+
+  // Alerts (critical + warn)
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 0, warnCount: 4, intelCardCount: 45 }, 'alerts'),
+    { mode: 'count', count: 4, label: '4', tone: 'warn' },
+  );
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 1, warnCount: 4, intelCardCount: 45 }, 'alerts'),
+    { mode: 'count', count: 5, label: '5', tone: 'critical' },
+  );
+
+  // All (critical + warn + open intel cards)
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 0, warnCount: 0, intelCardCount: 9 }, 'all'),
+    { mode: 'count', count: 9, label: '9', tone: 'info' },
+  );
+  assert.deepEqual(
+    badgeMod.computeNotificationBadgeDisplay({ criticalCount: 1, warnCount: 2, intelCardCount: 105 }, 'all'),
+    { mode: 'count', count: 108, label: '99+', tone: 'critical' },
+  );
+
+  // Verify lightweight countSystemAlerts stays strictly in parity with buildSystemAlerts
+  const alertsMod = await server.ssrLoadModule('/src/v2/hooks/systemAlerts.ts');
+  const sampleState = {
+    instances: {
+      kill_switch_engaged: true,
+      disaster_latched: true,
+      disaster_daily_loss_pct: 20,
+      spot_permission_missing: true,
+      scheduler: { thread_alive: false },
+      instances: [{ strategy_id: 's1', label: 'S1', state: 'running', last_run: { ok: false, error: 'timeout' } }],
+    },
+    demoBot: {
+      current: { state: 'running', unprotected: true, stale: true, run_id: 'abcdef123456' },
+      watch: { guardian: { findings: [{ problem: 'gap', message: 'bar gap' }] } },
+    },
+    opsStatus: {
+      status: 'ok',
+      data: {
+        soak_guard: {
+          attestations: { exists: true, chain_ok: false, errors: ['broken'] },
+          last_check: { available: true, problems: ['stale'] },
+          dev_pause: { active: true, reason: 'maint' },
+        },
+      },
+    },
+    restartRequired: true,
+    intelCards: null,
+    intelStatus: null,
+    lastUpdated: null,
+  };
+  const built = alertsMod.buildSystemAlerts({ engaged: true }, { status: 'error', detail: 'down' }, sampleState);
+  const counted = badgeMod.countSystemAlerts({ engaged: true }, { status: 'error', detail: 'down' }, sampleState);
+  assert.equal(counted.criticalCount, built.filter((a) => a.severity === 'critical').length);
+  assert.equal(counted.warnCount, built.filter((a) => a.severity === 'warn').length);
 });
 
 test('notification center removes fake localStorage wallets and placeholder news tab', async () => {

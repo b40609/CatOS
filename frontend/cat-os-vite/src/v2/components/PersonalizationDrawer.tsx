@@ -62,7 +62,7 @@ export const SETTINGS_CENTER_NAV: ReadonlyArray<{
 }> = [
   { id: "connection", labelZh: "連線與環境", shortZh: "連線", labelEn: "Connection", icon: Server },
   { id: "risk", labelZh: "風控基準", shortZh: "風控", labelEn: "Risk Rules", icon: ShieldCheck },
-  { id: "ops", labelZh: "排程與守護", shortZh: "守護", labelEn: "Watchdogs", icon: Timer },
+  { id: "ops", labelZh: "守護與通知", shortZh: "通知", labelEn: "Alerts & Ops", icon: Timer },
   { id: "mcp", labelZh: "AI Agent / MCP", shortZh: "MCP", labelEn: "Agent MCP", icon: Cpu },
   { id: "appearance", labelZh: "外觀與顯示", shortZh: "外觀", labelEn: "Appearance", icon: Palette },
 ];
@@ -108,7 +108,7 @@ function isSafeExternalTarget(target: Node | null): boolean {
 
 /**
  * 統一設定中心（環境與系統總管為主，外觀個人化收斂為最後一頁並提供浮動小窗即時預覽）：
- * - 左下設定中心 / Ctrl+, → 置中雙欄設定中心（桌機）或完整 5 分頁 Bottom Sheet（手機）
+ * - 右上角設定齒輪 / Ctrl+, → 置中雙欄設定中心（桌機）或完整 5 分頁 Bottom Sheet（手機）
  * - 外觀與顯示分頁內提供「浮動預覽窗」按鈕：縮成無暗幕可拖曳工具窗，即時透視底層畫面微調顏色與材質
  */
 export function PersonalizationDrawer() {

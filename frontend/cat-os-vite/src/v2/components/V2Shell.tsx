@@ -85,6 +85,32 @@ export function V2Shell({ children }: V2ShellProps) {
   const isDashboard = path === "/";
   const isDesktopDashboard = isDashboard && !isMobile;
   const isFloatingSidebar = !isMobile && themeCfg.sidebarStyle === "floating";
+  const settingsActive = settingsModalOpen || path === "/settings";
+  const badgeCutoutShadow = "0 0 0 2px var(--v2-shell-topbar-bg, var(--v2-bg))";
+
+  const notifTooltip = (() => {
+    if (alertBadge.display.mode === "count") {
+      if (alertBadge.scope === "critical") {
+        return isZh
+          ? `通知與告警（${alertBadge.display.count} 項致命告警）`
+          : `Critical alerts (${alertBadge.display.count})`;
+      }
+      if (alertBadge.scope === "all" && alertBadge.intelCardCount > 0) {
+        return isZh
+          ? `通知與告警（告警 ${alertBadge.badgeCount} · 異動 ${alertBadge.intelCardCount}）`
+          : `Alerts (${alertBadge.badgeCount}) · Signals (${alertBadge.intelCardCount})`;
+      }
+      return isZh
+        ? `通知與告警（${alertBadge.display.count} 項待注意）`
+        : `Alerts (${alertBadge.display.count})`;
+    }
+    if (alertBadge.display.mode === "dot") {
+      return isZh
+        ? `通知與告警（${alertBadge.warnCount} 項警告）`
+        : `Warnings (${alertBadge.warnCount})`;
+    }
+    return isZh ? "通知與告警" : "Notifications & Alerts";
+  })();
 
   // 切換頁時自動關閉手機側選單
   useEffect(() => {
@@ -336,18 +362,18 @@ export function V2Shell({ children }: V2ShellProps) {
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0 pr-0.5">
             {isMobile && (
               <V2IconButton
                 tooltip={isZh ? "搜尋指令" : "Command"}
                 onClick={() => setCommandPaletteOpen(true)}
-                className="v2-icon-hover"
+                className="v2-icon-hover touch-hit"
               >
                 <Search className="size-4" />
               </V2IconButton>
             )}
 
-            {/* 總覽專屬：桌機多窗版面與卡片（加上明確文字標籤，避免與全域 App 選單或外觀設定混淆） */}
+            {/* 總覽專屬：桌機多窗版面與卡片（加上明確文字標籤，避免與全域設定混淆） */}
             {isDashboard && !isMobile && (
               <V2Tooltip
                 label={isZh ? "總覽版面與卡片" : "Dashboard Layout"}
@@ -374,28 +400,60 @@ export function V2Shell({ children }: V2ShellProps) {
               </V2Tooltip>
             )}
 
-            {/* 系統告警與通知中心（聚合全系統真實紅點；外觀個人化已統一收斂至左下「設定中心」） */}
+            {/* 桌機頂欄單一設定中心入口（移至右上角與鈴鐺並排；手機由底欄第 5 槽承接避免雙入口與窄屏擁擠） */}
+            {!isMobile && (
+              <V2IconButton
+                data-settings-trigger
+                active={settingsActive}
+                tooltip={isZh ? "設定中心" : "Settings"}
+                tooltipDesc={
+                  isZh
+                    ? "連線環境 · 風控基準 · 守護排程與徽章 · MCP · 外觀"
+                    : "System, risk, watchdogs, badges, MCP & look"
+                }
+                shortcut="Ctrl+,"
+                onClick={() => {
+                  if (settingsModalOpen) setSettingsModalOpen(false);
+                  else openSettingsModal("connection");
+                }}
+                className="v2-icon-hover"
+              >
+                <Settings className="size-[18px]" strokeWidth={1.75} />
+              </V2IconButton>
+            )}
+
+            {/* 系統告警與通知中心（預設僅對致命告警顯示紅底白字數字章、一般警告顯示琥珀微點，可於設定中心切換範圍） */}
             <V2IconButton
               data-notifications-trigger
               active={notificationsOpen}
-              tooltip={
-                alertBadge.badgeCount > 0
-                  ? isZh
-                    ? `通知與告警（${alertBadge.badgeCount} 項待注意）`
-                    : `Alerts (${alertBadge.badgeCount})`
-                  : isZh
-                  ? "通知與告警"
-                  : "Notifications & Alerts"
-              }
+              tooltip={notifTooltip}
               onClick={() => setNotificationsOpen(!notificationsOpen)}
-              className="v2-icon-hover"
+              className="v2-icon-hover touch-hit"
             >
-              <Bell className="size-4" />
-              {alertBadge.badgeCount > 0 && (
+              <Bell className="size-[18px]" strokeWidth={1.75} />
+              {alertBadge.display.mode === "count" && (
+                <span
+                  data-testid="notif-alert-badge"
+                  data-badge-scope={alertBadge.scope}
+                  className="v2-num pointer-events-none absolute -top-0.5 -right-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-t1 font-bold leading-none"
+                  style={{
+                    background: "var(--bad)",
+                    color: "#ffffff",
+                    boxShadow: badgeCutoutShadow,
+                  }}
+                >
+                  {alertBadge.display.label}
+                </span>
+              )}
+              {alertBadge.display.mode === "dot" && (
                 <span
                   data-testid="notif-alert-dot"
-                  className="absolute top-1.5 right-1.5 size-2 rounded-full"
-                  style={{ background: alertBadge.hasCritical ? "var(--v2-down)" : "var(--v2-warn)" }}
+                  data-badge-scope={alertBadge.scope}
+                  className="pointer-events-none absolute top-1 right-1 size-2 rounded-full"
+                  style={{
+                    background: "var(--v2-warn)",
+                    boxShadow: badgeCutoutShadow,
+                  }}
                 />
               )}
             </V2IconButton>
