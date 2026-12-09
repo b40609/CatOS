@@ -17,6 +17,7 @@ import type { LiveOkxTickerRow } from "@/adapters/pro-analytics-adapter";
 import { STRATEGY_SHORT_NAME } from "@/lib/portfolio-dashboard";
 import { STRATEGY_COLOR, type StrategyInstance } from "@/adapters/strategy-instances-adapter";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
+import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { usePresence } from "@/v2/hooks/usePresence";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
@@ -100,6 +101,10 @@ export function ChartLayersPopover({
   isPortfolio = true,
 }: ChartLayersPopoverProps) {
   const rosterBots = useV2BotRosterStore((s) => s.bots);
+  const colorConvention = useV2ThemeStore((s) => s.config.colorConvention);
+  const isTw = colorConvention === "tw";
+  const upHex = isTw ? "#F05A67" : "#24C98B";
+  const downHex = isTw ? "#24C98B" : "#F05A67";
 
   const [open, setOpen] = useState(false);
   const { mounted, state: popState } = usePresence(open, 150);
@@ -296,7 +301,7 @@ export function ChartLayersPopover({
         desc: "於主圖下方同步展開回撤面積與最大回撤 MaxDD 標註",
         keywords: "水下 回撤 副圖 drawdown maxdd underwater",
         icon: TrendingDown,
-        accent: "#D95360",
+        accent: downHex,
         checked: flags.showDrawdown,
       },
       {
@@ -309,7 +314,7 @@ export function ChartLayersPopover({
         checked: flags.showHwm,
       },
     ],
-    [flags.showRiskLines, flags.showDrawdown, flags.showHwm, isPortfolio]
+    [flags.showRiskLines, flags.showDrawdown, flags.showHwm, isPortfolio, downHex]
   );
 
   const advToggleRows = useMemo(
@@ -320,7 +325,7 @@ export function ChartLayersPopover({
         desc: "在曲線精準標註真實買入 ▲ 與賣出 ▼ 執行位置",
         keywords: "成交 買賣 打點 標記 fills markers orders",
         icon: Activity,
-        accent: "#35B37E",
+        accent: upHex,
         checked: flags.showFills,
         disabled: false,
       },
@@ -343,12 +348,12 @@ export function ChartLayersPopover({
         desc: "以等比對數縱軸檢視長期複利走勢（比較模式時自動切換）",
         keywords: "對數 座標 log scale 複利",
         icon: Layers,
-        accent: "#9E8CE8",
+        accent: "#B9C2CF",
         checked: flags.logScale,
         disabled: false,
       },
     ],
-    [flags.showFills, flags.showAlpha, flags.logScale, overlays]
+    [flags.showFills, flags.showAlpha, flags.logScale, overlays, upHex]
   );
 
   const matchingToggles = useMemo(() => {

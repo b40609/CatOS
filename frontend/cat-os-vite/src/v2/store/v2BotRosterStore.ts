@@ -36,12 +36,12 @@ export interface V2TraderBot {
 export const BOT_COLOR_PALETTE = [
   { name: "香檳金", hex: "#C8A96E" },
   { name: "冰湖藍", hex: "#6EA8E5" },
-  { name: "星雲紫", hex: "#9E8CE8" },
+  { name: "琥珀金", hex: "#DF9452" },
   { name: "蘇黎世翠", hex: "#35B37E" },
-  { name: "琥珀銅", hex: "#DF9452" },
   { name: "青晶", hex: "#4CC3D1" },
-  { name: "玫瑰紅", hex: "#DC6A7D" },
   { name: "鉑晶銀", hex: "#B9C2CF" },
+  { name: "玫瑰紅", hex: "#DC6A7D" },
+  { name: "霧鋼藍", hex: "#8B9BB4" },
 ] as const;
 
 export const DEFAULT_TRADER_BOTS: V2TraderBot[] = [
@@ -70,7 +70,7 @@ export const DEFAULT_TRADER_BOTS: V2TraderBot[] = [
     name: "Polaris · 輪動官",
     role: "十幣強弱跨截面動能交易員",
     icon: "orbit",
-    color: "#9E8CE8",
+    color: "#DF9452",
     strategyId: "xsmom_14d_stagger7",
     isDefault: true,
     createdAt: "2026-12-08",
@@ -88,15 +88,42 @@ export const DEFAULT_TRADER_BOTS: V2TraderBot[] = [
 ];
 
 const STORAGE_BOTS_KEY = "catos_v2_trader_bots_v1";
+const STORAGE_BOTS_AMBER_MIGRATED_KEY = "catos_v2_bots_polaris_amber_v1";
 
 function loadInitialBots(): V2TraderBot[] {
   if (typeof window === "undefined") return DEFAULT_TRADER_BOTS.map((b) => ({ ...b }));
   try {
     const raw = localStorage.getItem(STORAGE_BOTS_KEY);
-    if (!raw) return DEFAULT_TRADER_BOTS.map((b) => ({ ...b }));
+    const migrated = localStorage.getItem(STORAGE_BOTS_AMBER_MIGRATED_KEY) === "1";
+    if (!raw) {
+      if (!migrated) localStorage.setItem(STORAGE_BOTS_AMBER_MIGRATED_KEY, "1");
+      return DEFAULT_TRADER_BOTS.map((b) => ({ ...b }));
+    }
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) {
+      if (!migrated) localStorage.setItem(STORAGE_BOTS_AMBER_MIGRATED_KEY, "1");
       return DEFAULT_TRADER_BOTS.map((b) => ({ ...b }));
+    }
+    // 一次性預設升級：僅將尚未被使用者自訂過之原廠 Polaris 舊紫色 (#9E8CE8) 平滑升級為琥珀金 (#DF9452)
+    if (!migrated) {
+      let changed = false;
+      const upgraded = parsed.map((b: V2TraderBot) => {
+        if (
+          b &&
+          (b.id === "bot-polaris" || (b.isDefault && b.strategyId === "xsmom_14d_stagger7")) &&
+          typeof b.color === "string" &&
+          b.color.toUpperCase() === "#9E8CE8"
+        ) {
+          changed = true;
+          return { ...b, color: "#DF9452" };
+        }
+        return b;
+      });
+      if (changed) {
+        localStorage.setItem(STORAGE_BOTS_KEY, JSON.stringify(upgraded));
+      }
+      localStorage.setItem(STORAGE_BOTS_AMBER_MIGRATED_KEY, "1");
+      return upgraded;
     }
     return parsed;
   } catch {
@@ -108,6 +135,7 @@ function persistBots(list: V2TraderBot[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_BOTS_KEY, JSON.stringify(list));
+    localStorage.setItem(STORAGE_BOTS_AMBER_MIGRATED_KEY, "1");
   } catch {}
 }
 

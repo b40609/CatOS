@@ -366,6 +366,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const lang = useV2ThemeStore((s) => s.config.language);
+  const colorConvention = useV2ThemeStore((s) => s.config.colorConvention);
   const rawFontScale = useV2ThemeStore((s) => s.config.fontScale);
   const fontScale =
     Number.isFinite(rawFontScale) && rawFontScale > 0
@@ -374,6 +375,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
         : rawFontScale
       : 1;
   const isZh = lang !== "en";
+  const isTw = colorConvention === "tw";
+  const upHex = isTw ? "#F05A67" : "#24C98B";
+  const downHex = isTw ? "#24C98B" : "#F05A67";
 
   const [range, setRange] = useState<RangeKey>("ALL");
   const [overlays, setOverlays] = useState<OverlaySymbolItem[]>([]);
@@ -905,7 +909,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
           rLines.push({
             label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
             yVal: -hardLimitPct,
-            color: "#D95360",
+            color: downHex,
             dashed: false,
           });
         }
@@ -940,7 +944,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
             rLines.push({
               label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
               yVal: dayBaseline * (1 - hardLimitPct / 100),
-              color: "#D95360",
+              color: downHex,
               dashed: false,
             });
           }
@@ -999,6 +1003,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
     softLimitPct,
     hardLimitPct,
     plotH,
+    downHex,
   ]);
 
   const toXByTime = (t: number) =>
@@ -1319,7 +1324,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
       items.push({
         id: "layer:dd",
         label: "回撤",
-        color: "#D95360",
+        color: downHex,
         valueText: `${maxDdPct.toFixed(2)}%`,
         isolatable: showDdPane,
         onRemove: () => handleUpdateFlags({ showDrawdown: false }),
@@ -1339,7 +1344,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
       items.push({
         id: "layer:fills",
         label: "成交",
-        color: "#35B37E",
+        color: upHex,
         valueText: `${fillDots.length}`,
         onRemove: () => handleUpdateFlags({ showFills: false }),
       });
@@ -1361,7 +1366,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
       items.push({
         id: "layer:log",
         label: "對數軸",
-        color: "#9E8CE8",
+        color: "#B9C2CF",
         isolatable: false,
         onRemove: () => handleUpdateFlags({ logScale: false }),
       });
@@ -1381,6 +1386,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
     fillDots.length,
     alphaSeries,
     compareMode,
+    upHex,
+    downHex,
   ]);
 
   const maskMoney = (v: number | null, sign = false) =>
@@ -2072,7 +2079,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         (fig?.upl ?? 0) > 0
                           ? "var(--v2-up)"
                           : (fig?.upl ?? 0) < 0
-                          ? "rgba(240, 90, 103, 0.92)"
+                          ? "var(--v2-down)"
                           : "var(--v2-fg)",
                     }}
                   >
@@ -2255,7 +2262,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     <div
                       className="v2-num mt-0.5 text-t2 font-semibold truncate"
                       style={{
-                        color: maxDdPct < -0.05 ? "rgba(240, 90, 103, 0.92)" : "var(--v2-muted)",
+                        color: maxDdPct < -0.05 ? "var(--v2-down)" : "var(--v2-muted)",
                       }}
                     >
                       {maxDdPct.toFixed(2)}%
@@ -2451,8 +2458,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       <stop offset="100%" stopColor={mainStroke} stopOpacity="0.0" />
                     </linearGradient>
                     <linearGradient id="v2DdGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#F05A67" stopOpacity="0.06" />
-                      <stop offset="100%" stopColor="#F05A67" stopOpacity="0.34" />
+                      <stop offset="0%" stopColor={downHex} stopOpacity="0.06" />
+                      <stop offset="100%" stopColor={downHex} stopOpacity="0.34" />
                     </linearGradient>
                   </defs>
 
@@ -2619,7 +2626,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       <polygon
                         key={dot.id}
                         points={pts}
-                        fill={isBuy ? "#35B37E" : "#D95360"}
+                        fill={isBuy ? upHex : downHex}
                         stroke="#090A0D"
                         strokeWidth="1"
                         opacity={seriesOpacity("layer:fills", 0.95)}
@@ -2830,7 +2837,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       <text
                         x={padL + plotW + 8}
                         y={ddTop + ddH}
-                        fill="#D95360"
+                        fill={downHex}
                         fontSize="9.5"
                         fontFamily="var(--v2-font-mono)"
                       >
@@ -2841,7 +2848,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         <path
                           d={ddLineD}
                           fill="none"
-                          stroke="#D95360"
+                          stroke={downHex}
                           strokeWidth="1.35"
                           strokeLinejoin="round"
                         />
@@ -2851,7 +2858,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           cx={toX(maxDdIdx)}
                           cy={toDdY(maxDdPct)}
                           r="3"
-                          fill="#D95360"
+                          fill={downHex}
                           stroke="#090A0D"
                           strokeWidth="1"
                         />
@@ -2916,7 +2923,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           cy={toDdY(drawdownValues[activeIdx])}
                           r="3.2"
                           fill="var(--v2-bg)"
-                          stroke="#D95360"
+                          stroke={downHex}
                           strokeWidth="2"
                         />
                       )}
@@ -3020,11 +3027,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
 
                         {showDdPane && drawdownValues[activeIdx] !== undefined && (
                           <div className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1.5" style={{ color: "#D95360" }}>
-                              <span className="size-1.5 rounded-full" style={{ background: "#D95360" }} />
+                            <span className="inline-flex items-center gap-1.5" style={{ color: downHex }}>
+                              <span className="size-1.5 rounded-full" style={{ background: downHex }} />
                               <span>當下回撤</span>
                             </span>
-                            <span className="v2-num" style={{ color: "#D95360" }}>
+                            <span className="v2-num" style={{ color: downHex }}>
                               {drawdownValues[activeIdx].toFixed(2)}%
                             </span>
                           </div>

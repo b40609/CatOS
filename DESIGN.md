@@ -20,10 +20,10 @@ colors:
   semantic-down: "#f05a67"
   semantic-warn: "#ebb052"
   semantic-info: "#62a0ea"
-  allocation-btc: "#f08a3e"
-  allocation-eth: "#8b8df8"
-  allocation-sol: "#4b91f1"
-  allocation-arb: "#f5b942"
+  allocation-btc: "#df9452"
+  allocation-eth: "#6ea8e5"
+  allocation-sol: "#4cc3d1"
+  allocation-arb: "#c8a96e"
   allocation-cash: "#525560"
   border-inner: "rgba(255, 255, 255, 0.048)"
   border-subtle: "rgba(255, 255, 255, 0.07)"
@@ -155,7 +155,7 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 - **警示、資訊與固定健康色**（`--v2-warn`、`--v2-info`、`--ok`、`--bad`）：`--v2-warn` 標示快照逾時、曝險 `>= 80%` 與已暫停；`--ok`／`--bad` 固定代表系統正常／故障與實盤硬鎖，不隨漲跌設定互換。
 
 ### Tertiary
-- **跨卡同步曲線色**：定義於 `frontend/cat-os-vite/src/adapters/strategy-instances-adapter.ts`（`STRATEGY_COLOR`：`core_tsmom_1d` `#e8b45e`、`donchian_ens_9` `#7faee2`、`xsmom_14d_stagger7` `#8b8df8`、`carry_3_spot_swap` `#10b981`）、`frontend/cat-os-vite/src/v2/store/v2BotRosterStore.ts`（`BOT_COLOR_PALETTE`）與 `v2.css`（`--allocation-btc`..`--allocation-cash`），僅用於曲線、圓環、細條與極小策略色點。
+- **跨卡同步曲線色**：定義於 `frontend/cat-os-vite/src/adapters/strategy-instances-adapter.ts`（`STRATEGY_COLOR`：`core_tsmom_1d` `#C8A96E`、`donchian_ens_9` `#6EA8E5`、`xsmom_14d_stagger7` `#DF9452`、`carry_3_spot_swap` `#35B37E`）、`frontend/cat-os-vite/src/v2/store/v2BotRosterStore.ts`（`BOT_COLOR_PALETTE`）與 `v2.css`（`--allocation-btc`..`--allocation-cash`），僅用於曲線、圓環、細條與極小策略色點。
 
 ### Neutral
 - **黑曜石表面**：`--v2-bg`（畫布／頂欄）、`--v2-leaf-bg`（總覽葉片卡／浮島側欄）、`--v2-sidebar`（手機底欄／彈窗底列）、`--v2-surface`（`.v2-card`／`.panel`／輸入框）、`--v2-popover`（選單／Modal／Tooltip）、`--v2-surface-raised`（抬升容器／展開抽屜）。

@@ -137,10 +137,10 @@
   --sidebar-accent-foreground: var(--v2-fg);
   --sidebar-border: var(--v2-border);
   --sidebar-ring: var(--v2-accent-ring);
-  --allocation-btc: #f08a3e;
-  --allocation-eth: #8b8df8;
-  --allocation-sol: #4b91f1;
-  --allocation-arb: #f5b942;
+  --allocation-btc: #df9452;
+  --allocation-eth: #6ea8e5;
+  --allocation-sol: #4cc3d1;
+  --allocation-arb: #c8a96e;
   --allocation-cash: #525560;
   --radius: var(--v2-radius);
 

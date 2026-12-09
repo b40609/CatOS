@@ -48,11 +48,11 @@ export function fmtShortTime(ms: number | null | undefined): string {
 }
 
 export const REGIME_COLORS: Record<string, { fg: string; bg: string }> = {
-  順勢漲: { fg: "var(--v2-up)", bg: "rgba(36, 201, 139, 0.14)" },
+  順勢漲: { fg: "var(--v2-up)", bg: "var(--v2-up-soft)" },
   漲勢衰竭: { fg: "#e0a84b", bg: "rgba(224, 168, 75, 0.14)" },
   分化: { fg: "#8ba6d9", bg: "rgba(139, 166, 217, 0.14)" },
-  跌勢衰竭: { fg: "#b79cf8", bg: "rgba(183, 156, 248, 0.14)" },
-  順勢跌: { fg: "var(--v2-down)", bg: "rgba(240, 90, 103, 0.14)" },
+  跌勢衰竭: { fg: "#4cc3d1", bg: "rgba(76, 195, 209, 0.14)" },
+  順勢跌: { fg: "var(--v2-down)", bg: "var(--v2-down-soft)" },
 };
 
 export const CLOSE_REASON_ZH: Record<string, string> = {
@@ -73,19 +73,19 @@ export const EXCHANGE_LABEL_ZH: Record<string, string> = {
 
 export const GRADE_STYLE: Record<string, { fg: string; bg: string }> = {
   S: { fg: "var(--v2-accent)", bg: "rgba(200, 169, 110, 0.18)" },
-  A: { fg: "var(--v2-up)", bg: "rgba(36, 201, 139, 0.16)" },
+  A: { fg: "var(--v2-up)", bg: "var(--v2-up-soft)" },
   B: { fg: "var(--v2-fg)", bg: "rgba(255, 255, 255, 0.08)" },
   C: { fg: "#e0a84b", bg: "rgba(224, 168, 75, 0.14)" },
-  D: { fg: "var(--v2-down)", bg: "rgba(240, 90, 103, 0.14)" },
+  D: { fg: "var(--v2-down)", bg: "var(--v2-down-soft)" },
 };
 
 export function trendCellTone(v: number | undefined): { fg: string; bg: string } {
   if (v === undefined || !Number.isFinite(v)) {
     return { fg: "var(--v2-muted)", bg: "rgba(255, 255, 255, 0.04)" };
   }
-  if (v >= 50) return { fg: "var(--v2-up)", bg: "rgba(36, 201, 139, 0.18)" };
-  if (v > 0) return { fg: "#7de2b7", bg: "rgba(36, 201, 139, 0.09)" };
-  if (v <= -50) return { fg: "var(--v2-down)", bg: "rgba(240, 90, 103, 0.18)" };
-  if (v < 0) return { fg: "#f39da5", bg: "rgba(240, 90, 103, 0.09)" };
+  if (v >= 50) return { fg: "var(--v2-up)", bg: "color-mix(in srgb, var(--v2-up) 18%, transparent)" };
+  if (v > 0) return { fg: "color-mix(in srgb, var(--v2-up) 78%, var(--v2-fg))", bg: "color-mix(in srgb, var(--v2-up) 9%, transparent)" };
+  if (v <= -50) return { fg: "var(--v2-down)", bg: "color-mix(in srgb, var(--v2-down) 18%, transparent)" };
+  if (v < 0) return { fg: "color-mix(in srgb, var(--v2-down) 78%, var(--v2-fg))", bg: "color-mix(in srgb, var(--v2-down) 9%, transparent)" };
   return { fg: "var(--v2-muted)", bg: "rgba(255, 255, 255, 0.05)" };
 }

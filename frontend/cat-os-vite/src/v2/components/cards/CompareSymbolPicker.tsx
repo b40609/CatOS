@@ -15,14 +15,14 @@ export interface OverlaySymbolItem {
 }
 
 const COMPARE_PALETTE = [
-  "#E6A94B", // 暖琥珀金
+  "#DF9452", // 琥珀金
   "#6EA8E5", // 冰湖藍
-  "#A28DF0", // 薰衣草紫
+  "#4CC3D1", // 青晶
   "#4BC79A", // 薄荷翡翠
+  "#C8A96E", // 香檳金
   "#E57C92", // 玫瑰珊瑚
-  "#5AC8D8", // 青晶
-  "#D49A6A", // 暖銅
   "#B8C4D4", // 鉑銀
+  "#8B9BB4", // 霧鋼藍
 ];
 
 interface MarketCandidate {

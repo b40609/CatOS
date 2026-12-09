@@ -108,6 +108,12 @@ function PerformanceInner() {
   const events = useCatStore((s) => s.events);
   const rosterBots = useV2BotRosterStore((s) => s.bots);
   const isZh = useV2ThemeStore((s) => s.config.language) !== "en";
+  const colorConvention = useV2ThemeStore((s) => s.config.colorConvention);
+  const isTw = colorConvention === "tw";
+  const upRgb = isTw ? "240, 90, 103" : "36, 201, 139";
+  const downRgb = isTw ? "36, 201, 139" : "240, 90, 103";
+  const upTintText = isTw ? "#F3A3AC" : "#8EE4BC";
+  const downTintText = isTw ? "#8EE4BC" : "#F3A3AC";
 
   const [heatMode, setHeatMode] = useState<"pnl" | "fills">("pnl");
 
@@ -535,15 +541,15 @@ function PerformanceInner() {
                       const bg = !row
                         ? "rgba(244,236,220,0.025)"
                         : isPos
-                        ? "rgba(53, 179, 126, 0.11)"
-                        : "rgba(217, 83, 96, 0.12)";
+                        ? `rgba(${upRgb}, 0.11)`
+                        : `rgba(${downRgb}, 0.12)`;
                       const border = isSelected
                         ? "1px solid var(--v2-accent)"
                         : !row
                         ? "1px solid var(--v2-border)"
                         : isPos
-                        ? "1px solid rgba(53, 179, 126, 0.28)"
-                        : "1px solid rgba(217, 83, 96, 0.28)";
+                        ? `1px solid rgba(${upRgb}, 0.28)`
+                        : `1px solid rgba(${downRgb}, 0.28)`;
 
                       return (
                         <button
@@ -644,8 +650,8 @@ function PerformanceInner() {
                   style={{
                     background:
                       selectedDay.dayPnl >= 0
-                        ? "rgba(53, 179, 126, 0.14)"
-                        : "rgba(217, 83, 96, 0.14)",
+                        ? "var(--v2-up-soft)"
+                        : "var(--v2-down-soft)",
                     color: selectedDay.dayPnl >= 0 ? "var(--v2-up)" : "var(--v2-down)",
                   }}
                 >
@@ -731,8 +737,8 @@ function PerformanceInner() {
                                   className="v2-num rounded px-1 py-0.5 font-semibold"
                                   style={{
                                     background: isBuy
-                                      ? "rgba(53, 179, 126, 0.14)"
-                                      : "rgba(217, 83, 96, 0.14)",
+                                      ? "var(--v2-up-soft)"
+                                      : "var(--v2-down-soft)",
                                     color: isBuy ? "var(--v2-up)" : "var(--v2-down)",
                                   }}
                                 >
@@ -835,10 +841,10 @@ function PerformanceInner() {
                             style={{
                               background:
                                 inst.state === "running"
-                                  ? "rgba(53, 179, 126, 0.14)"
+                                  ? "rgba(36, 201, 139, 0.14)"
                                   : "rgba(244, 236, 220, 0.08)",
                               color:
-                                inst.state === "running" ? "var(--v2-up)" : "var(--v2-muted)",
+                                inst.state === "running" ? "var(--ok)" : "var(--v2-muted)",
                             }}
                           >
                             {INSTANCE_STATE_LABEL[inst.state] ?? inst.state}
@@ -929,15 +935,15 @@ function PerformanceInner() {
                             const alpha = Math.min(0.45, Math.max(0.08, Math.abs(val) / 8));
                             const bg =
                               val >= 0
-                                ? `rgba(53, 179, 126, ${alpha.toFixed(2)})`
-                                : `rgba(217, 83, 96, ${alpha.toFixed(2)})`;
+                                ? `rgba(${upRgb}, ${alpha.toFixed(2)})`
+                                : `rgba(${downRgb}, ${alpha.toFixed(2)})`;
                             return (
                               <td key={idx} className="p-1">
                                 <div
                                   className="rounded py-1 font-medium"
                                   style={{
                                     background: bg,
-                                    color: val >= 0 ? "#8EE4BC" : "#F3A3AC",
+                                    color: val >= 0 ? upTintText : downTintText,
                                   }}
                                 >
                                   {val >= 0 ? "+" : ""}
@@ -1015,7 +1021,7 @@ function PerformanceInner() {
                               <span
                                 className="rounded px-1.5 py-0.5 text-t1"
                                 style={{
-                                  background: "rgba(217, 83, 96, 0.14)",
+                                  background: "var(--v2-down-soft)",
                                   color: "var(--v2-down)",
                                 }}
                               >
@@ -1112,8 +1118,8 @@ function PerformanceInner() {
                           const alpha = (0.1 + intensity * 0.45).toFixed(2);
                           bg =
                             cell.pnlDelta >= 0
-                              ? `rgba(53, 179, 126, ${alpha})`
-                              : `rgba(217, 83, 96, ${alpha})`;
+                              ? `rgba(${upRgb}, ${alpha})`
+                              : `rgba(${downRgb}, ${alpha})`;
                         } else {
                           const alpha = (0.14 + intensity * 0.5).toFixed(2);
                           bg = `rgba(200, 169, 110, ${alpha})`;

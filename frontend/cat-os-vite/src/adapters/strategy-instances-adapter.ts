@@ -253,10 +253,10 @@ export const STRATEGY_SHORT: Record<string, string> = {
 };
 
 export const STRATEGY_COLOR: Record<string, string> = {
-  core_tsmom_1d: "#e8b45e",
-  donchian_ens_9: "#7faee2",
-  xsmom_14d_stagger7: "#8b8df8",
-  carry_3_spot_swap: "#10b981",
+  core_tsmom_1d: "#C8A96E",
+  donchian_ens_9: "#6EA8E5",
+  xsmom_14d_stagger7: "#DF9452",
+  carry_3_spot_swap: "#35B37E",
   other: "#71717a",
 };
 
