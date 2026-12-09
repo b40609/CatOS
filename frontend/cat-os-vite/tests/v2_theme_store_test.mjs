@@ -196,4 +196,12 @@ test('event log sticky day header uses opaque .tl-day-header backed by --v2-leaf
     feedCss.includes('.tl-day-header') && feedCss.includes('var(--v2-leaf-bg-solid, var(--surface))'),
     'incident-feed.css must back .tl-day-header with --v2-leaf-bg-solid',
   );
+  assert.ok(
+    cardSrc.includes('tl-top-fade') && feedCss.includes('.tl-top-fade'),
+    'event log must render smooth top scroll fade curtain below sticky day header',
+  );
+  assert.ok(
+    cardSrc.includes('data-tl-group') && cardSrc.includes('syncScrollFades'),
+    'scroll fade opacity must track active day group scroll depth without re-rendering',
+  );
 });

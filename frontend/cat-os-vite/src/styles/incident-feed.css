@@ -184,12 +184,39 @@
   background: rgb(255 255 255 / 0.015);
 }
 
-/* Sticky 台北日期分隔帶：固定不透明實底色，避免玻璃／無框材質下 --v2-leaf-bg 為半透明或漸層造成捲動透字重疊 */
+/* Sticky 台北日期分隔帶：固定不透明實底色防透字撞字，配下方柔光淡化幕消除硬切感 */
 .tl-day-header {
   background-color: var(--v2-leaf-bg-solid, var(--surface));
 }
 
-/* 底部滾動淡出遮罩：取實色底避免 linear-gradient 進入 color-mix 失效 */
+/* 頂部捲動淡化幕（Scrim 5 段平滑曲線）：置於日期條 z-20 之下、事件列之上，讓離場列柔和淡出不生硬硬切 */
+.tl-top-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 28px;
+  height: 36px;
+  pointer-events: none;
+  will-change: opacity;
+  background: linear-gradient(
+    to bottom,
+    var(--v2-leaf-bg-solid, var(--surface)) 0%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 84%, transparent) 22%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 50%, transparent) 48%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 18%, transparent) 74%,
+    transparent 100%
+  );
+}
+
+/* 底部滾動淡出遮罩：與頂部對稱的 Scrim 5 段平滑漸層，取實色底避免 linear-gradient 進入 color-mix 失效 */
 .tl-scroll-fade {
-  background: linear-gradient(to top, var(--v2-leaf-bg-solid, var(--surface)), transparent);
+  will-change: opacity;
+  background: linear-gradient(
+    to top,
+    var(--v2-leaf-bg-solid, var(--surface)) 0%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 84%, transparent) 22%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 50%, transparent) 48%,
+    color-mix(in oklab, var(--v2-leaf-bg-solid, var(--surface)) 18%, transparent) 74%,
+    transparent 100%
+  );
 }

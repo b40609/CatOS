@@ -5,7 +5,7 @@
  * - Swiss Noir 寶石色譜：翡翠 BUY / 珊瑚 SELL / 冰川藍 RUN / 薰衣草紫 CFG / 青碧 ON / 香檳金 SYNC / 琥珀 ADL·RISK / 空心冷靛環 IDLE·CXL
  * - 預設折疊 0 成交 Maker 撤單噪音（底欄一鍵切換），相容 main 與 v2 Swiss Noir 黑曜石卡片表面
  */
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, Eye, EyeOff, Inbox } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useStableSize } from "@/lib/sidebar-motion";
@@ -119,6 +119,9 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
   const [pickedActionId, setPickedActionId] = useState<string | null | undefined>(undefined);
   const [visibleLimit, setVisibleLimit] = useState(30);
   const userPickedTabRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const topFadeRef = useRef<HTMLDivElement>(null);
+  const bottomFadeRef = useRef<HTMLDivElement>(null);
 
   const fig = useMemo(() => (data ? portfolioFigures(data) : null), [data]);
   const feed = useMemo(() => (data ? portfolioActivityFeed(data) : null), [data]);
@@ -221,6 +224,48 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
 
   const toggleRow = (id: string) => setExpandedId((prev) => (prev === id ? null : id));
   const toggleAction = (id: string) => setPickedActionId(openActionId === id ? null : id);
+
+  // 依目前吸附日期組的實際捲入深度同步頂底淡化幕（直寫 DOM opacity，零 re-render、60fps）
+  const syncScrollFades = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const scrollTop = el.scrollTop;
+    const groups = el.querySelectorAll<HTMLElement>("[data-tl-group]");
+    let activeTop = 0;
+    let activeHeaderH = 28;
+    let nextTop: number | null = null;
+    for (const grp of groups) {
+      if (grp.offsetTop <= scrollTop + 1) {
+        activeTop = grp.offsetTop;
+        const hdr = grp.firstElementChild as HTMLElement | null;
+        if (hdr && hdr.offsetHeight > 0) activeHeaderH = hdr.offsetHeight;
+      } else {
+        nextTop = grp.offsetTop;
+        break;
+      }
+    }
+    const localScroll = Math.max(0, scrollTop - activeTop);
+    const enterFade = Math.min(1, localScroll / 20);
+    // 下一日分隔帶逼近時平滑收起頂部淡化幕，避免跨日交接壓暗新一日第一筆
+    const exitFade =
+      nextTop === null ? 1 : Math.min(1, Math.max(0, (nextTop - scrollTop - activeHeaderH) / 24));
+    const topOpacity = enterFade * exitFade;
+    if (topFadeRef.current) {
+      topFadeRef.current.style.top = `${Math.max(0, activeHeaderH - 1)}px`;
+      topFadeRef.current.style.opacity = topOpacity.toFixed(3);
+    }
+
+    const remain = el.scrollHeight - el.clientHeight - scrollTop;
+    const hasOverflow = el.scrollHeight > el.clientHeight + 2;
+    const bottomOpacity = hasOverflow ? Math.min(1, Math.max(0, remain / 24)) : 0;
+    if (bottomFadeRef.current) {
+      bottomFadeRef.current.style.opacity = bottomOpacity.toFixed(3);
+    }
+  }, []);
+
+  useEffect(() => {
+    syncScrollFades();
+  }, [syncScrollFades, tab, visibleRows.length, expandedId, cardH, showCanceled]);
 
   const emptyMessage = pf.error
     ? `讀不到 OKX 模擬盤帳本：${pf.error}`
@@ -547,18 +592,26 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
             </div>
           )}
 
-          <div className="flex-1 min-h-0 max-h-[380px] lg:max-h-none overflow-y-auto overscroll-contain custom-scrollbar pb-3">
+          <div
+            ref={scrollRef}
+            onScroll={syncScrollFades}
+            className="flex-1 min-h-0 max-h-[380px] lg:max-h-none overflow-y-auto overscroll-contain custom-scrollbar pb-3"
+          >
             {dayGroups.length === 0 ? (
               <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-muted-foreground gap-1.5 px-4 text-center">
                 <Inbox className="size-5 text-muted-foreground/45" />
                 <span className="text-t2 font-sans">{emptyMessage}</span>
               </div>
             ) : (
-              <div>
+              <div className="relative">
+                {/* 頂部柔和淡化幕：高度 0 釘在捲動視口頂端、z-10 低於日期條 z-20，捲入中的列柔和淡出不硬切 */}
+                <div className="sticky top-0 z-10 h-0 pointer-events-none" aria-hidden="true">
+                  <div ref={topFadeRef} className="tl-top-fade" style={{ opacity: 0 }} />
+                </div>
                 {dayGroups.map((group) => (
-                  <div key={group.dayKey}>
-                    {/* 2A Sticky 台北日期分隔帶（中文無襯線、日期數字等寬；實色底防各材質捲動透字重疊） */}
-                    <div className="tl-day-header sticky top-0 z-20 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.055]">
+                  <div key={group.dayKey} data-tl-group={group.dayKey}>
+                    {/* 2A Sticky 台北日期分隔帶（中文無襯線、日期數字等寬；實底防重疊＋下方柔和淡化過渡） */}
+                    <div className="tl-day-header sticky top-0 z-20 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.045]">
                       <span className="inline-flex items-center gap-1.5 text-t1 font-sans font-medium text-foreground/80 tracking-wide">
                         <span className="size-1.5 rounded-full bg-primary/80 shrink-0" aria-hidden="true" />
                         {(() => {
@@ -600,8 +653,12 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
             )}
           </div>
 
-          {/* 底部漸層防截斷提示（背景色跟隨 v2 黑曜石實底或 main surface） */}
-          <div className="tl-scroll-fade pointer-events-none absolute bottom-0 left-0 right-0 h-5" />
+          {/* 底部對稱柔光淡出提示（背景色跟隨 v2 黑曜石實底或 main surface，滾到底自動淡隱） */}
+          <div
+            ref={bottomFadeRef}
+            className="tl-scroll-fade pointer-events-none absolute bottom-0 left-0 right-0 h-9"
+            style={{ opacity: 0 }}
+          />
         </div>
       )}
 
