@@ -294,8 +294,8 @@ export function IntelOptionsLabSection() {
             })}
           </div>
           {data && (
-            <span className="v2-num text-t1 text-muted-foreground">
-              {data.contracts} 檔合約 · Black-76 + SABR
+            <span className="text-t1 text-muted-foreground">
+              <span className="v2-num">{data.contracts}</span> 檔合約 · Black-76 + SABR
             </span>
           )}
         </div>
@@ -383,7 +383,7 @@ export function IntelOptionsLabSection() {
                 <div className="v2-num mt-1 text-t4 font-semibold" style={{ color: item.tone ?? "var(--v2-fg)" }}>
                   {item.val}
                 </div>
-                <div className="v2-num mt-0.5 truncate text-t1 text-muted-foreground">{item.sub}</div>
+                <div className="mt-0.5 truncate text-t1 text-muted-foreground">{item.sub}</div>
               </div>
             ))}
           </div>
@@ -396,8 +396,8 @@ export function IntelOptionsLabSection() {
                   <BarChart3 className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
                   <h3 className="text-t3 font-semibold text-foreground">造市商 Net GEX 價格分布</h3>
                 </div>
-                <span className="v2-num text-t1 text-muted-foreground">
-                  最大正Γ {fmtIntelPrice(data.levels?.max_positive_gamma_strike)} · 最大負Γ {fmtIntelPrice(data.levels?.max_negative_gamma_strike)}
+                <span className="text-t1 text-muted-foreground">
+                  最大正Γ <span className="v2-num">{fmtIntelPrice(data.levels?.max_positive_gamma_strike)}</span> · 最大負Γ <span className="v2-num">{fmtIntelPrice(data.levels?.max_negative_gamma_strike)}</span>
                 </span>
               </div>
               <GammaProfileSvg

@@ -108,6 +108,9 @@ export function TreeSplitter({
     >
       <div
         ref={splitterRef}
+        role="separator"
+        aria-orientation={isRow ? "vertical" : "horizontal"}
+        aria-label={isRow ? "調整左右面板寬度" : "調整上下卡片高度"}
         data-tree-splitter={direction}
         data-dragging={isDragging ? "true" : undefined}
         data-snapped={isSnapped ? "true" : undefined}

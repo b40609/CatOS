@@ -37,7 +37,7 @@ export const Route = createFileRoute("/research-lab")({
 type LabSection = "leverage" | "heatmap" | "compare" | "events" | "calc";
 type CalcMode = "kelly" | "position" | "risk" | "funding";
 
-const COMPARE_COLORS = ["#f08a3e", "#22d3ee", "#10b981", "#a855f7", "#ef4a5c", "#eab308"];
+const COMPARE_COLORS = ["#d3b273", "#22d3ee", "#10b981", "#df9452", "#ef4a5c", "#eab308"];
 const MONTHS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 
 function fmtShortDate(ts: number) {

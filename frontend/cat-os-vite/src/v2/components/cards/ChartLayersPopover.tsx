@@ -471,11 +471,11 @@ export function ChartLayersPopover({
               left: `${pos.left}px`,
               width: `${pos.width}px`,
               maxHeight: "440px",
-              background: "color-mix(in srgb, var(--v2-popover) 96%, transparent)",
-              backdropFilter: "blur(22px)",
-              WebkitBackdropFilter: "blur(22px)",
+              background: "var(--v2-popover)",
+              backdropFilter: "blur(24px)",
+              WebkitBackdropFilter: "blur(24px)",
               border: "1px solid var(--v2-border-strong)",
-              boxShadow: "0 20px 56px rgba(0, 0, 0, 0.82)",
+              boxShadow: "0 20px 56px rgba(0, 0, 0, 0.88)",
             }}
           >
             {/* 頂部全域跨分類搜尋列 */}

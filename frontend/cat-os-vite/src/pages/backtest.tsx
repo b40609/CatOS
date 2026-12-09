@@ -833,7 +833,7 @@ function BacktestPage() {
             >
               <div className="overflow-x-auto max-h-[380px]">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30 sticky top-0 whitespace-nowrap">
+                  <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30 sticky top-0 whitespace-nowrap">
                     <tr>
                       <th className="py-2 px-3 font-normal">時間 (UTC)</th>
                       <th className="py-2 px-3 font-normal">方向</th>
@@ -930,33 +930,40 @@ function BacktestPage() {
 
       {/* ==================== 發起新回測 Dialog ==================== */}
       <Dialog open={openSubmitDialog} onOpenChange={setOpenSubmitDialog}>
-        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
+        <DialogContent
+          className="v2-modal-surface rounded-xl max-w-xl"
+          style={{
+            background: "var(--v2-popover, var(--popover))",
+            borderColor: "var(--v2-border-strong, var(--border))",
+          }}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
           <DialogHeader>
-            <DialogTitle className="font-mono text-primary text-sm flex items-center gap-2">
+            <DialogTitle className="text-t4 font-semibold text-foreground flex items-center gap-2">
               <Play className="size-4 text-primary fill-current" />
               發起 Closed Bar 策略回測
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="text-t2 text-muted-foreground">
               嚴格遵循 Decimal 計算契約 · 單合約、單週期已收盤 K 線
             </DialogDescription>
           </DialogHeader>
 
           <div className="min-w-0 space-y-3 py-1">
             <div className="space-y-1">
-              <Label className="text-t3 font-mono text-muted-foreground">選擇登錄策略</Label>
+              <Label className="text-t2 text-muted-foreground">選擇登錄策略</Label>
               <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy?.id ?? null} onChange={changeStrategy} />
             </div>
 
             <div className="space-y-1">
-              <Label className="text-t3 font-mono text-muted-foreground">標的與資料集</Label>
+              <Label className="text-t2 text-muted-foreground">標的與資料集</Label>
               <DatasetPicker datasets={catalog?.datasets ?? []} value={dataset?.id ?? null} onChange={changeDataset} />
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               {(strategy ? paramSpecs(strategy) : []).map((spec) => (
                 <div key={spec.name} className="space-y-1">
-                  <Label className="text-t3 font-mono text-muted-foreground">
-                    {paramLabel(spec.name)} ({spec.name}: {spec.min}~{spec.max})
+                  <Label className="text-t2 text-muted-foreground">
+                    {paramLabel(spec.name)} (<span className="font-mono">{spec.name}: {spec.min}~{spec.max}</span>)
                   </Label>
                   <Input
                     type="number"
@@ -964,37 +971,37 @@ function BacktestPage() {
                     max={spec.max}
                     value={params[spec.name] ?? spec.min}
                     onChange={(e) => setParams((current) => ({ ...current, [spec.name]: parseInt(e.target.value) || spec.min }))}
-                    className="font-mono text-xs bg-background h-8"
+                    className="font-mono text-base sm:text-t2 bg-background h-8"
                   />
                 </div>
               ))}
 
               <div className="space-y-1">
-                <Label className="text-t3 font-mono text-muted-foreground">
+                <Label className="text-t2 text-muted-foreground">
                     {strategy?.sizing === "vol_target" ? "合約數量上限 (quantity: 1~1000，合約數量依權益與波動計算)" : "下單合約數量 (quantity: 1~1000)"}
                   </Label>
                 <Input
                   type="text"
                   value={quantity}
                   onChange={(e) => setQuantity(e.target.value)}
-                  className="font-mono text-xs bg-background h-8"
+                  className="font-mono text-base sm:text-t2 bg-background h-8"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-t3 font-mono text-muted-foreground">初始本金 (USDT)</Label>
+                <Label className="text-t2 text-muted-foreground">初始本金 (USDT)</Label>
                 <Input
                   type="text"
                   value={initialBalance}
                   onChange={(e) => setInitialBalance(e.target.value)}
-                  className="font-mono text-xs bg-background h-8"
+                  className="font-mono text-base sm:text-t2 bg-background h-8"
                 />
               </div>
 
               <div className="space-y-1">
-                <Label className="text-t3 font-mono text-muted-foreground">
+                <Label className="text-t2 text-muted-foreground">
                   {strategy?.warmup.min_days
                     ? `預熱根數 (warmup: >= ${minWarmupBars(strategy, dataset)} 根，${strategy.warmup.min_days} 天)`
                     : `預熱根數 (warmup: >= ${strategy?.warmup.covers ?? "period"})`}
@@ -1005,35 +1012,35 @@ function BacktestPage() {
                   max={strategy ? strategy.warmup.below - 1 : 63}
                   value={warmupBars}
                   onChange={(e) => setWarmupBars(parseInt(e.target.value) || (strategy ? params[strategy.warmup.covers] : 2))}
-                  className="font-mono text-xs bg-background h-8"
+                  className="font-mono text-base sm:text-t2 bg-background h-8"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-t3 font-mono text-muted-foreground">手續費率 (fee_rate)</Label>
+                <Label className="text-t2 text-muted-foreground">手續費率 (fee_rate)</Label>
                 <Input
                   type="text"
                   value={feeRate}
                   onChange={(e) => setFeeRate(e.target.value)}
-                  className="font-mono text-xs bg-background h-8"
+                  className="font-mono text-base sm:text-t2 bg-background h-8"
                 />
               </div>
 
               <div className="space-y-1">
-                <Label className="text-t3 font-mono text-muted-foreground">滑價 (slippage_bps)</Label>
+                <Label className="text-t2 text-muted-foreground">滑價 (slippage_bps)</Label>
                 <Input
                   type="text"
                   value={slippageBps}
                   onChange={(e) => setSlippageBps(e.target.value)}
-                  className="font-mono text-xs bg-background h-8"
+                  className="font-mono text-base sm:text-t2 bg-background h-8"
                 />
               </div>
             </div>
 
             {formProblems.length > 0 && (
-              <ul className="space-y-0.5 text-t2 font-mono text-down">
+              <ul className="space-y-0.5 text-t2 text-down">
                 {formProblems.map((problem) => <li key={problem}>· {problem}</li>)}
               </ul>
             )}

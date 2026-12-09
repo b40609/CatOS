@@ -75,6 +75,7 @@ export function BulletExposureView({
   capPct,
   idleMode,
   isCompact,
+  masked = false,
   activeId,
   onHover,
   onSelect,
@@ -85,6 +86,7 @@ export function BulletExposureView({
   capPct: number | null;
   idleMode: AllocationIdleMode;
   isCompact: boolean;
+  masked?: boolean;
   activeId: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string, strategyId?: string) => void;
@@ -117,9 +119,9 @@ export function BulletExposureView({
               ? "var(--v2-warn)"
               : sideColorVar(c.side);
             const tip = `${c.coin} ${c.side === "long" ? "多頭" : "空頭"} · ${
-              fmtUsdt(c.notional) ?? "$0"
+              masked ? "••••" : fmtUsdt(c.notional) ?? "$0"
             }${c.eqPct !== null ? ` · 佔權益 ${c.eqPct.toFixed(1)}%` : ""}${
-              c.uplUsdt !== null ? ` · 浮盈 ${fmtUsdt(c.uplUsdt, { sign: true }) ?? ""}` : ""
+              c.uplUsdt !== null ? ` · 浮盈 ${masked ? "••••" : fmtUsdt(c.uplUsdt, { sign: true }) ?? ""}` : ""
             }`;
             return (
               <V2Tooltip key={c.id} label={tip} side="top">
@@ -128,23 +130,26 @@ export function BulletExposureView({
                   onMouseEnter={() => onHover(c.id)}
                   onMouseLeave={() => onHover(null)}
                   onClick={() => onSelect(c.id)}
-                  className="w-full text-left rounded-md px-1.5 py-1 transition-all duration-150 cursor-pointer hover:bg-white/[0.03]"
+                  className="@container w-full text-left rounded-md px-1.5 py-1 transition-all duration-150 cursor-pointer hover:bg-white/[0.03]"
                   style={{
                     background: isActive ? "rgba(255, 255, 255, 0.05)" : undefined,
                     opacity: isDimmed ? 0.36 : 1,
                   }}
                 >
-                  <div className="flex items-baseline justify-between gap-2 mb-1">
-                    <div className="flex items-baseline gap-1.5 min-w-0">
-                      <span className="text-t2 font-semibold text-foreground">{c.coin}</span>
+                  <div className="flex items-baseline justify-between gap-2 mb-1 min-w-0">
+                    <div className="flex items-baseline gap-1.5 min-w-0 overflow-hidden">
+                      <span className="text-t2 font-semibold text-foreground shrink-0">{c.coin}</span>
                       <span
-                        className="text-t1 font-medium"
+                        className="text-t1 font-medium shrink-0 whitespace-nowrap"
                         style={{ color: sideColorVar(c.side), opacity: 0.85 }}
                       >
                         {c.side === "long" ? "多" : "空"}
                       </span>
                       {c.overLimit && (
-                        <span className="text-t1 font-medium" style={{ color: "var(--v2-warn)" }}>
+                        <span
+                          className="text-t1 font-medium shrink-0 whitespace-nowrap"
+                          style={{ color: "var(--v2-warn)" }}
+                        >
                           逾上限
                         </span>
                       )}
@@ -159,12 +164,12 @@ export function BulletExposureView({
                         {c.eqPct !== null ? `${c.eqPct.toFixed(1)}%` : `${Math.round(c.sharePct)}%`}
                       </span>
                       {effectiveCap !== null && (
-                        <span className="v2-num text-t1 text-muted-foreground">
+                        <span className="hidden @[260px]:inline v2-num text-t1 text-muted-foreground">
                           / {effectiveCap.toFixed(0)}%
                         </span>
                       )}
                       <span className="v2-num text-t1 text-muted-foreground">
-                        · {fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
+                        · {masked ? "••••" : fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
                       </span>
                     </div>
                   </div>
@@ -222,8 +227,8 @@ export function BulletExposureView({
             )}
           </span>
           {overCount > 0 && (
-            <span className="v2-num font-medium shrink-0" style={{ color: "var(--v2-warn)" }}>
-              {overCount} 幣逾限
+            <span className="font-medium shrink-0 whitespace-nowrap" style={{ color: "var(--v2-warn)" }}>
+              <span className="v2-num">{overCount}</span> 幣逾限
             </span>
           )}
         </div>
@@ -252,8 +257,8 @@ export function BulletExposureView({
           return (
             <V2Tooltip
               key={b.strategyId}
-              label={`${b.label} · 實倉 ${fmtUsdt(b.notional) ?? "$0"}${
-                b.capNotional ? ` / 額度 ${fmtUsdt(b.capNotional, { digits: 0 }) ?? ""}` : ""
+              label={`${b.label} · 實倉 ${masked ? "••••" : fmtUsdt(b.notional) ?? "$0"}${
+                b.capNotional ? ` / 額度 ${masked ? "••••" : fmtUsdt(b.capNotional, { digits: 0 }) ?? ""}` : ""
               }`}
               side="top"
             >
@@ -289,7 +294,7 @@ export function BulletExposureView({
                       {b.utilPct !== null ? `${Math.round(util)}%` : "—"}
                     </span>
                     <span className="v2-num text-t1 text-muted-foreground">
-                      · {fmtUsdt(b.notional, { digits: 0 }) ?? "$0"}
+                      · {masked ? "••••" : fmtUsdt(b.notional, { digits: 0 }) ?? "$0"}
                     </span>
                   </div>
                 </div>
@@ -362,8 +367,8 @@ export function BulletExposureView({
         style={{ borderTop: "1px solid rgba(255, 255, 255, 0.045)" }}
       >
         <span>白線＝<span className="v2-num">100%</span> 策略核定額度（配比 × 倍率）</span>
-        <span className="v2-num">
-          {activeBots.length}/{bots.length} 持倉
+        <span className="shrink-0 whitespace-nowrap">
+          <span className="v2-num">{activeBots.length}/{bots.length}</span> 持倉
         </span>
       </div>
     </div>

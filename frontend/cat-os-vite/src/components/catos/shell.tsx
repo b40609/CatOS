@@ -1209,7 +1209,7 @@ export function PageHead({
       style={{ borderBottom: "1px solid var(--v2-border)" }}
     >
       <div className="min-w-0">
-        <h1 className="text-t6 font-semibold tracking-tight text-foreground truncate">
+        <h1 className="text-t5 font-semibold tracking-tight text-foreground truncate">
           {title}
         </h1>
         {desc && (

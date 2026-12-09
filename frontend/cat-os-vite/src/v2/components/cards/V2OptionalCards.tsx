@@ -10,6 +10,7 @@ import {
 import { useStableSize } from "@/lib/sidebar-motion";
 import { toPlotNumber } from "@/lib/format";
 import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
+import { V2CardHeader } from "./V2CardShell";
 
 function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
   const ref = useRef<HTMLDivElement>(null);
@@ -51,14 +52,7 @@ export const V2MarketPulseCard = memo(function V2MarketPulseCard() {
 
   return (
     <div ref={ref} className="flex h-full min-h-0 flex-col">
-      <div
-        data-card-header-solo="true"
-        className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
-        }`}
-      >
-        <h3 className="text-sm font-semibold text-foreground tracking-tight">合約行情費率</h3>
-      </div>
+      <V2CardHeader solo compact={isCompactH} title="合約行情費率" />
       <div className="v2-scroll flex-1 min-h-0 overflow-y-auto px-3 pb-3 pt-0.5 space-y-0.5">
         {loading ? (
           <div className="p-6 text-center text-t2 text-muted-foreground">讀取 OKX 公開行情…</div>
@@ -76,11 +70,13 @@ export const V2MarketPulseCard = memo(function V2MarketPulseCard() {
               >
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-foreground">{r.base}</span>
-                  <span className="v2-num text-t1 text-muted-foreground">
+                  <span className="text-t1 text-muted-foreground">
                     費率{" "}
-                    {r.funding_apr_pct !== null
-                      ? `${r.funding_apr_pct >= 0 ? "+" : ""}${r.funding_apr_pct.toFixed(1)}%`
-                      : "—"}
+                    <span className="v2-num">
+                      {r.funding_apr_pct !== null
+                        ? `${r.funding_apr_pct >= 0 ? "+" : ""}${r.funding_apr_pct.toFixed(1)}%`
+                        : "—"}
+                    </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5 v2-num">
@@ -134,34 +130,27 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
 
   return (
     <div ref={ref} className="flex h-full min-h-0 flex-col">
-      <div
-        data-card-header-solo="true"
-        className={`flex shrink-0 items-center justify-between cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
-        }`}
-      >
-        <h3 className="text-sm font-semibold text-foreground tracking-tight">帳戶風控系統</h3>
-      </div>
+      <V2CardHeader solo compact={isCompactH} title="帳戶風控系統" />
       <div
         className={`v2-scroll flex-1 min-h-0 overflow-y-auto text-t2 ${
           isCompactH ? "px-4 pb-3 pt-1 space-y-2.5" : "px-5 pb-4 pt-2 space-y-3.5"
         }`}
       >
-        {/* 共用 Kill-Switch 狀態列（無套娃盒，極淡底線區隔） */}
+        {/* 共用 Kill-Switch 狀態列（採固定語意色 --ok/--bad，不隨台股紅漲綠跌互換） */}
         <div className="flex items-center justify-between pb-2.5 border-b border-white/[0.06]">
           <div className="flex items-center gap-2.5">
             {killed ? (
-              <ShieldAlert className="size-4" style={{ color: "var(--v2-down)" }} />
+              <ShieldAlert className="size-4" style={{ color: "var(--bad)" }} />
             ) : (
-              <ShieldCheck className="size-4" style={{ color: "var(--v2-up)" }} />
+              <ShieldCheck className="size-4" style={{ color: "var(--ok)" }} />
             )}
             <span className="font-semibold text-foreground">共用 Kill-Switch</span>
           </div>
           <span
-            className="v2-num rounded-md px-2 py-0.5 text-t1 font-semibold"
+            className="rounded-md px-2 py-0.5 text-t1 font-semibold"
             style={{
-              background: killed ? "var(--v2-down-soft)" : "var(--v2-up-soft)",
-              color: killed ? "var(--v2-down)" : "var(--v2-up)",
+              background: killed ? "var(--bad-soft)" : "var(--ok-soft)",
+              color: killed ? "var(--bad)" : "var(--ok)",
             }}
           >
             {killed ? "已觸發鎖定" : "正常待命"}
@@ -172,18 +161,20 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
         <div className="grid grid-cols-2 gap-x-4 gap-y-3">
           <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">災難日損門檻</div>
-            <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
-              {latched
-                ? "已鎖定"
-                : effectiveDisasterPct !== null
-                ? `-${fmtPct(effectiveDisasterPct, { digits: 0 })}`
-                : "門檻未知"}
+            <div className="mt-0.5 text-t3 font-semibold text-foreground">
+              {latched ? (
+                "已鎖定"
+              ) : effectiveDisasterPct !== null ? (
+                <span className="v2-num">-{fmtPct(effectiveDisasterPct, { digits: 0 })}</span>
+              ) : (
+                "門檻未知"
+              )}
             </div>
           </div>
           <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">單幣方向曝險</div>
-            <div className="v2-num mt-0.5 text-t3 font-semibold text-foreground">
-              {fig?.singleCoinCapPct ? `${fig.singleCoinCapPct}%` : "未取得"}
+            <div className="mt-0.5 text-t3 font-semibold text-foreground">
+              {fig?.singleCoinCapPct ? <span className="v2-num">{fig.singleCoinCapPct}%</span> : "未取得"}
             </div>
           </div>
           <div className="min-w-0">
@@ -195,8 +186,8 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
           <div className="min-w-0">
             <div className="text-t1 text-muted-foreground">OKX 實盤通道</div>
             <div
-              className="mt-0.5 inline-flex items-center gap-1 v2-num text-t3 font-semibold"
-              style={{ color: "var(--v2-down)" }}
+              className="mt-0.5 inline-flex items-center gap-1 text-t3 font-semibold"
+              style={{ color: "var(--bad)" }}
             >
               <Lock className="size-3" /> 程式層硬鎖
             </div>

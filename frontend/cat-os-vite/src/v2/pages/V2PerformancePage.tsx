@@ -23,6 +23,7 @@ import {
 } from "@/lib/portfolio-dashboard";
 import { toPlotNumber } from "@/lib/format";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2EnvDataScope } from "@/v2/components/V2EnvDataScope";
@@ -108,7 +109,17 @@ function PerformanceInner() {
   const events = useCatStore((s) => s.events);
   const rosterBots = useV2BotRosterStore((s) => s.bots);
   const isZh = useV2ThemeStore((s) => s.config.language) !== "en";
+  const masked = useV2WorkspaceStore((s) => s.privacyMasked);
   const colorConvention = useV2ThemeStore((s) => s.config.colorConvention);
+  const maskUsdt = (val: string | null | undefined) => (masked ? "••••" : val ?? "—");
+  const fmtMobileDayPnl = (pnl: number) => {
+    if (masked) return "••";
+    const sign = pnl >= 0 ? "+" : "-";
+    const abs = Math.abs(pnl);
+    if (abs >= 10000) return `${sign}${(abs / 1000).toFixed(0)}k`;
+    if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}k`;
+    return `${sign}${Math.round(abs)}`;
+  };
   const isTw = colorConvention === "tw";
   const upRgb = isTw ? "240, 90, 103" : "36, 201, 139";
   const downRgb = isTw ? "36, 201, 139" : "240, 90, 103";
@@ -268,7 +279,7 @@ function PerformanceInner() {
               </span>
             </button>
             <div className="min-w-0">
-              <h1 className="text-t6 font-semibold tracking-tight text-foreground truncate">
+              <h1 className="text-t5 font-semibold tracking-tight text-foreground truncate">
                 {isZh ? "交易績效" : "Performance & PnL Calendar"}
               </h1>
               <p className="text-t1 text-muted-foreground">
@@ -301,7 +312,7 @@ function PerformanceInner() {
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">觀測期淨損益</div>
             <div
-              className="v2-num mt-1 text-t6 font-semibold"
+              className="v2-num mt-1 text-t5 font-semibold"
               style={{
                 color:
                   metrics.totalPnl === null
@@ -311,10 +322,10 @@ function PerformanceInner() {
                     : "var(--v2-down)",
               }}
             >
-              {fmtUsdt(metrics.totalPnl, { sign: true }) ?? "—"}
+              {maskUsdt(fmtUsdt(metrics.totalPnl, { sign: true }))}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              報酬率 {fmtPct(metrics.totalReturnPct, { sign: true }) ?? "—"}
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              報酬率 <span className="v2-num">{fmtPct(metrics.totalReturnPct, { sign: true }) ?? "—"}</span>
             </div>
           </div>
 
@@ -322,7 +333,7 @@ function PerformanceInner() {
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">最大回撤 (MaxDD)</div>
             <div
-              className="v2-num mt-1 text-t6 font-semibold"
+              className="v2-num mt-1 text-t5 font-semibold"
               style={{
                 color:
                   metrics.maxDrawdownPct !== null && metrics.maxDrawdownPct < 0
@@ -332,37 +343,49 @@ function PerformanceInner() {
             >
               {metrics.maxDrawdownPct !== null ? `${metrics.maxDrawdownPct.toFixed(2)}%` : "—"}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              最長水下 {metrics.maxUnderwaterDays} 天
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              最長水下 <span className="v2-num">{metrics.maxUnderwaterDays}</span> 天
             </div>
           </div>
 
           {/* 3. 日勝率 */}
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">日勝率 (Win Rate)</div>
-            <div className="v2-num mt-1 text-t6 font-semibold text-foreground">
+            <div className="v2-num mt-1 text-t5 font-semibold text-foreground">
               {metrics.winRatePct !== null ? `${metrics.winRatePct.toFixed(1)}%` : "—"}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              <span style={{ color: "var(--v2-up)" }}>{metrics.winDays} 勝</span> ·{" "}
-              <span style={{ color: "var(--v2-down)" }}>{metrics.lossDays} 負</span>
-              {metrics.flatDays > 0 ? ` · ${metrics.flatDays} 平` : ""}
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              <span style={{ color: "var(--v2-up)" }}>
+                <span className="v2-num">{metrics.winDays}</span> 勝
+              </span>{" "}
+              ·{" "}
+              <span style={{ color: "var(--v2-down)" }}>
+                <span className="v2-num">{metrics.lossDays}</span> 負
+              </span>
+              {metrics.flatDays > 0 ? (
+                <>
+                  {" "}
+                  · <span className="v2-num">{metrics.flatDays}</span> 平
+                </>
+              ) : null}
             </div>
           </div>
 
           {/* 4. 盈虧比 Profit Factor */}
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">Profit Factor</div>
-            <div className="v2-num mt-1 text-t6 font-semibold text-foreground">
+            <div className="v2-num mt-1 text-t5 font-semibold text-foreground">
               {metrics.profitFactor === null
                 ? "—"
                 : Number.isFinite(metrics.profitFactor)
                 ? metrics.profitFactor.toFixed(2)
                 : "∞"}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
+            <div className="mt-0.5 text-t1 text-muted-foreground">
               平均盈虧比{" "}
-              {metrics.payoffRatio !== null ? `${metrics.payoffRatio.toFixed(2)} : 1` : "—"}
+              <span className="v2-num">
+                {metrics.payoffRatio !== null ? `${metrics.payoffRatio.toFixed(2)} : 1` : "—"}
+              </span>
             </div>
           </div>
 
@@ -370,7 +393,7 @@ function PerformanceInner() {
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">每日期望值 (Expectancy)</div>
             <div
-              className="v2-num mt-1 text-t6 font-semibold"
+              className="v2-num mt-1 text-t5 font-semibold"
               style={{
                 color:
                   metrics.expectancyUsdt === null
@@ -380,14 +403,14 @@ function PerformanceInner() {
                     : "var(--v2-down)",
               }}
             >
-              {fmtUsdt(metrics.expectancyUsdt, { sign: true }) ?? "—"}
+              {maskUsdt(fmtUsdt(metrics.expectancyUsdt, { sign: true }))}
             </div>
-            <div className="v2-num mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-t1 text-muted-foreground leading-snug">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-t1 text-muted-foreground leading-snug">
               <span className="whitespace-nowrap">
-                最佳 {fmtUsdt(metrics.bestDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"}
+                最佳 <span className="v2-num">{maskUsdt(fmtUsdt(metrics.bestDay?.dayPnl ?? null, { sign: true, digits: 0 }))}</span>
               </span>
               <span className="whitespace-nowrap">
-                最差 {fmtUsdt(metrics.worstDay?.dayPnl ?? null, { sign: true, digits: 0 }) ?? "—"}
+                最差 <span className="v2-num">{maskUsdt(fmtUsdt(metrics.worstDay?.dayPnl ?? null, { sign: true, digits: 0 }))}</span>
               </span>
             </div>
           </div>
@@ -395,41 +418,50 @@ function PerformanceInner() {
           {/* 6. 年化 Sharpe / Sortino */}
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">年化 Sharpe / Sortino</div>
-            <div className="v2-num mt-1 text-t6 font-semibold text-foreground">
+            <div className={`mt-1 text-t5 font-semibold text-foreground ${enoughForAnnual ? "v2-num" : ""}`}>
               {enoughForAnnual
                 ? `${metrics.sharpeAnnualized?.toFixed(2) ?? "—"} / ${
                     metrics.sortinoAnnualized?.toFixed(2) ?? "—"
                   }`
                 : "樣本不足"}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              {enoughForAnnual
-                ? `Calmar ${metrics.calmarRatio?.toFixed(2) ?? "—"}`
-                : `已累計 ${metrics.sampleDays} / ${metrics.minDaysForAnnualized} 天`}
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              {enoughForAnnual ? (
+                <>
+                  Calmar <span className="v2-num">{metrics.calmarRatio?.toFixed(2) ?? "—"}</span>
+                </>
+              ) : (
+                <>
+                  已累計 <span className="v2-num">{metrics.sampleDays} / {metrics.minDaysForAnnualized}</span> 天
+                </>
+              )}
             </div>
           </div>
 
           {/* 7. 手續費與資金費 */}
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">累計手續費 / 資金費</div>
-            <div className="v2-num mt-1 text-t6 font-semibold text-foreground">
-              {fmtUsdt(feesTotal) ?? "—"}
+            <div className="v2-num mt-1 text-t5 font-semibold text-foreground">
+              {maskUsdt(fmtUsdt(feesTotal))}
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              資金費淨額 {fmtUsdt(fundingTotal, { sign: true }) ?? "—"}
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              資金費淨額 <span className="v2-num">{maskUsdt(fmtUsdt(fundingTotal, { sign: true }))}</span>
             </div>
           </div>
 
           {/* 8. 執行成交筆數 */}
           <div className="v2-card px-4 py-3">
             <div className="text-t1 text-muted-foreground">觀測期委託執行</div>
-            <div className="v2-num mt-1 text-t6 font-semibold text-foreground">
-              {pf && fig?.ordersCount !== null && fig?.ordersCount !== undefined
-                ? `${fig.ordersCount} 筆`
-                : `${metrics.totalFills} 筆`}
+            <div className="mt-1 text-t5 font-semibold text-foreground">
+              <span className="v2-num">
+                {pf && fig?.ordersCount !== null && fig?.ordersCount !== undefined
+                  ? fig.ordersCount
+                  : metrics.totalFills}
+              </span>{" "}
+              筆
             </div>
-            <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-              近期明細已載入 {orders.length} 筆
+            <div className="mt-0.5 text-t1 text-muted-foreground">
+              近期明細已載入 <span className="v2-num">{orders.length}</span> 筆
             </div>
           </div>
         </section>
@@ -445,16 +477,16 @@ function PerformanceInner() {
               <div className="flex items-center gap-2">
                 <CalendarDays className="size-4" style={{ color: "var(--v2-accent)" }} />
                 <h2 className="text-t4 font-semibold text-foreground">月曆式損益日曆</h2>
-                <span className="v2-num text-t1 text-muted-foreground">
-                  {calYear} 年 {calMonth} 月
+                <span className="text-t1 text-muted-foreground">
+                  <span className="v2-num">{calYear}</span> 年 <span className="v2-num">{calMonth}</span> 月
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="v2-num flex items-center gap-2 text-t1">
+                <div className="flex items-center gap-2 text-t1">
                   <span className="text-muted-foreground">本月合計</span>
                   <span
-                    className="font-semibold"
+                    className={`font-semibold ${monthSummary.count > 0 ? "v2-num" : ""}`}
                     style={{
                       color:
                         monthSummary.count === 0
@@ -465,7 +497,7 @@ function PerformanceInner() {
                     }}
                   >
                     {monthSummary.count > 0
-                      ? `${fmtUsdt(monthSummary.pnl, { sign: true }) ?? "—"} (${
+                      ? `${maskUsdt(fmtUsdt(monthSummary.pnl, { sign: true }))} (${
                           fmtPct(monthSummary.retPct, { sign: true }) ?? "—"
                         })`
                       : "無紀錄"}
@@ -567,13 +599,13 @@ function PerformanceInner() {
                             <span className="v2-num text-t1 text-muted-foreground">{cell.day}</span>
                             {row && row.fillsCount > 0 && (
                               <span
-                                className="hidden sm:inline-block v2-num rounded px-1 text-t1 whitespace-nowrap"
+                                className="hidden sm:inline-block rounded px-1 text-t1 whitespace-nowrap"
                                 style={{
                                   background: "rgba(0,0,0,0.35)",
                                   color: "var(--v2-muted)",
                                 }}
                               >
-                                {row.fillsCount}筆
+                                <span className="v2-num">{row.fillsCount}</span>筆
                               </span>
                             )}
                           </div>
@@ -584,14 +616,13 @@ function PerformanceInner() {
                                 className="hidden sm:block text-t2 font-semibold truncate"
                                 style={{ color: isPos ? "var(--v2-up)" : "var(--v2-down)" }}
                               >
-                                {fmtUsdt(row.dayPnl, { sign: true, digits: 0 })}
+                                {maskUsdt(fmtUsdt(row.dayPnl, { sign: true, digits: 0 }))}
                               </div>
                               <div
-                                className="sm:hidden text-t1 font-semibold whitespace-nowrap"
+                                className="sm:hidden text-t1 font-semibold whitespace-nowrap truncate"
                                 style={{ color: isPos ? "var(--v2-up)" : "var(--v2-down)" }}
                               >
-                                {row.dayPnl >= 0 ? "+" : "-"}
-                                {Math.abs(Math.round(row.dayPnl))}
+                                {fmtMobileDayPnl(row.dayPnl)}
                               </div>
                               <div className="hidden sm:block text-t1 text-muted-foreground truncate">
                                 {fmtPct(row.dayReturnPct, { sign: true, digits: 2 })}
@@ -614,16 +645,18 @@ function PerformanceInner() {
                     >
                       <span className="text-t1 text-muted-foreground">W{wk.weekIndex}</span>
                       {wk.hasData ? (
-                        <div className="v2-num leading-tight">
+                        <div className="leading-tight">
                           <div
-                            className="text-t2 font-semibold truncate"
+                            className="v2-num text-t2 font-semibold truncate"
                             style={{
                               color: wk.weekPnl >= 0 ? "var(--v2-up)" : "var(--v2-down)",
                             }}
                           >
-                            {fmtUsdt(wk.weekPnl, { sign: true, digits: 0 })}
+                            {maskUsdt(fmtUsdt(wk.weekPnl, { sign: true, digits: 0 }))}
                           </div>
-                          <div className="text-t1 text-muted-foreground">{wk.weekFills} 筆</div>
+                          <div className="text-t1 text-muted-foreground">
+                            <span className="v2-num">{wk.weekFills}</span> 筆
+                          </div>
                         </div>
                       ) : (
                         <span className="v2-num text-t1 text-muted-foreground/30">—</span>
@@ -655,7 +688,7 @@ function PerformanceInner() {
                     color: selectedDay.dayPnl >= 0 ? "var(--v2-up)" : "var(--v2-down)",
                   }}
                 >
-                  {fmtUsdt(selectedDay.dayPnl, { sign: true })} (
+                  {maskUsdt(fmtUsdt(selectedDay.dayPnl, { sign: true }))} (
                   {fmtPct(selectedDay.dayReturnPct, { sign: true })})
                 </span>
               )}
@@ -663,15 +696,15 @@ function PerformanceInner() {
 
             {selectedDay ? (
               <div className="flex flex-1 flex-col min-h-0 p-4 space-y-4">
-                <div className="grid grid-cols-2 gap-2.5 text-t1 v2-num">
+                <div className="grid grid-cols-2 gap-2.5 text-t1">
                   <div
                     className="rounded-lg p-2.5"
                     style={{ background: "rgba(244,236,220,0.03)", border: "1px solid var(--v2-border)" }}
                   >
                     <div className="text-muted-foreground">開盤 → 收盤權益</div>
-                    <div className="mt-1 text-t2 text-foreground">
-                      {fmtUsdt(selectedDay.openEquity, { digits: 0 })} →{" "}
-                      {fmtUsdt(selectedDay.closeEquity, { digits: 0 })}
+                    <div className="v2-num mt-1 text-t2 text-foreground">
+                      {maskUsdt(fmtUsdt(selectedDay.openEquity, { digits: 0 }))} →{" "}
+                      {maskUsdt(fmtUsdt(selectedDay.closeEquity, { digits: 0 }))}
                     </div>
                   </div>
                   <div
@@ -679,9 +712,9 @@ function PerformanceInner() {
                     style={{ background: "rgba(244,236,220,0.03)", border: "1px solid var(--v2-border)" }}
                   >
                     <div className="text-muted-foreground">日內高 / 低點</div>
-                    <div className="mt-1 text-t2 text-foreground">
-                      {fmtUsdt(selectedDay.highEquity, { digits: 0 })} /{" "}
-                      {fmtUsdt(selectedDay.lowEquity, { digits: 0 })}
+                    <div className="v2-num mt-1 text-t2 text-foreground">
+                      {maskUsdt(fmtUsdt(selectedDay.highEquity, { digits: 0 }))} /{" "}
+                      {maskUsdt(fmtUsdt(selectedDay.lowEquity, { digits: 0 }))}
                     </div>
                   </div>
                   <div
@@ -690,7 +723,8 @@ function PerformanceInner() {
                   >
                     <div className="text-muted-foreground">當日成交 / 手續費</div>
                     <div className="mt-1 text-t2 text-foreground">
-                      {selectedDay.fillsCount} 筆 · {fmtUsdt(selectedDay.feesUsdt)}
+                      <span className="v2-num">{selectedDay.fillsCount}</span> 筆 ·{" "}
+                      <span className="v2-num">{maskUsdt(fmtUsdt(selectedDay.feesUsdt))}</span>
                     </div>
                   </div>
                   <div
@@ -699,7 +733,7 @@ function PerformanceInner() {
                   >
                     <div className="text-muted-foreground">收盤水下回撤</div>
                     <div
-                      className="mt-1 text-t2"
+                      className="v2-num mt-1 text-t2"
                       style={{
                         color: selectedDay.drawdownPct < 0 ? "var(--v2-down)" : "var(--v2-up)",
                       }}
@@ -712,7 +746,7 @@ function PerformanceInner() {
                 <div className="flex flex-1 flex-col min-h-0">
                   <div className="mb-2 flex items-center justify-between text-t1 text-muted-foreground">
                     <span>當日委託與成交流水</span>
-                    <span className="v2-num">{selectedDay.orders.length} 筆</span>
+                    <span><span className="v2-num">{selectedDay.orders.length}</span> 筆</span>
                   </div>
                   <div className="v2-scroll max-h-[300px] flex-1 space-y-1.5 overflow-y-auto pr-1">
                     {selectedDay.orders.length === 0 ? (
@@ -753,12 +787,12 @@ function PerformanceInner() {
                                 {ord.reason || ord.state}
                               </div>
                             </div>
-                            <div className="v2-num text-right shrink-0">
-                              <div className="text-foreground">
+                            <div className="text-right shrink-0">
+                              <div className="v2-num text-foreground">
                                 {ord.qty} @ {ord.avgPx || "—"}
                               </div>
                               <div className="text-muted-foreground">
-                                費 {fmtUsdt(ord.feeUsdt)}
+                                費 <span className="v2-num">{maskUsdt(fmtUsdt(ord.feeUsdt))}</span>
                               </div>
                             </div>
                           </div>
@@ -853,8 +887,8 @@ function PerformanceInner() {
                         <td className="px-3 py-3 text-right v2-num text-foreground">
                           {inst.alloc_pct}% · {inst.multiplier}x
                         </td>
-                        <td className="px-3 py-3 text-right v2-num text-muted-foreground">
-                          {inst.runs.length} 次
+                        <td className="px-3 py-3 text-right text-muted-foreground">
+                          <span className="v2-num">{inst.runs.length}</span> 次
                         </td>
                         <td
                           className="px-3 py-3 text-right v2-num font-semibold"
@@ -867,7 +901,7 @@ function PerformanceInner() {
                                 : "var(--v2-down)",
                           }}
                         >
-                          {Number.isFinite(pnl) ? fmtUsdt(pnl, { sign: true }) : "—"}
+                          {Number.isFinite(pnl) ? maskUsdt(fmtUsdt(pnl, { sign: true })) : "—"}
                         </td>
                         <td className="px-4 py-3 text-right v2-num text-t1 text-muted-foreground whitespace-nowrap">
                           <V2Tooltip label={hc?.cagr_4y ?? ""} disabled={!hc?.cagr_4y} side="top">
@@ -904,7 +938,7 @@ function PerformanceInner() {
                 {perf.monthlyGrid.length === 0 ? (
                   <p className="py-6 text-center text-t2 text-muted-foreground">尚無月度權益資料</p>
                 ) : (
-                  <table className="w-full min-w-[620px] text-center text-t1 v2-num">
+                  <table className="w-full min-w-[620px] text-center text-t1">
                     <thead>
                       <tr className="text-muted-foreground">
                         <th className="py-1.5 px-2 text-left font-medium">年份</th>
@@ -918,7 +952,7 @@ function PerformanceInner() {
                         </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="v2-num">
                       {perf.monthlyGrid.map((row) => (
                         <tr key={row.year} style={{ borderTop: "1px solid var(--v2-border)" }}>
                           <td className="py-2 px-2 text-left font-semibold text-foreground">
@@ -991,7 +1025,7 @@ function PerformanceInner() {
                     觀測期尚無顯著回撤區間
                   </p>
                 ) : (
-                  <table className="w-full min-w-[520px] text-left text-t2 v2-num">
+                  <table className="w-full min-w-[520px] text-left text-t2">
                     <thead>
                       <tr
                         className="text-t1 text-muted-foreground"
@@ -1011,12 +1045,12 @@ function PerformanceInner() {
                           key={`${dd.rank}-${dd.peakDate}-${dd.troughDate}`}
                           style={{ borderBottom: "1px solid var(--v2-border)" }}
                         >
-                          <td className="px-4 py-2.5 text-muted-foreground">{dd.rank}</td>
-                          <td className="px-3 py-2.5 text-foreground">{dd.peakDate}</td>
-                          <td className="px-3 py-2.5 text-foreground">{dd.troughDate}</td>
+                          <td className="v2-num px-4 py-2.5 text-muted-foreground">{dd.rank}</td>
+                          <td className="v2-num px-3 py-2.5 text-foreground">{dd.peakDate}</td>
+                          <td className="v2-num px-3 py-2.5 text-foreground">{dd.troughDate}</td>
                           <td className="px-3 py-2.5">
                             {dd.recoveryDate ? (
-                              <span className="text-muted-foreground">{dd.recoveryDate}</span>
+                              <span className="v2-num text-muted-foreground">{dd.recoveryDate}</span>
                             ) : (
                               <span
                                 className="rounded px-1.5 py-0.5 text-t1"
@@ -1030,13 +1064,13 @@ function PerformanceInner() {
                             )}
                           </td>
                           <td
-                            className="px-3 py-2.5 text-right font-semibold"
+                            className="v2-num px-3 py-2.5 text-right font-semibold"
                             style={{ color: "var(--v2-down)" }}
                           >
                             {dd.depthPct.toFixed(2)}%
                           </td>
                           <td className="px-4 py-2.5 text-right text-muted-foreground">
-                            {dd.durationDays} 天
+                            <span className="v2-num">{dd.durationDays}</span> 天
                           </td>
                         </tr>
                       ))}
@@ -1082,10 +1116,10 @@ function PerformanceInner() {
             </div>
 
             <div className="flex flex-1 flex-col justify-between p-4 space-y-3">
-              <div className="grid grid-cols-7 gap-1.5 text-center text-t1 v2-num">
+              <div className="grid grid-cols-7 gap-1.5 text-center text-t1">
                 <div />
                 {SESSION_BUCKETS.map((b) => (
-                  <div key={b} className="text-muted-foreground py-1">
+                  <div key={b} className="v2-num text-muted-foreground py-1">
                     {b}
                   </div>
                 ))}
@@ -1127,14 +1161,14 @@ function PerformanceInner() {
                           label={cell ? `週${wLabel} ${bLabel}` : ""}
                           desc={
                             cell
-                              ? `損益 ${fmtUsdt(cell.pnlDelta, { sign: true }) ?? "$0"} · 委託 ${cell.fills} 筆`
+                              ? `損益 ${maskUsdt(fmtUsdt(cell.pnlDelta, { sign: true }) ?? "$0")} · 委託 ${cell.fills} 筆`
                               : undefined
                           }
                           disabled={!cell}
                           side="top"
                         >
                           <div
-                            className="flex h-10 items-center justify-center rounded-md text-t1 transition-colors"
+                            className="v2-num flex h-10 items-center justify-center rounded-md text-t1 transition-colors"
                             style={{
                               background: bg,
                               border: "1px solid var(--v2-border)",
@@ -1144,7 +1178,7 @@ function PerformanceInner() {
                             {!hasVal || !cell
                               ? "·"
                               : heatMode === "pnl"
-                              ? fmtUsdt(cell.pnlDelta, { sign: true, digits: 0 })
+                              ? maskUsdt(fmtUsdt(cell.pnlDelta, { sign: true, digits: 0 }))
                               : `${cell.fills}`}
                           </div>
                         </V2Tooltip>

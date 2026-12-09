@@ -29,6 +29,7 @@ import {
   type V2TraderBot,
 } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
+import { V2CardHeader } from "./V2CardShell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { TabCount } from "@/v2/components/TabCount";
 import { InstanceActions } from "@/components/catos/instance-controls";
@@ -73,11 +74,14 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const rosterBots = useV2BotRosterStore((s) => s.bots);
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
+  const masked = useV2WorkspaceStore((s) => s.privacyMasked);
   const lang = useV2ThemeStore((s) => s.config.language);
   const isZh = lang !== "en";
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const stableSize = useStableSize(wrapRef, { width: 520, height: 320 }, 2);
+  const isNarrowW = stableSize.width < 380;
+  const isSuperNarrowW = stableSize.width < 330;
   const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
     const h = stableSize.height;
@@ -145,110 +149,107 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
 
   return (
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
-      {/* 卡片標頭：去硬底線，標題帶即時狀態點＋膠囊分段＋溫潤實色主按鈕 */}
-      <div
-        data-card-subbar="true"
-        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-2"
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <h3 data-card-title-text="true" className="text-sm font-semibold text-foreground tracking-tight truncate">
-            {isZh ? "Bot策略持倉" : "Bot Strategies & Positions"}
-          </h3>
-          <span
-            className="v2-num inline-flex items-center gap-1.5 text-t1 font-medium shrink-0"
-            style={{
-              color: freshness?.isOffline
-                ? "var(--v2-down)"
-                : freshness?.isStale
-                ? "var(--v2-warn)"
-                : runningCount > 0
-                ? "var(--v2-up)"
-                : "var(--v2-muted)",
-            }}
-          >
+      {/* 卡片標頭：統一 V2CardHeader（44px 單行無硬底線、固定系統狀態色 --ok/--bad、窄卡隱藏副標防折成 76px） */}
+      <V2CardHeader
+        compact={isCompactH}
+        title={isZh ? "Bot策略持倉" : "Bot Strategies & Positions"}
+        subtitle={
+          !isNarrowW ? (
             <span
-              className="size-1.5 rounded-full"
+              className="inline-flex items-center gap-1.5 text-t1 font-medium shrink-0"
               style={{
-                background: freshness?.isOffline
-                  ? "var(--v2-down)"
+                color: freshness?.isOffline
+                  ? "var(--bad)"
                   : freshness?.isStale
                   ? "var(--v2-warn)"
                   : runningCount > 0
-                  ? "var(--v2-up)"
-                  : "var(--v2-dim)",
-                boxShadow:
-                  !freshness?.isOffline && !freshness?.isStale && runningCount > 0
-                    ? "0 0 8px rgba(36, 201, 139, 0.7)"
-                    : undefined,
+                  ? "var(--ok)"
+                  : "var(--v2-muted)",
               }}
-            />
-            {runningCount} 運行
-          </span>
-          {freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel && (
+            >
+              <span
+                className="size-1.5 rounded-full shrink-0"
+                style={{
+                  background: freshness?.isOffline
+                    ? "var(--bad)"
+                    : freshness?.isStale
+                    ? "var(--v2-warn)"
+                    : runningCount > 0
+                    ? "var(--ok)"
+                    : "var(--v2-dim)",
+                }}
+              />
+              <span>
+                <span className="v2-num">{runningCount}</span> 運行
+              </span>
+            </span>
+          ) : undefined
+        }
+        leftExtra={
+          freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel ? (
             <button
               type="button"
               data-no-drag
               data-testid="v2-strategies-freshness-badge"
               onClick={() => pf?.reload()}
               title={freshness.alertMessage ?? freshness.badgeLabel}
-              className="v2-num inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1 font-medium cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-t1 font-medium cursor-pointer shrink-0"
               style={{
-                background: freshness.isOffline ? "var(--v2-down-soft)" : "rgba(224,168,75,0.16)",
-                color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+                background: freshness.isOffline ? "var(--bad-soft)" : "rgba(224,168,75,0.16)",
+                color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
               }}
             >
               {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
               <span>{freshness.badgeLabel}</span>
             </button>
-          )}
-        </div>
+          ) : undefined
+        }
+        right={
+          <>
+            <div className="v2-seg shrink-0" role="tablist">
+              {(
+                [
+                  { id: "bots", label: "Bot", count: rosterBots.length },
+                  { id: "positions", label: "持倉", count: pf ? held.length : positions.length },
+                  { id: "orders", label: "委託", count: pendingOrders.length },
+                ] as const
+              ).map((t) => {
+                const on = subTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    data-active={on}
+                    onClick={() => setSubTab(t.id)}
+                    className={`v2-seg-btn ${isSuperNarrowW ? "!px-1.5" : ""}`}
+                  >
+                    <span>{t.label}</span>
+                    <TabCount value={t.count} active={on} />
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className="flex items-center gap-2" data-no-drag>
-          <div className="v2-seg" role="tablist">
-            {(
-              [
-                { id: "bots", label: "Bot", count: rosterBots.length },
-                { id: "positions", label: "持倉", count: pf ? held.length : positions.length },
-                { id: "orders", label: "委託", count: pendingOrders.length },
-              ] as const
-            ).map((t) => {
-              const on = subTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  data-active={on}
-                  onClick={() => setSubTab(t.id)}
-                  className="v2-seg-btn"
-                >
-                  <span>{t.label}</span>
-                  <TabCount value={t.count} active={on} />
-                </button>
-              );
-            })}
-          </div>
-
-          <V2Tooltip label="新增本機檢視分組（僅儲存於瀏覽器）" side="bottom">
-            <button
-              type="button"
-              onClick={() => openCreateModal()}
-              aria-label="新增本機檢視分組"
-              className="grid size-[26px] place-items-center rounded-[9px] transition-colors hover:bg-white/[0.08] cursor-pointer"
-              style={{
-                background: "var(--v2-accent-soft)",
-                border: "1px solid var(--v2-accent-ring)",
-                color: "var(--v2-accent)",
-              }}
-            >
-              <Plus className="size-3.5" strokeWidth={2.2} />
-            </button>
-          </V2Tooltip>
-        </div>
-      </div>
+            <V2Tooltip label="新增本機檢視分組（僅儲存於瀏覽器）" side="bottom">
+              <button
+                type="button"
+                onClick={() => openCreateModal()}
+                aria-label="新增本機檢視分組"
+                className="touch-hit grid size-[26px] shrink-0 place-items-center rounded-[9px] transition-colors hover:bg-white/[0.08] cursor-pointer"
+                style={{
+                  background: "var(--v2-accent-soft)",
+                  border: "1px solid var(--v2-accent-ring)",
+                  color: "var(--v2-accent)",
+                }}
+              >
+                <Plus className="size-3.5" strokeWidth={2.2} />
+              </button>
+            </V2Tooltip>
+          </>
+        }
+      />
 
       {/* 內容區：純淨無盒透明列表（平常零灰盒，僅 hover 或聚焦時柔和浮亮） */}
       <div
@@ -262,12 +263,12 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
             data-testid="v2-strategies-error-alert"
             className="mb-1 flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
             style={{
-              background: freshness.isOffline ? "rgba(217, 83, 96, 0.12)" : "rgba(224, 168, 75, 0.12)",
-              border: `1px solid ${freshness.isOffline ? "rgba(217, 83, 96, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
-              color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+              background: freshness.isOffline ? "var(--bad-soft)" : "rgba(224, 168, 75, 0.12)",
+              border: `1px solid ${freshness.isOffline ? "rgba(240, 90, 103, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
+              color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
             }}
           >
-            <span className="v2-num truncate">{freshness.alertMessage}</span>
+            <span className="truncate">{freshness.alertMessage}</span>
           </div>
         )}
         {subTab === "bots" && (
@@ -301,12 +302,6 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                         tone: localMatch.state === "running" ? ("ok" as const) : ("muted" as const),
                       }
                     : { label: "待命", tone: "muted" as const };
-
-                  const statusDot: "running" | "paused" | "stopped" | "idle" = inst
-                    ? inst.state
-                    : localMatch?.state === "running"
-                    ? "running"
-                    : "idle";
 
                   const pnl = inst ? toPlotNumber(inst.pnl_usdt) : null;
                   const notional = inst ? strategyNotional(inst, pfData?.account?.marks) : null;
@@ -350,7 +345,6 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             icon={bot.icon}
                             color={bot.color}
                             size={isCompactH ? "sm" : "md"}
-                            statusDot={statusDot}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
@@ -358,19 +352,19 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                 {bot.name}
                               </span>
                               <span
-                                className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0"
+                                className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0 whitespace-nowrap"
                                 style={{
                                   background:
                                     st.tone === "ok"
-                                      ? "var(--v2-up-soft)"
+                                      ? "var(--ok-soft)"
                                       : st.tone === "bad"
-                                      ? "var(--v2-down-soft)"
+                                      ? "var(--bad-soft)"
                                       : "rgba(244,236,220,0.08)",
                                   color:
                                     st.tone === "ok"
-                                      ? "var(--v2-up)"
+                                      ? "var(--ok)"
                                       : st.tone === "bad"
-                                      ? "var(--v2-down)"
+                                      ? "var(--bad)"
                                       : "var(--v2-muted)",
                                 }}
                               >
@@ -379,13 +373,17 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                             </div>
 
                             {inst ? (
-                              <div className="v2-num mt-0.5 text-t1 text-muted-foreground truncate">
-                                {stratName} · 配比 {inst.alloc_pct}% · 倍率 {inst.multiplier}x · 名目{" "}
-                                {fmtUsdt(notional) ?? "$0"} · {legs.length} 腿
+                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
+                                {stratName} · 配比 <span className="v2-num">{inst.alloc_pct}%</span> · 倍率{" "}
+                                <span className="v2-num">{inst.multiplier}x</span> · 名目{" "}
+                                <span className="v2-num">{masked ? "••••" : fmtUsdt(notional) ?? "$0"}</span> ·{" "}
+                                <span className="v2-num">{legs.length}</span> 腿
                               </div>
                             ) : localMatch ? (
-                              <div className="v2-num mt-0.5 text-t1 text-muted-foreground truncate">
-                                {localMatch.strategy_id} · {localMatch.symbol} · 持倉 {localMatch.position}
+                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
+                                <span className="v2-num">{localMatch.strategy_id}</span> ·{" "}
+                                <span className="v2-num">{localMatch.symbol}</span> · 持倉{" "}
+                                <span className="v2-num">{localMatch.position}</span>
                               </div>
                             ) : (
                               <div className="mt-0.5 text-t1 text-muted-foreground truncate">
@@ -395,7 +393,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           </div>
                         </button>
 
-                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0" data-no-drag>
+                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 shrink-0" data-no-drag>
                           {inst && pnl !== null ? (
                             <div className="text-right mr-1">
                               <div
@@ -409,9 +407,9 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                       : "var(--v2-fg)",
                                 }}
                               >
-                                {fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
+                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
                               </div>
-                              {!isCompactH && (
+                              {!isCompactH && !isNarrowW && (
                                 <div className="text-t1 text-muted-foreground">累計損益</div>
                               )}
                             </div>
@@ -525,7 +523,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                     </span>
                                     <span className="text-foreground font-medium">{leg.coin}</span>
                                     <span className="text-muted-foreground">
-                                      {fmtUsdt(leg.notional) ?? "—"}
+                                      <span className="v2-num">{masked ? "••••" : fmtUsdt(leg.notional) ?? "—"}</span>
                                     </span>
                                   </span>
                                 ))}
@@ -542,8 +540,8 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           )}
 
                           {inst?.last_run && (
-                            <div className="v2-num text-t1 text-muted-foreground">
-                              最近調倉：{formatDateTime(Date.parse(inst.last_run.ts))} ·{" "}
+                            <div className="text-t1 text-muted-foreground">
+                              最近調倉：<span className="v2-num">{formatDateTime(Date.parse(inst.last_run.ts))}</span> ·{" "}
                               {inst.last_run.ok ? "正常" : inst.last_run.error ?? "異常"}
                             </div>
                           )}
@@ -569,8 +567,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           <div className="text-t2 font-medium text-foreground truncate">
                             {STRATEGY_SHORT_NAME[inst.strategy_id] ?? inst.label}
                           </div>
-                          <div className="v2-num text-t1 text-muted-foreground">
-                            配比 {inst.alloc_pct}% · 損益 {fmtUsdt(toPlotNumber(inst.pnl_usdt), { sign: true }) ?? "$0"}
+                          <div className="text-t1 text-muted-foreground">
+                            配比 <span className="v2-num">{inst.alloc_pct}%</span> · 損益{" "}
+                            <span className="v2-num">
+                              {masked ? "••••" : fmtUsdt(toPlotNumber(inst.pnl_usdt), { sign: true }) ?? "$0"}
+                            </span>
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0" data-no-drag>
@@ -611,8 +612,8 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           <div className="text-t2 font-semibold text-foreground truncate">
                             {b.strategy_id} · {b.symbol}
                           </div>
-                          <div className="v2-num text-t1 text-muted-foreground">
-                            狀態 {b.state} · 持倉 {b.position}
+                          <div className="text-t1 text-muted-foreground">
+                            狀態 <span className="v2-num">{b.state}</span> · 持倉 <span className="v2-num">{b.position}</span>
                           </div>
                         </div>
                         <button
@@ -657,16 +658,19 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           {coinOf(row.inst_id)}
                         </span>
                         <span
-                          className="v2-num rounded px-1.5 py-0.5 text-t1 font-semibold"
+                          className="rounded px-1.5 py-0.5 text-t1 font-semibold"
                           style={{
                             background: isLong ? "var(--v2-up-soft)" : "var(--v2-down-soft)",
                             color: isLong ? "var(--v2-up)" : "var(--v2-down)",
                           }}
                         >
-                          {isLong ? "多" : "空"} {pos.lever}x
+                          {isLong ? "多" : "空"} <span className="v2-num">{pos.lever}x</span>
                         </span>
-                        <span className="v2-num text-t1 text-muted-foreground">
-                          名目 {fmtUsdt(Math.abs(toPlotNumber(pos.notional_usdt))) ?? "—"}
+                        <span className="text-t1 text-muted-foreground">
+                          名目{" "}
+                          <span className="v2-num">
+                            {masked ? "••••" : fmtUsdt(Math.abs(toPlotNumber(pos.notional_usdt))) ?? "—"}
+                          </span>
                         </span>
                       </div>
 
@@ -675,7 +679,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                           className="text-t3 font-semibold"
                           style={{ color: upl >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}
                         >
-                          {fmtUsdt(upl, { sign: true }) ?? "$0"}
+                          {masked ? "••••" : fmtUsdt(upl, { sign: true }) ?? "$0"}
                         </span>
                         <span className="ml-1.5 text-t1 text-muted-foreground">
                           ({ratio >= 0 ? "+" : ""}
@@ -684,9 +688,11 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground v2-num">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
                       <span>
-                        均價 {pos.avg_px} · 標記 {pos.mark_px} · 強平 {pos.liq_px || "—"}
+                        均價 <span className="v2-num">{pos.avg_px}</span> · 標記{" "}
+                        <span className="v2-num">{pos.mark_px}</span> · 強平{" "}
+                        <span className="v2-num">{pos.liq_px || "—"}</span>
                       </span>
                       {/* 跨 Bot 拆帳歸屬標籤 */}
                       {row.shares.length > 0 && (

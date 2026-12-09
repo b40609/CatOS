@@ -254,12 +254,12 @@ export function contrastAgainstDark(hex: string, bgL: number): number {
 
 const FONT_STACKS: Record<V2FontFamily, { sans: string; display: string }> = {
   plex: {
-    sans: '"IBM Plex Sans", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
-    display: '"IBM Plex Sans", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
+    sans: '"IBM Plex Sans", "IBM Plex Sans Fallback", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
+    display: '"IBM Plex Sans", "IBM Plex Sans Fallback", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
   },
   inter: {
-    sans: '"Inter", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
-    display: '"Inter", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
+    sans: '"Inter", "Inter Fallback", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
+    display: '"Inter", "Inter Fallback", "Noto Sans TC", -apple-system, BlinkMacSystemFont, sans-serif',
   },
   "swiss-serif": {
     sans: '"Inter", "Noto Sans TC", -apple-system, sans-serif',
@@ -294,9 +294,9 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   const borderAlpha = (effectiveBorderOpacity / 100).toFixed(3);
   const borderStrongAlpha = Math.min(0.5, (effectiveBorderOpacity / 100) * 2).toFixed(3);
 
-  // 對比增強影響次要文字亮度（純淨中性冷灰，告別混濁暗褐）
-  const mutedL = Math.max(46, Math.min(78, Math.round(60 * (cfg.contrastBoost / 100))));
-  const dimL = Math.max(32, Math.min(62, Math.round(42 * (cfg.contrastBoost / 100))));
+  // 對比增強影響次要文字亮度（純淨中性冷灰，告別混濁暗褐，保底 WCAG AA 可讀對比）
+  const mutedL = Math.max(50, Math.min(80, Math.round(60 * (cfg.contrastBoost / 100))));
+  const dimL = Math.max(46, Math.min(68, Math.round(50 * (cfg.contrastBoost / 100))));
   const mutedHex = hslToHex(220, 7, mutedL);
   const dimHex = hslToHex(220, 6, dimL);
 

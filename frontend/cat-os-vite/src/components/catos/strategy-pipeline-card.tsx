@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs } from "./card-header-tabs";
+import { V2CardHeader } from "@/v2/components/cards/V2CardShell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { useCatStore } from "@/state/catStore";
 import { useOverviewSignals } from "@/lib/overview-signals";
@@ -43,11 +43,11 @@ const PREVIEW_PIPELINE: PipelineRow[] = [
 
 function tonePillClass(tone: PipelineTone): string {
   switch (tone) {
-    case "ok": return "bg-up/14 text-up";
+    case "ok": return "bg-ok/14 text-ok";
     case "warn": return "bg-warn/14 text-warn";
     case "gold": return "bg-primary/14 text-primary";
     case "info": return "bg-info/14 text-info";
-    case "fail": return "bg-down/14 text-down";
+    case "fail": return "bg-bad/14 text-bad";
     default: return "bg-white/[0.06] text-muted-foreground";
   }
 }
@@ -56,8 +56,8 @@ function toneTextClass(tone: PipelineTone): string {
   switch (tone) {
     case "warn": return "text-warn font-semibold";
     case "gold": return "text-primary font-semibold";
-    case "fail": return "text-down font-semibold";
-    case "ok": return "text-up font-medium";
+    case "fail": return "text-bad font-semibold";
+    case "ok": return "text-ok font-medium";
     default: return "text-muted-foreground";
   }
 }
@@ -209,33 +209,27 @@ export const StrategyPipelineCard = memo(function StrategyPipelineCard({ classNa
 
   return (
     <div ref={cardRef} className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface relative", className)}>
-      <div
-        data-card-subbar="true"
-        className={cn(
-          "flex items-center justify-between border-b border-white/[0.045] shrink-0 gap-2 cursor-grab active:cursor-grabbing",
-          isFlat ? "px-3 h-8" : "px-4 h-10"
-        )}
-      >
-        <CardHeaderTitle
-          cardId="pipeline"
-          title="策略研發進度"
-          subtext={
-            !isSuperNarrow ? (
-              <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">
-                {rows.length} 策略
-              </span>
-            ) : undefined
-          }
-        />
-        <CardHeaderTabs<"all" | "active">
-          items={[
-            { id: "all", label: "全部", count: allRows.length },
-            { id: "active", label: "進行中", count: activeCount },
-          ]}
-          value={activeOnly ? "active" : "all"}
-          onChange={(id) => setActiveOnly(id === "active")}
-        />
-      </div>
+      <V2CardHeader
+        compact={isFlat}
+        title="策略研發進度"
+        subtitle={
+          !isSuperNarrow ? (
+            <span className="text-t1 text-muted-foreground leading-none">
+              <span className="v2-num">{rows.length}</span> 策略
+            </span>
+          ) : undefined
+        }
+        right={
+          <CardHeaderTabs<"all" | "active">
+            items={[
+              { id: "all", label: "全部", count: allRows.length },
+              { id: "active", label: "進行中", count: activeCount },
+            ]}
+            value={activeOnly ? "active" : "all"}
+            onChange={(id) => setActiveOnly(id === "active")}
+          />
+        }
+      />
 
       {/* 寬版 5 階段表頭：去灰底與等寬字，純無襯線髮絲線（極矮卡自動收合保留空間給列表） */}
       {!isNarrow && !isMicroH && rows.length > 0 && (

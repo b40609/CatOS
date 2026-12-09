@@ -417,8 +417,7 @@ export function PersonalizationDrawer() {
         >
           <div
             data-state={modalPresence.state}
-            onClick={() => setSettingsModalOpen(false)}
-            className="v2-backdrop fixed inset-0 cursor-pointer"
+            className="v2-backdrop fixed inset-0"
             style={{
               background: isPeekingModal ? "rgba(0,0,0,0)" : "rgba(0,0,0,0.58)",
               backdropFilter: isPeekingModal ? "none" : "blur(4px)",

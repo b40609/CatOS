@@ -207,7 +207,7 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
           </p>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
+              <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30">
                 <tr>
                   <th className="py-1.5 px-2 font-normal">參數</th>
                   <th className="py-1.5 px-2 text-right font-normal">訓練分數</th>
@@ -264,7 +264,7 @@ function WindowDetail({ result, window }: { result: ValidationResultPayload; win
           {evaluation ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
+                <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30">
                   <tr>
                     <th className="py-1.5 px-2 font-normal">環境</th>
                     <th className="py-1.5 px-2 text-right font-normal">K 線</th>
@@ -595,7 +595,7 @@ function ValidationPage() {
                 >
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
-                      <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
+                      <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30">
                         <tr>
                           <th className="py-2 px-2 font-normal">視窗</th>
                           <th className="py-2 px-2 font-normal">狀態</th>
@@ -723,18 +723,25 @@ function ValidationPage() {
       </div>
 
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
+        <DialogContent
+          className="v2-modal-surface rounded-xl max-w-xl"
+          style={{
+            background: "var(--v2-popover, var(--popover))",
+            borderColor: "var(--v2-border-strong, var(--border))",
+          }}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
           <DialogHeader>
-            <DialogTitle className="text-sm font-bold text-foreground flex items-center gap-2">
+            <DialogTitle className="text-t4 font-semibold text-foreground flex items-center gap-2">
               <RouteIcon className="size-4 text-primary" /> 發起滾動驗證
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="text-t2 text-muted-foreground">
               符合後端 POST /api/research/validations 契約 · 完整格點、無隨機種子
             </DialogDescription>
           </DialogHeader>
 
           {form && strategy && (
-            <div className="min-w-0 space-y-3 py-1 text-xs font-mono max-h-[65dvh] overflow-y-auto overscroll-contain pr-1">
+            <div className="min-w-0 space-y-3 py-1 text-t2 max-h-[65dvh] overflow-y-auto overscroll-contain pr-1">
               <div className="space-y-1">
                 <Label className="text-t2 text-muted-foreground">策略</Label>
                 <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy.id} onChange={changeStrategy} />
@@ -759,13 +766,13 @@ function ValidationPage() {
                     </V2Tooltip>
                     <Input type="number" min={spec.min} max={spec.max} aria-label={`${paramLabel(spec.name)}最小值`}
                            value={form.axes[spec.name]?.low ?? 0} onChange={axisField(spec.name, "low")}
-                           className="h-8 font-mono text-xs bg-background" />
+                           className="h-8 font-mono text-base sm:text-t2 bg-background" />
                     <Input type="number" min={spec.min} max={spec.max} aria-label={`${paramLabel(spec.name)}最大值`}
                            value={form.axes[spec.name]?.high ?? 0} onChange={axisField(spec.name, "high")}
-                           className="h-8 font-mono text-xs bg-background" />
+                           className="h-8 font-mono text-base sm:text-t2 bg-background" />
                     <Input type="number" min={1} max={spec.max - spec.min} aria-label={`${paramLabel(spec.name)}步進`}
                            value={form.axes[spec.name]?.step ?? 0} onChange={axisField(spec.name, "step")}
-                           className="h-8 font-mono text-xs bg-background" />
+                           className="h-8 font-mono text-base sm:text-t2 bg-background" />
                   </div>
                 ))}
                 <p className="text-t2 text-muted-foreground">
@@ -783,11 +790,11 @@ function ValidationPage() {
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <Input type="number" min={1} aria-label="訓練根數" value={form.trainBars}
-                         onChange={intField("trainBars")} className="h-8 font-mono text-xs bg-background" />
+                         onChange={intField("trainBars")} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                   <Input type="number" min={1} aria-label="測試根數" value={form.testBars}
-                         onChange={intField("testBars")} className="h-8 font-mono text-xs bg-background" />
+                         onChange={intField("testBars")} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                   <Input type="number" min={1} max={limits?.max_windows ?? 8} aria-label="視窗數" value={form.windows}
-                         onChange={intField("windows")} className="h-8 font-mono text-xs bg-background" />
+                         onChange={intField("windows")} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                 </div>
                 <p className="text-t2 text-muted-foreground">
                   訓練 · 測試 · 視窗數；使用 {barsUsed(form, strategy).toLocaleString()} / {dataset?.bars.toLocaleString() ?? NA} 根 ·{" "}
@@ -801,11 +808,11 @@ function ValidationPage() {
                 <Label className="text-t2 text-muted-foreground">環境分類規則（事前明示的示範門檻，不回饋選參）</Label>
                 <div className="grid grid-cols-3 gap-2">
                   <Input type="number" min={1} max={limits?.max_lookback_bars ?? 512} aria-label="回看根數" value={form.lookbackBars}
-                         onChange={intField("lookbackBars")} className="h-8 font-mono text-xs bg-background" />
+                         onChange={intField("lookbackBars")} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                   <Input type="text" inputMode="decimal" aria-label="趨勢效率門檻" value={form.trendEfficiency}
-                         onChange={(e) => setField("trendEfficiency", e.target.value)} className="h-8 font-mono text-xs bg-background" />
+                         onChange={(e) => setField("trendEfficiency", e.target.value)} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                   <Input type="text" inputMode="decimal" aria-label="高波動門檻 bps" value={form.highVolatilityBps}
-                         onChange={(e) => setField("highVolatilityBps", e.target.value)} className="h-8 font-mono text-xs bg-background" />
+                         onChange={(e) => setField("highVolatilityBps", e.target.value)} className="h-8 font-mono text-base sm:text-t2 bg-background" />
                 </div>
                 <p className="text-t2 text-muted-foreground">
                   回看根數（1~{limits?.max_lookback_bars ?? 512}）· 趨勢效率門檻 (0~1] · 高波動門檻（每根平均真實波幅，bps）
@@ -825,14 +832,14 @@ function ValidationPage() {
           )}
 
           <DialogFooter>
-            <Button variant="outline" size="sm" onClick={() => setOpenDialog(false)} className="text-xs font-mono h-8">
+            <Button variant="outline" size="sm" onClick={() => setOpenDialog(false)} className="text-t2 h-8 cursor-pointer">
               取消
             </Button>
             <Button
               size="sm"
               disabled={submitting || !form || problems.length > 0}
               onClick={handleSubmit}
-              className="text-xs font-mono h-8 bg-primary text-primary-foreground hover:bg-primary/90"
+              className="text-t2 h-8 bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
               {submitting ? <Loader2 className="size-3.5 mr-1 animate-spin" /> : null}
               {submitting ? "提交中..." : "確認發起驗證"}

@@ -67,6 +67,7 @@ export interface WorkspaceVersion {
 
 export interface SystemSettingsSnapshot {
   checking: boolean;
+  hasChecked?: boolean;
   online: boolean;
   researchVer: ResearchVersion | null;
   workspaceVer: WorkspaceVersion | null;
@@ -81,7 +82,8 @@ export interface SystemSettingsSnapshot {
 }
 
 export function useSystemSettingsData(enabled = true): SystemSettingsSnapshot {
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState(enabled);
+  const [hasChecked, setHasChecked] = useState(false);
   const [online, setOnline] = useState(false);
   const [researchVer, setResearchVer] = useState<ResearchVersion | null>(null);
   const [workspaceVer, setWorkspaceVer] = useState<WorkspaceVersion | null>(null);
@@ -131,6 +133,7 @@ export function useSystemSettingsData(enabled = true): SystemSettingsSnapshot {
         else toast.error("連不到本機後端服務（127.0.0.1:8770）");
       }
     } finally {
+      setHasChecked(true);
       setChecking(false);
     }
   }, []);
@@ -142,6 +145,7 @@ export function useSystemSettingsData(enabled = true): SystemSettingsSnapshot {
 
   return {
     checking,
+    hasChecked,
     online,
     researchVer,
     workspaceVer,
@@ -164,14 +168,14 @@ function StatusBadge({
   label: string;
 }) {
   const styles: Record<typeof tone, { bg: string; color: string }> = {
-    ok: { bg: "var(--v2-up-soft)", color: "var(--v2-up)" },
+    ok: { bg: "var(--ok-soft)", color: "var(--ok)" },
     warn: { bg: "rgba(224,168,75,0.14)", color: "var(--v2-warn)" },
-    bad: { bg: "var(--v2-down-soft)", color: "var(--v2-down)" },
+    bad: { bg: "var(--bad-soft)", color: "var(--bad)" },
     muted: { bg: "rgba(255,255,255,0.06)", color: "var(--v2-muted)" },
   };
   return (
     <span
-      className="v2-num inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-t1 font-medium shrink-0"
+      className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-t1 font-medium shrink-0"
       style={{ background: styles[tone].bg, color: styles[tone].color }}
     >
       <span className="size-1.5 rounded-full" style={{ background: styles[tone].color }} />
@@ -319,8 +323,11 @@ export function SystemSettingsContent({
   if (section === "connection") {
     const health = data.portfolioHealth?.status === "ok" ? data.portfolioHealth.data : null;
     const envs = data.extensions?.environments ?? [];
-    const syncLabel = backendSyncText(data.online, data.researchVer, data.workspaceVer);
+    const syncLabel = !data.hasChecked && data.checking
+      ? "正在檢測本機服務連線與版本…"
+      : backendSyncText(data.online, data.researchVer, data.workspaceVer);
     const needsRestart = Boolean(data.researchVer?.restart_required || data.workspaceVer?.restart_required);
+    const isPendingInit = !data.hasChecked && data.checking;
 
     return (
       <div className="space-y-6">
@@ -330,8 +337,8 @@ export function SystemSettingsContent({
             title="本機服務與版本同步"
             right={
               <StatusBadge
-                tone={data.online ? (needsRestart ? "warn" : "ok") : "bad"}
-                label={data.online ? (needsRestart ? "已連線 · 待重啟" : "已連線") : "未連線"}
+                tone={isPendingInit ? "muted" : data.online ? (needsRestart ? "warn" : "ok") : "bad"}
+                label={isPendingInit ? "檢測中…" : data.online ? (needsRestart ? "已連線 · 待重啟" : "已連線") : "未連線"}
               />
             }
           />
@@ -349,7 +356,9 @@ export function SystemSettingsContent({
             <MetricRow
               label="研究引擎與介面契約"
               value={
-                data.online
+                isPendingInit
+                  ? "檢測中…"
+                  : data.online
                   ? `${data.researchVer?.mode ?? "—"} · ${data.workspaceVer?.contract ?? "—"}`
                   : "未連線"
               }

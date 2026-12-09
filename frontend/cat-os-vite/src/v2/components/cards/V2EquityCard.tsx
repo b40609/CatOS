@@ -22,6 +22,7 @@ import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useV2BotRosterStore } from "@/v2/store/v2BotRosterStore";
 import { pickColorForOverlay, type OverlaySymbolItem } from "@/v2/lib/overlay-palette";
 import { ChartLayersTrigger, type ChartLayerFlags } from "./ChartLayersTrigger";
+import { V2CardHeader } from "./V2CardShell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 type RangeKey = "24H" | "7D" | "30D" | "ALL";
@@ -411,7 +412,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const [flags, setFlags] = useState<ChartLayerFlags>(DEFAULT_LAYER_FLAGS);
   const [hiddenLayerIds, setHiddenLayerIds] = useState<Set<string>>(new Set());
   const [isolatedLayerId, setIsolatedLayerId] = useState<string | null>(null);
-  const [masked, setMasked] = useState(false);
+  const masked = useV2WorkspaceStore((s) => s.privacyMasked);
+  const togglePrivacyMasked = useV2WorkspaceStore((s) => s.togglePrivacyMasked);
   const [hoveredScale, setHoveredScale] = useState<string | null>(null);
 
   // 帳戶資金結構細條（沉靜瑞士色階 + 最大餘數 100% 整數化，歸位至總權益正下方）
@@ -956,7 +958,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
             rLines.push({
               label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
               yVal: dayBaseline * (1 - hardLimitPct / 100),
-              color: downHex,
+              color: "var(--bad)",
               dashed: false,
             });
           }
@@ -1474,11 +1476,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
       ? "full"
       : "expanded";
 
-  // 日損風控狀態語意色（虧損消耗中不再與正收益共用翠綠，也不出現「灰點＋綠條」矛盾）
+  // 日損風控狀態語意色（系統安全／鎖定採固定 --ok / --bad，絕不隨台股紅漲綠跌反轉）
   const riskTone = useMemo(() => {
     const isLocked = Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched));
     if (isLocked || (lossUsedRatio !== null && lossUsedRatio >= 85)) {
-      return { dot: "var(--v2-down)", text: "var(--v2-down)", bar: "var(--v2-down)" };
+      return { dot: "var(--bad)", text: "var(--bad)", bar: "var(--bad)" };
     }
     if (lossUsedRatio !== null && lossUsedRatio >= 50) {
       return { dot: "var(--v2-warn)", text: "var(--v2-warn)", bar: "var(--v2-warn)" };
@@ -1487,7 +1489,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
       return { dot: "var(--v2-accent)", text: "var(--v2-fg)", bar: "var(--v2-accent)" };
     }
     if (hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0) {
-      return { dot: "var(--v2-up)", text: "var(--v2-up)", bar: "var(--v2-up)" };
+      return { dot: "var(--ok)", text: "var(--ok)", bar: "var(--ok)" };
     }
     return { dot: "var(--v2-dim)", text: "var(--v2-muted)", bar: "var(--v2-dim)" };
   }, [pf, pfData?.kill_switch_engaged, pfData?.disaster_latched, lossUsedRatio, dayPct, hardLimitPct, baselineKnown]);
@@ -1550,94 +1552,87 @@ export const V2EquityCard = memo(function V2EquityCard() {
       data-layout-level={effectiveLevel}
       className="flex h-full min-h-0 flex-col"
     >
-      {/* 卡片標頭：整合環境副標籤去重複行，高度僅依外層卡片高度判定以斷開與左欄 ResizeObserver 之回饋振盪 */}
-      <div
-        data-card-subbar="true"
-        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none border-b border-white/[0.055] ${
-          stableCardSize.height < 280 ? "px-4 py-2" : "px-5 py-2.5"
-        }`}
-      >
-        <div className="flex items-baseline gap-2 min-w-0">
-          <h3
-            data-card-title-text={focusedInstance ? undefined : "true"}
-            className="text-sm font-semibold text-foreground tracking-tight truncate"
-          >
-            {focusedInstance
-              ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
-              : isZh
-              ? "帳戶權益"
-              : "Account Equity"}
-          </h3>
-          {!focusedInstance && (
-            <span className="text-t1 font-medium text-muted-foreground/75 truncate shrink-0">
-              {headerSubLabel}
-            </span>
-          )}
-          {focusedInstance && (
-            <button
-              type="button"
-              data-no-drag
-              onClick={() => setFocusedStrategyId(null)}
-              className="rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer"
-              style={{ background: "var(--v2-accent-soft)", color: "var(--v2-accent)" }}
-            >
-              返回全帳戶
-            </button>
-          )}
-          {freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel && (
-            <button
-              type="button"
-              data-no-drag
-              data-testid="v2-equity-freshness-badge"
-              onClick={() => pf?.reload()}
-              title={freshness.alertMessage ?? freshness.badgeLabel}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
-              style={{
-                background: freshness.isOffline ? "var(--v2-down-soft)" : "var(--v2-warn-soft, rgba(224,168,75,0.16))",
-                border: `1px solid ${freshness.isOffline ? "rgba(217,83,96,0.4)" : "rgba(224,168,75,0.4)"}`,
-                color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
-              }}
-            >
-              {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
-              <span>{freshness.badgeLabel}</span>
-            </button>
-          )}
-        </div>
+      {/* 卡片標頭：統一 V2CardHeader（44px 單行無硬底線、窄卡隱藏副標防折行） */}
+      <V2CardHeader
+        compact={stableCardSize.height < 280}
+        keepTitleInTabs={Boolean(focusedInstance)}
+        title={
+          focusedInstance
+            ? `${focusedBot?.name ?? STRATEGY_SHORT_NAME[focusedInstance.strategy_id] ?? focusedInstance.label} · 聚焦曲線`
+            : isZh
+            ? "帳戶權益"
+            : "Account Equity"
+        }
+        subtitle={!focusedInstance && cardW >= 420 ? headerSubLabel : undefined}
+        leftExtra={
+          <>
+            {focusedInstance && (
+              <button
+                type="button"
+                data-no-drag
+                onClick={() => setFocusedStrategyId(null)}
+                className="rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 whitespace-nowrap"
+                style={{ background: "var(--v2-accent-soft)", color: "var(--v2-accent)" }}
+              >
+                返回全帳戶
+              </button>
+            )}
+            {freshness && (freshness.isOffline || freshness.isStale) && freshness.badgeLabel && (
+              <button
+                type="button"
+                data-no-drag
+                data-testid="v2-equity-freshness-badge"
+                onClick={() => pf?.reload()}
+                title={freshness.alertMessage ?? freshness.badgeLabel}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-t1 font-medium cursor-pointer shrink-0 transition-opacity hover:opacity-90"
+                style={{
+                  background: freshness.isOffline ? "var(--bad-soft)" : "var(--v2-warn-soft, rgba(224,168,75,0.16))",
+                  border: `1px solid ${freshness.isOffline ? "rgba(240,90,103,0.4)" : "rgba(224,168,75,0.4)"}`,
+                  color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
+                }}
+              >
+                {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
+                <span>{freshness.badgeLabel}</span>
+              </button>
+            )}
+          </>
+        }
+        right={
+          <>
+            <div className="v2-seg shrink-0" role="tablist" aria-label="權益週期">
+              {(["24H", "7D", "30D", "ALL"] as RangeKey[]).map((r) => {
+                const on = range === r;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    data-active={on}
+                    onClick={() => setRange(r)}
+                    className={`v2-seg-btn v2-num ${cardW < 340 ? "!px-1.5" : ""}`}
+                  >
+                    {r}
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2" data-no-drag>
-          <div className="v2-seg shrink-0" role="tablist" aria-label="權益週期">
-            {(["24H", "7D", "30D", "ALL"] as RangeKey[]).map((r) => {
-              const on = range === r;
-              return (
-                <button
-                  key={r}
-                  type="button"
-                  data-active={on}
-                  onClick={() => setRange(r)}
-                  className="v2-seg-btn v2-num"
-                >
-                  {r}
-                </button>
-              );
-            })}
-          </div>
-
-          <ChartLayersTrigger
-            overlays={overlays}
-            onToggleOverlay={handleToggleOverlay}
-            instances={pfData?.instances ?? []}
-            strategyOverlays={strategyOverlays}
-            focusedStrategyId={focusedStrategyId}
-            onToggleStrategyOverlay={toggleStrategyOverlay}
-            onFocusStrategy={setFocusedStrategyId}
-            flags={flags}
-            onUpdateFlags={handleUpdateFlags}
-            onResetAll={handleResetLayers}
-            activeCount={activeLayerCount}
-            isPortfolio={Boolean(pf)}
-          />
-        </div>
-      </div>
+            <ChartLayersTrigger
+              overlays={overlays}
+              onToggleOverlay={handleToggleOverlay}
+              instances={pfData?.instances ?? []}
+              strategyOverlays={strategyOverlays}
+              focusedStrategyId={focusedStrategyId}
+              onToggleStrategyOverlay={toggleStrategyOverlay}
+              onFocusStrategy={setFocusedStrategyId}
+              flags={flags}
+              onUpdateFlags={handleUpdateFlags}
+              onResetAll={handleResetLayers}
+              activeCount={activeLayerCount}
+              isPortfolio={Boolean(pf)}
+            />
+          </>
+        }
+      />
 
       {/* 後端斷線或超過 2 個輪詢週期未更新警示橫幅（即使 sessionStorage 有舊快照也強制提示，絕不偽裝即時） */}
       {freshness?.alertMessage && (
@@ -1646,9 +1641,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
           data-testid="v2-equity-error-alert"
           className="mx-4 mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
           style={{
-            background: freshness.isOffline ? "rgba(217, 83, 96, 0.12)" : "rgba(224, 168, 75, 0.12)",
-            border: `1px solid ${freshness.isOffline ? "rgba(217, 83, 96, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
-            color: freshness.isOffline ? "var(--v2-down)" : "var(--v2-warn)",
+            background: freshness.isOffline ? "var(--bad-soft)" : "rgba(224, 168, 75, 0.12)",
+            border: `1px solid ${freshness.isOffline ? "rgba(240, 90, 103, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
+            color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
           }}
         >
           <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -1728,12 +1723,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     {maskMoney(dayPnl, true)} ({fmtPct(dayPct, { sign: true }) ?? "—"})
                   </span>
                 </div>
-                <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                <V2Tooltip label={masked ? "顯示全站金額" : "隱藏全站金額"} side="left">
                   <button
                     type="button"
-                    onClick={() => setMasked((v) => !v)}
+                    onClick={togglePrivacyMasked}
                     aria-label="隱藏或顯示金額"
-                    className="rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                    className="touch-hit rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
                   >
                     {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                   </button>
@@ -1753,12 +1748,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   >
                     {maskMoney(headlineEquity, Boolean(focusedInstance))}
                   </div>
-                  <V2Tooltip label={masked ? "顯示金額" : "隱藏金額"} side="left">
+                  <V2Tooltip label={masked ? "顯示全站金額" : "隱藏全站金額"} side="left">
                     <button
                       type="button"
-                      onClick={() => setMasked((v) => !v)}
+                      onClick={togglePrivacyMasked}
                       aria-label="隱藏或顯示金額"
-                      className="rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+                      className="touch-hit rounded-md p-1 -mr-1 text-muted-foreground/70 hover:text-foreground hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
                     >
                       {masked ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                     </button>
@@ -2288,37 +2283,37 @@ export const V2EquityCard = memo(function V2EquityCard() {
                 </div>
               )}
 
-              {/* 5. 放大態（tier >= 2）專屬：區間高/低點與最大回撤摘要（僅於實際淨高安全足夠時呈現，零削頭） */}
+              {/* 5. 放大態（tier >= 2）專屬：區間高/低點與最大回撤摘要（不設 mt-auto 避免高卡中間裂開 200px 死白，且數字獨立換行不截斷） */}
               {showRangeStats && curveStats && (
                 <div
                   data-testid="v2-equity-range-stats"
-                  className="mt-auto border-t border-white/[0.055] pt-3 grid grid-cols-2 gap-x-3.5 gap-y-2"
+                  className="border-t border-white/[0.055] pt-3 grid grid-cols-2 gap-x-3.5 gap-y-2"
                 >
                   <div className="min-w-0">
                     <div className="text-t1 text-muted-foreground truncate">{range} 高 / 低點</div>
-                    <div className="v2-num mt-0.5 text-t2 font-medium text-foreground/90 whitespace-nowrap truncate">
+                    <div className="v2-num mt-0.5 text-t1 font-medium text-foreground/90 leading-snug">
                       {compareMode ? (
-                        <>
+                        <div className="flex flex-wrap items-baseline gap-x-1">
                           <span>
                             {curveStats.hiVal >= 0 ? "+" : ""}
                             {curveStats.hiVal.toFixed(1)}%
                           </span>
-                          <span className="mx-1 text-muted-foreground/40">/</span>
+                          <span className="text-muted-foreground/40">/</span>
                           <span className="text-muted-foreground">
                             {curveStats.loVal >= 0 ? "+" : ""}
                             {curveStats.loVal.toFixed(1)}%
                           </span>
-                        </>
+                        </div>
                       ) : masked ? (
                         "•••• / ••••"
                       ) : (
-                        <>
+                        <div className="flex flex-wrap items-baseline gap-x-1">
                           <span>${Math.round(curveStats.hiVal).toLocaleString("en-US")}</span>
-                          <span className="mx-1 text-muted-foreground/40">/</span>
+                          <span className="text-muted-foreground/40">/</span>
                           <span className="text-muted-foreground">
                             ${Math.round(curveStats.loVal).toLocaleString("en-US")}
                           </span>
-                        </>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2339,9 +2334,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
           )}
         </div>
 
-        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表 */}
+        {/* 右欄：On-Chart Layer HUD + 1:1 雙窗格高精度 SVG 圖表（單欄窄卡保留 min-h-[190px] 防走勢圖被壓沒） */}
         <div
-          className={`flex min-h-0 flex-col ${
+          className={`flex min-h-0 flex-col ${!isWide ? "min-h-[190px]" : ""} ${
             isMicroH ? "px-3 py-1.5" : isCompactH ? "px-3.5 py-2" : "px-4 py-3"
           }`}
         >
@@ -2828,6 +2823,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                           fill={textFill}
                           fontSize="9.5"
                           fontFamily="var(--v2-font-sans)"
+                          style={{ fontVariantNumeric: "tabular-nums" }}
                         >
                           {rl.label}
                         </text>
@@ -3032,20 +3028,30 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   )}
                 </svg>
 
-                {/* 浮動 Glass Tooltip（同框顯示主曲線、疊加基準、Bot、Alpha、即時回撤與成交明細） */}
+                {/* 浮動 Glass Tooltip（依實際行數動態估算高度並鉗位，杜絕多圖層時底部裁切） */}
                 {activeIdx !== null &&
                   activePoint &&
                   hoverClient &&
-                  primaryValues[activeIdx] !== undefined && (
+                  primaryValues[activeIdx] !== undefined && (() => {
+                    const rowCount =
+                      1 +
+                      (!compareMode && firstVal !== null && Math.abs(firstVal) > 1e-6 ? 1 : 0) +
+                      (showDdPane && drawdownValues[activeIdx] !== undefined ? 1 : 0) +
+                      benchmarkSeries.filter((bs) => bs.values[activeIdx] !== null && bs.values[activeIdx] !== undefined).length +
+                      strategySeries.filter((ss) => ss.values[activeIdx] !== null && ss.values[activeIdx] !== undefined).length +
+                      Math.min(3, nearbyFills.length);
+                    const estTipH = Math.min(H - 12, 44 + rowCount * 20 + (nearbyFills.length > 0 ? 10 : 0));
+                    const tipTop = Math.max(4, Math.min(Math.max(4, H - estTipH - 6), hoverClient.y - 16));
+                    return (
                     <div
-                      className="pointer-events-none absolute z-20 min-w-[184px] rounded-md px-3 py-2 text-t1"
+                      className="pointer-events-none absolute z-20 min-w-[184px] max-h-[calc(100%-8px)] overflow-hidden rounded-md px-3 py-2 text-t1"
                       style={{
-                        top: `${Math.max(6, Math.min(H - 125, hoverClient.y - 16))}px`,
+                        top: `${tipTop}px`,
                         left:
                           hoverClient.x > plotW * 0.55
                             ? `${Math.max(8, hoverClient.x - 208)}px`
                             : `${Math.min(plotW - 190, hoverClient.x + 14)}px`,
-                        background: "color-mix(in srgb, var(--v2-popover) 92%, transparent)",
+                        background: "color-mix(in srgb, var(--v2-popover) 95%, transparent)",
                         backdropFilter: "blur(14px)",
                         WebkitBackdropFilter: "blur(14px)",
                         border: "1px solid var(--v2-border-strong)",
@@ -3162,7 +3168,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         )}
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
               </>
             )}
           </div>

@@ -102,7 +102,7 @@ export function ModeCapsule() {
           transform: `translateX(${activeIdx * 100}%)`,
           background:
             envMode === "live"
-              ? "rgba(240, 90, 103, 0.14)"
+              ? "var(--bad-soft)"
               : "rgba(255, 255, 255, 0.095)",
           boxShadow:
             envMode === "live"
@@ -124,7 +124,7 @@ export function ModeCapsule() {
               style={{
                 color: active
                   ? seg.id === "live"
-                    ? "var(--v2-down)"
+                    ? "var(--bad)"
                     : "var(--v2-fg)"
                   : "var(--v2-muted)",
                 fontWeight: active ? 600 : 500,

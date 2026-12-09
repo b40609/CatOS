@@ -29,6 +29,7 @@ import {
   type AllocationViewMode,
 } from "@/v2/lib/allocation-style";
 import { AllocationStylePopover } from "./AllocationStylePopover";
+import { V2CardHeader } from "./V2CardShell";
 import {
   BulletExposureView,
   type BotExposureRow,
@@ -173,6 +174,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
 
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
   const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
+  const masked = useV2WorkspaceStore((s) => s.privacyMasked);
   const lang = useV2ThemeStore((s) => s.config.language);
   const isZh = lang !== "en";
 
@@ -952,6 +954,16 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
 
   const activeIdForViews = barHoveredId ?? pinnedSliceId ?? focusedStrategyId ?? null;
 
+  // 當其他卡片（例如帳戶權益卡點擊「返回全帳戶」）清空全域策略聚焦時，同步解除本地 pinnedSliceId 避免甜甜圈死鎖
+  const prevFocusedRef = useRef<string | null>(focusedStrategyId);
+  useEffect(() => {
+    const prev = prevFocusedRef.current;
+    prevFocusedRef.current = focusedStrategyId;
+    if (prev && !focusedStrategyId) {
+      setPinnedSliceId(null);
+    }
+  }, [focusedStrategyId]);
+
   const handleSelectItem = useCallback(
     (id: string, strategyId?: string) => {
       setPinnedSliceId((prev) => (prev === id ? null : id));
@@ -967,14 +979,16 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
     dim === "bot" && riskSummary.activeBotCount > 0 && dualModel.totalVal > 0
       ? dualModel.totalVal
       : riskSummary.grossNotional;
-  const summaryGrossText = fmtUsdt(alignedGross, { digits: 0 }) ?? "$0";
+  const summaryGrossText = masked ? "••••" : fmtUsdt(alignedGross, { digits: 0 }) ?? "$0";
   const summaryLevText =
     riskSummary.effectiveLeverage !== null ? `${riskSummary.effectiveLeverage.toFixed(2)}x` : "—";
   const summaryCapLevText =
     riskSummary.contractLeverage !== null ? `${riskSummary.contractLeverage.toFixed(1)}x` : null;
   const summaryAllocText =
     riskSummary.allocUsedPct !== null ? `${Math.round(riskSummary.allocUsedPct)}%` : "—";
-  const summaryNetText = riskSummary.hasPositions
+  const summaryNetText = masked
+    ? "••••"
+    : riskSummary.hasPositions
     ? fmtUsdt(riskSummary.netExposure, { sign: true, digits: 0 }) ?? "$0"
     : "$0";
   const summaryNetColor = !riskSummary.hasPositions
@@ -1021,88 +1035,82 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
       data-allocation-band={styleCfg.summaryBand}
       className="flex h-full min-h-0 flex-col"
     >
-      {/* 標頭：標題＋4 語意分頁（幣種｜Bot｜多空｜矩陣）＋視圖浮層 */}
-      <div
-        data-card-subbar="true"
-        className={`flex shrink-0 items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none ${
-          isCompactH ? "px-4 pt-2 pb-1" : "px-5 pt-3.5 pb-1.5"
-        }`}
-      >
-        <h3 data-card-title-text="true" className="text-sm font-semibold text-foreground tracking-tight truncate">
-          {isZh ? "曝險與配置" : "Exposure & Allocation"}
-        </h3>
-        <div className="flex items-center gap-1.5 shrink-0" data-no-drag>
-          <div className="v2-seg shrink-0" role="tablist">
-            {(
-              [
-                { id: "coin", label: "幣種" },
-                { id: "bot", label: "Bot" },
-                { id: "direction", label: "多空" },
-                { id: "matrix", label: "矩陣" },
-              ] as const
-            ).map((t) => {
-              const on = dim === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  data-active={on}
-                  onClick={() => {
-                    setDim(t.id);
-                    setPinnedSliceId(null);
-                    setBarHoveredId(null);
-                  }}
-                  className="v2-seg-btn"
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* 標頭：統一 V2CardHeader（44px 單行無硬底線、窄卡保標題並自動緊湊分頁與視圖鈕） */}
+      <V2CardHeader
+        compact={isCompactH}
+        title={isZh ? "曝險與配置" : "Exposure & Allocation"}
+        right={
+          <>
+            <div className="v2-seg shrink-0" role="tablist">
+              {(
+                [
+                  { id: "coin", label: "幣種" },
+                  { id: "bot", label: "Bot" },
+                  { id: "direction", label: "多空" },
+                  { id: "matrix", label: "矩陣" },
+                ] as const
+              ).map((t) => {
+                const on = dim === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    data-active={on}
+                    onClick={() => {
+                      setDim(t.id);
+                      setPinnedSliceId(null);
+                      setBarHoveredId(null);
+                    }}
+                    className={`v2-seg-btn ${cardSize.w < 340 ? "!px-1.5" : ""}`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
 
-          <AllocationStylePopover
-            dim={dim}
-            styleCfg={styleCfg}
-            onSelectView={handleSelectView}
-            onUpdateStyle={handleUpdateStyle}
-            onReset={handleResetStyle}
-            isZh={isZh}
-          />
-        </div>
-      </div>
+            <AllocationStylePopover
+              dim={dim}
+              styleCfg={styleCfg}
+              onSelectView={handleSelectView}
+              onUpdateStyle={handleUpdateStyle}
+              onReset={handleResetStyle}
+              isZh={isZh}
+              compact={cardSize.w < 410}
+            />
+          </>
+        }
+      />
 
-      {/* 已定案：頂部精簡 KPI 帶（summaryBand === "top"） */}
+      {/* 已定案：頂部精簡 KPI 帶（改固定 4 欄／2×2 格線避免冷開資料到達前後折行觸發 CLS） */}
       {showTopBand && (
         <div
           data-testid="v2-allocation-top-band"
           data-no-drag
-          className={`flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 ${
-            isCompactH ? "mx-4 pb-2 pt-0.5" : "mx-5 pb-2.5 pt-1"
-          }`}
+          className={`grid shrink-0 items-baseline gap-x-2.5 gap-y-1 ${
+            cardSize.w >= 460 ? "grid-cols-4" : "grid-cols-2"
+          } ${isCompactH ? "mx-4 pb-2 pt-0.5" : "mx-5 pb-2.5 pt-1"}`}
           style={{ borderBottom: "1px solid rgba(255, 255, 255, 0.055)" }}
         >
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-t1 text-muted-foreground">實倉名目</span>
-            <span className="v2-num text-t3 font-bold text-foreground">{summaryGrossText}</span>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-t1 text-muted-foreground shrink-0">實倉名目</span>
+            <span className="v2-num text-t3 font-bold text-foreground truncate">{summaryGrossText}</span>
           </div>
-          <span className="hidden sm:inline-block h-3 w-px bg-white/[0.08]" aria-hidden="true" />
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-t1 text-muted-foreground">有效槓桿</span>
-            <span className="v2-num text-t3 font-bold text-foreground">{summaryLevText}</span>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-t1 text-muted-foreground shrink-0">有效槓桿</span>
+            <span className="v2-num text-t3 font-bold text-foreground truncate">{summaryLevText}</span>
           </div>
-          <span className="hidden sm:inline-block h-3 w-px bg-white/[0.08]" aria-hidden="true" />
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-t1 text-muted-foreground">資金配比</span>
-            <span className="v2-num text-t3 font-bold" style={{ color: "var(--v2-accent)" }}>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-t1 text-muted-foreground shrink-0">資金配比</span>
+            <span className="v2-num text-t3 font-bold truncate" style={{ color: "var(--v2-accent)" }}>
               {summaryAllocText}
             </span>
           </div>
-          <span className="hidden sm:inline-block h-3 w-px bg-white/[0.08]" aria-hidden="true" />
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-t1 text-muted-foreground">淨敞口</span>
-            <span className="v2-num text-t3 font-bold" style={{ color: summaryNetColor }}>
+          <div className="flex items-baseline gap-1.5 min-w-0">
+            <span className="text-t1 text-muted-foreground shrink-0">淨敞口</span>
+            <span className="v2-num text-t3 font-bold truncate" style={{ color: summaryNetColor }}>
               {summaryNetText}
             </span>
           </div>
@@ -1125,6 +1133,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
               capPct={capPct}
               idleMode={styleCfg.idleMode}
               isCompact={isCompactH}
+              masked={masked}
               activeId={activeIdForViews}
               onHover={setBarHoveredId}
               onSelect={handleSelectItem}
@@ -1142,6 +1151,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                 capPct={capPct}
                 longNotional={riskSummary.longNotional}
                 shortNotional={riskSummary.shortNotional}
+                masked={masked}
                 activeId={activeIdForViews}
                 onHover={setBarHoveredId}
                 onSelect={handleSelectItem}
@@ -1298,7 +1308,11 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                           className="v2-num text-t1 leading-none text-muted-foreground whitespace-nowrap truncate"
                           style={{ maxWidth: Math.round(innerCirclePx * 0.84) }}
                         >
-                          {isTinyDonut ? activeSlice.shortLabel : activeSlice.displayValue}
+                          {isTinyDonut
+                            ? activeSlice.shortLabel
+                            : masked && activeSlice.displayValue.includes("$")
+                            ? "••••"
+                            : activeSlice.displayValue}
                         </span>
                       </button>
                     </V2Tooltip>
@@ -1329,7 +1343,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                             letterSpacing: "-0.025em",
                           }}
                         >
-                          {dualModel.hudValue}
+                          {masked && dualModel.hudValue.includes("$") ? "••••" : dualModel.hudValue}
                         </span>
                         {!isTinyDonut && dualModel.hudSubRuns.length > 0 && (
                           <span
@@ -1474,7 +1488,7 @@ export const V2AllocationCard = memo(function V2AllocationCard() {
                                         color: s.value <= 0 ? "var(--v2-dim)" : "var(--v2-fg)",
                                       }}
                                     >
-                                      {s.displayValue}
+                                      {masked && s.displayValue.includes("$") ? "••••" : s.displayValue}
                                     </span>
                                   )}
                                   <span

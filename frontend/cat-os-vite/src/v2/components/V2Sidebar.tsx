@@ -339,7 +339,7 @@ export function V2Sidebar({
             className={isCompact ? "mt-2 pt-2 border-t border-white/[0.05] space-y-0.5" : "mt-4"}
           >
             {!isCompact && (
-              <div className="px-2.5 pb-1 text-t1 font-medium tracking-wider text-muted-foreground/50 select-none">
+              <div className="px-2.5 pb-1 text-t1 font-medium tracking-wider text-muted-foreground/80 select-none">
                 {isZh ? group.titleZh : group.titleEn}
               </div>
             )}

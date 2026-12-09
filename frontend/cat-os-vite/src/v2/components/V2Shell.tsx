@@ -459,7 +459,7 @@ export function V2Shell({ children }: V2ShellProps) {
               : "v2-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 sm:px-5 sm:py-4"
           }
           style={{
-            paddingBottom: isMobile ? "calc(68px + var(--safe-bottom))" : undefined,
+            paddingBottom: undefined,
           }}
         >
           {children}
@@ -469,7 +469,7 @@ export function V2Shell({ children }: V2ShellProps) {
         {isMobile && (
           <nav
             aria-label="行動端主導覽"
-            className="fixed right-0 bottom-0 left-0 z-40 grid grid-cols-5"
+            className="relative z-40 shrink-0 grid grid-cols-5"
             style={{
               background: "var(--v2-sidebar)",
               borderTop: "1px solid var(--v2-border)",

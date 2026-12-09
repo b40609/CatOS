@@ -11,9 +11,10 @@ import { cn } from "@/lib/utils";
 import { useStableSize } from "@/lib/sidebar-motion";
 import { useRouter } from "@/lib/router";
 import type { PortfolioDashboard } from "@/state/dashboardData";
-import { CardHeaderTitle } from "./card-header-title";
 import { CardHeaderTabs, type CardHeaderTabItem } from "./card-header-tabs";
 import { TabCount } from "@/v2/components/TabCount";
+import { V2CardHeader } from "@/v2/components/cards/V2CardShell";
+import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { formatClock } from "@/lib/format";
 import {
   fmtUsdt,
@@ -42,7 +43,7 @@ function valueToneClass(tone?: ActivityValueTone | "blue" | "teal"): string {
     case "warn":
       return "text-warn";
     case "violet":
-      return "text-[#c4b5fd]";
+      return "text-[#df9452]";
     case "teal":
       return "text-[#5eead4]";
     case "pri":
@@ -99,15 +100,18 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
 }: PortfolioActivityCardProps) {
   const data = pf.data;
   const { navigate } = useRouter();
+  const masked = useV2WorkspaceStore((s) => s.privacyMasked);
   const cardRef = useRef<HTMLDivElement>(null);
-  const { width: cardW } = useStableSize(cardRef, { width: 560, height: 340 }, 2);
+  const { width: cardW, height: cardH } = useStableSize(cardRef, { width: 560, height: 340 }, 2);
 
-  const isNarrow = cardW < 450;
-  const isSuperNarrow = cardW < 360;
+  const isCompactH = cardH < 240;
+  const isSuperNarrow = cardW < 340;
   const isCompact = cardW < 420;
   const showChip = cardW >= 480;
-  const showMetric = cardW >= 320;
+  const showMetric = cardW >= 300;
   const showMetricSub = cardW >= 510;
+
+  const maskTextMoney = (val: string) => (masked ? val.replace(/[+-]?\$[0-9,]+(?:\.[0-9]+)?/g, "••••") : val);
 
   const [tab, setTab] = useState<TabId>("ALL");
   const [showCanceled, setShowCanceled] = useState(false);
@@ -118,10 +122,12 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
 
   const fig = useMemo(() => (data ? portfolioFigures(data) : null), [data]);
   const feed = useMemo(() => (data ? portfolioActivityFeed(data) : null), [data]);
-  const actionItems = useMemo<PortfolioActionItem[]>(
-    () => (data ? portfolioActionItems(data) : []),
-    [data],
-  );
+  const actionItems = useMemo<PortfolioActionItem[]>(() => {
+    if (!data) return [];
+    const raw = portfolioActionItems(data);
+    // OKX 實盤硬鎖預覽模式為靜態示範假資料，豁免「帳戶快照過期」STALE 假告警避免混淆真實斷線
+    return pf.showcase ? raw.filter((item) => item.code !== "STALE") : raw;
+  }, [data, pf.showcase]);
 
   // 有即時待處理事項時預設落點在待處理；正常清零時自動停在「全部」，不讓空分頁佔版
   useEffect(() => {
@@ -145,24 +151,27 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
     if (actionItems.length > 0) {
       items.push({
         id: "ACTION",
-        label: isNarrow ? "待" : "待處理",
+        label: isSuperNarrow ? "待辦" : "待處理",
         count: actionItems.length,
         tone: hasP0 ? "critical" : hasP1 ? "alert" : "default",
       });
     }
+    // 極窄卡維持可讀中文雙字（隱藏次要「操作」分頁而非切碎成「全/成/操/異」怪異單字）
     items.push(
-      { id: "ALL", label: isSuperNarrow ? "全" : "全部", count: visibleAllCount },
-      { id: "TRADE", label: isSuperNarrow ? "成" : "成交", count: feed?.tradeCount ?? 0 },
-      { id: "OPS", label: isSuperNarrow ? "操" : "操作", count: feed?.opsCount ?? 0 },
-      {
-        id: "RISK",
-        label: isSuperNarrow ? "異" : "異常",
-        count: feed?.riskCount ?? 0,
-        tone: (feed?.recentRiskCount ?? 0) > 0 ? "alert" : "default",
-      },
+      { id: "ALL", label: "全部", count: visibleAllCount },
+      { id: "TRADE", label: "成交", count: feed?.tradeCount ?? 0 },
     );
+    if (!isSuperNarrow) {
+      items.push({ id: "OPS", label: "操作", count: feed?.opsCount ?? 0 });
+    }
+    items.push({
+      id: "RISK",
+      label: "異常",
+      count: feed?.riskCount ?? 0,
+      tone: (feed?.recentRiskCount ?? 0) > 0 ? "alert" : "default",
+    });
     return items;
-  }, [actionItems.length, hasP0, hasP1, isNarrow, isSuperNarrow, visibleAllCount, feed]);
+  }, [actionItems.length, hasP0, hasP1, isSuperNarrow, visibleAllCount, feed]);
 
   const filteredRows = useMemo<PortfolioActivityRow[]>(() => {
     if (!feed || tab === "ACTION") return [];
@@ -287,11 +296,13 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                   className={cn(
                     "min-w-0 truncate leading-tight",
                     isCompact ? "text-t1" : "text-t2",
-                    isTrade || row.isCanceledNoise ? "font-mono tabular-nums" : "font-sans",
+                    (isTrade || row.isCanceledNoise) && !/[\u4e00-\u9fff]/.test(row.secondary)
+                      ? "font-mono tabular-nums"
+                      : "font-sans",
                     row.isQuiet ? "text-muted-foreground/70" : "text-muted-foreground",
                   )}
                 >
-                  {row.secondary}
+                  {maskTextMoney(row.secondary)}
                 </span>
               )}
               {row.chip && showChip && (
@@ -313,7 +324,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                     row.isQuiet && "text-muted-foreground/75 font-normal",
                   )}
                 >
-                  {row.metricValue}
+                  {maskTextMoney(row.metricValue)}
                 </span>
               </div>
             )}
@@ -343,8 +354,14 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
                   {row.details.map((field) => (
                     <div key={field.label} className="min-w-0">
                       <span className="text-muted-foreground block font-sans">{field.label}</span>
-                      <span className={cn("font-mono font-semibold tabular-nums break-all", valueToneClass(field.tone))}>
-                        {field.value}
+                      <span
+                        className={cn(
+                          "font-semibold tabular-nums break-all",
+                          /[\u4e00-\u9fff]/.test(field.value) ? "font-sans" : "font-mono",
+                          valueToneClass(field.tone),
+                        )}
+                      >
+                        {maskTextMoney(field.value)}
                       </span>
                     </div>
                   ))}
@@ -352,8 +369,10 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               ) : (
                 <p className="text-t2 font-sans text-muted-foreground leading-snug">{row.tooltip}</p>
               )}
-              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-t1 font-mono text-muted-foreground/75 flex-wrap">
-                <span className="tabular-nums">{row.timeFull}（台北）</span>
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-t1 font-sans text-muted-foreground/75 flex-wrap">
+                <span>
+                  <span className="font-mono tabular-nums">{row.timeFull}</span>（台北）
+                </span>
                 <span className="truncate">{row.sourceRef}</span>
               </div>
             </div>
@@ -368,22 +387,19 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
       ref={cardRef}
       className={cn("flex flex-col h-full w-full select-none overflow-hidden bg-surface font-sans relative", className)}
     >
-      {/* 1. Header：維持卡片第一子節點以完整相容 v2 多頁籤窗格收緊規則 */}
-      <div className="flex items-center justify-between px-4 h-10 border-b border-white/[0.06] shrink-0 gap-2">
-        <CardHeaderTitle
-          cardId="activity_deck"
-          title={isSuperNarrow ? "事件日誌" : "系統事件日誌"}
-          subtext={
-            cardW >= 430 && feed ? (
-              <span className="text-t1 font-mono text-muted-foreground leading-none tabular-nums">
-                {visibleAllCount} 筆
-              </span>
-            ) : undefined
-          }
-        />
-
-        <CardHeaderTabs<TabId> items={tabItems} value={tab} onChange={handleSelectTab} />
-      </div>
+      {/* 1. Header：統一 V2CardHeader（44px 單行無硬底線、與策略卡等高同距，保留第一子節點相容 3A 多頁籤） */}
+      <V2CardHeader
+        compact={isCompactH}
+        title={isSuperNarrow ? "事件日誌" : "系統事件日誌"}
+        subtitle={
+          cardW >= 430 && feed ? (
+            <span className="text-t1 text-muted-foreground leading-none">
+              <span className="v2-num">{visibleAllCount}</span> 筆
+            </span>
+          ) : undefined
+        }
+        right={<CardHeaderTabs<TabId> items={tabItems} value={tab} onChange={handleSelectTab} />}
+      />
 
       {/* 2. 主內容區 */}
       {tab === "ACTION" ? (
@@ -525,7 +541,9 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
           {tab === "RISK" && feed && feed.riskCount > 0 && feed.recentRiskCount === 0 && (
             <div className="px-4 py-1.5 border-b border-white/[0.05] bg-white/[0.018] text-t1 text-muted-foreground flex items-center justify-between gap-2 shrink-0">
               <span>近 24 小時無異常 · 以下為歷史紀錄</span>
-              <span className="font-mono tabular-nums">{feed.riskCount} 筆</span>
+              <span className="text-t1">
+                <span className="font-mono tabular-nums">{feed.riskCount}</span> 筆
+              </span>
             </div>
           )}
 
@@ -539,11 +557,22 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               <div>
                 {dayGroups.map((group) => (
                   <div key={group.dayKey}>
-                    {/* 2A Sticky 台北日期分隔帶（背景自動對齊 v2 黑曜石或 main surface） */}
+                    {/* 2A Sticky 台北日期分隔帶（中文無襯線、日期數字等寬） */}
                     <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3.5 py-1.5 border-y first:border-t-0 border-white/[0.055] bg-[color:var(--v2-leaf-bg,var(--surface))]/95 backdrop-blur-xs">
-                      <span className="inline-flex items-center gap-1.5 text-t1 font-mono font-medium text-foreground/80 tracking-wide tabular-nums">
+                      <span className="inline-flex items-center gap-1.5 text-t1 font-sans font-medium text-foreground/80 tracking-wide">
                         <span className="size-1.5 rounded-full bg-primary/80 shrink-0" aria-hidden="true" />
-                        <span>{formatTaipeiDayHeader(group.dayKey)}</span>
+                        {(() => {
+                          const hdr = formatTaipeiDayHeader(group.dayKey);
+                          const m = hdr.match(/^(\d{2}\/\d{2})(.*)$/);
+                          return m ? (
+                            <span>
+                              <span className="v2-num">{m[1]}</span>
+                              <span>{m[2]}</span>
+                            </span>
+                          ) : (
+                            <span>{hdr}</span>
+                          );
+                        })()}
                       </span>
                       <span className="text-t1 font-sans text-muted-foreground/68 tabular-nums truncate">
                         {group.summary}
@@ -576,8 +605,8 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
         </div>
       )}
 
-      {/* 3. 底欄：統計摘要＋Maker 撤單切換 */}
-      <div className="px-4 min-h-[38px] py-1.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-transparent">
+      {/* 3. 底欄：統計摘要＋Maker 撤單切換（留白與卡體 px-5 齊平） */}
+      <div className="px-5 min-h-[36px] py-1.5 border-t border-white/[0.055] flex items-center justify-between gap-2 text-t1 font-sans text-muted-foreground/85 shrink-0 flex-wrap bg-transparent">
         <div className="flex items-center gap-2 min-w-0">
           <span>
             成交{" "}
@@ -592,7 +621,7 @@ export const PortfolioActivityCard = memo(function PortfolioActivityCard({
               <span className="truncate">
                 累計手續費{" "}
                 <strong className="font-mono text-foreground/90 font-medium tabular-nums">
-                  {fmtUsdt(fig.fees)}
+                  {masked ? "••••" : fmtUsdt(fig.fees)}
                 </strong>
               </span>
             </>

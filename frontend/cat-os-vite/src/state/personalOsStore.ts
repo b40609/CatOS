@@ -467,6 +467,14 @@ export function applyDomSettings(
   fontFamily: FontFamily = "plex"
 ) {
   if (typeof document === "undefined") return;
+  if (typeof document === "undefined") return;
+  // CatOS v2 為唯一正式前端：由 v2ThemeStore 單一掌管 :root 變數，嚴禁舊版 v1 模組覆寫 --primary / --up / --down / --font-sans
+  if (
+    (typeof window !== "undefined" && (window as unknown as { __CATOS_V2__?: boolean }).__CATOS_V2__) ||
+    document.body?.classList.contains("v2-body")
+  ) {
+    return;
+  }
   const root = document.documentElement;
   const body = document.body;
 

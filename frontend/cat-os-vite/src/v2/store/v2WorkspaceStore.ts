@@ -119,6 +119,11 @@ interface V2WorkspaceStore {
   focusedStrategyId: string | null;
   setFocusedStrategyId: (id: string | null) => void;
 
+  /** 全站統一隱私遮蔽（一鍵同步隱藏權益、曝險、策略與事件日誌之敏感金額） */
+  privacyMasked: boolean;
+  setPrivacyMasked: (masked: boolean) => void;
+  togglePrivacyMasked: () => void;
+
   /** 跨頁導航至策略中心時的指定分頁（消費後即清空；舊 "portfolio" 自動收斂回 "catalog"） */
   pendingStrategyTab: V2StrategyTab | null;
   setPendingStrategyTab: (tab: V2StrategyTabInput | null) => void;
@@ -178,6 +183,10 @@ export const useV2WorkspaceStore = create<V2WorkspaceStore>((set, get) => ({
 
   focusedStrategyId: null,
   setFocusedStrategyId: (id) => set({ focusedStrategyId: id }),
+
+  privacyMasked: false,
+  setPrivacyMasked: (privacyMasked) => set({ privacyMasked }),
+  togglePrivacyMasked: () => set((s) => ({ privacyMasked: !s.privacyMasked })),
 
   pendingStrategyTab: null,
   setPendingStrategyTab: (pendingStrategyTab) =>

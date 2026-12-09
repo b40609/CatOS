@@ -23,7 +23,7 @@
 .tl-tone-up { --tc: var(--up); }
 .tl-tone-down { --tc: var(--down); }
 .tl-tone-pri { --tc: var(--primary); }
-.tl-tone-violet { --tc: #a78bfa; }
+.tl-tone-violet { --tc: #df9452; }
 .tl-tone-teal { --tc: #2dd4bf; }
 .tl-tone-slate { --tc: #7d89a3; }
 .tl-tone-muted { --tc: var(--muted-foreground); }
@@ -80,7 +80,7 @@
   white-space: nowrap;
   color: color-mix(in oklab, var(--muted-foreground) 84%, transparent);
 }
-.tl-time-sec { color: var(--muted-foreground); opacity: 0.44; }
+.tl-time-sec { color: var(--muted-foreground); opacity: 0.72; }
 
 /* 節點欄：光軌與光點疊在同一格，用 50% 定位支援單行(34px)與手機雙行(44px+)精準居中、上下切口恆為 3px */
 .tl-node {

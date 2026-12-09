@@ -63,31 +63,52 @@ export function StopDialog({
       ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md rounded-md border-border bg-popover" onInteractOutside={(e) => e.preventDefault()}>
-        <DialogTitle className="text-base">
+      <DialogContent
+        className="v2-modal-surface max-w-md rounded-xl p-5"
+        style={{
+          background: "var(--v2-popover, var(--popover))",
+          borderColor: "var(--v2-border-strong, var(--border))",
+        }}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
+        <DialogTitle className="text-t4 font-semibold text-foreground">
           {keepHeld ? "平掉" : "停止"}「{STRATEGY_SHORT[instance.strategy_id] ?? instance.label}」
         </DialogTitle>
         <div className="space-y-2">
-          {options.map((o) => (
-            <button
-              key={o.id}
-              type="button"
-              onClick={() => setMode(o.id)}
-              className={cn(
-                "w-full cursor-pointer rounded-md border px-3.5 py-2.5 text-left transition-colors",
-                keepHeld || mode === o.id ? "border-primary/60 bg-primary/12" : "border-border/80 bg-background/50 hover:bg-white/[0.04]",
-              )}
-            >
-              <div className="text-t4 font-semibold text-foreground">{o.title}</div>
-              <div className="mt-0.5 text-t3 text-muted-foreground">{o.body}</div>
-            </button>
-          ))}
+          {options.map((o) => {
+            const active = keepHeld || mode === o.id;
+            return (
+              <button
+                key={o.id}
+                type="button"
+                onClick={() => setMode(o.id)}
+                className="w-full cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition-colors"
+                style={{
+                  borderColor: active ? "var(--v2-accent-ring, rgba(211,178,115,0.45))" : "var(--v2-border, rgba(255,255,255,0.09))",
+                  background: active ? "var(--v2-accent-soft, rgba(211,178,115,0.12))" : "rgba(255,255,255,0.025)",
+                }}
+              >
+                <div className="text-t3 font-semibold text-foreground">{o.title}</div>
+                <div className="mt-0.5 text-t2 text-muted-foreground">{o.body}</div>
+              </button>
+            );
+          })}
         </div>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={() => onOpenChange(false)} className="h-8 cursor-pointer rounded-md border border-border px-3.5 text-t3 hover:bg-white/[0.05]">
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            className="h-8 cursor-pointer rounded-[9px] border px-3.5 text-t2 font-medium text-foreground/85 hover:bg-white/[0.06] transition-colors"
+            style={{ borderColor: "var(--v2-border-strong, rgba(255,255,255,0.12))" }}
+          >
             取消
           </button>
-          <button type="button" disabled={busy} onClick={submit} className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-bad px-3.5 text-t3 font-semibold text-white hover:bg-bad/90 disabled:opacity-60">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={submit}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-bad px-3.5 text-t2 font-semibold text-white hover:bg-bad/90 disabled:opacity-60 transition-colors"
+          >
             {busy && <Loader2 className="size-3.5 animate-spin" />} 確認停止
           </button>
         </div>
@@ -160,10 +181,17 @@ export function EnableDialog({
   const card = preview?.history_card ?? instance.history_card;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] max-w-3xl overflow-y-auto rounded-md border-white/[0.1] bg-popover p-0" onInteractOutside={(e) => e.preventDefault()}>
+      <DialogContent
+        className="v2-modal-surface max-h-[92dvh] max-w-3xl overflow-y-auto rounded-xl p-0"
+        style={{
+          background: "var(--v2-popover, var(--popover))",
+          borderColor: "var(--v2-border-strong, var(--border))",
+        }}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
         <div className="border-b border-white/[0.07] px-5 py-3.5">
-          <DialogTitle className="text-base">啟用「{instance.meta?.name ?? instance.label}」</DialogTitle>
-          <div className="mt-0.5 text-t3 text-muted-foreground">{instance.meta?.summary}</div>
+          <DialogTitle className="text-t4 font-semibold text-foreground">啟用「{instance.meta?.name ?? instance.label}」</DialogTitle>
+          <div className="mt-0.5 text-t2 text-muted-foreground">{instance.meta?.summary}</div>
         </div>
         <div className="grid gap-0 md:grid-cols-[1fr_300px]">
           <div className="space-y-4 px-5 py-4">

@@ -13,6 +13,15 @@
 }
 
 @font-face {
+  font-family: "Inter Fallback";
+  src: local("Segoe UI"), local("Arial"), local("Helvetica Neue");
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22%;
+  line-gap-override: 0%;
+}
+
+@font-face {
   font-family: "JetBrains Mono Fallback";
   src: local("Consolas"), local("SFMono-Regular"), local("Menlo"), local("Courier New");
   size-adjust: 100%;
@@ -41,10 +50,10 @@
   --v2-inner-border: rgba(255, 255, 255, 0.048);
   --v2-border-strong: rgba(255, 255, 255, 0.14);
 
-  /* 文字系統（高對比清透象牙純白 + 現代中性冷灰） */
+  /* 文字系統（高對比清透象牙純白 + 現代中性冷灰，次要暗灰保底 >= 4.5:1 對比度） */
   --v2-fg: #f5f7fa;
   --v2-muted: #8e95a3;
-  --v2-dim: #5c6270;
+  --v2-dim: #747b89;
 
   /* 輔色（溫潤香檳金 #D4B272） */
   --v2-accent-h: 39;
@@ -122,7 +131,9 @@
   --info: var(--v2-info);
   /* 狀態語意色（成功／失敗，不隨紅漲綠跌設定互換） */
   --ok: #24c98b;
+  --ok-soft: rgba(36, 201, 139, 0.14);
   --bad: #f05a67;
+  --bad-soft: rgba(240, 90, 103, 0.14);
   --gold: var(--v2-accent);
   --gold-bright: #e5c88e;
   --gold-dim: #9c7e47;
@@ -151,6 +162,8 @@
   --text-t2: calc(11.5px * var(--v2-font-scale));
   --text-t3: calc(12.5px * var(--v2-font-scale));
   --text-t4: calc(13.5px * var(--v2-font-scale));
+  --text-t5: calc(16px * var(--v2-font-scale));
+  --text-display: calc(24px * var(--v2-font-scale));
 }
 
 @theme inline {
@@ -204,6 +217,8 @@
   --text-t2: var(--text-t2);
   --text-t3: var(--text-t3);
   --text-t4: var(--text-t4);
+  --text-t5: var(--text-t5);
+  --text-display: var(--text-display);
 }
 
 /* 基礎排版與瀏覽器原生表面主題化（selection、caret、focus、scrollbar、tabular-nums） */
@@ -479,12 +494,12 @@ body.v2-body {
   display: none;
 }
 .v2-workspace-host [data-has-tabs="true"] [data-card-subbar="true"] {
-  padding-top: 6px;
-  padding-bottom: 4px;
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 .v2-workspace-host [data-has-tabs="true"] .v2-audit-preserve > div > div:first-child {
-  height: 34px;
-  border-bottom-color: rgba(255, 255, 255, 0.045);
+  height: 36px;
 }
 
 /* ===== 統一由「外觀個人化」滑桿驅動之總覽卡片表面（黑細線↔霧黑 / 透感玻璃 / 無框懸浮，1B 6px 縫隙） ===== */
@@ -683,6 +698,10 @@ body.v2-body {
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
+  }
+  .v2-seg-btn {
+    position: relative;
+    min-height: 28px;
   }
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronRight, RotateCcw, X } from "lucide-react";
 import {
@@ -65,11 +65,7 @@ export default function AllocationStylePanel({
 }: AllocationStylePanelProps) {
   const { mounted, state: popState } = usePresence(open, 140);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 320,
-  });
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; width: number; isMobileSheet: boolean } | null>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
   const allowedViews = DIMENSION_ALLOWED_VIEWS[dim];
@@ -77,14 +73,25 @@ export default function AllocationStylePanel({
   const activeName = describeActiveView(styleCfg, dim);
   const showDualPicker = activeView === "dual" && dim !== "direction";
 
-  useEffect(() => {
+  const useSafeLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  useSafeLayoutEffect(() => {
     if (!open) return;
     const updatePos = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      // 手機寬度統一改為貼底安全浮層，絕不因捲動區座標落差而飛往左上角 (0, 0) 遮蓋頂欄
+      if (vw < 768) {
+        setPos({
+          bottom: 68,
+          left: 10,
+          width: vw - 20,
+          isMobileSheet: true,
+        });
+        return;
+      }
       const el = anchorRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
       const w = Math.min(324, vw - 20);
       const estH = showAdvanced ? 440 : showDualPicker ? 360 : 280;
       let left = rect.right - w;
@@ -96,7 +103,7 @@ export default function AllocationStylePanel({
       } else if (top + estH > vh - 12) {
         top = Math.max(12, vh - estH - 12);
       }
-      setPos({ top, left, width: w });
+      setPos({ top, left, width: w, isMobileSheet: false });
     };
     updatePos();
     window.addEventListener("resize", updatePos);
@@ -128,7 +135,7 @@ export default function AllocationStylePanel({
     };
   }, [open, anchorRef, onClose]);
 
-  if (!mounted || typeof document === "undefined") return null;
+  if (!mounted || !pos || typeof document === "undefined") return null;
 
   return createPortal(
     <div
@@ -138,14 +145,15 @@ export default function AllocationStylePanel({
       data-testid="v2-allocation-style-popover"
       data-state={popState}
       data-no-drag
-      className="v2-popover-surface fixed z-[130] flex max-h-[82dvh] flex-col overflow-hidden rounded-xl"
+      className="v2-popover-surface fixed z-[130] flex max-h-[76dvh] flex-col overflow-hidden rounded-xl"
       style={{
-        top: pos.top,
+        top: pos.isMobileSheet ? undefined : pos.top,
+        bottom: pos.isMobileSheet ? `calc(${pos.bottom ?? 68}px + var(--safe-bottom))` : undefined,
         left: pos.left,
         width: pos.width,
         background: "var(--v2-popover)",
         border: "1px solid var(--v2-border-strong)",
-        boxShadow: "0 18px 48px rgba(0, 0, 0, 0.82)",
+        boxShadow: "0 18px 48px rgba(0, 0, 0, 0.85)",
         backdropFilter: "blur(24px)",
         WebkitBackdropFilter: "blur(24px)",
       }}

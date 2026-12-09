@@ -105,8 +105,8 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
             不倖存者偏差勝率證明（/proof）
           </h2>
           {proof && (
-            <span className="v2-num text-t1 text-muted-foreground">
-              回看 {proof.lookback_days} 天 · 達標門檻 ±{proof.move_pct}%
+            <span className="text-t1 text-muted-foreground">
+              回看 <span className="v2-num">{proof.lookback_days}</span> 天 · 達標門檻 <span className="v2-num">±{proof.move_pct}%</span>
             </span>
           )}
         </div>
@@ -166,8 +166,8 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
               <div className="v2-num mt-1 text-t4 font-semibold text-foreground">
                 {proof.cards_total} / {proof.resolved}
               </div>
-              <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-                缺價不剔除 {proof.unresolved_no_price} · 待凍結 {proof.pending}
+              <div className="mt-0.5 text-t1 text-muted-foreground">
+                缺價不剔除 <span className="v2-num">{proof.unresolved_no_price}</span> · 待凍結 <span className="v2-num">{proof.pending}</span>
               </div>
             </div>
 
@@ -176,9 +176,9 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
               <div className="v2-num mt-1 text-t4 font-semibold" style={{ color: "var(--v2-up)" }}>
                 {fmtIntelPct(proof.up_rate_pct, 2, false)}
               </div>
-              <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-                同波動基準 {fmtIntelPct(proof.baseline_up_pct, 2, false)}
-                {proof.up_multiple !== null ? ` · ${proof.up_multiple.toFixed(2)}x` : ""}
+              <div className="mt-0.5 text-t1 text-muted-foreground">
+                同波動基準 <span className="v2-num">{fmtIntelPct(proof.baseline_up_pct, 2, false)}</span>
+                {proof.up_multiple !== null ? <span className="v2-num">{` · ${proof.up_multiple.toFixed(2)}x`}</span> : ""}
               </div>
             </div>
 
@@ -187,21 +187,21 @@ export function IntelCardsProofSection({ focusProof = false }: { focusProof?: bo
               <div className="v2-num mt-1 text-t4 font-semibold" style={{ color: "var(--v2-down)" }}>
                 {fmtIntelPct(proof.down_rate_pct, 2, false)}
               </div>
-              <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-                同波動基準 {fmtIntelPct(proof.baseline_down_pct, 2, false)}
-                {proof.down_multiple !== null ? ` · ${proof.down_multiple.toFixed(2)}x` : ""}
+              <div className="mt-0.5 text-t1 text-muted-foreground">
+                同波動基準 <span className="v2-num">{fmtIntelPct(proof.baseline_down_pct, 2, false)}</span>
+                {proof.down_multiple !== null ? <span className="v2-num">{` · ${proof.down_multiple.toFixed(2)}x`}</span> : ""}
               </div>
             </div>
 
             <div className="rounded-lg p-3" style={{ background: "rgba(255,255,255,0.025)", border: "1px solid var(--v2-border)" }}>
               <div className="text-t1 text-muted-foreground">超額勝率（vs 同波動鄰居）</div>
-              <div className="v2-num mt-1 text-t4 font-semibold text-foreground">
+              <div className="mt-1 text-t4 font-semibold text-foreground">
                 <span style={{ color: (proof.up_pp_vs_vol_matched ?? 0) >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
-                  多 {proof.up_pp_vs_vol_matched !== null ? `${proof.up_pp_vs_vol_matched >= 0 ? "+" : ""}${proof.up_pp_vs_vol_matched.toFixed(2)}pp` : "—"}
+                  多 <span className="v2-num">{proof.up_pp_vs_vol_matched !== null ? `${proof.up_pp_vs_vol_matched >= 0 ? "+" : ""}${proof.up_pp_vs_vol_matched.toFixed(2)}pp` : "—"}</span>
                 </span>
               </div>
-              <div className="v2-num mt-0.5 text-t1 text-muted-foreground">
-                空 {proof.down_pp_vs_vol_matched !== null ? `${proof.down_pp_vs_vol_matched >= 0 ? "+" : ""}${proof.down_pp_vs_vol_matched.toFixed(2)}pp` : "—"}
+              <div className="mt-0.5 text-t1 text-muted-foreground">
+                空 <span className="v2-num">{proof.down_pp_vs_vol_matched !== null ? `${proof.down_pp_vs_vol_matched >= 0 ? "+" : ""}${proof.down_pp_vs_vol_matched.toFixed(2)}pp` : "—"}</span>
               </div>
             </div>
           </div>

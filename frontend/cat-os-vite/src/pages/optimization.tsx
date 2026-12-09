@@ -336,7 +336,7 @@ function OptimizationPage() {
                   >
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
-                        <thead className="border-b border-border text-t2 font-mono text-muted-foreground bg-background/30">
+                        <thead className="border-b border-border text-t2 text-muted-foreground bg-background/30">
                           <tr>
                             <th className="py-2 px-3 font-normal">Trial #</th>
                             <th className="py-2 px-3 font-normal">狀態</th>
@@ -428,17 +428,24 @@ function OptimizationPage() {
 
       {/* ==================== 發起新優化任務彈窗 (符合後端研究契約) ==================== */}
       <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent className="border-border bg-surface max-w-xl" onInteractOutside={(e) => e.preventDefault()}>
+        <DialogContent
+          className="v2-modal-surface rounded-xl max-w-xl"
+          style={{
+            background: "var(--v2-popover, var(--popover))",
+            borderColor: "var(--v2-border-strong, var(--border))",
+          }}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
           <DialogHeader>
-            <DialogTitle className="text-sm font-bold text-foreground flex items-center gap-2">
+            <DialogTitle className="text-t4 font-semibold text-foreground flex items-center gap-2">
               <Sparkles className="size-4 text-primary" /> 發起策略參數優化任務
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="text-t2 text-muted-foreground">
               符合後端 POST /api/research/optimizations 契約 · 樣本內搜尋
             </DialogDescription>
           </DialogHeader>
 
-          <div className="min-w-0 space-y-3 py-2 text-xs font-mono">
+          <div className="min-w-0 space-y-3 py-2 text-t2">
             <div className="space-y-1">
               <Label className="text-t2 text-muted-foreground">策略</Label>
               <StrategyPicker strategies={catalog?.strategies ?? []} value={strategy?.id ?? null} onChange={changeStrategy} />
@@ -465,7 +472,7 @@ function OptimizationPage() {
                       aria-label={`${paramLabel(spec.name)} ${key}`}
                       value={axes[spec.name]?.[key] ?? 0}
                       onChange={(e) => setAxis(spec.name, key, parseInt(e.target.value) || 0)}
-                      className="h-8 font-mono text-xs bg-background"
+                      className="h-8 font-mono text-base sm:text-t2 bg-background"
                     />
                   ))}
                 </div>
@@ -491,7 +498,7 @@ function OptimizationPage() {
                   max={catalog?.optimization?.max_trials || 20}
                   value={nTrials}
                   onChange={(e) => setNTrials(parseInt(e.target.value) || 8)}
-                  className="h-8 font-mono text-xs bg-background"
+                  className="h-8 font-mono text-base sm:text-t2 bg-background"
                 />
               </div>
               <div className="space-y-1">
@@ -500,7 +507,7 @@ function OptimizationPage() {
                   type="number"
                   value={seed}
                   onChange={(e) => setSeed(parseInt(e.target.value) || 42)}
-                  className="h-8 font-mono text-xs bg-background"
+                  className="h-8 font-mono text-base sm:text-t2 bg-background"
                 />
               </div>
             </div>
@@ -515,7 +522,7 @@ function OptimizationPage() {
               variant="outline"
               size="sm"
               onClick={() => setOpenDialog(false)}
-              className="text-xs font-mono h-8"
+              className="text-t2 h-8 cursor-pointer"
             >
               取消
             </Button>
@@ -523,7 +530,7 @@ function OptimizationPage() {
               size="sm"
               disabled={submitting || !strategy || problems.length > 0}
               onClick={handleSubmitRealOpt}
-              className="text-xs font-mono h-8 bg-primary text-primary-foreground hover:bg-primary/90"
+              className="text-t2 h-8 bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
             >
               {submitting ? <Loader2 className="size-3.5 mr-1 animate-spin" /> : null}
               {submitting ? "提交中..." : "確認發起優化"}

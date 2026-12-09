@@ -209,18 +209,25 @@ function EmptyWorkspacePrompt() {
     <div className="h-full w-full flex flex-col items-center justify-center p-6 select-none bg-surface/30 backdrop-blur-sm animate-in fade-in zoom-in-95 duration-200">
       <div className="max-w-[820px] w-full flex flex-col items-center text-center gap-5">
         {/* 微型狀態徽章 */}
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-primary/30 bg-primary/10 text-primary text-t3 font-mono shadow-xs">
-          <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+        <div
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-t2 font-medium"
+          style={{
+            border: "1px solid var(--v2-accent-ring, rgba(211,178,115,0.3))",
+            background: "var(--v2-accent-soft, rgba(211,178,115,0.1))",
+            color: "var(--v2-accent, var(--primary))",
+          }}
+        >
+          <span className="size-1.5 rounded-full animate-pulse" style={{ background: "var(--v2-accent, var(--primary))" }} />
           工作區目前已清空 · 自由自訂模式
         </div>
 
         {/* 標題與說明 */}
         <div className="flex flex-col gap-1.5">
-          <h2 className="text-xl font-bold text-foreground tracking-tight flex items-center justify-center gap-2">
+          <h2 className="text-t5 font-semibold text-foreground tracking-tight flex items-center justify-center gap-2">
             <LayoutGrid className="size-5 text-primary" />
             自訂您的 CatOS 量化戰情面板
           </h2>
-          <p className="text-xs text-muted-foreground leading-relaxed max-w-lg">
+          <p className="text-t2 text-muted-foreground leading-relaxed max-w-lg">
             您已關閉所有卡片。可直接點選下方推薦的量化戰情排版立即就位，或透過快捷按鈕單點加入所需卡片：
           </p>
         </div>
@@ -234,20 +241,20 @@ function EmptyWorkspacePrompt() {
               key={preset.id}
               type="button"
               onClick={() => applyLayoutPreset(preset.id)}
-              className="flex flex-col items-start p-3 rounded-lg border border-border/80 bg-surface/90 hover:border-primary/60 hover:bg-secondary/50 text-left transition-all group cursor-pointer shadow-xs"
+              className="flex flex-col items-start p-3.5 rounded-xl border border-border/80 bg-surface/90 hover:border-primary/60 hover:bg-secondary/50 text-left transition-all group cursor-pointer"
             >
               <div className="flex items-center justify-between w-full mb-1.5">
-                <span className="text-t4 font-bold text-foreground group-hover:text-primary transition-colors">
+                <span className="text-t4 font-semibold text-foreground group-hover:text-primary transition-colors">
                   {preset.shortName}
                 </span>
-                <span className="text-t1 font-mono px-1.5 py-0.2 rounded bg-primary/15 text-primary border border-primary/30 font-semibold">
-                  {preset.cardCount} 卡
+                <span className="text-t1 px-1.5 py-0.5 rounded bg-primary/15 text-primary border border-primary/30 font-semibold">
+                  <span className="v2-num">{preset.cardCount}</span> 卡
                 </span>
               </div>
               <p className="text-t2 text-muted-foreground leading-tight line-clamp-2">
                 {preset.desc}
               </p>
-              <span className="mt-3 text-t2 font-mono text-primary font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+              <span className="mt-3 text-t2 text-primary font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
                 套用排版 <ArrowRight className="size-3" />
               </span>
             </button>
@@ -256,7 +263,7 @@ function EmptyWorkspacePrompt() {
 
         {/* 快捷單卡加入區 */}
         <div className="flex flex-col items-center gap-2 mt-2 w-full pt-4 border-t border-border/60">
-          <span className="text-t2 font-mono text-muted-foreground flex items-center gap-1.5">
+          <span className="text-t2 text-muted-foreground flex items-center gap-1.5">
             <Layers className="size-3.5 text-primary/70" />
             或由零開始自由單點組裝卡片：
           </span>
@@ -266,7 +273,7 @@ function EmptyWorkspacePrompt() {
                 key={card.id}
                 type="button"
                 onClick={() => addNewCard(card.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-t3 font-mono font-medium border border-border/70 bg-secondary/60 hover:bg-primary/15 hover:border-primary/50 hover:text-primary text-foreground transition-all cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[9px] text-t2 font-medium border border-border/70 bg-secondary/60 hover:bg-primary/15 hover:border-primary/50 hover:text-primary text-foreground transition-all cursor-pointer"
               >
                 <Plus className="size-3 text-primary" />
                 <span>{card.nameZh}</span>

@@ -15,9 +15,11 @@ colors:
   surface-raised: "#14171f"
   fg-ivory: "#f5f7fa"
   fg-muted: "#8e95a3"
-  fg-dim: "#5c6270"
+  fg-dim: "#747b89"
   semantic-up: "#24c98b"
   semantic-down: "#f05a67"
+  semantic-ok: "#24c98b"
+  semantic-bad: "#f05a67"
   semantic-warn: "#ebb052"
   semantic-info: "#62a0ea"
   allocation-btc: "#df9452"
@@ -133,7 +135,7 @@ components:
 
 CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Operate Mode），權威變數位於 `frontend/cat-os-vite/src/v2/v2.css` 與 `frontend/cat-os-vite/src/v2/store/v2ThemeStore.ts`。以純黑畫布（`--v2-bg`）承載冷中性黑曜石層次與單一香檳金輔色（`--v2-accent`），退去裝飾光暈與冗餘框線，突顯權益、回撤、曝險與對帳真相。
 
-系統嚴守「精密表格對齊、單一展開明細抽屜、低頻操作退居次要層」紀律；明確拒絕霓虹漸層字、盒中盒（Nested Cards）、圓角左側粗色條、彩色方框配雙重狀態綠點、每列重複表頭、中文套等寬字體，以及主區重複靜態大標題或眉標（Eyebrow）。
+系統嚴守「精密表格對齊、單一展開明細抽屜、低頻操作退居次要層」紀律；保留 `BotAvatarBadge` 彩色微框辨識並去重複狀態綠點（`D-20261209-01`）；明確拒絕霓虹漸層字、亮紫裝飾色、盒中盒（Nested Cards）、圓角左側粗色條、每列重複表頭、中文套等寬字體，以及主區重複靜態大標題或眉標（Eyebrow）。
 
 **Key Characteristics:**
 - **純黑細線與三材質引擎**：預設 `oled`（`#000000` 畫布、`#050608` 卡面、`1px` `--v2-leaf-border`、零陰影），由 `--v2-leaf-*` 同步支援霧黑絲絨、`acrylic` 毛玻璃與 `mica` 無框懸浮。
@@ -152,7 +154,7 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 
 ### Secondary
 - **翠綠與緋紅**（`--v2-up` / `--v2-up-soft: rgba(36, 201, 139, 0.14)`、`--v2-down` / `--v2-down-soft: rgba(240, 90, 103, 0.14)`）：國際預設（`intl`）綠為正損益／多頭／買入、紅為負損益／回撤／空頭／災難線；台灣習慣（`tw`）下兩者互換。
-- **警示、資訊與固定健康色**（`--v2-warn`、`--v2-info`、`--ok`、`--bad`）：`--v2-warn` 標示快照逾時、曝險 `>= 80%` 與已暫停；`--ok`／`--bad` 固定代表系統正常／故障與實盤硬鎖，不隨漲跌設定互換。
+- **警示、資訊與固定健康色**（`--v2-warn`、`--v2-info`、`--ok`／`--ok-soft`、`--bad`／`--bad-soft`）：`--v2-warn` 標示快照逾時、曝險 `>= 80%` 與已暫停；`--ok`／`--bad`（含柔霧底色 `--ok-soft`／`--bad-soft`）固定代表系統正常／故障、Kill-Switch、災難日損線與實盤硬鎖，嚴禁與行情 `--v2-up`／`--v2-down` 混用，確保台股紅漲綠跌切換不反轉系統燈號。
 
 ### Tertiary
 - **跨卡同步曲線色**：定義於 `frontend/cat-os-vite/src/adapters/strategy-instances-adapter.ts`（`STRATEGY_COLOR`：`core_tsmom_1d` `#C8A96E`、`donchian_ens_9` `#6EA8E5`、`xsmom_14d_stagger7` `#DF9452`、`carry_3_spot_swap` `#35B37E`）、`frontend/cat-os-vite/src/v2/store/v2BotRosterStore.ts`（`BOT_COLOR_PALETTE`）與 `v2.css`（`--allocation-btc`..`--allocation-cash`），僅用於曲線、圓環、細條與極小策略色點。
@@ -166,7 +168,7 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 
 **The Quiet Champagne Rule.** 香檳金（`--v2-accent`）僅點亮關鍵確認 CTA、焦點環、啟用開關與當前導覽圖示，靜態卡面維持冷黑灰階。
 
-**The Monotone Icon & Curve-Synced Dot Rule.** 策略識別捨棄高飽和彩色方框與雙重狀態綠點，改採單色低對比線條微圖示配極小策略色點（同步權益圖曲線色）；`stopped` 項目整列自動降對比沉靜化。
+**The Bot Badge & Curve-Synced Identity Rule（`D-20261209-01`）.** 策略與 Bot 識別保留現行黑金清透配色與 `BotAvatarBadge` 彩色微框圖示（同步權益圖曲線色，去亮紫改琥珀金 `#DF9452`），移除頭像角重複綠點（狀態僅由「狀態」欄單一承載）；`stopped` 項目整列自動降對比沉靜化。
 
 ## Typography
 
@@ -176,16 +178,18 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 **Character:** 無襯線負責緊湊清晰的中西文語意閱讀，`JetBrains Mono` 負責嚴格對齊的金融數字；度量校準 Fallback 確保冷啟動 `CLS <= 0.005`。
 
 ### Hierarchy
-- **Display**（`700`, `20px`–`28px`, `1.0`–`1.15`, `-0.02em`）：總權益主值與圓環主 HUD（`calcDonutHudFontSize` 於 `10px`–`28px` 防撞縮放），套 `.v2-num`。
-- **Headline**（`600`, `14px` `text-sm`, `1.3`, `-0.015em`）：卡片標題（`h3`）與彈窗標題（`h2`）。
-- **Title**（`600`, `--text-t4` `13.5px` / `--text-t3` `12.5px`, `1.35`）：`CatOS` 字標、四格核心帳務值、表格主列名稱與側欄導覽項。
-- **Body**（`400`–`500`, `--text-t3` `12.5px` / `--text-t2` `11.5px`, `1.45`）：表單標籤、下拉項、頂欄鈕與抽屜說明（長文 `65`–`75ch`）。
-- **Label**（`500`–`600`, `--text-t1` `10.5px`, `1.25`）：置頂單次表頭、`.v2-seg-btn`、時間戳、`<kbd>` 與狀態微籤。
+全站採嚴格 6 階具名 Token（由 `v2.css` 宣告並受 `npm run check:tokens` 守門，嚴禁未定義 `text-t0` / `text-t6..t9` 與 `text-[..px]`）：
+- **Display**（`text-display` `24px`, `700`, `1.15`, `-0.02em`）：總權益主值與圓環主 HUD（`calcDonutHudFontSize` 於 `10px`–`28px` 防撞縮放），套 `.v2-num`。
+- **Page / KPI Hero**（`text-t5` `16px`, `600`, `1.25`, `-0.015em`）：子頁主標題（`h1`）與績效頁機構級 KPI 主數值。
+- **Card Title**（`text-t4` `13.5px`, `600`, `1.35`）：全站 `<V2CardHeader>` 主標（`<h3>` 帶 `min-w-[4.5em]` 防窄卡蒸發）、`CatOS` 字標與核心帳務值。
+- **Body / Row**（`text-t3` `12.5px`, `400`–`500`, `1.45`）：表單標籤、側欄導覽項、列表主列名稱與頂欄鈕。
+- **Compact Body**（`text-t2` `11.5px`, `400`–`500`, `1.4`）：次要數值、彈窗說明、篩選條與時間軸摘要。
+- **Label / Micro**（`text-t1` `10.5px`, `500`–`600`, `1.25`）：置頂單次表頭、`.v2-seg-btn`、時間戳、`<kbd>` 與狀態微籤。
 
 ### Named Rules
 **The CJK-Sans / Pure-Numeral Mono Rule.** 中文字一律用無襯線（`--v2-font-sans`）；**僅限**純數值、金額、百分比、倍率、時間戳與代碼獨立以 `<span>` 套 `.v2-num`（或 `.num`，啟用 `tabular-nums`），嚴禁將 `.v2-num` 掛在含中文字的父容器上。
 
-**The Token-Locked Type Scale Rule.** `frontend/cat-os-vite/src/` 禁用 `text-[..px]` 任意字級，必用 `text-t1`..`text-t4` 或具名字級並通過 `npm run check:tokens`（隨 `--v2-font-scale` `0.85`–`1.25` 縮放）；`<= 767px` 輸入框於 `@layer` 外強制 `16px !important` 防 iOS 放大。
+**The Token-Locked Type Scale Rule.** `frontend/cat-os-vite/src/` 禁用 `text-[..px]` 任意字級與未定義幽靈級（如 `text-t6`），必用 `text-t1`..`text-t5` 或 `text-display` 並通過 `npm run check:tokens`（隨 `--v2-font-scale` `0.85`–`1.25` 縮放）；`<= 767px` 輸入框於 `@layer` 外強制 `16px !important` 防 iOS 放大。
 
 ## Layout
 
@@ -222,10 +226,10 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 ### Chips & Segmented Controls
 - **Segmented & ModeCapsule:** 全站頁內分頁與卡片分段控制統一採用 `.v2-seg`（`9px`）配 `.v2-seg-btn`（`7px` 選中 `rgba(255, 255, 255, 0.095)`，前導圖示可點亮香檳金），禁用散落 `rounded-full` 圓藥丸分頁。`ModeCapsule` 於交易頁顯示三段環境滑塊（`live` 為緋紅鎖頭態），於研究／看盤／系統頁退化為唯讀作用域徽章。
 - **Tab Counters（方案 1 · 靜音降階等寬數字）:** 全站分頁與篩選計數統一使用 `<TabCount>`（`.v2-tab-count`）：去括號、無底塊零盒中盒、獨立等寬 `tabular-nums` 且字級與明度永遠低於標籤一階（選中時仍不搶標籤）；一般數量一律冷灰，僅非零告警／異常亮 `--bad`／`--v2-warn`；告警分頁 `0` 隱藏，資料清單分頁 `0` 降暗保留。
-- **Strategy Identity:** 單色低對比線條微圖示（`14px`–`16px`）配單一極小策略色點（同步曲線色），狀態僅保留單一標記。
+- **Strategy Identity:** 保留 `BotAvatarBadge` 彩色微框圖示（同步曲線色、去亮紫改琥珀金 `#DF9452`），移除頭像角重複綠點，狀態僅保留單一標記。
 
 ### Cards / Containers
-- **Style:** `[data-leaf-id]`（`--v2-leaf-bg`、`1px solid var(--v2-leaf-border)`、`12px` 圓角、零陰影）。標頭去硬橫線（`px-5 pt-3.5 pb-1.5`）；卡內直接鋪無盒表格與 `rgba(255, 255, 255, 0.055)` 極淡分隔線。
+- **Style:** `[data-leaf-id]`（`--v2-leaf-bg`、`1px solid var(--v2-leaf-border)`、`12px` 圓角、零陰影）。全站總覽卡片統一使用 `<V2CardHeader>`（標準 `h-[44px] px-5`、緊湊 `h-[36px] px-4`、**無硬底線**、主標 `<h3> text-t4 min-w-[4.5em]` 防窄卡蒸發、右鈕統一 `h-[26px] rounded-[9px]`）；多頁籤疊合時 `[data-has-tabs="true"]` 自動折疊重複標題並保留工具列；卡內直接鋪無盒表格與 `rgba(255, 255, 255, 0.055)` 極淡分隔線。跨卡金額遮罩由 `useV2WorkspaceStore.privacyMasked` 全域同步。
 
 ### Inputs / Fields
 - **Controls:** 輸入框採 `--v2-surface` 底與 `--v2-border-strong` 框（手機 `>= 16px`）。下拉選單統一用 Portal `V2Select`（`z-[130]` 防裁切，`Escape` 不誤關外層彈窗）。開關用 `.v2-switch`（`38×22px`）／`.v2-switch-sm`（`30×17px`），滑桿用 `.v2-slider-track`。
@@ -242,13 +246,13 @@ CatOS v2 為本機量化研發與資產配置的暗色私行終端系統（Opera
 ### Do:
 - **Do** 中文字維持無襯線（`--v2-font-sans`），僅純數值、金額、百分比、倍率、時間戳與代碼包進 `<span className="v2-num">` 套 `tabular-nums`。
 - **Do** 主列表採欄位嚴格對齊精密表格（表頭僅置頂印一次），一次僅展開單一微亮一階抽屜放實戰執行與風險指標，低頻操作退至 hover 或抽屜。
-- **Do** 策略識別採單色低對比線條微圖示配同步曲線色極小色點，`stopped` 項目整列降對比沉靜化。
-- **Do** 使用 `v2.css` 變數與 `text-t1`..`text-t4`（過 `npm run check:tokens`），選單用 Portal `V2Select`，手機輸入框 `>= 16px`。
+- **Do** 策略識別保留 `BotAvatarBadge` 彩色微框圖示（同步曲線色、去亮紫改琥珀金 `#DF9452`）並去重複狀態點，`stopped` 項目整列降對比沉靜化。
+- **Do** 使用 `v2.css` 變數與 `text-t1`..`text-t5`、`text-display`（過 `npm run check:tokens`），選單用 Portal `V2Select`，手機輸入框 `>= 16px`。
 - **Do** 誠實標示帳務邊界：基準／門檻未知顯示 `—`／「基準未知」／「門檻未知」，斷線或逾 `30s` 標舊快照時間，`-0.00` 歸零，有效槓桿排除現貨。
 
 ### Don't:
 - **Don't** 將 `.v2-num` 或 `font-mono` 套在含中文字的父容器上造成字距鬆散。
 - **Don't** 在卡內嵌套帶框小卡（盒中盒 Nested Cards），或在圓角容器單側加粗色條（`border-left`／單側 `inset`）。
-- **Don't** 用高飽和彩色方框頭像＋雙重狀態綠點，或將紅綠（`--v2-down`／`--v2-up`）用作一般裝飾。
+- **Don't** 在頭像角疊加雙重狀態綠點、引入亮紫裝飾色，或將紅綠行情色（`--v2-down`／`--v2-up`）混用於系統健康狀態。
 - **Don't** 每列重複印欄位表頭、同時展開多列抽屜塞重複靜態文案，或在主區放重複大標題與眉標（Eyebrow）。
 - **Don't** 寫任意字級 `text-[..px]`、首屏引 `Recharts`、給 `.v2-drag-ghost` 加 `transform` transition、讓表單彈窗點暗幕誤關，或改舊版 v1 前端。

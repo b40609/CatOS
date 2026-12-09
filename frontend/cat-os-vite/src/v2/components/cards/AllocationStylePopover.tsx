@@ -18,6 +18,8 @@ interface AllocationStylePopoverProps {
   onUpdateStyle: (patch: Partial<AllocationStyleConfig>) => void;
   onReset: () => void;
   isZh?: boolean;
+  /** 窄卡模式：自動收斂為 26×26 純圖示鈕避免擠壓標題 */
+  compact?: boolean;
 }
 
 /**
@@ -30,6 +32,7 @@ export function AllocationStylePopover({
   onUpdateStyle,
   onReset,
   isZh = true,
+  compact = false,
 }: AllocationStylePopoverProps) {
   const [open, setOpen] = useState(false);
   const [everOpened, setEverOpened] = useState(false);
@@ -62,7 +65,9 @@ export function AllocationStylePopover({
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={handleToggle}
-          className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-t1 font-medium transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)]"
+          className={`touch-hit inline-flex h-[26px] items-center justify-center gap-1 rounded-[9px] text-t1 font-medium transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] ${
+            compact ? "w-[26px] px-0" : "px-2"
+          }`}
           style={{
             background: open
               ? "rgba(255, 255, 255, 0.1)"
@@ -80,7 +85,7 @@ export function AllocationStylePopover({
           }}
         >
           <SlidersHorizontal className="size-3.5 shrink-0" />
-          <span className="hidden sm:inline">{isZh ? "視圖" : "View"}</span>
+          {!compact && <span className="hidden sm:inline">{isZh ? "視圖" : "View"}</span>}
         </button>
       </V2Tooltip>
 

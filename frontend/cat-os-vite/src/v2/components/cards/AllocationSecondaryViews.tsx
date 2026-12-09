@@ -18,6 +18,7 @@ export function DivergingExposureView({
   capPct,
   longNotional,
   shortNotional,
+  masked = false,
   activeId,
   onHover,
   onSelect,
@@ -26,6 +27,7 @@ export function DivergingExposureView({
   capPct: number | null;
   longNotional: number;
   shortNotional: number;
+  masked?: boolean;
   activeId: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string) => void;
@@ -90,7 +92,7 @@ export function DivergingExposureView({
           return (
             <V2Tooltip
               key={c.id}
-              label={`${c.coin} ${isShort ? "空頭" : "多頭"} · ${fmtUsdt(c.notional) ?? "$0"} (${signedPct})`}
+              label={`${c.coin} ${isShort ? "空頭" : "多頭"} · ${masked ? "••••" : fmtUsdt(c.notional) ?? "$0"} (${signedPct})`}
               side="top"
             >
               <button
@@ -171,7 +173,7 @@ export function DivergingExposureView({
                     {signedPct}
                   </div>
                   <div className="v2-num text-t1 text-muted-foreground">
-                    {fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
+                    {masked ? "••••" : fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
                   </div>
                 </div>
               </button>
@@ -207,6 +209,7 @@ export function TreemapExposureView({
   bots,
   longNotional,
   shortNotional,
+  masked = false,
   activeId,
   onHover,
   onSelect,
@@ -216,6 +219,7 @@ export function TreemapExposureView({
   bots: BotExposureRow[];
   longNotional: number;
   shortNotional: number;
+  masked?: boolean;
   activeId: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string, strategyId?: string) => void;
@@ -282,7 +286,7 @@ export function TreemapExposureView({
                         </span>
                       </div>
                       <span className="v2-num text-t1 text-muted-foreground">
-                        {fmtUsdt(leg.notional, { digits: 0 }) ?? "$0"}
+                        {masked ? "••••" : fmtUsdt(leg.notional, { digits: 0 }) ?? "$0"}
                       </span>
                     </div>
                   ))}
@@ -297,7 +301,7 @@ export function TreemapExposureView({
             <span>
               未持倉：{idleBots.map((b) => `${b.shortLabel}(${b.rowState === "idle" ? "待機" : "停用"})`).join(" · ")}
             </span>
-            <span className="v2-num">{fmtUsdt(tot, { digits: 0 }) ?? "$0"}</span>
+            <span className="v2-num">{masked ? "••••" : fmtUsdt(tot, { digits: 0 }) ?? "$0"}</span>
           </div>
         )}
       </div>
@@ -334,8 +338,8 @@ export function TreemapExposureView({
     return (
       <V2Tooltip
         key={c.id}
-        label={`${c.coin} ${c.side === "long" ? "多頭" : "空頭"} · ${fmtUsdt(c.notional) ?? "$0"}${
-          upl !== null ? ` · 浮盈 ${fmtUsdt(upl, { sign: true }) ?? ""}` : ""
+        label={`${c.coin} ${c.side === "long" ? "多頭" : "空頭"} · ${masked ? "••••" : fmtUsdt(c.notional) ?? "$0"}${
+          upl !== null ? ` · 浮盈 ${masked ? "••••" : fmtUsdt(upl, { sign: true }) ?? ""}` : ""
         }`}
         side="top"
       >
@@ -376,7 +380,7 @@ export function TreemapExposureView({
 
           <div className="mt-2">
             <div className="v2-num text-t2 font-semibold text-foreground">
-              {fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
+              {masked ? "••••" : fmtUsdt(c.notional, { digits: 0 }) ?? "$0"}
             </div>
             <div
               className="v2-num text-t1"
@@ -389,7 +393,7 @@ export function TreemapExposureView({
                     : "var(--v2-down)",
               }}
             >
-              {upl !== null ? fmtUsdt(upl, { sign: true, digits: 0 }) : "—"}
+              {upl !== null ? (masked ? "••••" : fmtUsdt(upl, { sign: true, digits: 0 })) : "—"}
             </div>
           </div>
         </button>
@@ -432,8 +436,8 @@ export function TreemapExposureView({
       )}
 
       <div className="flex items-center gap-2 text-t1 text-muted-foreground">
-        <span className="v2-num shrink-0" style={{ color: "var(--v2-down)" }}>
-          空 {Math.round(shortPct)}%
+        <span className="shrink-0 whitespace-nowrap" style={{ color: "var(--v2-down)" }}>
+          空 <span className="v2-num">{Math.round(shortPct)}%</span>
         </span>
         <div
           className="flex flex-1 overflow-hidden rounded-full gap-0.5"
@@ -446,15 +450,15 @@ export function TreemapExposureView({
             <div style={{ width: `${longPct.toFixed(1)}%`, background: "var(--v2-up)", opacity: 0.85 }} />
           )}
         </div>
-        <span className="v2-num shrink-0" style={{ color: "var(--v2-up)" }}>
-          多 {Math.round(longPct)}%
+        <span className="shrink-0 whitespace-nowrap" style={{ color: "var(--v2-up)" }}>
+          多 <span className="v2-num">{Math.round(longPct)}%</span>
         </span>
         {totalUpl !== null && (
           <span
-            className="v2-num font-semibold shrink-0 ml-1"
+            className="font-semibold shrink-0 whitespace-nowrap ml-1"
             style={{ color: totalUpl >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}
           >
-            浮盈 {fmtUsdt(totalUpl, { sign: true, digits: 0 })}
+            浮盈 <span className="v2-num">{masked ? "••••" : fmtUsdt(totalUpl, { sign: true, digits: 0 })}</span>
           </span>
         )}
       </div>
@@ -467,9 +471,11 @@ export function TreemapExposureView({
  */
 export function CrossExposureMatrixView({
   matrix,
+  masked = false,
   onSelectBot,
 }: {
   matrix: CrossMatrixData;
+  masked?: boolean;
   onSelectBot: (strategyId: string) => void;
 }) {
   if (matrix.rows.length === 0 || matrix.bots.length === 0) {
@@ -525,6 +531,8 @@ export function CrossExposureMatrixView({
                     ? "—"
                     : pct !== null
                     ? `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`
+                    : masked
+                    ? "••••"
                     : fmtUsdt(cell.signedNotional, { sign: true, digits: 0 }) ?? "—";
                   return (
                     <td
@@ -560,6 +568,8 @@ export function CrossExposureMatrixView({
                     ? `${row.totalSignedEqPct > 0 ? "+" : ""}${row.totalSignedEqPct.toFixed(1)}%${
                         row.overLimit ? " ▲" : ""
                       }`
+                    : masked
+                    ? "••••"
                     : fmtUsdt(row.totalSignedNotional, { sign: true, digits: 0 }) ?? "—"}
                 </td>
               </tr>
@@ -573,18 +583,21 @@ export function CrossExposureMatrixView({
               {matrix.bots.map((b) => (
                 <td
                   key={b.strategyId}
-                  className="v2-num pt-1.5 text-center leading-tight"
+                  className="pt-1.5 text-center leading-tight"
                   style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}
                 >
                   {b.rowState === "active" ? (
                     <>
-                      <div style={{ color: b.netNotional >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}>
+                      <div
+                        className="v2-num"
+                        style={{ color: b.netNotional >= 0 ? "var(--v2-up)" : "var(--v2-down)" }}
+                      >
                         {b.netEqPct !== null
                           ? `${b.netEqPct >= 0 ? "+" : ""}${b.netEqPct.toFixed(0)}%`
                           : "—"}
                       </div>
                       <div className="text-muted-foreground">
-                        用{b.utilPct !== null ? `${Math.round(b.utilPct)}%` : "—"}
+                        用<span className="v2-num">{b.utilPct !== null ? `${Math.round(b.utilPct)}%` : "—"}</span>
                       </div>
                     </>
                   ) : (
@@ -593,12 +606,12 @@ export function CrossExposureMatrixView({
                 </td>
               ))}
               <td
-                className="v2-num pt-1.5 pr-0.5 text-right leading-tight"
+                className="pt-1.5 pr-0.5 text-right leading-tight"
                 style={{ borderTop: "1px solid rgba(255,255,255,0.06)" }}
               >
                 {matrix.rows.some((r) => r.overLimit) ? (
                   <span style={{ color: "var(--v2-warn)" }}>
-                    {matrix.rows.filter((r) => r.overLimit).length} 幣逾限
+                    <span className="v2-num">{matrix.rows.filter((r) => r.overLimit).length}</span> 幣逾限
                   </span>
                 ) : (
                   <span className="text-muted-foreground">合規</span>
@@ -629,6 +642,7 @@ export default function AllocationSecondaryViews(props: {
   capPct: number | null;
   longNotional: number;
   shortNotional: number;
+  masked?: boolean;
   activeId: string | null;
   onHover: (id: string | null) => void;
   onSelect: (id: string, strategyId?: string) => void;
@@ -640,6 +654,7 @@ export default function AllocationSecondaryViews(props: {
         capPct={props.capPct}
         longNotional={props.longNotional}
         shortNotional={props.shortNotional}
+        masked={props.masked}
         activeId={props.activeId}
         onHover={props.onHover}
         onSelect={(id) => props.onSelect(id)}
@@ -654,6 +669,7 @@ export default function AllocationSecondaryViews(props: {
         bots={props.bots}
         longNotional={props.longNotional}
         shortNotional={props.shortNotional}
+        masked={props.masked}
         activeId={props.activeId}
         onHover={props.onHover}
         onSelect={props.onSelect}
@@ -663,6 +679,7 @@ export default function AllocationSecondaryViews(props: {
   return (
     <CrossExposureMatrixView
       matrix={props.matrix}
+      masked={props.masked}
       onSelectBot={(strategyId) => props.onSelect(strategyId, strategyId)}
     />
   );

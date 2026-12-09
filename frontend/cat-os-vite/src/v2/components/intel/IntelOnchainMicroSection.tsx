@@ -228,8 +228,8 @@ export function IntelOnchainMicroSection() {
                     <div className="text-t2 font-semibold text-foreground">
                       {whales.labels?.[co.cohort] ?? co.cohort}
                     </div>
-                    <div className="v2-num text-t1 text-muted-foreground">
-                      截至 {co.as_of} · 持有 {(co.btc / 1e6).toFixed(3)}M BTC
+                    <div className="text-t1 text-muted-foreground">
+                      截至 <span className="v2-num">{co.as_of}</span> · 持有 <span className="v2-num">{(co.btc / 1e6).toFixed(3)}M BTC</span>
                     </div>
                   </div>
                   <div className="v2-num text-right">
@@ -265,8 +265,8 @@ export function IntelOnchainMicroSection() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {hlCohorts && (
-              <span className="v2-num text-t1 text-muted-foreground">
-                母體 {hlCohorts.leaderboard_accounts.toLocaleString()} 戶 · 抽樣 {hlCohorts.sampled_addresses} 戶
+              <span className="text-t1 text-muted-foreground">
+                母體 <span className="v2-num">{hlCohorts.leaderboard_accounts.toLocaleString()}</span> 戶 · 抽樣 <span className="v2-num">{hlCohorts.sampled_addresses}</span> 戶
               </span>
             )}
             <button

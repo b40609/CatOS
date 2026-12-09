@@ -264,7 +264,7 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-t1 text-muted-foreground">
               <span>市況演變色帶（每桶 15m）</span>
-              <span className="v2-num">{segments.length} 個區段</span>
+              <span><span className="v2-num">{segments.length}</span> 個區段</span>
             </div>
             <div className="flex h-3 w-full overflow-hidden rounded-md" style={{ background: "rgba(255,255,255,0.05)" }}>
               {segments.map((seg, i) => {
@@ -329,11 +329,11 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
             </span>
           </div>
           <FearGreedSvg series={radar.fear_greed ?? []} />
-          <div className="flex items-center justify-between text-t1 text-muted-foreground v2-num">
+          <div className="flex items-center justify-between text-t1 text-muted-foreground">
             <span>
-              OI/市值中位 {radar.oi_water?.median_pct !== null && radar.oi_water?.median_pct !== undefined ? `${radar.oi_water.median_pct}%` : "—"}
+              OI/市值中位 <span className="v2-num">{radar.oi_water?.median_pct !== null && radar.oi_water?.median_pct !== undefined ? `${radar.oi_water.median_pct}%` : "—"}</span>
             </span>
-            <span>P90 警戒 {radar.oi_water?.p90_pct ?? "—"}%</span>
+            <span>P90 警戒 <span className="v2-num">{radar.oi_water?.p90_pct ?? "—"}%</span></span>
           </div>
         </section>
 
@@ -344,16 +344,16 @@ export function IntelRadarSection({ radar }: { radar: IntelV2RadarPayload }) {
               <Flame className="size-4 shrink-0" style={{ color: "var(--v2-accent)" }} />
               <h2 className="text-t3 font-semibold text-foreground">全市場資金費光譜</h2>
             </div>
-            <span className="v2-num text-t1 text-muted-foreground">
+            <span className="text-t1 text-muted-foreground tabular-nums">
               {radar.funding?.count ?? 0} 檔 · 極端 {radar.funding?.extreme_count ?? 0} 檔
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-t1 text-muted-foreground v2-num">
-            <span style={{ color: "var(--v2-down)" }}>正費率 {radar.funding?.positive ?? 0}</span>
-            <span>近零 {radar.funding?.zero ?? 0}</span>
-            <span style={{ color: "var(--v2-up)" }}>負費率 {radar.funding?.negative ?? 0}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-t1 text-muted-foreground">
+            <span style={{ color: "var(--v2-down)" }}>正費率 <span className="v2-num">{radar.funding?.positive ?? 0}</span></span>
+            <span>近零 <span className="v2-num">{radar.funding?.zero ?? 0}</span></span>
+            <span style={{ color: "var(--v2-up)" }}>負費率 <span className="v2-num">{radar.funding?.negative ?? 0}</span></span>
             <span className="ml-auto">
-              主流均值 {fmtIntelPct(radar.funding?.majors_avg_apr, 2, true)}
+              主流均值 <span className="v2-num">{fmtIntelPct(radar.funding?.majors_avg_apr, 2, true)}</span>
             </span>
           </div>
           <FundingHistogramSvg bins={radar.funding?.histogram_apr ?? []} />

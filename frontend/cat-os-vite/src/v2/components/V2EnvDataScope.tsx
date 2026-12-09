@@ -23,7 +23,7 @@ function LiveShowcaseBanner() {
       }}
     >
       <div className="flex items-center gap-2 min-w-0">
-        <Lock className="size-3.5 shrink-0" style={{ color: "var(--v2-down)" }} />
+        <Lock className="size-3.5 shrink-0" style={{ color: "var(--bad)" }} />
         <span className="font-medium text-foreground">OKX 實盤 · 程式層硬鎖</span>
         <span className="text-muted-foreground">
           目前顯示示範假資料供預覽，尚未連線真實實盤帳戶，亦不會對外送出任何實盤委託。
