@@ -659,7 +659,7 @@ async function run() {
   const defaultCardChecks = [
     ["equity:chart-layers", 'button[aria-label*="圖層"], button[aria-label*="Chart layers"]'],
     ["allocation:style-popover", '[data-testid="v2-allocation-style-trigger"]'],
-    ["strategies:add-bot-modal", 'button[aria-label*="新增本機檢視分組"]'],
+    ["strategies:bot-row-menu", 'button[data-testid^="bot-row-menu-trigger-"]'],
   ];
   for (const [label, sel] of defaultCardChecks) {
     report.desktop.push(await verifyTrigger(page, label, page.locator(sel), { expectOverlay: true }));

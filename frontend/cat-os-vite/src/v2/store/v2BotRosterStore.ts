@@ -15,11 +15,13 @@ export type BotIconKey =
   | "scale";
 
 /**
- * V2 本機檢視分組名冊（僅存於瀏覽器 localStorage，不建立或控制任何後端真實交易 Bot）。
- * 用於在總覽畫面自訂檢視分組名稱、圖示、顏色與關聯既有後端策略實例。
+ * V2 Bot 顯示外觀名冊（僅存於瀏覽器 localStorage，用於自訂每台真實 Bot 的名稱、角色、圖示與識別色，不影響後端策略執行）。
  */
-export const LOCAL_VIEW_GROUP_STORAGE_NOTICE =
-  "本機檢視分組（僅儲存於瀏覽器，不建立真實交易 Bot）";
+export const BOT_APPEARANCE_STORAGE_NOTICE =
+  "顯示名稱、角色、圖示與顏色儲存於本機瀏覽器，不影響後端策略與下單";
+
+/** 向後相容別名 */
+export const LOCAL_VIEW_GROUP_STORAGE_NOTICE = BOT_APPEARANCE_STORAGE_NOTICE;
 
 export interface V2TraderBot {
   id: string;
@@ -27,10 +29,35 @@ export interface V2TraderBot {
   role: string;
   icon: BotIconKey;
   color: string;
-  /** 關聯檢視的既有後端策略 ID（null 代表目前僅本機標籤、未關聯策略） */
+  /** 對應的後端策略 ID */
   strategyId: string | null;
   isDefault?: boolean;
   createdAt: string;
+}
+
+export function getDefaultBotProfile(strategyId: string): V2TraderBot | undefined {
+  return DEFAULT_TRADER_BOTS.find((b) => b.strategyId === strategyId);
+}
+
+/** 依後端策略 ID 解析該台 Bot 的顯示外觀（優先讀使用者自訂，其次原廠預設，最後回退後端原名） */
+export function resolveBotDisplayProfile(
+  strategyId: string,
+  bots: V2TraderBot[],
+  fallback: { label: string; role?: string; color?: string }
+): V2TraderBot {
+  const custom = bots.find((b) => b.strategyId === strategyId);
+  if (custom) return custom;
+  const preset = getDefaultBotProfile(strategyId);
+  if (preset) return preset;
+  return {
+    id: "",
+    name: fallback.label,
+    role: fallback.role?.trim() || "策略執行 Bot",
+    icon: "cpu",
+    color: fallback.color || BOT_COLOR_PALETTE[0].hex,
+    strategyId,
+    createdAt: "",
+  };
 }
 
 export const BOT_COLOR_PALETTE = [
@@ -143,6 +170,11 @@ interface V2BotRosterStore {
   bots: V2TraderBot[];
   createBot: (input: Omit<V2TraderBot, "id" | "createdAt">) => V2TraderBot;
   updateBot: (id: string, patch: Partial<Omit<V2TraderBot, "id">>) => void;
+  upsertBotAppearance: (
+    strategyId: string,
+    patch: { name: string; role: string; icon: BotIconKey; color: string }
+  ) => V2TraderBot;
+  resetBotAppearance: (strategyId: string) => void;
   assignStrategy: (botId: string, strategyId: string | null) => void;
   deleteBot: (id: string) => void;
   restoreBot: (bot: V2TraderBot) => void;
@@ -157,8 +189,8 @@ export const useV2BotRosterStore = create<V2BotRosterStore>((set, get) => ({
     const bot: V2TraderBot = {
       ...input,
       id: `bot-${Date.now().toString(36)}`,
-      name: input.name.trim() || `檢視分組 #${get().bots.length + 1}`,
-      role: input.role.trim() || "本機檢視分組",
+      name: input.name.trim() || `Bot #${get().bots.length + 1}`,
+      role: input.role.trim() || "策略執行 Bot",
       createdAt: new Date().toISOString().slice(0, 10),
     };
     // 若指派了已被其他 Bot 佔用的策略，自動將原佔用者轉為待命（避免策略重複分身混淆）
@@ -188,6 +220,52 @@ export const useV2BotRosterStore = create<V2BotRosterStore>((set, get) => ({
       }
       return b;
     });
+    persistBots(next);
+    set({ bots: next });
+  },
+
+  upsertBotAppearance: (strategyId, patch) => {
+    const existing = get().bots.find((b) => b.strategyId === strategyId);
+    if (existing) {
+      const updated: V2TraderBot = {
+        ...existing,
+        name: patch.name.trim() || existing.name,
+        role: patch.role.trim() || existing.role,
+        icon: patch.icon,
+        color: patch.color,
+      };
+      const next = get().bots.map((b) => (b.id === existing.id ? updated : b));
+      persistBots(next);
+      set({ bots: next });
+      return updated;
+    }
+    const created: V2TraderBot = {
+      id: `bot-${Date.now().toString(36)}`,
+      name: patch.name.trim() || strategyId,
+      role: patch.role.trim() || "策略執行 Bot",
+      icon: patch.icon,
+      color: patch.color,
+      strategyId,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    const next = [...get().bots, created];
+    persistBots(next);
+    set({ bots: next });
+    return created;
+  },
+
+  resetBotAppearance: (strategyId) => {
+    const preset = getDefaultBotProfile(strategyId);
+    const current = get().bots;
+    let next: V2TraderBot[];
+    if (preset) {
+      const hasExisting = current.some((b) => b.strategyId === strategyId || b.id === preset.id);
+      next = hasExisting
+        ? current.map((b) => (b.strategyId === strategyId || b.id === preset.id ? { ...preset } : b))
+        : [...current, { ...preset }];
+    } else {
+      next = current.filter((b) => b.strategyId !== strategyId);
+    }
     persistBots(next);
     set({ bots: next });
   },

@@ -368,7 +368,7 @@ test('L6 路由與渲染行為：/copy 命中 V2 延後占位頁（與 /news、/
   }
 });
 
-test('L8 行為與渲染：Bot 名冊僅寫 localStorage（0 後端請求），卡片與彈窗明確標示為本機檢視分組', async () => {
+test('L8 行為與渲染：Bot 外觀設定僅寫 localStorage（0 後端請求），卡片統一叫 Bot 且計數對齊真實後端實例', async () => {
   let fetchCalls = 0;
   fetchHandler = async () => {
     fetchCalls += 1;
@@ -385,20 +385,33 @@ test('L8 行為與渲染：Bot 名冊僅寫 localStorage（0 後端請求），�
   rosterMod.useV2BotRosterStore.getState().resetDefaults();
   const initialCount = rosterMod.useV2BotRosterStore.getState().bots.length;
 
-  // 1) 實跑 store CRUD：全程純本機 localStorage，0 後端請求
+  // 1) 實跑 store CRUD 與 upsertBotAppearance：全程純本機 localStorage，0 後端請求
+  const updatedAtlas = rosterMod.useV2BotRosterStore.getState().upsertBotAppearance('core_tsmom_1d', {
+    name: 'Atlas · 趨勢主將',
+    role: 'BTC 日線核心',
+    icon: 'compass',
+    color: '#C8A96E',
+  });
+  assert.equal(fetchCalls, 0, '調整 Bot 外觀絕不應呼叫後端 API');
+  assert.equal(updatedAtlas.name, 'Atlas · 趨勢主將');
+  assert.equal(rosterMod.useV2BotRosterStore.getState().bots.length, initialCount);
+
+  rosterMod.useV2BotRosterStore.getState().resetBotAppearance('core_tsmom_1d');
+  const restoredAtlas = rosterMod.useV2BotRosterStore.getState().getBotByStrategy('core_tsmom_1d');
+  assert.equal(restoredAtlas?.name, 'Atlas · 趨勢官');
+
   const created = rosterMod.useV2BotRosterStore.getState().createBot({
-    name: '觀察分組 A',
+    name: '新策略外觀 A',
     role: '',
     icon: 'cpu',
     color: '#C8A96E',
     strategyId: 'core_tsmom_1d',
   });
-  assert.equal(fetchCalls, 0, '建立本機檢視分組絕不應呼叫後端 API');
-  assert.equal(created.role, '本機檢視分組');
+  assert.equal(fetchCalls, 0, '建立外觀紀錄絕不應呼叫後端 API');
+  assert.equal(created.role, '策略執行 Bot');
   assert.equal(rosterMod.useV2BotRosterStore.getState().bots.length, initialCount + 1);
   const persisted = JSON.parse(globalThis.localStorage.getItem('catos_v2_trader_bots_v1'));
   assert.equal(persisted[0].id, created.id);
-  // 互斥關聯：原先關聯 core_tsmom_1d 的預設項目應釋出 strategyId
   const oldAtlas = rosterMod.useV2BotRosterStore.getState().bots.find((b) => b.id === 'bot-atlas');
   assert.equal(oldAtlas?.strategyId, null);
 
@@ -408,22 +421,7 @@ test('L8 行為與渲染：Bot 名冊僅寫 localStorage（0 後端請求），�
   assert.equal(rosterMod.useV2BotRosterStore.getState().bots.length, initialCount + 1);
   rosterMod.useV2BotRosterStore.getState().resetDefaults();
 
-  // 2) 真實渲染新建與編輯彈窗：必須清楚呈現本機檢視分組說明，移除「建立交易員」誤導文案
-  const createModalHtml = renderToStaticMarkup(
-    React.createElement(BotEditorModalContent, {
-      editingBot: null,
-      availableStrategies: [{ id: 'core_tsmom_1d', label: 'BTC 日線動能', state: 'running' }],
-      onClose: () => {},
-    }),
-  );
-  const createText = stripTags(createModalHtml);
-  assert.ok(
-    createText.includes('本機檢視分組（僅儲存於瀏覽器，不建立真實交易 Bot）'),
-    '新建彈窗必須明確標示為本機檢視分組、不建立真實交易 Bot',
-  );
-  assert.ok(createText.includes('建立本機分組'), '送出按鈕須標示「建立本機分組」');
-  assert.ok(!createText.includes('建立交易員'), '不可出現誤導性的「建立交易員」按鈕');
-
+  // 2) 真實渲染 Bot 外觀編輯彈窗：統一叫「編輯 Bot 外觀」，並明確告知僅存本機瀏覽器、不影響下單
   const editModalHtml = renderToStaticMarkup(
     React.createElement(BotEditorModalContent, {
       editingBot: rosterMod.DEFAULT_TRADER_BOTS[0],
@@ -432,29 +430,37 @@ test('L8 行為與渲染：Bot 名冊僅寫 localStorage（0 後端請求），�
     }),
   );
   const editText = stripTags(editModalHtml);
-  assert.ok(editText.includes('編輯本機檢視分組'));
-  assert.ok(editText.includes('儲存分組設定'));
-  assert.ok(editText.includes('本機檢視分組（僅儲存於瀏覽器，不建立真實交易 Bot）'));
+  assert.ok(editText.includes('編輯 Bot 外觀'), '彈窗標題必須統一叫「編輯 Bot 外觀」');
+  assert.ok(editText.includes('儲存 Bot 外觀'), '送出按鈕須標示「儲存 Bot 外觀」');
+  assert.ok(editText.includes('儲存於本機瀏覽器，不影響後端策略與下單'), '必須說明外觀僅存於本機瀏覽器');
+  assert.ok(!editText.includes('檢視分組'), '不可再出現分裂的「檢視分組」文案');
 
-  // 3) 真實渲染 V2StrategiesCard：卡片與未關聯後端策略按鈕皆明確標示本機分組
+  // 3) 真實渲染 V2StrategiesCard：不再出現「本機檢視分組」免責條，只列出真實後端策略 Bot（計數一致）
+  const fixture = buildPortfolioFixture();
   const cardHtml = renderToStaticMarkup(
     React.createElement(
       RouterProvider,
       null,
       React.createElement(
         StaticPortfolioDashboardProvider,
-        { data: buildPortfolioFixture() },
+        { data: fixture },
         React.createElement(V2StrategiesCard),
       ),
     ),
   );
   const cardText = stripTags(cardHtml);
-  assert.equal(
-    extractTestIdText(cardHtml, 'v2-roster-local-notice'),
-    '本機檢視分組（僅儲存於瀏覽器，不建立真實交易 Bot）',
-  );
-  assert.ok(cardText.includes('建立本機分組檢視'), '未關聯策略按鈕應為「建立本機分組檢視」');
-  assert.ok(!cardText.includes('建立 Bot 接管'), '不可顯示誤導性的「建立 Bot 接管」');
+  assert.ok(!cardHtml.includes('v2-roster-local-notice'), '不可再渲染頂端灰色本機檢視分組免責條');
+  assert.ok(!cardText.includes('本機檢視分組'), '卡片內不可再出現「本機檢視分組」字樣');
+  assert.ok(cardHtml.includes('data-testid="v2-bot-deploy-link"'), '清單尾端應提供前往策略中心之「部署新 Bot」入口');
+  assert.ok(cardText.includes('部署新 Bot'), '尾端按鈕文案應為「部署新 Bot」');
+  for (const inst of fixture.instances) {
+    assert.ok(
+      cardHtml.includes(`data-testid="v2-bot-row-${inst.strategy_id}"`),
+      `每個真實後端策略必須以第一級 Bot 列呈現：${inst.strategy_id}`,
+    );
+  }
+  // 確保沒有未部署在後端的空殼預設 Bot 混入清單
+  assert.ok(!cardHtml.includes('data-testid="v2-bot-row-carry_3_spot_swap"'), '後端未部署的策略不可作為空殼列出現');
 });
 
 test('L10 / L5 行為驗證：strategy-instances-adapter 在 304 飛行中途快取被 reset 時自動無條件重試一次，且不拋 HTTP 304', async () => {
@@ -583,40 +589,39 @@ test('L10 行為驗證：instancesStore 併發去重、4 秒節流、invalidate 
   }
 });
 
-test('L7 拍板補回與安全鎖：V2StrategiesCard 於真實 Demo 呈現單策略啟停鍵（含未歸屬策略），於實盤示範模式一律 disabled 唯讀', async () => {
+test('L7 拍板補回與安全鎖：V2StrategiesCard 收斂為單列「⋯」操作選單，於 Demo 可操作且於實盤示範模式一律 disabled 唯讀', async () => {
   const { RouterProvider } = await server.ssrLoadModule('/src/lib/router.tsx');
   const { StaticPortfolioDashboardProvider } = await server.ssrLoadModule('/src/state/dashboardData.tsx');
   const { V2StrategiesCard } = await server.ssrLoadModule('/src/v2/components/cards/V2StrategiesCard.tsx');
+  const { BotRowActionMenuPanel } = await server.ssrLoadModule('/src/v2/components/cards/BotRowActionMenu.tsx');
   const rosterMod = await server.ssrLoadModule('/src/v2/store/v2BotRosterStore.ts');
 
   rosterMod.useV2BotRosterStore.getState().resetDefaults();
   const base = buildPortfolioFixture();
+  const stoppedWithKeep = {
+    strategy_id: 'carry_3_spot_swap',
+    label: '三幣收租',
+    meta: { name: '三幣收租' },
+    state: 'stopped',
+    stop_mode: 'keep',
+    alloc_pct: '10',
+    multiplier: '1',
+    started_at: null,
+    stopped_at: '2026-12-08T00:00:00Z',
+    updated_at: '2026-12-08T00:00:00Z',
+    last_qty: { 'BTC-USDT-SWAP': '-0.05' },
+    last_marks: { 'BTC-USDT-SWAP': '99500' },
+    pnl_usdt: '0',
+    pnl_curve: [],
+    runs: [],
+    last_run: null,
+  };
   const withStoppedAndKeep = buildPortfolioFixture({
-    instances: [
-      ...base.instances,
-      {
-        strategy_id: 'carry_3_spot_swap',
-        label: '三幣收租',
-        meta: { name: '三幣收租' },
-        state: 'stopped',
-        stop_mode: 'keep',
-        alloc_pct: '10',
-        multiplier: '1',
-        started_at: null,
-        stopped_at: '2026-12-08T00:00:00Z',
-        updated_at: '2026-12-08T00:00:00Z',
-        last_qty: { 'BTC-USDT-SWAP': '-0.05' },
-        last_marks: { 'BTC-USDT-SWAP': '99500' },
-        pnl_usdt: '0',
-        pnl_curve: [],
-        runs: [],
-        last_run: null,
-      },
-    ],
+    instances: [...base.instances, stoppedWithKeep],
   });
 
-  // 1) OKX Demo 真實模式（showcase: false）：running / paused / stopped(+keep) 皆渲染可點啟停鍵
-  const demoHtml = renderToStaticMarkup(
+  // 1) 卡片每列收斂為單一「⋯」操作選單觸發鍵（涵蓋原廠預設與後端新增策略）
+  const cardHtml = renderToStaticMarkup(
     React.createElement(
       RouterProvider,
       null,
@@ -627,31 +632,43 @@ test('L7 拍板補回與安全鎖：V2StrategiesCard 於真實 Demo 呈現單策
       ),
     ),
   );
-  assert.ok(demoHtml.includes('data-testid="instance-actions-core_tsmom_1d"'), '運行中策略必須渲染啟停操作列');
-  assert.ok(demoHtml.includes('data-testid="instance-actions-extra_unassigned_strat"'), '未歸屬本機分組的後端策略也必須渲染啟停操作列');
-  assert.ok(demoHtml.includes('data-testid="instance-actions-carry_3_spot_swap"'), '已停止策略必須渲染啟用／平倉操作列');
-  for (const label of ['暫停策略', '繼續策略', '啟用策略', '停止策略', '平掉留著的部位']) {
-    const btnMatch = demoHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
-    assert.ok(btnMatch, `Demo 模式下必須存在「${label}」按鈕`);
-    assert.ok(!/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `Demo 模式下「${label}」按鈕不可被鎖死：${btnMatch[0]}`);
+  for (const sid of ['core_tsmom_1d', 'extra_unassigned_strat', 'carry_3_spot_swap']) {
+    assert.ok(cardHtml.includes(`data-testid="instance-actions-${sid}"`), `每台真實 Bot 必須渲染操作容器：${sid}`);
+    assert.ok(cardHtml.includes(`data-testid="bot-row-menu-trigger-${sid}"`), `每台真實 Bot 必須渲染「⋯」操作選單鍵：${sid}`);
   }
 
-  // 2) OKX 實盤硬鎖示範模式（showcase: true）：所有啟停按鈕皆必須帶 disabled 防誤打後端
-  const showcaseHtml = renderToStaticMarkup(
-    React.createElement(
-      RouterProvider,
-      null,
-      React.createElement(
-        StaticPortfolioDashboardProvider,
-        { data: withStoppedAndKeep, showcase: true },
-        React.createElement(V2StrategiesCard),
-      ),
-    ),
-  );
-  for (const label of ['暫停策略', '繼續策略', '啟用策略', '停止策略', '平掉留著的部位']) {
-    const btnMatch = showcaseHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
-    assert.ok(btnMatch, `示範模式下仍應維持版面結構呈現「${label}」按鈕`);
-    assert.ok(/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `實盤示範模式下「${label}」按鈕必須鎖定 disabled：${btnMatch[0]}`);
+  // 2) 真實渲染三種狀態（running / paused / stopped+keep）的「⋯」選單面板：Demo 模式全部可操作
+  const runningInst = withStoppedAndKeep.instances.find((i) => i.state === 'running');
+  const pausedInst = withStoppedAndKeep.instances.find((i) => i.state === 'paused');
+  const renderAllMenus = (disabled) =>
+    [runningInst, pausedInst, stoppedWithKeep]
+      .map((inst) =>
+        renderToStaticMarkup(
+          React.createElement(BotRowActionMenuPanel, {
+            strategyId: inst.strategy_id,
+            botName: inst.label,
+            instance: inst,
+            disabled,
+            onOpenDetail: () => {},
+            onEditAppearance: () => {},
+          }),
+        ),
+      )
+      .join('');
+
+  const demoMenuHtml = renderAllMenus(false);
+  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot', '平掉留著的部位']) {
+    const btnMatch = demoMenuHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
+    assert.ok(btnMatch, `Demo 模式下選單必須存在「${label}」動作`);
+    assert.ok(!/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `Demo 模式下「${label}」動作不可被鎖死：${btnMatch[0]}`);
+  }
+
+  // 3) OKX 實盤硬鎖示範模式（disabled: true）：所有交易控制動作一律鎖定 disabled 防誤打後端
+  const showcaseMenuHtml = renderAllMenus(true);
+  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot', '平掉留著的部位']) {
+    const btnMatch = showcaseMenuHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
+    assert.ok(btnMatch, `示範模式下仍應維持選單結構呈現「${label}」動作`);
+    assert.ok(/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `實盤示範模式下「${label}」動作必須鎖定 disabled：${btnMatch[0]}`);
   }
 });
 

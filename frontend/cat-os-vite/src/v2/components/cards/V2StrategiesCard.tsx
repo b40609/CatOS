@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, ArrowUpRight, ChevronDown, ChevronRight, Crosshair, Pencil, Plus, WifiOff } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Plus, WifiOff } from "lucide-react";
 import { useRouter } from "@/lib/router";
 import { prefetchRoute } from "@/lib/route-prefetch";
 import { useStableSize } from "@/lib/sidebar-motion";
@@ -10,10 +10,14 @@ import {
   STRATEGY_SHORT_NAME,
   coinOf,
   derivePortfolioFreshness,
+  fmtPct,
   fmtUsdt,
   heldRows,
+  portfolioFigures,
+  strategyCapital,
   strategyLegs,
   strategyNotional,
+  strategyPnlCurve,
 } from "@/lib/portfolio-dashboard";
 import {
   STRATEGY_COLOR,
@@ -24,27 +28,55 @@ import { formatDateTime, toPlotNumber } from "@/lib/format";
 import { useV2WorkspaceStore } from "@/v2/store/v2WorkspaceStore";
 import { useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import {
-  LOCAL_VIEW_GROUP_STORAGE_NOTICE,
+  resolveBotDisplayProfile,
   useV2BotRosterStore,
   type V2TraderBot,
 } from "@/v2/store/v2BotRosterStore";
 import { BotAvatarBadge } from "@/v2/components/BotAvatarBadge";
 import { V2CardHeader } from "./V2CardShell";
-import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { TabCount } from "@/v2/components/TabCount";
-import { InstanceActions } from "@/components/catos/instance-controls";
+import { BotRowActionMenu } from "./BotRowActionMenu";
+
+/** 寬卡對齊欄位：Bot｜當前持倉｜名目／配比｜走勢｜累計損益｜⋯ */
+const WIDE_GRID_COLS =
+  "minmax(150px, 1.7fr) minmax(104px, 1.2fr) minmax(88px, 0.9fr) minmax(72px, 96px) minmax(96px, 1fr) 28px";
+const WIDE_MIN_WIDTH = 620;
+
+/** 每台 Bot 的累計損益迷你走勢（直讀後端 pnl_curve；含零軸淡線） */
+function BotPnlSparkline({ points, color }: { points: number[]; color: string }) {
+  const valid = points.filter((p) => Number.isFinite(p));
+  if (valid.length < 2) return null;
+  const min = Math.min(0, ...valid);
+  const max = Math.max(0, ...valid);
+  const span = max - min || 1;
+  const w = 100;
+  const h = 24;
+  const y = (v: number) => (h - 2 - ((v - min) / span) * (h - 4)).toFixed(2);
+  const d = valid
+    .map((p, i) => `${i === 0 ? "M" : "L"}${((i / (valid.length - 1)) * w).toFixed(2)},${y(p)}`)
+    .join(" ");
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-full w-full overflow-visible">
+      <line x1={0} x2={w} y1={y(0)} y2={y(0)} stroke="rgba(244,236,220,0.12)" strokeWidth={1} strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
+      <path d={d} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 const LazyBotEditorModal = lazy(() =>
   import("@/v2/components/BotEditorModal").then((m) => ({ default: m.BotEditorModal }))
 );
+const loadInstanceDialogs = () => import("@/components/catos/instance-dialogs");
+const LazyStopDialog = lazy(() => loadInstanceDialogs().then((m) => ({ default: m.StopDialog })));
+const LazyEnableDialog = lazy(() => loadInstanceDialogs().then((m) => ({ default: m.EnableDialog })));
 
 type SubTab = "bots" | "positions" | "orders";
 
 /**
- * 需求 7（1A）：Bot 交易員與持倉卡片
- * - 第一級 Bot 交易員名冊（可自由新增 / 編輯 / 刪除 / 指派策略，同步於權益圖與圓餅圖）
- * - 自動聯動後端真實 StrategyInstance 運行狀態、配比、名目曝險、累計損益與各腿明細
- * - 未指派給任何 Bot 的後端策略亦會在底部提示，確保真實倉位零遺漏
+ * CatOS v2 Bot、持倉與委託卡片
+ * - 清單以真實後端策略 Bot（StrategyInstance / localBots）為唯一資料來源，計數與運行數完全一致
+ * - 每台 Bot 套用本機外觀設定（Atlas / Orion / Polaris / Vault 或自訂名稱、圖示、顏色），跨卡片同步聯動
+ * - 每列右側收斂為「累計損益＋⋯ 操作選單」，啟停與平倉維持原本安全確認與實盤示範模式唯讀鎖
  */
 export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const { navigate } = useRouter();
@@ -73,7 +105,6 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
 
   const rosterBots = useV2BotRosterStore((s) => s.bots);
   const focusedStrategyId = useV2WorkspaceStore((s) => s.focusedStrategyId);
-  const setFocusedStrategyId = useV2WorkspaceStore((s) => s.setFocusedStrategyId);
   const masked = useV2WorkspaceStore((s) => s.privacyMasked);
   const lang = useV2ThemeStore((s) => s.config.language);
   const isZh = lang !== "en";
@@ -82,6 +113,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   const stableSize = useStableSize(wrapRef, { width: 520, height: 320 }, 2);
   const isNarrowW = stableSize.width < 380;
   const isSuperNarrowW = stableSize.width < 330;
+  const isWide = stableSize.width >= WIDE_MIN_WIDTH;
   const [isCompactH, setIsCompactH] = useState(false);
   useEffect(() => {
     const h = stableSize.height;
@@ -91,18 +123,9 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
 
   const [subTab, setSubTab] = useState<SubTab>("bots");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [modalState, setModalState] = useState<
-    | { open: false }
-    | { open: true; editingBot: V2TraderBot | null; presetStrategyId?: string | null }
-  >({ open: false });
-
-  const instanceByStrategy = useMemo(() => {
-    const map = new Map<string, StrategyInstance>();
-    for (const inst of pfData?.instances ?? []) {
-      map.set(inst.strategy_id, inst);
-    }
-    return map;
-  }, [pfData]);
+  const [editingBot, setEditingBot] = useState<V2TraderBot | null>(null);
+  const [stopTarget, setStopTarget] = useState<StrategyInstance | null>(null);
+  const [enableTarget, setEnableTarget] = useState<StrategyInstance | null>(null);
 
   const botByStrategy = useMemo(() => {
     const map = new Map<string, V2TraderBot>();
@@ -112,13 +135,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
     return map;
   }, [rosterBots]);
 
-  // 尚未被任何 Bot 認領的後端策略實例（保障倉位零遺漏）
-  const unassignedInstances = useMemo(() => {
-    if (!pfData) return [];
-    return pfData.instances.filter((inst) => !botByStrategy.has(inst.strategy_id));
-  }, [pfData, botByStrategy]);
-
-  // 提供給 BotEditorModal 選單的可用策略清單
+  // 提供給外觀彈窗的策略名稱對照
   const availableStrategies = useMemo(() => {
     if (pfData && pfData.instances.length > 0) {
       return pfData.instances.map((i) => ({
@@ -138,14 +155,22 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
   }, [pfData, localBots]);
 
   const held = useMemo(() => (pfData ? heldRows(pfData) : []), [pfData]);
+  const equity = useMemo(() => (pfData ? portfolioFigures(pfData).equity : null), [pfData]);
   const pendingOrders = pfData?.account?.pending_orders ?? [];
+  // 運行中 Bot 置頂、已暫停次之、已停止退居下方，維持原有相對順序
+  const realInstances = useMemo(() => {
+    const list = pfData?.instances ?? [];
+    const rank = (state: StrategyInstance["state"]) =>
+      state === "running" ? 0 : state === "paused" ? 1 : 2;
+    return [...list].sort((a, b) => rank(a.state) - rank(b.state));
+  }, [pfData]);
+  const totalBotCount = pf ? realInstances.length : localBots.length;
   const runningCount = pf
-    ? pfData?.instances.filter((i) => i.state === "running").length ?? 0
+    ? realInstances.filter((i) => i.state === "running").length
     : localBots.filter((b) => b.state === "running").length;
 
-  const openCreateModal = (presetStrategyId?: string | null) => {
-    setModalState({ open: true, editingBot: null, presetStrategyId: presetStrategyId ?? null });
-  };
+  const isShowcaseLocked = Boolean(pf?.showcase);
+  const showcaseReason = "OKX 實盤硬鎖示範模式（唯讀，不送出委託）";
 
   return (
     <div ref={wrapRef} className="flex h-full min-h-0 flex-col">
@@ -199,45 +224,47 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                 color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
               }}
             >
-              {freshness.isOffline ? <WifiOff className="size-3 shrink-0" /> : <AlertTriangle className="size-3 shrink-0" />}
+              {freshness.isOffline ? (
+                <WifiOff className="size-3 shrink-0" />
+              ) : (
+                <AlertTriangle className="size-3 shrink-0" />
+              )}
               <span>{freshness.badgeLabel}</span>
             </button>
           ) : undefined
         }
         right={
-          <>
-            <div className="v2-seg shrink-0" role="tablist">
-              {(
-                [
-                  { id: "bots", label: "Bot", count: rosterBots.length },
-                  { id: "positions", label: "持倉", count: pf ? held.length : positions.length },
-                  { id: "orders", label: "委託", count: pendingOrders.length },
-                ] as const
-              ).map((t) => {
-                const on = subTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    data-active={on}
-                    onClick={() => setSubTab(t.id)}
-                    className={`v2-seg-btn ${isSuperNarrowW ? "!px-1.5" : ""}`}
-                  >
-                    <span>{t.label}</span>
-                    <TabCount value={t.count} active={on} />
-                  </button>
-                );
-              })}
-            </div>
-          </>
+          <div className="v2-seg shrink-0" role="tablist">
+            {(
+              [
+                { id: "bots", label: "Bot", count: totalBotCount },
+                { id: "positions", label: "持倉", count: pf ? held.length : positions.length },
+                { id: "orders", label: "委託", count: pendingOrders.length },
+              ] as const
+            ).map((t) => {
+              const on = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  data-active={on}
+                  onClick={() => setSubTab(t.id)}
+                  className={`v2-seg-btn ${isSuperNarrowW ? "!px-1.5" : ""}`}
+                >
+                  <span>{t.label}</span>
+                  <TabCount value={t.count} active={on} />
+                </button>
+              );
+            })}
+          </div>
         }
       />
 
       {/* 內容區：純淨無盒透明列表（平常零灰盒，僅 hover 或聚焦時柔和浮亮） */}
       <div
-        className={`v2-scroll flex-1 min-h-0 overflow-y-auto ${
+        className={`v2-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain ${
           isCompactH ? "px-3 pb-2 pt-0.5 space-y-0.5" : "px-3.5 pb-3 pt-1 space-y-0.5"
         }`}
       >
@@ -248,246 +275,287 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
             className="mb-1 flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-t1"
             style={{
               background: freshness.isOffline ? "var(--bad-soft)" : "rgba(224, 168, 75, 0.12)",
-              border: `1px solid ${freshness.isOffline ? "rgba(240, 90, 103, 0.35)" : "rgba(224, 168, 75, 0.35)"}`,
+              border: `1px solid ${
+                freshness.isOffline ? "rgba(240, 90, 103, 0.35)" : "rgba(224, 168, 75, 0.35)"
+              }`,
               color: freshness.isOffline ? "var(--bad)" : "var(--v2-warn)",
             }}
           >
             <span className="truncate">{freshness.alertMessage}</span>
           </div>
         )}
+
         {subTab === "bots" && (
           <>
-            <div
-              data-testid="v2-roster-local-notice"
-              className="px-2.5 pb-1 text-t1 text-muted-foreground/85 truncate"
-              title={LOCAL_VIEW_GROUP_STORAGE_NOTICE}
-            >
-              {LOCAL_VIEW_GROUP_STORAGE_NOTICE}
-            </div>
             {pf && !pfData ? (
               <div className="p-6 text-center text-t2 text-muted-foreground" role={pf.error ? "alert" : undefined}>
-                {pf.loading ? "正在載入交易員與策略實例…" : pf.error ? `連線中斷：${pf.error}` : "尚無策略資料"}
+                {pf.loading ? "正在載入 Bot 狀態…" : pf.error ? `連線中斷：${pf.error}` : "尚無運行中的 Bot"}
               </div>
-            ) : (
+            ) : pf ? (
               <>
-                {rosterBots.map((bot) => {
-                  const inst = bot.strategyId ? instanceByStrategy.get(bot.strategyId) ?? null : null;
-                  const localMatch =
-                    !pf && bot.strategyId
-                      ? localBots.find((b) => b.strategy_id === bot.strategyId) ?? null
-                      : null;
-
-                  const sid = bot.strategyId;
-                  const st = inst
-                    ? instanceStatus(inst)
-                    : localMatch
-                    ? {
-                        label: localMatch.state === "running" ? "運行中" : localMatch.state,
-                        tone: localMatch.state === "running" ? ("ok" as const) : ("muted" as const),
-                      }
-                    : { label: "待命", tone: "muted" as const };
-
-                  const pnl = inst ? toPlotNumber(inst.pnl_usdt) : null;
-                  const notional = inst ? strategyNotional(inst, pfData?.account?.marks) : null;
-                  const legs = inst ? strategyLegs(inst, pfData?.account?.marks) : [];
-                  const expanded = expandedId === bot.id;
-                  const focused = Boolean(sid && focusedStrategyId === sid);
-                  const stratName = sid
-                    ? STRATEGY_SHORT_NAME[sid] ?? inst?.label ?? sid
-                    : "未指派策略";
-
-                  return (
+                {realInstances.length === 0 ? (
+                  <div className="p-6 text-center text-t2 text-muted-foreground">
+                    目前沒有已部署的 Bot，可前往策略中心啟用
+                  </div>
+                ) : (
+                  <>
+                  {isWide && (
                     <div
-                      key={bot.id}
-                      className="rounded-lg overflow-hidden transition-colors"
-                      style={{
-                        background: focused
-                          ? `linear-gradient(90deg, ${bot.color}18 0%, rgba(255,255,255,0.02) 100%)`
-                          : "transparent",
-                        boxShadow: focused ? `inset 2px 0 0 ${bot.color}` : undefined,
-                      }}
+                      data-testid="v2-bot-table-head"
+                      className="grid items-center gap-3 px-3 pb-1 pt-0.5 text-t1 text-muted-foreground/70"
+                      style={{ gridTemplateColumns: WIDE_GRID_COLS }}
                     >
-                      <div
-                        className={`flex flex-wrap items-center justify-between gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
-                          isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 sm:gap-3"
-                        }`}
+                      <span className="pl-[22px]">Bot</span>
+                      <span>當前持倉</span>
+                      <span className="text-right">名目 / 配比</span>
+                      <span className="text-center">走勢</span>
+                      <span className="text-right">累計損益</span>
+                      <span aria-hidden />
+                    </div>
+                  )}
+                  {realInstances.map((inst) => {
+                    const sid = inst.strategy_id;
+                    const stratName = STRATEGY_SHORT_NAME[sid] ?? inst.label ?? sid;
+                    const profile = resolveBotDisplayProfile(sid, rosterBots, {
+                      label: stratName,
+                      role: inst.meta?.summary,
+                      color: STRATEGY_COLOR[sid],
+                    });
+                    const st = instanceStatus(inst);
+                    const pnl = toPlotNumber(inst.pnl_usdt);
+                    const notional = strategyNotional(inst, pfData?.account?.marks);
+                    const legs = strategyLegs(inst, pfData?.account?.marks);
+                    const expanded = expandedId === sid;
+                    const focused = focusedStrategyId === sid;
+                    const capital = strategyCapital(inst, equity);
+                    const pnlPct = capital !== null && capital > 0 ? (pnl / capital) * 100 : null;
+                    const curve = isWide ? strategyPnlCurve(inst) : [];
+                    const pnlColor =
+                      pnl > 0 ? "var(--v2-up)" : pnl < 0 ? "var(--v2-down)" : "var(--v2-fg)";
+                    const statusChip = (
+                      <span
+                        className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0 whitespace-nowrap"
+                        style={{
+                          background:
+                            st.tone === "ok"
+                              ? "var(--ok-soft)"
+                              : st.tone === "bad"
+                              ? "var(--bad-soft)"
+                              : "rgba(244,236,220,0.08)",
+                          color:
+                            st.tone === "ok"
+                              ? "var(--ok)"
+                              : st.tone === "bad"
+                              ? "var(--bad)"
+                              : "var(--v2-muted)",
+                        }}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(expanded ? null : bot.id)}
-                          aria-expanded={expanded}
-                          className={`flex flex-1 min-w-[180px] items-center text-left cursor-pointer ${
-                            isCompactH ? "gap-2" : "gap-2.5"
-                          }`}
-                        >
-                          {expanded ? (
-                            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                          )}
-                          <BotAvatarBadge
-                            icon={bot.icon}
-                            color={bot.color}
-                            size={isCompactH ? "sm" : "md"}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-t3 font-semibold text-foreground truncate">
-                                {bot.name}
-                              </span>
-                              <span
-                                className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0 whitespace-nowrap"
-                                style={{
-                                  background:
-                                    st.tone === "ok"
-                                      ? "var(--ok-soft)"
-                                      : st.tone === "bad"
-                                      ? "var(--bad-soft)"
-                                      : "rgba(244,236,220,0.08)",
-                                  color:
-                                    st.tone === "ok"
-                                      ? "var(--ok)"
-                                      : st.tone === "bad"
-                                      ? "var(--bad)"
-                                      : "var(--v2-muted)",
-                                }}
-                              >
-                                {st.label}
-                              </span>
-                            </div>
+                        {st.label}
+                      </span>
+                    );
+                    const actionMenu = (
+                      <BotRowActionMenu
+                        strategyId={sid}
+                        botName={profile.name}
+                        instance={inst}
+                        disabled={isShowcaseLocked}
+                        disabledReason={showcaseReason}
+                        onChanged={() => pf.reload()}
+                        onOpenDetail={() => navigate(`/strategy/${sid}`)}
+                        onEditAppearance={() => setEditingBot(profile)}
+                        onRequestEnable={(target) => setEnableTarget(target)}
+                        onRequestStop={(target) => setStopTarget(target)}
+                      />
+                    );
 
-                            {inst ? (
-                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
-                                {stratName} · 配比 <span className="v2-num">{inst.alloc_pct}%</span> · 倍率{" "}
-                                <span className="v2-num">{inst.multiplier}x</span> · 名目{" "}
-                                <span className="v2-num">{masked ? "••••" : fmtUsdt(notional) ?? "$0"}</span> ·{" "}
-                                <span className="v2-num">{legs.length}</span> 腿
+                    return (
+                      <div
+                        key={sid}
+                        data-testid={`v2-bot-row-${sid}`}
+                        className="rounded-lg overflow-hidden transition-colors"
+                        style={{
+                          background: focused
+                            ? `linear-gradient(90deg, ${profile.color}18 0%, rgba(255,255,255,0.02) 100%)`
+                            : "transparent",
+                          boxShadow: focused ? `inset 2px 0 0 ${profile.color}` : undefined,
+                        }}
+                      >
+                        {isWide ? (
+                          <div
+                            data-testid={`v2-bot-wide-row-${sid}`}
+                            className={`grid items-center gap-3 hover:bg-white/[0.04] transition-colors rounded-lg ${
+                              isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
+                            }`}
+                            style={{ gridTemplateColumns: WIDE_GRID_COLS }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setExpandedId(expanded ? null : sid)}
+                              aria-expanded={expanded}
+                              className="flex min-w-0 items-center gap-2 text-left cursor-pointer"
+                            >
+                              {expanded ? (
+                                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                              ) : (
+                                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                              )}
+                              <BotAvatarBadge
+                                icon={profile.icon}
+                                color={profile.color}
+                                size={isCompactH ? "sm" : "md"}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-t3 font-semibold text-foreground truncate">
+                                    {profile.name}
+                                  </span>
+                                  {statusChip}
+                                </div>
+                                <div className="mt-0.5 text-t1 text-muted-foreground truncate">{stratName}</div>
                               </div>
-                            ) : localMatch ? (
-                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
-                                <span className="v2-num">{localMatch.strategy_id}</span> ·{" "}
-                                <span className="v2-num">{localMatch.symbol}</span> · 持倉{" "}
-                                <span className="v2-num">{localMatch.position}</span>
-                              </div>
-                            ) : (
-                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
-                                {bot.role} · 尚未關聯策略
-                              </div>
-                            )}
-                          </div>
-                        </button>
+                            </button>
 
-                        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 shrink-0" data-no-drag>
-                          {inst && pnl !== null ? (
-                            <div className="text-right mr-1">
-                              <div
-                                className="v2-num text-t3 font-semibold"
-                                style={{
-                                  color:
-                                    pnl > 0
-                                      ? "var(--v2-up)"
-                                      : pnl < 0
-                                      ? "var(--v2-down)"
-                                      : "var(--v2-fg)",
-                                }}
-                              >
-                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
-                              </div>
-                              {!isCompactH && !isNarrowW && (
-                                <div className="text-t1 text-muted-foreground">累計損益</div>
+                            <div className="min-w-0 truncate text-t2 v2-num" data-testid={`v2-bot-legs-${sid}`}>
+                              {inst.state === "stopped" && legs.length === 0 ? (
+                                <span className="text-muted-foreground">—</span>
+                              ) : legs.length === 0 ? (
+                                <span className="text-muted-foreground">空倉待命</span>
+                              ) : (
+                                <>
+                                  {legs.slice(0, 2).map((leg, i) => (
+                                    <span key={leg.instId}>
+                                      {i > 0 && <span className="text-muted-foreground"> · </span>}
+                                      <span style={{ color: leg.side === "long" ? "var(--v2-up)" : "var(--v2-down)" }}>
+                                        {leg.side === "long" ? "多" : "空"}
+                                      </span>{" "}
+                                      <span className="text-foreground font-medium">{leg.coin}</span>
+                                    </span>
+                                  ))}
+                                  {legs.length > 2 && (
+                                    <span className="text-muted-foreground"> +{legs.length - 2}</span>
+                                  )}
+                                </>
                               )}
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setModalState({ open: true, editingBot: bot })}
-                              className="mr-1 rounded px-2 py-0.5 text-t1 font-medium cursor-pointer"
-                              style={{
-                                border: "1px solid var(--v2-border-strong)",
-                                color: "var(--v2-accent)",
-                              }}
+
+                            <div className="min-w-0 text-right v2-num">
+                              <div className="text-t2 text-foreground truncate">
+                                {masked ? "••••" : fmtUsdt(notional, { digits: 0 }) ?? "—"}
+                              </div>
+                              <div className="text-t1 text-muted-foreground truncate">
+                                {inst.alloc_pct}% · {inst.multiplier}x
+                              </div>
+                            </div>
+
+                            <div
+                              className="h-6 w-full"
+                              aria-hidden
+                              title="累計損益走勢（後端 pnl_curve）"
                             >
-                              關聯策略
-                            </button>
-                          )}
+                              {curve.length >= 2 && !masked ? (
+                                <BotPnlSparkline points={curve} color={pnlColor} />
+                              ) : (
+                                <div className="flex h-full items-center justify-center text-t1 text-muted-foreground/60">—</div>
+                              )}
+                            </div>
 
-                          {pf && inst && (
-                            <InstanceActions
-                              instance={inst}
-                              usedPct={pfData?.alloc_used_pct}
-                              onChanged={() => pf.reload()}
-                              size="sm"
-                              iconOnly
-                              disabled={Boolean(pf.showcase)}
-                              disabledReason="OKX 實盤硬鎖示範模式（唯讀，不送出委託）"
-                            />
-                          )}
-
-                          {sid && inst && (
-                            <V2Tooltip label={focused ? "取消聚焦" : `聚焦 ${bot.name}`} side="top">
-                              <button
-                                type="button"
-                                onClick={() => setFocusedStrategyId(focused ? null : sid)}
-                                aria-label={`於權益圖聚焦 ${bot.name}`}
-                                className="grid size-7 place-items-center rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer"
-                                style={{
-                                  background: focused ? `${bot.color}22` : "transparent",
-                                  color: focused ? bot.color : "var(--v2-muted)",
-                                }}
+                            <div className="min-w-0 text-right v2-num" data-no-drag>
+                              <div className="text-t3 font-semibold truncate" style={{ color: pnlColor }}>
+                                {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
+                              </div>
+                              <div
+                                className="text-t1 truncate"
+                                style={{ color: pnlPct === null ? "var(--v2-muted)" : pnlColor }}
+                                title="累計損益 ÷ 目前分配資金（帳戶權益 × 配比）"
                               >
-                                <Crosshair className="size-3.5" />
-                              </button>
-                            </V2Tooltip>
-                          )}
+                                {masked ? "••••" : pnlPct === null ? "—" : fmtPct(pnlPct, { sign: true })}
+                              </div>
+                            </div>
 
-                          <V2Tooltip label={`編輯本機檢視分組 ${bot.name}`} side="top">
-                            <button
-                              type="button"
-                              onClick={() => setModalState({ open: true, editingBot: bot })}
-                              aria-label={`編輯本機檢視分組 ${bot.name}`}
-                              className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
-                            >
-                              <Pencil className="size-3.5" />
-                            </button>
-                          </V2Tooltip>
-
-                          {sid && inst && (
-                            <V2Tooltip label="策略詳情頁" side="top">
-                              <button
-                                type="button"
-                                onMouseEnter={() => prefetchRoute(`/strategy/${sid}`)}
-                                onFocus={() => prefetchRoute(`/strategy/${sid}`)}
-                                onClick={() => navigate(`/strategy/${sid}`)}
-                                aria-label={`開啟 ${bot.name} 策略詳情`}
-                                className="grid size-7 place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] transition-colors cursor-pointer"
-                              >
-                                <ArrowUpRight className="size-3.5" />
-                              </button>
-                            </V2Tooltip>
-                          )}
-                        </div>
-                      </div>
-
-                      {expanded && (
-                        <div
-                          className="mx-3 mb-2 mt-0.5 pt-2 space-y-2"
-                          style={{
-                            borderTop: "1px solid rgba(255, 255, 255, 0.055)",
-                          }}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
-                            <span>角色定位：{bot.role}</span>
-                            {sid && <span className="v2-num">執行引擎：{stratName} ({sid})</span>}
+                            <div className="flex justify-end" data-no-drag>
+                              {actionMenu}
+                            </div>
                           </div>
+                        ) : (
+                        <div
+                          className={`flex items-center justify-between gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
+                            isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 sm:gap-3"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(expanded ? null : sid)}
+                            aria-expanded={expanded}
+                            className={`flex flex-1 min-w-0 items-center text-left cursor-pointer ${
+                              isCompactH ? "gap-2" : "gap-2.5"
+                            }`}
+                          >
+                            {expanded ? (
+                              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <BotAvatarBadge
+                              icon={profile.icon}
+                              color={profile.color}
+                              size={isCompactH ? "sm" : "md"}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-t3 font-semibold text-foreground truncate">
+                                  {profile.name}
+                                </span>
+                                {statusChip}
+                              </div>
 
-                          {inst?.meta?.summary && (
-                            <p className="text-t1 text-muted-foreground leading-relaxed">
-                              {inst.meta.summary}
-                            </p>
-                          )}
+                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
+                                {stratName} · <span className="v2-num">{inst.alloc_pct}%</span> ·{" "}
+                                <span className="v2-num">{inst.multiplier}x</span> · 名目{" "}
+                                <span className="v2-num">{masked ? "••••" : fmtUsdt(notional) ?? "$0"}</span>
+                                {legs.length > 0 && (
+                                  <>
+                                    {" "}
+                                    · <span className="v2-num">{legs.length}</span> 腿
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </button>
 
-                          {inst ? (
-                            legs.length > 0 ? (
+                          <div className="ml-auto flex items-center gap-1.5 shrink-0" data-no-drag>
+                            <div
+                              className="v2-num text-right text-t3 font-semibold"
+                              title="累計損益"
+                              style={{ color: pnlColor }}
+                            >
+                              {masked ? "••••" : fmtUsdt(pnl, { sign: true }) ?? "$0.00"}
+                            </div>
+                            {actionMenu}
+                          </div>
+                        </div>
+                        )}
+
+                        {expanded && (
+                          <div
+                            className="mx-3 mb-2 mt-0.5 pt-2 space-y-2"
+                            style={{
+                              borderTop: "1px solid rgba(255, 255, 255, 0.055)",
+                            }}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-t1 text-muted-foreground">
+                              <span>角色定位：{profile.role}</span>
+                              <span className="v2-num">
+                                執行策略：{stratName} ({sid})
+                              </span>
+                            </div>
+
+                            {inst.meta?.summary && (
+                              <p className="text-t1 text-muted-foreground leading-relaxed">
+                                {inst.meta.summary}
+                              </p>
+                            )}
+
+                            {legs.length > 0 ? (
                               <div className="flex flex-wrap gap-1.5">
                                 {legs.map((leg) => (
                                   <span
@@ -507,7 +575,9 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                     </span>
                                     <span className="text-foreground font-medium">{leg.coin}</span>
                                     <span className="text-muted-foreground">
-                                      <span className="v2-num">{masked ? "••••" : fmtUsdt(leg.notional) ?? "—"}</span>
+                                      <span className="v2-num">
+                                        {masked ? "••••" : fmtUsdt(leg.notional) ?? "—"}
+                                      </span>
                                     </span>
                                   </span>
                                 ))}
@@ -516,119 +586,147 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                               <span className="text-t1 text-muted-foreground">
                                 目前空倉等待下次調倉
                               </span>
-                            )
-                          ) : (
-                            <span className="text-t1 text-muted-foreground">
-                              此為本機檢視分組（僅儲存於瀏覽器），點擊右側「關聯策略」即可對應檢視既有後端策略
-                            </span>
-                          )}
+                            )}
 
-                          {inst?.last_run && (
-                            <div className="text-t1 text-muted-foreground">
-                              最近調倉：<span className="v2-num">{formatDateTime(Date.parse(inst.last_run.ts))}</span> ·{" "}
-                              {inst.last_run.ok ? "正常" : inst.last_run.error ?? "異常"}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                            {inst.last_run && (
+                              <div className="text-t1 text-muted-foreground">
+                                最近調倉：
+                                <span className="v2-num">
+                                  {formatDateTime(Date.parse(inst.last_run.ts))}
+                                </span>{" "}
+                                · {inst.last_run.ok ? "正常" : inst.last_run.error ?? "異常"}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  </>
+                )}
 
-                {/* 新增分組是低頻動作：放清單尾端的淡色虛線列，不佔標頭視覺焦點（H2，2026-12-09） */}
+                {/* 部署新 Bot 入口：淡色虛線列，直接前往策略中心 */}
                 <button
                   type="button"
-                  onClick={() => openCreateModal()}
-                  aria-label="新增本機檢視分組"
-                  title="僅儲存於瀏覽器，不建立真實交易 Bot"
-                  data-testid="v2-roster-add-group"
+                  onMouseEnter={() => prefetchRoute("/strategies")}
+                  onFocus={() => prefetchRoute("/strategies")}
+                  onClick={() => navigate("/strategies")}
+                  aria-label="前往策略中心部署新 Bot"
+                  data-testid="v2-bot-deploy-link"
                   className={`mt-1 flex w-full items-center gap-1.5 rounded-lg text-left text-t1 text-muted-foreground transition-colors hover:bg-white/[0.04] hover:text-foreground cursor-pointer ${
                     isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
                   }`}
                   style={{ border: "1px dashed rgba(255, 255, 255, 0.1)" }}
                 >
                   <Plus className="size-3.5 shrink-0" />
-                  <span>新增檢視分組</span>
+                  <span>部署新 Bot</span>
                 </button>
+              </>
+            ) : (
+              <>
+                {localBots.length === 0 ? (
+                  <div className="p-6 text-center text-t2 text-muted-foreground">
+                    目前沒有本機模擬 Bot
+                  </div>
+                ) : (
+                  localBots.map((b) => {
+                    const sid = b.strategy_id;
+                    const profile = resolveBotDisplayProfile(sid, rosterBots, {
+                      label: STRATEGY_SHORT_NAME[sid] ?? sid,
+                      color: STRATEGY_COLOR[sid],
+                    });
+                    const isRunning = b.state === "running";
+                    const expanded = expandedId === b.bot_id;
 
-                {/* 未歸屬任何本機檢視分組的真實後端策略（防止真實倉位隱藏） */}
-                {unassignedInstances.length > 0 && (
-                  <div className="px-4 py-2.5 space-y-2" style={{ background: "rgba(244,236,220,0.015)" }}>
-                    <div className="text-t1 font-medium text-muted-foreground">
-                      尚未關聯本機檢視分組的策略（{unassignedInstances.length}）
-                    </div>
-                    {unassignedInstances.map((inst) => (
+                    return (
                       <div
-                        key={inst.strategy_id}
-                        className="flex items-center justify-between gap-2 rounded px-2.5 py-1.5"
-                        style={{ border: "1px dashed var(--v2-border-strong)" }}
+                        key={b.bot_id}
+                        data-testid={`v2-bot-row-${b.bot_id}`}
+                        className="rounded-lg overflow-hidden transition-colors"
                       >
-                        <div className="min-w-0">
-                          <div className="text-t2 font-medium text-foreground truncate">
-                            {STRATEGY_SHORT_NAME[inst.strategy_id] ?? inst.label}
-                          </div>
-                          <div className="text-t1 text-muted-foreground">
-                            配比 <span className="v2-num">{inst.alloc_pct}%</span> · 損益{" "}
-                            <span className="v2-num">
-                              {masked ? "••••" : fmtUsdt(toPlotNumber(inst.pnl_usdt), { sign: true }) ?? "$0"}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0" data-no-drag>
-                          {pf && (
-                            <InstanceActions
-                              instance={inst}
-                              usedPct={pfData?.alloc_used_pct}
-                              onChanged={() => pf.reload()}
-                              size="sm"
-                              iconOnly
-                              disabled={Boolean(pf.showcase)}
-                              disabledReason="OKX 實盤硬鎖示範模式（唯讀，不送出委託）"
-                            />
-                          )}
+                        <div
+                          className={`flex items-center justify-between gap-2 hover:bg-white/[0.04] transition-colors rounded-lg ${
+                            isCompactH ? "px-2.5 py-1.5" : "px-3 py-2.5 sm:gap-3"
+                          }`}
+                        >
                           <button
                             type="button"
-                            onClick={() => openCreateModal(inst.strategy_id)}
-                            className="shrink-0 rounded px-2 py-1 text-t1 font-medium cursor-pointer"
-                            style={{
-                              border: "1px solid var(--v2-accent-ring)",
-                              color: "var(--v2-accent)",
-                            }}
+                            onClick={() => setExpandedId(expanded ? null : b.bot_id)}
+                            aria-expanded={expanded}
+                            className={`flex flex-1 min-w-0 items-center text-left cursor-pointer ${
+                              isCompactH ? "gap-2" : "gap-2.5"
+                            }`}
                           >
-                            建立本機分組檢視
+                            {expanded ? (
+                              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <BotAvatarBadge
+                              icon={profile.icon}
+                              color={profile.color}
+                              size={isCompactH ? "sm" : "md"}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-t3 font-semibold text-foreground truncate">
+                                  {profile.name}
+                                </span>
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-t1 font-medium shrink-0 whitespace-nowrap"
+                                  style={{
+                                    background: isRunning ? "var(--ok-soft)" : "rgba(244,236,220,0.08)",
+                                    color: isRunning ? "var(--ok)" : "var(--v2-muted)",
+                                  }}
+                                >
+                                  {isRunning ? "運行中" : b.state}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 text-t1 text-muted-foreground truncate">
+                                <span className="v2-num">{b.strategy_id}</span> ·{" "}
+                                <span className="v2-num">{b.symbol}</span> · 持倉{" "}
+                                <span className="v2-num">{b.position}</span>
+                              </div>
+                            </div>
                           </button>
+
+                          <div className="ml-auto flex items-center gap-1.5 shrink-0" data-no-drag>
+                            <BotRowActionMenu
+                              strategyId={sid}
+                              botName={profile.name}
+                              instance={null}
+                              onOpenDetail={() => navigate("/bots")}
+                              onEditAppearance={() => setEditingBot(profile)}
+                            />
+                          </div>
                         </div>
+
+                        {expanded && (
+                          <div
+                            className="mx-3 mb-2 mt-0.5 pt-2 text-t1 text-muted-foreground"
+                            style={{ borderTop: "1px solid rgba(255, 255, 255, 0.055)" }}
+                          >
+                            角色定位：{profile.role} · Bot ID：<span className="v2-num">{b.bot_id}</span>
+                          </div>
+                        )}
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })
                 )}
 
-                {!pf && localBots.length > 0 && rosterBots.every((b) => !localBots.some((lb) => lb.strategy_id === b.strategyId)) && (
-                  <div className="px-4 py-2.5 space-y-1.5" style={{ background: "rgba(244,236,220,0.015)" }}>
-                    <div className="text-t1 font-medium text-muted-foreground">本機虛擬模擬實例</div>
-                    {localBots.map((b) => (
-                      <div key={b.bot_id} className="flex items-center justify-between gap-2 py-1">
-                        <div className="min-w-0">
-                          <div className="text-t2 font-semibold text-foreground truncate">
-                            {b.strategy_id} · {b.symbol}
-                          </div>
-                          <div className="text-t1 text-muted-foreground">
-                            狀態 <span className="v2-num">{b.state}</span> · 持倉 <span className="v2-num">{b.position}</span>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => navigate("/bots")}
-                          className="inline-flex items-center gap-1 text-t1 cursor-pointer"
-                          style={{ color: "var(--v2-accent)" }}
-                        >
-                          <span>管理</span>
-                          <ArrowUpRight className="size-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => navigate("/bots")}
+                  aria-label="管理本機模擬 Bot"
+                  data-testid="v2-bot-deploy-link"
+                  className={`mt-1 flex w-full items-center gap-1.5 rounded-lg text-left text-t1 text-muted-foreground transition-colors hover:bg-white/[0.04] hover:text-foreground cursor-pointer ${
+                    isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
+                  }`}
+                  style={{ border: "1px dashed rgba(255, 255, 255, 0.1)" }}
+                >
+                  <Plus className="size-3.5 shrink-0" />
+                  <span>管理本機模擬 Bot</span>
+                </button>
               </>
             )}
           </>
@@ -782,25 +880,46 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
         )}
       </div>
 
-      {modalState.open && (
+      {/* 按需掛載之 Bot 外觀編輯彈窗 */}
+      {editingBot && (
         <Suspense fallback={null}>
           <LazyBotEditorModal
-            editingBot={
-              modalState.editingBot ??
-              (modalState.presetStrategyId
-                ? {
-                    id: "",
-                    name: "",
-                    role: "",
-                    icon: "cpu",
-                    color: "#C8A96E",
-                    strategyId: modalState.presetStrategyId,
-                    createdAt: "",
-                  }
-                : null)
-            }
+            editingBot={editingBot}
             availableStrategies={availableStrategies}
-            onClose={() => setModalState({ open: false })}
+            onClose={() => setEditingBot(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* 按需掛載之停止／啟用安全確認彈窗（放卡片層級，確保下拉選單關閉後彈窗不會卸載） */}
+      {pf && !isShowcaseLocked && stopTarget && (
+        <Suspense fallback={null}>
+          <LazyStopDialog
+            instance={stopTarget}
+            open={Boolean(stopTarget)}
+            onOpenChange={(v) => {
+              if (!v) setStopTarget(null);
+            }}
+            onDone={() => {
+              setStopTarget(null);
+              pf.reload();
+            }}
+          />
+        </Suspense>
+      )}
+      {pf && !isShowcaseLocked && enableTarget && (
+        <Suspense fallback={null}>
+          <LazyEnableDialog
+            instance={enableTarget}
+            open={Boolean(enableTarget)}
+            onOpenChange={(v) => {
+              if (!v) setEnableTarget(null);
+            }}
+            onDone={() => {
+              setEnableTarget(null);
+              pf.reload();
+            }}
+            usedPct={pfData?.alloc_used_pct}
           />
         </Suspense>
       )}

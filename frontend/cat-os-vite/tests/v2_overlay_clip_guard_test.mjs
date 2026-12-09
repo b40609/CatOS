@@ -55,6 +55,7 @@ test("v2 與 layout-tree 全面禁用非 Portal 的 absolute top-full / bottom-f
 test("錨點式 Portal 浮層使用 useLayoutEffect 且不以 (0,0) 可見初值閃爍", () => {
   const anchoredPopovers = [
     "src/v2/components/cards/AllocationStylePanel.tsx",
+    "src/v2/components/cards/BotRowActionMenu.tsx",
     "src/v2/components/cards/ChartLayersPopover.tsx",
     "src/v2/components/cards/CompareSymbolPicker.tsx",
   ];
