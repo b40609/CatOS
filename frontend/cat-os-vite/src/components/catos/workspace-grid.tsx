@@ -28,7 +28,6 @@ import {
   Plus,
   ArrowRight,
   Layers,
-  GripHorizontal,
   ArrowLeftRight,
   PanelLeft,
   PanelRight,
@@ -734,9 +733,9 @@ export function WorkspaceGrid({
     const prevCursor = document.body.style.cursor;
     document.body.style.cursor = "grabbing";
 
-    // 首幀立即定位浮動跟手卡片（含視口邊界夾限）
+    // 首幀立即定位浮動跟手卡片（對應 w-[212px] 含視口邊界夾限）
     const clampGhostCoords = (cx: number, cy: number) => ({
-      gx: Math.round(Math.max(8, Math.min(window.innerWidth - 232, cx - 112))),
+      gx: Math.round(Math.max(8, Math.min(window.innerWidth - 220, cx - 106))),
       gy: Math.round(Math.max(8, Math.min(window.innerHeight - 60, cy - 22))),
     });
     if (ghostRef.current) {
@@ -1341,55 +1340,49 @@ export function WorkspaceGrid({
               }}
             />
 
-            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（同列頁籤排序或已吸進目標頁籤列時靜默隱藏） */}
+            {/* Portal 2：1:1 零延遲 GPU 跟手浮動預覽卡（同列頁籤排序或已吸進目標頁籤列時靜默隱藏；已移除冗餘六點圖示） */}
             <div
               ref={ghostRef}
               data-testid="v2-drag-ghost"
-              className="v2-drag-ghost flex w-[224px] items-center justify-between gap-2 px-3.5 py-2.5 select-none"
+              className="v2-drag-ghost flex w-[212px] items-center justify-between gap-2.5 px-3.5 py-2.5 select-none"
               style={{
                 opacity: tabReorderPreview || tabInsertPreview ? 0 : 1,
                 transition: "opacity 100ms ease-out",
               }}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <GripHorizontal
-                  className="size-3.5 shrink-0"
-                  style={{ color: "rgba(255, 255, 255, 0.62)" }}
-                />
-                <div className="min-w-0">
-                  <div className="text-t2 font-semibold text-foreground truncate">
-                    {CARD_TITLES[draggingInfo.sourceCardId]?.zh ?? draggingInfo.sourceCardId}
-                  </div>
-                  <div
-                    className="flex items-center gap-1 text-t1 truncate"
-                    style={{
-                      color: dropTarget
-                        ? "rgba(241, 245, 249, 0.88)"
-                        : "rgba(148, 163, 184, 0.72)",
-                    }}
-                  >
-                    {dropTarget ? (
-                      (() => {
-                        const { label, Icon } = dropActionMeta(
-                          dropTarget.pos,
-                          enableTabStacking,
-                          Boolean(dropTarget.isSelfPopOut)
-                        );
-                        return (
-                          <>
-                            <Icon className="size-3 shrink-0" />
-                            <span className="truncate">{label}</span>
-                          </>
-                        );
-                      })()
-                    ) : (
-                      <span className="truncate">
-                        {draggingInfo.fromTabBar
-                          ? "拖至邊緣拆出 · 拖回頁籤列互換"
-                          : "拖移至其他卡片邊緣或頁籤列"}
-                      </span>
-                    )}
-                  </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-t2 font-semibold text-foreground truncate">
+                  {CARD_TITLES[draggingInfo.sourceCardId]?.zh ?? draggingInfo.sourceCardId}
+                </div>
+                <div
+                  className="flex items-center gap-1 text-t1 truncate"
+                  style={{
+                    color: dropTarget
+                      ? "rgba(241, 245, 249, 0.88)"
+                      : "rgba(148, 163, 184, 0.72)",
+                  }}
+                >
+                  {dropTarget ? (
+                    (() => {
+                      const { label, Icon } = dropActionMeta(
+                        dropTarget.pos,
+                        enableTabStacking,
+                        Boolean(dropTarget.isSelfPopOut)
+                      );
+                      return (
+                        <>
+                          <Icon className="size-3 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </>
+                      );
+                    })()
+                  ) : (
+                    <span className="truncate">
+                      {draggingInfo.fromTabBar
+                        ? "拖至邊緣拆出 · 拖回頁籤列互換"
+                        : "拖移至其他卡片邊緣或頁籤列"}
+                    </span>
+                  )}
                 </div>
               </div>
               <span
