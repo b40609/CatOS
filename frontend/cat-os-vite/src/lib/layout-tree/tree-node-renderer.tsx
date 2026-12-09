@@ -1,4 +1,5 @@
-import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Plus, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TreeSplitter, type ExtendedSeamStyle } from "./tree-splitter";
@@ -10,6 +11,7 @@ import {
 import type { LayoutNode, LeafNode } from "./types";
 import { CardSlotContext } from "./card-slot-context";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
+import { usePresence } from "@/v2/hooks/usePresence";
 
 /** 上層頁籤列同列即時滑位排序預覽（Chrome / VS Code 級磁吸讓位） */
 export interface TabReorderPreview {
@@ -147,28 +149,20 @@ const LeafCardPane = memo(function LeafCardPane({
   renderCard,
 }: LeafCardPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const addBtnRef = useRef<HTMLButtonElement>(null);
+  const addMenuRef = useRef<HTMLDivElement>(null);
   const tabsTrackRef = useRef<HTMLDivElement>(null);
   const insertGhostRef = useRef<HTMLDivElement>(null);
   const suppressTabClickUntilRef = useRef<number>(0);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addMenuPresence = usePresence(addMenuOpen, 140);
+  const [addMenuPos, setAddMenuPos] = useState<{ top: number; left: number; minWidth: number } | null>(null);
   const [tabIndicator, setTabIndicator] = useState<{ left: number; width: number } | null>(null);
   const [measuredInsertSpan, setMeasuredInsertSpan] = useState<number | null>(null);
 
   const storeSeamStyle = useLayoutStore((s) => s.seamStyle);
   const seamStyle: ExtendedSeamStyle = seamOverride ?? storeSeamStyle;
   const replaceLeafNode = useLayoutStore((s) => s.replaceLeafNode);
-
-  useEffect(() => {
-    if (!addMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setAddMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [addMenuOpen]);
 
   const tabList = leaf.tabs && leaf.tabs.length > 1 ? leaf.tabs : null;
   const tabOrderSig = tabList ? tabList.join(",") : "";
@@ -178,6 +172,82 @@ const LeafCardPane = memo(function LeafCardPane({
   const isReorderingHere = tabReorderPreview?.leafId === leaf.id;
   const isInsertingHere = tabInsertPreview?.targetLeafId === leaf.id;
   const isDraggingThis = draggingLeafId === leaf.id && !isReorderingHere;
+  const stackableChoices = (availableCardsToStack ?? []).filter(
+    (id) => !(tabList ? tabList.includes(id) : id === cardId)
+  );
+  const canShowAddMenu = Boolean(onAddTab && stackableChoices.length > 0 && enableTabStacking && tabList);
+
+  const computeAddMenuPos = useCallback(() => {
+    const btn = addBtnRef.current;
+    if (!btn || typeof window === "undefined") return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 10;
+    const gap = 6;
+    const minW = 164;
+    const measuredW = addMenuRef.current?.offsetWidth ?? minW;
+    const w = Math.min(Math.max(minW, measuredW), vw - pad * 2);
+    const estH = 34 + stackableChoices.length * 30;
+    const measuredH = addMenuRef.current?.offsetHeight ?? estH;
+    const h = Math.min(measuredH, vh - pad * 2);
+
+    let left = rect.right - w;
+    if (left < pad) left = pad;
+    if (left + w > vw - pad) left = Math.max(pad, vw - w - pad);
+
+    let top = rect.bottom + gap;
+    if (top + h > vh - pad && rect.top - gap - h >= pad) {
+      top = rect.top - gap - h;
+    } else if (top + h > vh - pad) {
+      top = Math.max(pad, vh - h - pad);
+    }
+    setAddMenuPos({ top: Math.round(top), left: Math.round(left), minWidth: minW });
+  }, [stackableChoices.length]);
+
+  useEffect(() => {
+    if (!canShowAddMenu && addMenuOpen) {
+      setAddMenuOpen(false);
+    }
+  }, [canShowAddMenu, addMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (!addMenuPresence.mounted) {
+      setAddMenuPos(null);
+      return;
+    }
+    computeAddMenuPos();
+    const raf = requestAnimationFrame(computeAddMenuPos);
+    return () => cancelAnimationFrame(raf);
+  }, [addMenuPresence.mounted, computeAddMenuPos]);
+
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const onDown = (e: MouseEvent | PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (addBtnRef.current?.contains(target) || addMenuRef.current?.contains(target)) return;
+      setAddMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setAddMenuOpen(false);
+        addBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", computeAddMenuPos);
+    window.addEventListener("scroll", computeAddMenuPos, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", computeAddMenuPos);
+      window.removeEventListener("scroll", computeAddMenuPos, true);
+    };
+  }, [addMenuOpen, computeAddMenuPos]);
 
   // 量測跨格吸進來的真實預覽頁籤寬度，讓既有頁籤精準讓出 1:1 空位
   useLayoutEffect(() => {
@@ -282,10 +352,6 @@ const LeafCardPane = memo(function LeafCardPane({
     }
   };
 
-  const stackableChoices = (availableCardsToStack ?? []).filter(
-    (id) => !(tabList ? tabList.includes(id) : id === cardId)
-  );
-
   return (
     <div
       ref={containerRef}
@@ -321,7 +387,7 @@ const LeafCardPane = memo(function LeafCardPane({
             e.stopPropagation();
             onToggleMaximize(leaf.id);
           }}
-          className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 overflow-x-auto no-scrollbar select-none transition-colors duration-150"
+          className="relative flex h-9 shrink-0 items-center justify-between gap-1 px-2.5 select-none transition-colors duration-150"
           style={{
             background: isInsertingHere
               ? "rgba(255, 255, 255, 0.045)"
@@ -343,10 +409,11 @@ const LeafCardPane = memo(function LeafCardPane({
                 : 0;
 
             return (
+              <div className="flex-1 min-w-0 h-full overflow-x-auto no-scrollbar">
               <div
                 ref={tabsTrackRef}
                 data-tab-track={leaf.id}
-                className="relative flex h-full items-center gap-1 min-w-0"
+                className="relative inline-flex h-full items-center gap-1 min-w-0"
                 style={
                   isInsertingHere
                     ? { paddingRight: `${insertSpanPx}px` }
@@ -472,7 +539,7 @@ const LeafCardPane = memo(function LeafCardPane({
                               e.stopPropagation();
                               onCloseTab(leaf.id, tid);
                             }}
-                            className="grid size-4 place-items-center rounded opacity-45 group-hover/tab:opacity-90 hover:!opacity-100 hover:bg-white/10 transition-opacity cursor-pointer"
+                            className="grid size-4 place-items-center rounded opacity-45 group-hover/tab:opacity-90 hover:!opacity-100 hover:bg-white/10 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] transition-opacity cursor-pointer"
                           >
                             <X className="size-2.5" />
                           </button>
@@ -482,50 +549,76 @@ const LeafCardPane = memo(function LeafCardPane({
                   );
                 })}
               </div>
+              </div>
             );
           })()}
 
-          {/* 窗格右側「+ 疊入卡片」按鈕 */}
-          {onAddTab && stackableChoices.length > 0 && (
-            <div ref={menuRef} className="relative flex items-center px-1.5 shrink-0">
+          {/* 窗格右側「+ 疊入卡片」按鈕（選單經 Portal 掛載於 document.body，徹底杜絕頁籤列與卡片 overflow 裁切） */}
+          {canShowAddMenu && (
+            <div className="relative flex items-center pl-1 shrink-0">
               <V2Tooltip label="疊入卡片作為同格頁籤" disabled={addMenuOpen} side="bottom">
                 <button
+                  ref={addBtnRef}
                   type="button"
                   data-tab-action="add"
                   aria-label="疊入其他卡片到此窗格"
+                  aria-haspopup="menu"
+                  aria-expanded={addMenuOpen}
                   onClick={() => setAddMenuOpen((v) => !v)}
-                  className="grid size-6 place-items-center rounded text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors cursor-pointer"
+                  className="grid size-6 place-items-center rounded-[7px] text-muted-foreground hover:text-foreground hover:bg-white/10 focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--v2-accent)] transition-colors cursor-pointer"
+                  style={
+                    addMenuOpen
+                      ? {
+                          color: "var(--v2-accent)",
+                          background: "var(--v2-accent-soft)",
+                        }
+                      : undefined
+                  }
                 >
                   <Plus className="size-3.5" />
                 </button>
               </V2Tooltip>
-              {addMenuOpen && (
-                <div
-                  className="absolute top-full right-1 mt-1 z-40 min-w-[156px] rounded-md py-1 text-t1"
-                  style={{
-                    background: "var(--v2-popover)",
-                    border: "1px solid var(--v2-border-strong)",
-                    boxShadow: "0 12px 32px rgba(0,0,0,0.8)",
-                  }}
-                >
-                  <div className="px-2.5 py-1 text-t1 text-muted-foreground border-b border-white/[0.06]">
-                    疊入為同格頁籤
-                  </div>
-                  {stackableChoices.map((cid) => (
-                    <button
-                      key={cid}
-                      type="button"
-                      onClick={() => {
-                        onAddTab(leaf.id, cid);
-                        setAddMenuOpen(false);
-                      }}
-                      className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-foreground hover:bg-white/[0.07] cursor-pointer"
-                    >
-                      <span>{CARD_TITLES[cid]?.zh ?? cid}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              {addMenuPresence.mounted &&
+                typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    ref={addMenuRef}
+                    role="menu"
+                    aria-label="疊入為同格頁籤"
+                    data-testid="leaf-tab-add-menu"
+                    data-state={addMenuPresence.state}
+                    data-no-drag
+                    className="v2-popover-surface fixed z-[130] max-h-[60dvh] overflow-y-auto overscroll-contain rounded-xl py-1 text-t1"
+                    style={{
+                      top: addMenuPos ? `${addMenuPos.top}px` : "-9999px",
+                      left: addMenuPos ? `${addMenuPos.left}px` : "-9999px",
+                      minWidth: `${addMenuPos?.minWidth ?? 164}px`,
+                      visibility: addMenuPos ? "visible" : "hidden",
+                      background: "var(--v2-popover)",
+                      border: "1px solid var(--v2-border-strong)",
+                      boxShadow: "0 14px 36px rgba(0, 0, 0, 0.82)",
+                    }}
+                  >
+                    <div className="px-2.5 py-1.5 text-t1 font-medium text-muted-foreground border-b border-white/[0.06]">
+                      疊入為同格頁籤
+                    </div>
+                    {stackableChoices.map((cid) => (
+                      <button
+                        key={cid}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onAddTab?.(leaf.id, cid);
+                          setAddMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-t2 text-foreground hover:bg-white/[0.07] focus:outline-none focus-visible:bg-white/[0.09] cursor-pointer"
+                      >
+                        <span>{CARD_TITLES[cid]?.zh ?? cid}</span>
+                      </button>
+                    ))}
+                  </div>,
+                  document.body
+                )}
             </div>
           )}
         </div>

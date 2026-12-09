@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -115,11 +115,7 @@ export function ChartLayersPopover({
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<MarketCandidate[]>(FALLBACK_POPULAR);
   const [totalSwaps, setTotalSwaps] = useState<number | null>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
-    top: 0,
-    left: 0,
-    width: 344,
-  });
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -182,23 +178,44 @@ export function ChartLayersPopover({
     };
   }, [open]);
 
-  // Portal 定位與自動聚焦
-  useEffect(() => {
-    if (!open) return;
+  // Portal 定位（useLayoutEffect 同步計算避免首幀閃現於 (0,0)）
+  const useSafeLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  useSafeLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
     const updatePos = () => {
       const el = btnRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      const popW = Math.min(352, window.innerWidth - 24);
-      const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
-      const estH = 440;
-      const top =
-        rect.bottom + estH + 12 > window.innerHeight
-          ? Math.max(12, window.innerHeight - estH - 12)
-          : rect.bottom + 6;
-      setPos({ top, left, width: popW });
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const popW = Math.min(352, vw - 24);
+      const left = Math.max(12, Math.min(vw - popW - 12, rect.right - popW));
+      const estH = Math.min(popRef.current?.offsetHeight || 440, 440);
+      let top = rect.bottom + 6;
+      if (top + estH + 12 > vh && rect.top - estH - 6 >= 12) {
+        top = rect.top - estH - 6;
+      } else if (top + estH + 12 > vh) {
+        top = Math.max(12, vh - estH - 12);
+      }
+      setPos({ top: Math.round(top), left: Math.round(left), width: popW });
     };
     updatePos();
+    const raf = requestAnimationFrame(updatePos);
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
+  }, [open]);
+
+  // 自動聚焦與外部點擊／Esc 關閉
+  useEffect(() => {
+    if (!open) return;
     const t = setTimeout(() => inputRef.current?.focus(), 20);
     const onDocDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -214,12 +231,10 @@ export function ChartLayersPopover({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
-    window.addEventListener("resize", updatePos);
     document.addEventListener("mousedown", onDocDown);
     document.addEventListener("keydown", onKey);
     return () => {
       clearTimeout(t);
-      window.removeEventListener("resize", updatePos);
       document.removeEventListener("mousedown", onDocDown);
       document.removeEventListener("keydown", onKey);
     };
@@ -467,9 +482,10 @@ export function ChartLayersPopover({
             aria-label="圖表圖層設定"
             className="v2-popover-surface fixed z-[92] flex flex-col overflow-hidden rounded-xl"
             style={{
-              top: `${pos.top}px`,
-              left: `${pos.left}px`,
-              width: `${pos.width}px`,
+              top: pos ? `${pos.top}px` : "-9999px",
+              left: pos ? `${pos.left}px` : "-9999px",
+              width: `${pos?.width ?? 344}px`,
+              visibility: pos ? "visible" : "hidden",
               maxHeight: "440px",
               background: "var(--v2-popover)",
               backdropFilter: "blur(24px)",

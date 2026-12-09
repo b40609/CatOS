@@ -140,7 +140,9 @@ export function V2Tooltip({
   useEffect(() => () => clearTimer(), []);
 
   const childProps = children.props as Record<string, unknown>;
-  const existingRef = (children as unknown as { ref?: React.Ref<HTMLElement> }).ref;
+  const existingRef =
+    (childProps.ref as React.Ref<HTMLElement> | undefined) ??
+    (children as unknown as { ref?: React.Ref<HTMLElement> }).ref;
 
   const setMergedRef = useCallback(
     (node: HTMLElement | null) => {
