@@ -1,73 +1,81 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, RotateCcw, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, RotateCcw, X } from "lucide-react";
 import {
-  ALLOCATION_STYLE_PRESETS,
-  describeAllocationStyle,
-  matchAllocationPreset,
+  ALLOCATION_DUAL_OPTIONS,
+  ALLOCATION_VIEW_META,
+  DIMENSION_ALLOWED_VIEWS,
+  describeActiveView,
+  getViewForDimension,
+  type AllocationDimension,
   type AllocationIdleMode,
   type AllocationListStyle,
-  type AllocationPresetId,
-  type AllocationRingStyle,
   type AllocationStyleConfig,
   type AllocationSummaryBand,
+  type AllocationViewMode,
 } from "@/v2/lib/allocation-style";
 import { usePresence } from "@/v2/hooks/usePresence";
 
 export interface AllocationStylePanelProps {
   open: boolean;
   anchorRef: RefObject<HTMLButtonElement | null>;
+  dim: AllocationDimension;
   styleCfg: AllocationStyleConfig;
   customized: boolean;
-  onApplyPreset: (id: AllocationPresetId) => void;
+  onSelectView: (dim: AllocationDimension, view: AllocationViewMode) => void;
   onUpdateStyle: (patch: Partial<AllocationStyleConfig>) => void;
   onReset: () => void;
   onClose: () => void;
 }
 
-const RING_OPTIONS: ReadonlyArray<{ id: AllocationRingStyle; label: string }> = [
-  { id: "chrono", label: "精密錶盤" },
-  { id: "dual", label: "雙環同心" },
-  { id: "clean", label: "極簡純環" },
-];
+const DIM_LABEL: Record<AllocationDimension, string> = {
+  coin: "幣種",
+  bot: "Bot",
+  direction: "多空",
+  matrix: "矩陣",
+};
 
 const LIST_OPTIONS: ReadonlyArray<{ id: AllocationListStyle; label: string }> = [
+  { id: "hairline", label: "髮絲底軌" },
   { id: "clean", label: "純淨無條" },
   { id: "micro", label: "迷你微條" },
-  { id: "hairline", label: "髮絲底軌" },
 ];
 
 const IDLE_OPTIONS: ReadonlyArray<{ id: AllocationIdleMode; label: string }> = [
-  { id: "inline", label: "同列標示" },
   { id: "tray", label: "收至待機列" },
+  { id: "inline", label: "同列標示" },
 ];
 
 const BAND_OPTIONS: ReadonlyArray<{ id: AllocationSummaryBand; label: string }> = [
-  { id: "none", label: "圓心切換" },
   { id: "top", label: "頂部 KPI" },
+  { id: "none", label: "圓心切換" },
   { id: "footer", label: "底部足列" },
 ];
 
 export default function AllocationStylePanel({
   open,
   anchorRef,
+  dim,
   styleCfg,
   customized,
-  onApplyPreset,
+  onSelectView,
   onUpdateStyle,
   onReset,
   onClose,
 }: AllocationStylePanelProps) {
   const { mounted, state: popState } = usePresence(open, 140);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
     top: 0,
     left: 0,
-    width: 332,
+    width: 320,
   });
   const popRef = useRef<HTMLDivElement>(null);
 
-  const activePreset = matchAllocationPreset(styleCfg);
-  const activeName = describeAllocationStyle(styleCfg);
+  const allowedViews = DIMENSION_ALLOWED_VIEWS[dim];
+  const activeView = getViewForDimension(styleCfg, dim);
+  const activeName = describeActiveView(styleCfg, dim);
+  const showDualPicker = activeView === "dual" && dim !== "direction";
 
   useEffect(() => {
     if (!open) return;
@@ -77,8 +85,8 @@ export default function AllocationStylePanel({
       const rect = el.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const w = Math.min(340, vw - 20);
-      const estH = 448;
+      const w = Math.min(324, vw - 20);
+      const estH = showAdvanced ? 440 : showDualPicker ? 360 : 280;
       let left = rect.right - w;
       if (left < 10) left = 10;
       if (left + w > vw - 10) left = Math.max(10, vw - w - 10);
@@ -97,7 +105,7 @@ export default function AllocationStylePanel({
       window.removeEventListener("resize", updatePos);
       window.removeEventListener("scroll", updatePos, true);
     };
-  }, [open, anchorRef]);
+  }, [open, anchorRef, showAdvanced, showDualPicker]);
 
   useEffect(() => {
     if (!open) return;
@@ -126,7 +134,7 @@ export default function AllocationStylePanel({
     <div
       ref={popRef}
       role="dialog"
-      aria-label="甜甜圈樣式設定"
+      aria-label="曝險卡片視圖設定"
       data-testid="v2-allocation-style-popover"
       data-state={popState}
       data-no-drag
@@ -147,15 +155,11 @@ export default function AllocationStylePanel({
         className="flex shrink-0 items-center justify-between gap-2 px-3.5 py-2.5"
         style={{ borderBottom: "1px solid var(--v2-border)" }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-t2 font-semibold text-foreground truncate">甜甜圈樣式</span>
-          <span
-            className="rounded px-1.5 py-0.5 text-t1 font-medium truncate"
-            style={{
-              background: "var(--v2-accent-soft)",
-              color: "var(--v2-accent)",
-            }}
-          >
+        <div className="flex items-baseline gap-2 min-w-0">
+          <span className="text-t2 font-semibold text-foreground shrink-0">
+            {DIM_LABEL[dim]}視圖
+          </span>
+          <span className="text-t1 truncate" style={{ color: "var(--v2-accent)" }}>
             {activeName}
           </span>
         </div>
@@ -173,7 +177,7 @@ export default function AllocationStylePanel({
           )}
           <button
             type="button"
-            aria-label="關閉樣式選單"
+            aria-label="關閉視圖選單"
             onClick={onClose}
             className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground cursor-pointer"
           >
@@ -182,54 +186,46 @@ export default function AllocationStylePanel({
         </div>
       </div>
 
-      <div className="v2-scroll flex-1 overflow-y-auto px-3 py-2.5 space-y-3">
-        {/* 預設與精選混搭 */}
+      <div className="v2-scroll flex-1 overflow-y-auto px-3 py-2.5 space-y-2.5">
+        {/* 1. 當前分頁語意視圖清單 */}
         <div>
-          <div className="px-1 pb-1.5 text-t1 font-medium text-muted-foreground">
-            快速切換（3 主方案 ＋ 2 混搭推薦）
+          <div className="px-1 pb-1 text-t1 font-medium text-muted-foreground">
+            圖表視圖（各分頁獨立記憶）
           </div>
           <div className="space-y-0.5">
-            {ALLOCATION_STYLE_PRESETS.map((preset) => {
-              const selected = activePreset === preset.id;
+            {allowedViews.map((viewId) => {
+              const meta = ALLOCATION_VIEW_META[viewId];
+              const selected = activeView === viewId;
+              const label =
+                viewId === "bullet" && dim === "bot" ? "額度子彈列" : meta.label;
+              const desc =
+                viewId === "bullet" && dim === "bot"
+                  ? "靶線＝100% 策略核定額度（配比 × 槓桿）"
+                  : viewId === "treemap" && dim === "bot"
+                  ? "大格為 Bot，內部依實際持倉幣種巢狀切分"
+                  : meta.desc;
               return (
                 <button
-                  key={preset.id}
+                  key={viewId}
                   type="button"
-                  data-testid={`v2-allocation-preset-${preset.id}`}
+                  data-testid={`v2-allocation-view-${viewId}`}
                   aria-pressed={selected}
-                  onClick={() => onApplyPreset(preset.id)}
-                  className="flex w-full items-start justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer"
+                  onClick={() => onSelectView(dim, viewId)}
+                  className="flex w-full items-start justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/[0.04] cursor-pointer"
                   style={{
-                    background: selected ? "rgba(255, 255, 255, 0.075)" : "transparent",
+                    background: selected ? "rgba(255, 255, 255, 0.07)" : "transparent",
                   }}
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-t2 font-semibold text-foreground truncate">
-                        {preset.name}
-                      </span>
-                      <span
-                        className="rounded px-1.5 py-0.5 text-t1 leading-none shrink-0"
-                        style={{
-                          background:
-                            preset.badge === "混搭"
-                              ? "var(--v2-accent-soft)"
-                              : "rgba(255, 255, 255, 0.06)",
-                          color:
-                            preset.badge === "混搭"
-                              ? "var(--v2-accent)"
-                              : "var(--v2-muted)",
-                        }}
-                      >
-                        {preset.badge}
-                      </span>
-                    </div>
+                    <div className="text-t2 font-semibold text-foreground">{label}</div>
                     <div className="mt-0.5 text-t1 leading-snug text-muted-foreground">
-                      {preset.desc}
+                      {desc}
                     </div>
                   </div>
                   <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
-                    {selected && <Check className="size-3.5" style={{ color: "var(--v2-accent)" }} />}
+                    {selected && (
+                      <Check className="size-3.5" style={{ color: "var(--v2-accent)" }} />
+                    )}
                   </span>
                 </button>
               );
@@ -237,43 +233,99 @@ export default function AllocationStylePanel({
           </div>
         </div>
 
-        {/* 自由混搭 4 軸控制 */}
+        {/* 2. 雙環結構（僅於選中雙環視圖時展開） */}
+        {showDualPicker && (
+          <div
+            className="pt-2.5 space-y-1"
+            style={{ borderTop: "1px solid var(--v2-border)" }}
+          >
+            <div className="px-1 pb-0.5 text-t1 font-medium text-muted-foreground">
+              雙環結構（Unovis / AG Charts / ECharts 實證）
+            </div>
+            {ALLOCATION_DUAL_OPTIONS.map((opt) => {
+              const selected = styleCfg.dualVariant === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`v2-allocation-dual-${opt.id}`}
+                  aria-pressed={selected}
+                  onClick={() => onUpdateStyle({ dualVariant: opt.id })}
+                  className="flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-white/[0.04] cursor-pointer"
+                  style={{
+                    background: selected ? "rgba(255, 255, 255, 0.065)" : "transparent",
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-1.5">
+                      <span
+                        className="v2-num text-t1 font-semibold"
+                        style={{ color: "var(--v2-accent)" }}
+                      >
+                        {opt.code}
+                      </span>
+                      <span className="text-t2 font-semibold text-foreground">{opt.label}</span>
+                    </div>
+                    <div className="mt-0.5 text-t1 leading-snug text-muted-foreground">
+                      {opt.desc}
+                    </div>
+                  </div>
+                  <span className="mt-0.5 grid size-4 shrink-0 place-items-center">
+                    {selected && (
+                      <Check className="size-3.5" style={{ color: "var(--v2-accent)" }} />
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 3. 進階骨架微調（預設收合，預設鎖定已定案之頂部 KPI + 髮絲底軌 + 收至待機列） */}
         <div
-          className="pt-2.5 space-y-2.5"
+          className="pt-2"
           style={{ borderTop: "1px solid var(--v2-border)" }}
         >
-          <div className="px-1 text-t1 font-medium text-muted-foreground">
-            自由混搭（可獨立組合）
-          </div>
+          <button
+            type="button"
+            data-testid="v2-allocation-advanced-toggle"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="flex w-full items-center justify-between rounded-md px-1 py-1 text-t1 font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+          >
+            <span>骨架微調（預設：頂部 KPI · 髮絲底軌 · 待機列）</span>
+            {showAdvanced ? (
+              <ChevronDown className="size-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="size-3.5 shrink-0" />
+            )}
+          </button>
 
-          <StyleAxisRow
-            label="圓環外觀"
-            testIdPrefix="v2-allocation-ring"
-            options={RING_OPTIONS}
-            value={styleCfg.ringStyle}
-            onChange={(ringStyle) => onUpdateStyle({ ringStyle })}
-          />
-          <StyleAxisRow
-            label="右側比例條"
-            testIdPrefix="v2-allocation-list"
-            options={LIST_OPTIONS}
-            value={styleCfg.listStyle}
-            onChange={(listStyle) => onUpdateStyle({ listStyle })}
-          />
-          <StyleAxisRow
-            label="無持倉策略"
-            testIdPrefix="v2-allocation-idle"
-            options={IDLE_OPTIONS}
-            value={styleCfg.idleMode}
-            onChange={(idleMode) => onUpdateStyle({ idleMode })}
-          />
-          <StyleAxisRow
-            label="風險總覽帶"
-            testIdPrefix="v2-allocation-band"
-            options={BAND_OPTIONS}
-            value={styleCfg.summaryBand}
-            onChange={(summaryBand) => onUpdateStyle({ summaryBand })}
-          />
+          {showAdvanced && (
+            <div className="mt-2 space-y-2">
+              <StyleAxisRow
+                label="風險總覽帶"
+                testIdPrefix="v2-allocation-band"
+                options={BAND_OPTIONS}
+                value={styleCfg.summaryBand}
+                onChange={(summaryBand) => onUpdateStyle({ summaryBand })}
+              />
+              <StyleAxisRow
+                label="雙環列表軌"
+                testIdPrefix="v2-allocation-list"
+                options={LIST_OPTIONS}
+                value={styleCfg.listStyle}
+                onChange={(listStyle) => onUpdateStyle({ listStyle })}
+              />
+              <StyleAxisRow
+                label="無持倉策略"
+                testIdPrefix="v2-allocation-idle"
+                options={IDLE_OPTIONS}
+                value={styleCfg.idleMode}
+                onChange={(idleMode) => onUpdateStyle({ idleMode })}
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>,

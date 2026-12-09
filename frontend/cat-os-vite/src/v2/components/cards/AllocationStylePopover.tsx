@@ -1,38 +1,32 @@
 import { lazy, Suspense, useCallback, useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import {
-  DEFAULT_ALLOCATION_STYLE,
-  describeAllocationStyle,
-  type AllocationPresetId,
+  describeActiveView,
+  isDefaultAllocationStyle,
+  type AllocationDimension,
   type AllocationStyleConfig,
+  type AllocationViewMode,
 } from "@/v2/lib/allocation-style";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
 const LazyAllocationStylePanel = lazy(() => import("./AllocationStylePanel"));
 
 interface AllocationStylePopoverProps {
+  dim: AllocationDimension;
   styleCfg: AllocationStyleConfig;
-  onApplyPreset: (id: AllocationPresetId) => void;
+  onSelectView: (dim: AllocationDimension, view: AllocationViewMode) => void;
   onUpdateStyle: (patch: Partial<AllocationStyleConfig>) => void;
   onReset: () => void;
   isZh?: boolean;
 }
 
-function isDefaultStyle(cfg: AllocationStyleConfig): boolean {
-  return (
-    cfg.ringStyle === DEFAULT_ALLOCATION_STYLE.ringStyle &&
-    cfg.listStyle === DEFAULT_ALLOCATION_STYLE.listStyle &&
-    cfg.idleMode === DEFAULT_ALLOCATION_STYLE.idleMode &&
-    cfg.summaryBand === DEFAULT_ALLOCATION_STYLE.summaryBand
-  );
-}
-
 /**
- * 曝險與配置甜甜圈樣式觸發器（彈出面板按需 lazy 載入，零首屏 JS 負擔）
+ * 曝險與配置視圖與雙環樣式觸發器（彈出面板按需 lazy 載入，零首屏 JS 負擔）
  */
 export function AllocationStylePopover({
+  dim,
   styleCfg,
-  onApplyPreset,
+  onSelectView,
   onUpdateStyle,
   onReset,
   isZh = true,
@@ -41,8 +35,8 @@ export function AllocationStylePopover({
   const [everOpened, setEverOpened] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
 
-  const activeName = describeAllocationStyle(styleCfg);
-  const customized = !isDefaultStyle(styleCfg);
+  const activeName = describeActiveView(styleCfg, dim);
+  const customized = !isDefaultAllocationStyle(styleCfg);
 
   const handleToggle = useCallback(() => {
     setEverOpened(true);
@@ -54,7 +48,7 @@ export function AllocationStylePopover({
   return (
     <>
       <V2Tooltip
-        label={isZh ? "甜甜圈樣式與自由混搭" : "Donut Style & Mix"}
+        label={isZh ? "切換圖表視圖與雙環結構" : "Switch Chart View & Ring Style"}
         desc={activeName}
         side="bottom"
         disabled={open}
@@ -64,7 +58,7 @@ export function AllocationStylePopover({
           type="button"
           data-no-drag
           data-testid="v2-allocation-style-trigger"
-          aria-label={isZh ? "切換甜甜圈樣式與自由混搭" : "Allocation style options"}
+          aria-label={isZh ? "切換圖表視圖與雙環結構" : "Allocation view options"}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={handleToggle}
@@ -86,7 +80,7 @@ export function AllocationStylePopover({
           }}
         >
           <SlidersHorizontal className="size-3.5 shrink-0" />
-          <span className="hidden sm:inline">{isZh ? "樣式" : "Style"}</span>
+          <span className="hidden sm:inline">{isZh ? "視圖" : "View"}</span>
         </button>
       </V2Tooltip>
 
@@ -95,9 +89,10 @@ export function AllocationStylePopover({
           <LazyAllocationStylePanel
             open={open}
             anchorRef={btnRef}
+            dim={dim}
             styleCfg={styleCfg}
             customized={customized}
-            onApplyPreset={onApplyPreset}
+            onSelectView={onSelectView}
             onUpdateStyle={onUpdateStyle}
             onReset={onReset}
             onClose={handleClose}
