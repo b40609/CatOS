@@ -231,22 +231,6 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                 );
               })}
             </div>
-
-            <V2Tooltip label="新增本機檢視分組（僅儲存於瀏覽器）" side="bottom">
-              <button
-                type="button"
-                onClick={() => openCreateModal()}
-                aria-label="新增本機檢視分組"
-                className="touch-hit grid size-[26px] shrink-0 place-items-center rounded-[9px] transition-colors hover:bg-white/[0.08] cursor-pointer"
-                style={{
-                  background: "var(--v2-accent-soft)",
-                  border: "1px solid var(--v2-accent-ring)",
-                  color: "var(--v2-accent)",
-                }}
-              >
-                <Plus className="size-3.5" strokeWidth={2.2} />
-              </button>
-            </V2Tooltip>
           </>
         }
       />
@@ -550,6 +534,22 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                     </div>
                   );
                 })}
+
+                {/* 新增分組是低頻動作：放清單尾端的淡色虛線列，不佔標頭視覺焦點（H2，2026-12-09） */}
+                <button
+                  type="button"
+                  onClick={() => openCreateModal()}
+                  aria-label="新增本機檢視分組"
+                  title="僅儲存於瀏覽器，不建立真實交易 Bot"
+                  data-testid="v2-roster-add-group"
+                  className={`mt-1 flex w-full items-center gap-1.5 rounded-lg text-left text-t1 text-muted-foreground transition-colors hover:bg-white/[0.04] hover:text-foreground cursor-pointer ${
+                    isCompactH ? "px-2.5 py-1.5" : "px-3 py-2"
+                  }`}
+                  style={{ border: "1px dashed rgba(255, 255, 255, 0.1)" }}
+                >
+                  <Plus className="size-3.5 shrink-0" />
+                  <span>新增檢視分組</span>
+                </button>
 
                 {/* 未歸屬任何本機檢視分組的真實後端策略（防止真實倉位隱藏） */}
                 {unassignedInstances.length > 0 && (
