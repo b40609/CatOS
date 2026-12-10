@@ -442,14 +442,31 @@ class _Ledger:
                 average = price
         return delta, price, fee, realized, average
 
+    def _reversal_legs(self, target: Decimal, bar: Candle, execution):
+        """Compute (close_realized, close_fee, open_fee, post_balance) in exact flat-then-reopen order."""
+        _, price, _, _, _ = execution
+        _, _, close_fee, close_realized, _ = self.execution(ZERO, bar)
+        open_fee = abs(target) * self.config.contract.base_per_contract * price * self.config.fee_rate
+        flat_balance = self.balance + (close_realized - close_fee)
+        post_balance = flat_balance + (ZERO - open_fee)
+        return close_realized, close_fee, open_fee, post_balance
+
     def fill(self, intent: Intent, bar: Candle, execution=None) -> Trade:
-        delta, price, fee, realized, average = execution or self.execution(intent.target_position, bar)
+        old = self.position
+        exec_tuple = execution or self.execution(intent.target_position, bar)
+        delta, price, fee, realized, average = exec_tuple
         target = intent.target_position
+        if self.config.margin is not None and old * target < ZERO:
+            close_realized, close_fee, open_fee, post_balance = self._reversal_legs(target, bar, exec_tuple)
+            realized = close_realized
+            fee = close_fee + open_fee
+            self.balance = post_balance
+        else:
+            self.balance += realized - fee
         self.average_entry = average
         self.position = target
         self.realized_pnl += realized
         self.fees += fee
-        self.balance += realized - fee
         return Trade(bar.open_time_ms, intent.decision_time_ms, delta, price, fee, realized, target)
 
     def margin_rejection(self, intent: Intent, bar: Candle, execution) -> MarginRejection | None:
@@ -470,13 +487,10 @@ class _Ledger:
         _, price, fee, realized, average = execution
         per_contract = self.config.contract.base_per_contract
         if reversal:
-            _, _, close_fee, close_realized, _ = self.execution(ZERO, bar)
-            flat_equity = self.balance + close_realized - close_fee
-            open_fee = abs(target) * per_contract * price * self.config.fee_rate
-            post_balance = flat_equity - open_fee
+            _, _, _, post_balance = self._reversal_legs(target, bar, execution)
             rejection_position = ZERO
         else:
-            post_balance = self.balance + realized - fee
+            post_balance = self.balance + (realized - fee)
             rejection_position = self.position
         tier = margin.tier_for(abs(target))
         if tier is None:

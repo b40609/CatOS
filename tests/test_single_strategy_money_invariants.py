@@ -820,6 +820,39 @@ class ResearchLedger(unittest.TestCase):
         self.assertGreater(above_tier_hits, 5)
         self.assertGreater(costed_close_only, 5)
 
+    def test_reversal_decimal_rounding_matches_explicit_legs_and_fill_balance(self):
+        """R1 P2 回歸：同向加倉產生 50 位循環均價時，反手預檢、明確逐腿與實際入帳在保證金門檻必完全一致。"""
+        spec = research.ContractSpec("TEST-USDT-SWAP", D(1), D(1), D(1), D(1))
+
+        def run_case(prices, targets, balance, imr):
+            candles = tuple(research.Candle(i * 60_000, *([D(p)] * 4)) for i, p in enumerate(prices))
+            tier = research.MarginTier(1, D(100), D("0.005"), D(imr))
+            cfg = research.BacktestConfig(spec, 60_000, D(balance), D("0.01753"), D(0), (),
+                                          research.MarginModel((tier,), "0" * 64))
+            return research.backtest(strategy=lambda t=targets: _Script(list(t)), candles=candles, config=cfg)
+
+        # Case 1: 明確先平倉再開 3 張在 50 位 Decimal 下恰達門檻 14.1，直接反手必須同樣放行且權益一致。
+        prices = [45, 45, 42, 47, 47]
+        reversal = run_case(prices, [D(-1), D(-19), D(3)], "138.26755", "0.1")
+        split = run_case(prices, [D(-1), D(-19), D(0), D(3)], "138.26755", "0.1")
+        self.assertEqual(reversal.margin_rejection_count, 0)
+        self.assertEqual(split.margin_rejection_count, 0)
+        self.assertEqual(reversal.trades[-1].position_after, split.trades[-1].position_after)
+        self.assertEqual(reversal.performance.final_equity, split.performance.final_equity)
+        self.assertGreaterEqual(reversal.performance.final_equity, D("14.1"))
+
+        # Case 2: 反手放行後，平收同價 K 線上的實際入帳權益必不低於所需初始保證金門檻 99.33；
+        # 若不足門檻則預檢必先拒絕並只平倉歸 0。
+        case2 = run_case([41, 41, 42, 43], [D(1), D(3), D(-7)], "105.05915", "0.33")
+        case2_split = run_case([41, 41, 42, 43, 43], [D(1), D(3), D(0), D(-7)], "105.05915", "0.33")
+        self.assertEqual(case2.trades[-1].position_after, case2_split.trades[-1].position_after)
+        self.assertEqual(case2.performance.final_equity, case2_split.performance.final_equity)
+        if case2.trades[-1].position_after == D(-7):
+            self.assertGreaterEqual(case2.performance.final_equity, D("99.33"))
+        else:
+            self.assertEqual(case2.trades[-1].position_after, D(0))
+            self.assertEqual(case2.margin_rejection_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

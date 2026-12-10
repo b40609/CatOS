@@ -32,8 +32,9 @@ each of them reads; it is not a ledger. Each Bot's ledger keeps its own latch
      valid ``clear`` record.
   2. Within a single ``Watch.check()`` interval, an ``engage`` appended and
      immediately deleted whole-line before the next ``check()`` leaves the file
-     byte-identical to the last observed ``clear`` chain head and cannot be
-     detected in-memory.
+     byte-identical to the last observed ``clear`` chain head (or, on a fresh
+     install with no prior records, removing both the newly created JSONL and
+     ``.lock`` sidecar leaves both absent) and cannot be detected in-memory.
   Like strategy approvals, this file is a local procedural guard rather than a
   hostile-tamper security boundary; an external anchor will be evaluated before
   live trading.
@@ -358,23 +359,22 @@ class Watch:
     record prefix / chain-head hash, and on any doubt about the file. Once
     fired, the Watch latches and never self-recovers on later ``check()`` calls.
 
-    The file is re-read only when its size, mtime, ctime or the presence of its
-    ``.lock`` sidecar changed (a run started on a fresh install still sees an
-    engaged-then-deleted file: the sidecar stays).
+    Every ``check()`` re-reads and validates the record file directly without
+    relying on filesystem stat caching (an in-place overwrite with identical
+    size and preserved timestamps on Windows cannot bypass prefix or engage
+    detection; a run started on a fresh install still sees an
+    engaged-then-deleted file because the ``.lock`` sidecar stays).
 
     Known limitations (procedural guard, external anchor deferred to pre-live):
     no external memory across process restarts, and an engage written and
     deleted whole-line within a single ``check()`` interval before being
-    observed leaves the file identical to the prior clear state.
+    observed leaves the file identical to the prior clear state (including a
+    fresh install where both newly created JSONL and ``.lock`` sidecar are
+    removed before the next ``check()``).
     """
 
     def __init__(self, path=None):
         self.path = kill_switch_path() if path is None else Path(path)
-        # Stamp first: a change between the stamp and the read forces a re-read at the first check.
-        try:
-            stamp = self._stat()
-        except OSError:
-            raise KillSwitchError("kill_switch_file_unavailable") from None
         records = read_records(self.path)  # one read: engaged or unreadable raises (fail closed)
         if records and records[-1]["action"] == "engage":
             raise KillSwitchError("kill_switch_engaged")
@@ -384,7 +384,6 @@ class Watch:
         self.chain_head = self.seen_prefix[-1] if self.seen_prefix else GENESIS
         # Compatibility attribute for the chain tip record_id at startup.
         self.anchor = records[-1]["record_id"] if records else None
-        self._stamp = stamp
         self.fired = None
         self.error = None
         self.actor = "kill-switch"  # ledger audit actor; "kill-switch-http"/"-cli" once fired
@@ -402,9 +401,6 @@ class Watch:
         if self.fired is not None:
             return self.fired
         try:
-            stamp = self._stat()
-            if stamp == self._stamp:
-                return None
             records = read_records(self.path)
         except (OSError, KillSwitchError) as error:
             self.fired = "kill-switch-unreadable"
@@ -428,7 +424,6 @@ class Watch:
             self.fired = "kill-switch-" + engaged[0]["record_id"]
             self.actor = "kill-switch-" + engaged[0]["actor"]
             return self.fired
-        self._stamp = stamp
         return None
 
 

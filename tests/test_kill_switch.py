@@ -242,6 +242,56 @@ class WatchTests(IsolatedSwitch):
         self.path.write_bytes(snapshot_four)
         self.assertEqual(watch.check(), "kill-switch-unreadable")
 
+    def test_watch_catches_in_place_overwrite_with_identical_stat_attributes(self):
+        # R1 P1 regression: same-size, preserved-timestamp in-place overwrite (shutil.copy2)
+        # must never be skipped by stat caching on Windows.
+        import shutil
+
+        def make_chain(target, reasons):
+            for idx, reason in enumerate(reasons):
+                if idx % 2:
+                    ks.clear(reason=reason, actor="cli", confirm="解除", path=target)
+                else:
+                    ks.engage(reason=reason, actor="cli", path=target)
+
+        backup_engaged = self.path.parent / "backup_engaged.jsonl"
+        backup_clear = self.path.parent / "backup_clear.jsonl"
+        sample = self.path.parent / "sample.jsonl"
+        make_chain(sample, ("a", "b"))
+        make_chain(backup_engaged, ("c", "d", "e"))
+        extra = backup_engaged.stat().st_size - sample.stat().st_size
+        make_chain(self.path, ("x" * (1 + extra // 2), "y" * (1 + extra - extra // 2)))
+        make_chain(backup_clear, ("p" * (1 + extra // 2), "q" * (1 + extra - extra // 2)))
+        st = self.path.stat()
+        self.assertEqual(st.st_size, backup_engaged.stat().st_size)
+        self.assertEqual(st.st_size, backup_clear.stat().st_size)
+        os.utime(backup_engaged, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.utime(backup_clear, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+        # Case 1: overwritten with valid 3-record engaged chain of identical size & timestamps.
+        watch_engaged = ks.Watch(self.path)
+        before = watch_engaged._stat()
+        shutil.copy2(backup_engaged, self.path)
+        self.assertEqual(before, watch_engaged._stat())
+        self.assertTrue(ks.status(self.path)["engaged"])
+        self.assertEqual((watch_engaged.check(), watch_engaged.check()), ("kill-switch-unreadable",) * 2)
+        self.assertEqual(watch_engaged.error, "kill_switch_prefix_rewritten")
+
+        # Case 2: overwritten with valid same-length clear chain of identical size & timestamps.
+        shutil.copy2(backup_clear, self.path)
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        watch_clear = ks.Watch(self.path)
+        before_clear = watch_clear._stat()
+        alt_clear = self.path.parent / "alt_clear.jsonl"
+        make_chain(alt_clear, ("m" * (1 + extra // 2), "n" * (1 + extra - extra // 2)))
+        self.assertEqual(alt_clear.stat().st_size, self.path.stat().st_size)
+        os.utime(alt_clear, ns=(st.st_atime_ns, st.st_mtime_ns))
+        shutil.copy2(alt_clear, self.path)
+        self.assertEqual(before_clear, watch_clear._stat())
+        self.assertFalse(ks.status(self.path)["engaged"])
+        self.assertEqual((watch_clear.check(), watch_clear.check()), ("kill-switch-unreadable",) * 2)
+        self.assertEqual(watch_clear.error, "kill_switch_prefix_rewritten")
+
 
 class CliTests(IsolatedSwitch):
     def run_cli(self, *argv):
