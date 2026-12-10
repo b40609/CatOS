@@ -12,31 +12,41 @@
 
 from __future__ import annotations
 
-import base64
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
-import hashlib
-import hmac
-import http.client
 import json
 import os
-from pathlib import Path
 import re
-import ssl
 import threading
 import time
-from typing import Callable, Protocol
+from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import ClassVar
 from urllib.parse import urlencode
 
+from catos.okx_shared import (
+    _CRED_LABELS,
+    _CRED_LINE_RE,
+    DEMO_HOST,  # noqa: F401 - re-exported top-level symbol
+    MAX_BODY,
+    SIMULATED_HEADER,
+    CredentialParseError,
+    DirectHttpsSender,
+    HttpSender,
+    iso_stamp,
+    parse_credential_bytes,
+    parse_json_credential_dicts,  # noqa: F401 - re-exported shared parser
+    parse_text_credential_dicts,
+    sign_okx,
+    validate_credential_fields,
+)
+
 # 2026-09 唯讀採集時以這個主機成功完成簽名請求（docs/demo-collection-handoff.md）。
-DEMO_HOST = "openapi.okx.com"
 TAG = "41cb53c54d6dABDE"
 DEFAULT_INST = "BTC-USDT-SWAP"
 CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"
 MIN_INTERVAL_S = 0.25
 TIMEOUT_S = 10.0
-MAX_BODY = 2_000_000
 
 _GET_PATHS = frozenset((
     "/api/v5/public/time",
@@ -79,9 +89,10 @@ class Credentials:
     passphrase: str
 
     def __post_init__(self):
-        for value in (self.api_key, self.secret, self.passphrase):
-            if type(value) is not str or not 1 <= len(value) <= 512 or any(not 33 <= ord(c) <= 126 for c in value):
-                raise DemoError("金鑰檔內容格式不對（欄位要是非空、不含空白的英數字串）")
+        try:
+            validate_credential_fields(self.api_key, self.secret, self.passphrase)
+        except ValueError:
+            raise DemoError("金鑰檔內容格式不對（欄位要是非空、不含空白的英數字串）") from None
 
     def __repr__(self):
         return "Credentials(<redacted>)"
@@ -97,34 +108,33 @@ def credentials_path() -> Path:
     return desktop if not primary.exists() and desktop.exists() else primary
 
 
-_LABELS = {"apikey": "api_key", "okxapikey": "api_key",
-           "secret": "secret", "secretkey": "secret", "apisecret": "secret", "okxsecretkey": "secret",
-           "passphrase": "passphrase", "apipassphrase": "passphrase", "okxpassphrase": "passphrase"}
-_LINE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
+_LABELS = _CRED_LABELS
+_LINE = _CRED_LINE_RE
+
+
+def _raise_demo_cred_error(exc: CredentialParseError, path: Path) -> None:
+    if exc.code == "file_too_large":
+        raise DemoError(f"金鑰檔太大，不像金鑰檔：{path}") from None
+    if exc.code == "bad_encoding":
+        raise DemoError(f"金鑰檔不是 UTF-8 或 UTF-16 文字：{path}") from None
+    if exc.code == "invalid_json":
+        raise DemoError(f"金鑰檔不是有效的 JSON：{path}") from None
+    if exc.code == "json_missing_fields":
+        raise DemoError(f"金鑰檔要剛好有 api_key、secret、passphrase 三個欄位：{path}") from None
+    if exc.code == "text_missing_apikey":
+        raise DemoError(f"金鑰檔裡找不到 apikey：{path}") from None
+    if exc.code == "text_incomplete_set":
+        raise DemoError(f"金鑰檔第 {exc.index} 組缺欄位（要有 apikey、secretkey、passphrase）：{path}") from None
+    raise DemoError("金鑰檔內容格式不對（欄位要是非空、不含空白的英數字串）") from None
 
 
 def _parse_text(text: str, path: Path) -> list[Credentials]:
     """有標籤的文字檔：每組 apikey、secretkey、passphrase 各一行、順序不限；其他行（標題、ip、備註）略過。"""
-    sets: list[dict] = []
-    for line in text.splitlines():
-        matched = _LINE.match(line)
-        if not matched:
-            continue
-        field = _LABELS.get(re.sub(r"[ _-]", "", matched.group(1)).lower())
-        if field is None:
-            continue
-        value = matched.group(2).strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        # 欄位順序不限（OKX 新版匯出是 passphrase、apikey、secretkey）；同一欄位再出現就是下一組。
-        if not sets or field in sets[-1]:
-            sets.append({})
-        sets[-1][field] = value
-    if not sets:
-        raise DemoError(f"金鑰檔裡找不到 apikey：{path}")
-    for index, entry in enumerate(sets, 1):
-        if set(entry) != {"api_key", "secret", "passphrase"}:
-            raise DemoError(f"金鑰檔第 {index} 組缺欄位（要有 apikey、secretkey、passphrase）：{path}")
+    try:
+        sets = parse_text_credential_dicts(text, path)
+    except CredentialParseError as exc:
+        _raise_demo_cred_error(exc, path)
+        raise AssertionError("unreachable")  # pragma: no cover
     return [Credentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 
@@ -137,21 +147,12 @@ def load_credential_sets(path: Path | None = None) -> list[Credentials]:
         raise DemoError(f"找不到金鑰檔：{path}") from None
     except OSError:
         raise DemoError(f"讀不到金鑰檔：{path}") from None
-    if len(raw) > 16384:
-        raise DemoError(f"金鑰檔太大，不像金鑰檔：{path}")
     try:
-        text = raw.decode("utf-16") if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise DemoError(f"金鑰檔不是 UTF-8 或 UTF-16 文字：{path}") from None
-    if text.lstrip().startswith("{"):
-        try:
-            data = json.loads(text)
-        except ValueError:
-            raise DemoError(f"金鑰檔不是有效的 JSON：{path}") from None
-        if not isinstance(data, dict) or set(data) != {"api_key", "secret", "passphrase"}:
-            raise DemoError(f"金鑰檔要剛好有 api_key、secret、passphrase 三個欄位：{path}")
-        return [Credentials(data["api_key"], data["secret"], data["passphrase"])]
-    return _parse_text(text, path)
+        sets = parse_credential_bytes(raw, path)
+    except CredentialParseError as exc:
+        _raise_demo_cred_error(exc, path)
+        raise AssertionError("unreachable")  # pragma: no cover
+    return [Credentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 
 def load_credentials(path: Path | None = None) -> Credentials:
@@ -161,7 +162,7 @@ def load_credentials(path: Path | None = None) -> Credentials:
     return sets[0]
 
 
-def connect(path: Path | None = None, sender: "Sender | None" = None) -> tuple["DemoClient", str]:
+def connect(path: Path | None = None, sender: Sender | None = None) -> tuple[DemoClient, str]:
     """建立用戶端。檔案有多組金鑰時逐組問 OKX 帳戶設定，剛好一組可用才採用，不猜。
 
     回傳 (client, 說明)；說明只含第幾組與 OKX 上的金鑰名稱，不含金鑰內容。
@@ -184,40 +185,24 @@ def connect(path: Path | None = None, sender: "Sender | None" = None) -> tuple["
     return client, f"金鑰檔有 {len(sets)} 組，用第 {index} 組（OKX 名稱 {label}；{'、'.join(failures)} 不可用）"
 
 
-class Sender(Protocol):
-    def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        """送一次請求，不重試、不跟轉址。"""
+Sender = HttpSender
 
 
-class HttpsSender:
+class HttpsSender(DirectHttpsSender):
     """直接 TLS 到固定主機，不走環境變數代理，不帶 cookie。"""
 
-    def send(self, method, target, headers, body):
-        conn = http.client.HTTPSConnection(DEMO_HOST, 443, timeout=TIMEOUT_S,
-                                           context=ssl.create_default_context())
-        try:
-            conn.request(method, target, body=body or None, headers=headers)
-            response = conn.getresponse()
-            data = response.read(MAX_BODY + 1)
-            if len(data) > MAX_BODY:
-                raise DemoError("OKX 回應太大，已中止")
-            return response.status, data
-        except DemoError:
-            raise
-        except Exception as exc:
-            # 不帶例外內文：可能含請求內容。
-            raise DemoError(f"連線 OKX 模擬盤失敗（{type(exc).__name__}）") from None
-        finally:
-            conn.close()
+    def __init__(self, *, timeout: float | None = None) -> None:
+        super().__init__(
+            timeout=TIMEOUT_S if timeout is None else timeout,
+            max_body=MAX_BODY,
+            error_cls=DemoError,
+            too_large_msg="OKX 回應太大，已中止",
+            conn_fail_prefix="連線 OKX 模擬盤失敗",
+        )
 
 
-def _timestamp(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def sign(secret: str, timestamp: str, method: str, target: str, body: str) -> str:
-    digest = hmac.new(secret.encode("ascii"), (timestamp + method + target + body).encode("utf-8"), hashlib.sha256).digest()
-    return base64.b64encode(digest).decode("ascii")
+_timestamp = iso_stamp
+sign = sign_okx
 
 
 def _dec(row: dict, field: str) -> Decimal | None:
@@ -285,7 +270,7 @@ class DemoClient:
         target = path + ("?" + urlencode(params) if params else "")
         body = json.dumps(payload, separators=(",", ":")) if payload is not None else ""
         headers = {"Accept": "application/json", "Content-Type": "application/json",
-                   "x-simulated-trading": "1"}
+                   SIMULATED_HEADER[0]: SIMULATED_HEADER[1]}
         if exp_time_ms is not None:
             # OKX does not process the request once its server time is past expTime (docs-v5 "expTime",
             # REST request header, checked 2026-11-18); not part of the signature.
@@ -310,7 +295,7 @@ class DemoClient:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message
                 # 任何送出層的例外都不往外帶內文：可能含 header 或金鑰。
                 raise DemoError(f"連線 OKX 模擬盤失敗（{type(exc).__name__}）") from None
             finally:
@@ -576,7 +561,13 @@ class DemoClient:
             result.extend(self._algo_row(r) for r in rows)
         return result
 
-    BARS = {300_000: "5m", 900_000: "15m", 3_600_000: "1H", 14_400_000: "4H", 86_400_000: "1Dutc"}
+    BARS: ClassVar[dict[int, str]] = {
+        300_000: "5m",
+        900_000: "15m",
+        3_600_000: "1H",
+        14_400_000: "4H",
+        86_400_000: "1Dutc",
+    }
     MAX_CLOSED_CANDLES = 512  # aligns with ipc.MAX_BOT_LOOKBACK
 
     def closed_candles(self, inst_id: str, timeframe_ms: int, limit: int) -> list[dict]:
