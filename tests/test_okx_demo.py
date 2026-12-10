@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
+import warnings
 
 from catos import okx_demo
 from catos.okx_demo import Credentials, DemoClient, DemoError, OkxApiError
@@ -268,15 +269,97 @@ class CredentialFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, mock.patch.object(Path, "home", return_value=Path(home)), \
                 mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop(okx_demo.CREDENTIALS_ENV, None)
+            os.environ.pop(okx_demo.DISABLE_DESKTOP_KEY_FALLBACK_ENV, None)
             primary = Path(home) / ".catos" / "okx-demo.json"
             desktop = Path(home) / "Desktop" / "OKX_API.txt"
             self.assertEqual(okx_demo.credentials_path(), primary)
             desktop.parent.mkdir()
             desktop.write_text("x")
-            self.assertEqual(okx_demo.credentials_path(), desktop)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                self.assertEqual(okx_demo.credentials_path(), desktop)
             primary.parent.mkdir()
             primary.write_text("x")
             self.assertEqual(okx_demo.credentials_path(), primary)
+
+    def test_desktop_fallback_warns_once_never_opens_file_and_can_be_disabled(self):
+        secret_marker = "TOP_SECRET_NEVER_PRINT_999"
+        with (
+            tempfile.TemporaryDirectory() as home,
+            mock.patch.object(Path, "home", return_value=Path(home)),
+            mock.patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop(okx_demo.CREDENTIALS_ENV, None)
+            os.environ.pop(okx_demo.DISABLE_DESKTOP_KEY_FALLBACK_ENV, None)
+            primary = Path(home) / ".catos" / "okx-demo.json"
+            desktop = Path(home) / "Desktop" / "OKX_API.txt"
+            desktop.parent.mkdir(parents=True, exist_ok=True)
+            desktop.write_text(secret_marker, encoding="utf-8")
+
+            guarded = str(desktop.resolve()).lower()
+            opened: list[str] = []
+            real_open, real_io_open, real_read_bytes = Path.open, io.open, Path.read_bytes
+
+            def path_open(this, *args, **kwargs):
+                if str(Path(this).resolve()).lower() == guarded:
+                    opened.append(str(this))
+                return real_open(this, *args, **kwargs)
+
+            def path_read_bytes(this, *args, **kwargs):
+                if str(Path(this).resolve()).lower() == guarded:
+                    opened.append(str(this))
+                return real_read_bytes(this, *args, **kwargs)
+
+            def io_open(file, *args, **kwargs):
+                if isinstance(file, (str, Path)) and str(Path(file).resolve()).lower() == guarded:
+                    opened.append(str(file))
+                return real_io_open(file, *args, **kwargs)
+
+            prev_warned = okx_demo._DESKTOP_KEY_FALLBACK_WARNED
+            okx_demo._DESKTOP_KEY_FALLBACK_WARNED = False
+            try:
+                with (
+                    mock.patch.object(Path, "open", path_open),
+                    mock.patch.object(Path, "read_bytes", path_read_bytes),
+                    mock.patch("builtins.open", io_open),
+                    mock.patch("io.open", io_open),
+                    warnings.catch_warnings(record=True) as caught,
+                ):
+                    warnings.simplefilter("always")
+                    # 預設回退：連續呼叫多次只發出單次明確警告，且絕不開啟或印出金鑰內容
+                    self.assertEqual(okx_demo.credentials_path(), desktop)
+                    self.assertEqual(okx_demo.credentials_path(), desktop)
+                    self.assertEqual(okx_demo.credentials_path(), desktop)
+                    self.assertEqual(opened, [])
+                    user_warnings = [w for w in caught if issubclass(w.category, UserWarning)]
+                    self.assertEqual(len(user_warnings), 1)
+                    msg = str(user_warnings[0].message)
+                    self.assertIn("okx-demo.json", msg)
+                    self.assertIn("OKX_API.txt", msg)
+                    self.assertNotIn(secret_marker, msg)
+
+                    # 啟用嚴格開關 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1 / true：停用桌面回退，改回 primary
+                    for flag in ("1", "true", "TRUE", " 1 "):
+                        os.environ[okx_demo.DISABLE_DESKTOP_KEY_FALLBACK_ENV] = flag
+                        self.assertTrue(okx_demo.desktop_key_fallback_disabled(), flag)
+                        okx_demo._DESKTOP_KEY_FALLBACK_WARNED = False
+                        before_n = len(caught)
+                        self.assertEqual(okx_demo.credentials_path(), primary, flag)
+                        self.assertEqual(len(caught), before_n, flag)
+                        with self.assertRaises(DemoError) as ctx:
+                            okx_demo.load_credentials()
+                        self.assertIn("okx-demo.json", str(ctx.exception))
+                        self.assertNotIn(secret_marker, str(ctx.exception))
+                        self.assertEqual(opened, [])
+
+                    # 設為 0 / false 時恢復預設回退行為
+                    for flag in ("0", "false", ""):
+                        os.environ[okx_demo.DISABLE_DESKTOP_KEY_FALLBACK_ENV] = flag
+                        self.assertFalse(okx_demo.desktop_key_fallback_disabled(), flag)
+                        self.assertEqual(okx_demo.credentials_path(), desktop, flag)
+                    self.assertEqual(opened, [])
+            finally:
+                okx_demo._DESKTOP_KEY_FALLBACK_WARNED = prev_warned
 
     TEXT = ("Demo\napikey = k-one\nsecretkey = s-one\npassphrase = p-one\nIP = \n權限 讀取/交易\n\n"
             "Demo\napikey = k-two\nsecretkey = s-two\npassphrase = p-two\nIP = \n備註名稱 catOSv1_Demo\n")

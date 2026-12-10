@@ -13,7 +13,7 @@ Usage:
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-pause 20
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-resume
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --verify-chain
-    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --install-task [--soak-start-day YYYY-MM-DD] --logon-type interactive|s4u
 
 Exit code:
     0  healthy (or maintenance paused / within normal retry window)
@@ -108,6 +108,17 @@ def _parse_iso(ts: str | None) -> datetime | None:
 
 def _taipei_day(dt: datetime) -> str:
     return dt.astimezone(TPE).strftime("%Y-%m-%d")
+
+
+def _validate_soak_day(day_str: str) -> str:
+    text = str(day_str).strip()
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"invalid soak_start_day (expected YYYY-MM-DD): {day_str!r}") from exc
+    if parsed.strftime("%Y-%m-%d") != text:
+        raise ValueError(f"invalid soak_start_day (expected YYYY-MM-DD): {day_str!r}")
+    return text
 
 
 def _day_num(day_str: str, start_day: str) -> int:
@@ -387,10 +398,17 @@ def build_task_install_command(
     task_name: str = TASK_NAME,
     logon_type: str = "interactive",
     interval_minutes: int = 10,
+    soak_start_day: str | None = None,
+    now_utc: datetime | None = None,
 ) -> str:
     """Build a single-line PowerShell command to install/update the Windows Scheduled Task."""
     if logon_type not in ("interactive", "s4u"):
         raise ValueError(f"unsupported logon_type: {logon_type}")
+    resolved_day = (
+        _taipei_day(now_utc or datetime.now(UTC))
+        if soak_start_day is None
+        else _validate_soak_day(soak_start_day)
+    )
     mins = max(1, min(60, int(interval_minutes)))
     repo_str = str(Path(repo).resolve()).replace("'", "''")
     pyw = str(Path(repo).resolve() / ".venv" / "Scripts" / "pythonw.exe").replace("'", "''")
@@ -398,7 +416,7 @@ def build_task_install_command(
     action = (
         "$ErrorActionPreference = 'Stop'; "
         f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
-        f"-Argument '-B tools\\portfolio_soak_guard.py --once' -WorkingDirectory '{repo_str}'; "
+        f"-Argument '-B tools\\portfolio_soak_guard.py --once --soak-start-day {resolved_day}' -WorkingDirectory '{repo_str}'; "
     )
     if logon_type == "s4u":
         triggers = (
@@ -432,21 +450,32 @@ def install_scheduled_task(
     task_name: str = TASK_NAME,
     logon_type: str = "interactive",
     interval_minutes: int = 10,
+    soak_start_day: str | None = None,
+    now_utc: datetime | None = None,
+    run_cmd=None,
 ) -> dict[str, Any]:
     """Register or update the Windows Scheduled Task; returns an admin upgrade command if S4U lacks privileges."""
+    runner = subprocess.run if run_cmd is None else run_cmd
+    resolved_day = (
+        _taipei_day(now_utc or datetime.now(UTC))
+        if soak_start_day is None
+        else _validate_soak_day(soak_start_day)
+    )
     ps_cmd = build_task_install_command(
         repo=repo,
         task_name=task_name,
         logon_type=logon_type,
         interval_minutes=interval_minutes,
+        soak_start_day=resolved_day,
     )
     s4u_cmd = build_task_install_command(
         repo=repo,
         task_name=task_name,
         logon_type="s4u",
         interval_minutes=interval_minutes,
+        soak_start_day=resolved_day,
     )
-    proc = subprocess.run(
+    proc = runner(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
         cwd=str(repo),
         capture_output=True,
@@ -466,6 +495,7 @@ def install_scheduled_task(
             "task_name": task_name,
             "logon_type": logon_type,
             "interval_minutes": max(1, min(60, int(interval_minutes))),
+            "soak_start_day": resolved_day,
             "stdout": stdout,
             "admin_s4u_upgrade_command": None if logon_type == "s4u" else s4u_cmd,
         }
@@ -474,6 +504,7 @@ def install_scheduled_task(
         "ok": False,
         "task_name": task_name,
         "logon_type": logon_type,
+        "soak_start_day": resolved_day,
         "reason": "admin_required_for_s4u" if logon_type == "s4u" else "register_scheduled_task_failed",
         "stderr": combined_err[:600],
         "admin_s4u_upgrade_command": s4u_cmd,
@@ -1314,7 +1345,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--attestations", type=Path, default=DEFAULT_ATTESTATIONS)
     parser.add_argument("--dev-pause-file", type=Path, default=DEFAULT_DEV_PAUSE)
-    parser.add_argument("--soak-start-day", default=DEFAULT_SOAK_START_DAY)
+    parser.add_argument(
+        "--soak-start-day",
+        default=None,
+        help=(
+            "soak start date YYYY-MM-DD (defaults to today in Taipei for --install-task, "
+            f"or {DEFAULT_SOAK_START_DAY} for direct check runs)"
+        ),
+    )
     parser.add_argument("--new-engine-start-day", default=DEFAULT_NEW_ENGINE_START_DAY)
     parser.add_argument("--once", action="store_true", help="run a single check (default behaviour)")
     parser.add_argument("--no-autostart", action="store_true", help="never attempt to launch workspace_api")
@@ -1332,6 +1370,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--logon-type", choices=("interactive", "s4u"), default="interactive", help="task logon type for --install-task")
     parser.add_argument("--interval-minutes", type=int, default=10, help="task repeat interval in minutes for --install-task")
     args = parser.parse_args(argv)
+    if args.soak_start_day is not None:
+        try:
+            args.soak_start_day = _validate_soak_day(args.soak_start_day)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.verify_chain:
         info = inspect_attestation_chain(args.attestations)
@@ -1357,6 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
             task_name=args.task_name,
             logon_type=args.logon_type,
             interval_minutes=args.interval_minutes,
+            soak_start_day=args.soak_start_day,
         )
         print(json.dumps(res_task, ensure_ascii=False, indent=2))
         return 0 if res_task.get("ok") else 2
@@ -1382,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
             state_dir=args.state_dir,
             attestations_path=args.attestations,
             dev_pause_path=args.dev_pause_file,
-            soak_start_day=args.soak_start_day,
+            soak_start_day=args.soak_start_day or DEFAULT_SOAK_START_DAY,
             new_engine_start_day=args.new_engine_start_day,
             allow_autostart=not args.no_autostart,
             local_notify=local_n,

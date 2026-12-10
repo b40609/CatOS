@@ -233,12 +233,24 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 
 ## 測試
 
-以下每條指令都實際執行過（2026-11-11，除非另外註明）。
+後端測試分為**日常快測試組**（每次 push / PR CI 執行，目標 3 分鐘內完成，涵蓋核心邏輯、風控、帳務、研究、錢路徑性質測試與自裝檢查，不使用 `.skip` 跳過測試）與**完整套件**（含 16 支長時多日歷史重播與多子行程整合測試，歸入每日夜間 CI 與交付前完整驗證）：
 
-後端完整套件（約 3 分鐘；2026-11-17 刪除從沒接上的上傳合約後已沒有 skipped，最新結果見 `docs/next-steps.md`）：
+後端快測試組（日常開發與 PR 驗證；加 `--list` 可檢視快／慢分層明細，加 `--slow-only` 可單獨補跑慢測試組）：
 
 ```bash
-.venv/Scripts/python.exe -m unittest discover -s tests -p "test_*.py"
+.venv/Scripts/python.exe -B tools/run_fast_tests.py
+```
+
+後端完整套件（全倉快＋慢測試，單行程約 25～30 分鐘）：
+
+```bash
+.venv/Scripts/python.exe -B -m unittest discover -s tests -p "test_*.py"
+```
+
+Python 靜態檢查（設定檔 `ruff.toml`）：
+
+```bash
+uvx ruff check <修改或新增的.py檔>
 ```
 
 後端示範回測（純標準函式庫，印出合成 SMA 回測 JSON）：
