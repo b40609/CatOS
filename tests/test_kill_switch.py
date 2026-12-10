@@ -4,29 +4,31 @@ Every test points CATOS_KILL_SWITCH (and CATOS_STRATEGY_APPROVALS where needed) 
 isolated temporary file; nothing touches outputs/ or a network.
 """
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
 import io
 import json
 import os
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-
-from catos import account_lock, cli, kill_switch as ks, local_sim_replay, risk, strategy_approvals as approvals
-from catos import local_sim_control as control
-from catos import simulation_catalog as catalog
-from catos.local_sim_control_api import PREFIX
-from catos.supervisor import LocalSupervisor
-from catos.workspace_api import create_app
 from test_ipc import config
 from test_journal import proof
 from test_risk import snapshot
 from test_step2_deployment import CONTRACT, bars, profile, yes
+
+from catos import account_lock, cli, ipc, local_sim_replay, risk
+from catos import kill_switch as ks
+from catos import local_sim_control as control
+from catos import simulation_catalog as catalog
+from catos import strategy_approvals as approvals
+from catos.local_sim_control_api import PREFIX
+from catos.supervisor import LocalSupervisor
+from catos.workspace_api import create_app
 
 D = Decimal
 REQ_A, REQ_B, REQ_C = "a" * 32, "b" * 32, "c" * 32
@@ -87,7 +89,7 @@ class RecordFileTests(IsolatedSwitch):
         ks.clear(reason="r", actor="cli", confirm="解除")
         good = self.path.read_bytes()
         broken = {
-            "edited": good.replace("\"r\"".encode(), "\"x\"".encode(), 1),
+            "edited": good.replace(b"\"r\"", b"\"x\"", 1),
             "truncated": good[:-1],
             "reordered": b"\n".join(reversed(good.split(b"\n")[:-1])) + b"\n",
             "removed_first": good.split(b"\n", 1)[1],
@@ -220,6 +222,76 @@ class WatchTests(IsolatedSwitch):
         with self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_engaged"):
             ks.Watch()
 
+    def test_watch_latches_when_trailing_whole_lines_are_dropped_or_prefix_is_rewritten(self):
+        # CatOS-C2 (b): dropping whole trailing lines below Watch.max_count latches halted permanently.
+        for index in range(2):
+            ks.engage(reason=f"e{index}", actor="cli")
+            ks.clear(reason=f"c{index}", actor="cli", confirm="解除")
+        snapshot_four = self.path.read_bytes()
+        watch = ks.Watch()
+        self.assertEqual(watch.max_count, 4)
+        self.assertIsNone(watch.check())
+        ks.engage(reason="e2", actor="http")
+        lines = self.path.read_bytes().split(b"\n")[:-1]
+        # Drop the trailing engage plus the second engage/clear pair so static status() looks clear.
+        self.path.write_bytes(b"\n".join(lines[:2]) + b"\n")
+        self.assertFalse(ks.status()["engaged"])
+        self.assertEqual(watch.check(), "kill-switch-unreadable")
+        self.assertEqual(watch.error, "kill_switch_records_truncated")
+        # Restoring the 4-record clear file must not self-recover a latched Watch.
+        self.path.write_bytes(snapshot_four)
+        self.assertEqual(watch.check(), "kill-switch-unreadable")
+
+    def test_watch_catches_in_place_overwrite_with_identical_stat_attributes(self):
+        # R1 P1 regression: same-size, preserved-timestamp in-place overwrite (shutil.copy2)
+        # must never be skipped by stat caching on Windows.
+        import shutil
+
+        def make_chain(target, reasons):
+            for idx, reason in enumerate(reasons):
+                if idx % 2:
+                    ks.clear(reason=reason, actor="cli", confirm="解除", path=target)
+                else:
+                    ks.engage(reason=reason, actor="cli", path=target)
+
+        backup_engaged = self.path.parent / "backup_engaged.jsonl"
+        backup_clear = self.path.parent / "backup_clear.jsonl"
+        sample = self.path.parent / "sample.jsonl"
+        make_chain(sample, ("a", "b"))
+        make_chain(backup_engaged, ("c", "d", "e"))
+        extra = backup_engaged.stat().st_size - sample.stat().st_size
+        make_chain(self.path, ("x" * (1 + extra // 2), "y" * (1 + extra - extra // 2)))
+        make_chain(backup_clear, ("p" * (1 + extra // 2), "q" * (1 + extra - extra // 2)))
+        st = self.path.stat()
+        self.assertEqual(st.st_size, backup_engaged.stat().st_size)
+        self.assertEqual(st.st_size, backup_clear.stat().st_size)
+        os.utime(backup_engaged, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.utime(backup_clear, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+        # Case 1: overwritten with valid 3-record engaged chain of identical size & timestamps.
+        watch_engaged = ks.Watch(self.path)
+        before = watch_engaged._stat()
+        shutil.copy2(backup_engaged, self.path)
+        self.assertEqual(before, watch_engaged._stat())
+        self.assertTrue(ks.status(self.path)["engaged"])
+        self.assertEqual((watch_engaged.check(), watch_engaged.check()), ("kill-switch-unreadable",) * 2)
+        self.assertEqual(watch_engaged.error, "kill_switch_prefix_rewritten")
+
+        # Case 2: overwritten with valid same-length clear chain of identical size & timestamps.
+        shutil.copy2(backup_clear, self.path)
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        watch_clear = ks.Watch(self.path)
+        before_clear = watch_clear._stat()
+        alt_clear = self.path.parent / "alt_clear.jsonl"
+        make_chain(alt_clear, ("m" * (1 + extra // 2), "n" * (1 + extra - extra // 2)))
+        self.assertEqual(alt_clear.stat().st_size, self.path.stat().st_size)
+        os.utime(alt_clear, ns=(st.st_atime_ns, st.st_mtime_ns))
+        shutil.copy2(alt_clear, self.path)
+        self.assertEqual(before_clear, watch_clear._stat())
+        self.assertFalse(ks.status(self.path)["engaged"])
+        self.assertEqual((watch_clear.check(), watch_clear.check()), ("kill-switch-unreadable",) * 2)
+        self.assertEqual(watch_clear.error, "kill_switch_prefix_rewritten")
+
 
 class CliTests(IsolatedSwitch):
     def run_cli(self, *argv):
@@ -305,7 +377,7 @@ class SupervisorKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.risk_state.mode, "FLAT")
 
     async def test_invalid_evidence_is_rejected_before_latching(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(ipc.ProtocolError):
             await self.s.manual_kill(actor="kill switch", evidence_id="x")
         self.assertEqual(self.s.risk_state.mode, "RUN")
 
