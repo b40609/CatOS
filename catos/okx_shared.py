@@ -8,6 +8,7 @@ Every error raised here omits raw file contents, credential values, and headers.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -161,6 +162,7 @@ class DirectHttpsSender:
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         req_headers = {k: v for k, v in headers.items() if k.lower() != SIMULATED_HEADER[0]}
         req_headers[SIMULATED_HEADER[0]] = SIMULATED_HEADER[1]
+        too_large = False
         try:
             conn = http.client.HTTPSConnection(
                 DEMO_HOST, 443, timeout=self.timeout, context=ssl.create_default_context()
@@ -170,10 +172,15 @@ class DirectHttpsSender:
                 resp = conn.getresponse()
                 data = resp.read(self.max_body + 1)
                 if len(data) > self.max_body:
+                    too_large = True
                     raise _ResponseTooLarge()
                 return resp.status, data
             finally:
-                conn.close()
+                if too_large:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                else:
+                    conn.close()
         except _ResponseTooLarge:
             raise self._error_cls(self._too_large_msg) from None
         except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message

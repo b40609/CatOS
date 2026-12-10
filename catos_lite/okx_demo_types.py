@@ -7,6 +7,8 @@ import re
 import sys
 import threading
 import time
+import types
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import (
@@ -218,6 +220,13 @@ class DirectHttpsSender(_SharedDirectHttpsSender):
 
 _RUN_KEY_SEQ = 0
 _RUN_KEY_LOCK = threading.Lock()
+_SYNC_ATTRS = frozenset(("_RUN_KEY_SEQ",))
+_SYNC_LISTENERS: dict[str, Callable[[str, object, bool], None]] = {}
+
+
+def _notify_sync_attr(name: str, value: object, present: bool) -> None:
+    for listener in tuple(_SYNC_LISTENERS.values()):
+        listener(name, value, present)
 
 
 def _next_run_key(tag: str) -> str:
@@ -225,6 +234,7 @@ def _next_run_key(tag: str) -> str:
     with _RUN_KEY_LOCK:
         _RUN_KEY_SEQ = (_RUN_KEY_SEQ + 1) % 10000
         seq = _RUN_KEY_SEQ
+        _notify_sync_attr("_RUN_KEY_SEQ", seq, True)
     return f"{tag}{time.time_ns() // 1_000_000}_{seq}"
 
 
@@ -489,3 +499,20 @@ def align_carry_pair_orders(
         if imb_pct > max_imbalance_pct:
             return q_sp, q_sw, False, f"imbalance_too_high:{round(imb_pct, 2)}%"
         return q_sp, q_sw, True, "ok"
+
+
+class _SyncOwnerModule(types.ModuleType):
+    """Notify registered facade listeners when live mutable module attributes change."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        super().__setattr__(name, value)
+        if name in _SYNC_ATTRS:
+            _notify_sync_attr(name, value, True)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        if name in _SYNC_ATTRS:
+            _notify_sync_attr(name, None, False)
+
+
+sys.modules[__name__].__class__ = _SyncOwnerModule

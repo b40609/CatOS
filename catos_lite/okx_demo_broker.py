@@ -89,6 +89,7 @@ from .okx_demo_types import (
     _POST_PATHS,
     _PUBLIC_PREFIXES,
     _RUN_KEY_LOCK,
+    _RUN_KEY_SEQ,
     ACCOUNT_REV_KV,
     ACCOUNTING_CTX,
     ADL_SUBTYPE_SIDE,
@@ -211,7 +212,7 @@ __all__ = [
     "_POST_PATHS",
     "_PUBLIC_PREFIXES",
     "_RUN_KEY_LOCK",
-    "_RUN_KEY_SEQ",  # noqa: F822 - live-delegated via _FacadeModule.__getattr__
+    "_RUN_KEY_SEQ",
     "AccountSnapshot",
     "BillList",
     "D",
@@ -292,42 +293,40 @@ _SUBMODULES = (
     _okx_demo_reconcile,
     _okx_demo_execution,
 )
-_LIVE_ATTRS: dict[str, types.ModuleType] = {
+_LIVE_SYNC_OWNERS: dict[str, types.ModuleType] = {
     "_RUN_KEY_SEQ": _okx_demo_types,
 }
-_LIVE_RESTORE: dict[str, list[object]] = {}
 _SUBMOD_RESTORE: dict[str, list[dict[types.ModuleType, object]]] = {}
-_MAX_RESTORE_DEPTH = 32
+
+
+def _sync_from_owner(name: str, value: object, present: bool) -> None:
+    mod = sys.modules.get(__name__)
+    if mod is None:
+        return
+    if present:
+        types.ModuleType.__setattr__(mod, name, value)
+    else:
+        mod.__dict__.pop(name, None)
+
+
+_okx_demo_types._SYNC_LISTENERS[__name__] = _sync_from_owner
 
 
 class _FacadeModule(types.ModuleType):
     """Propagate monkeypatch / mock.patch overrides and restores between facade and owning submodules."""
 
-    def __getattr__(self, name: str) -> object:
-        owner = _LIVE_ATTRS.get(name)
-        if owner is not None:
-            return getattr(owner, name)
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
     def __setattr__(self, name: str, value: object) -> None:
-        owner = _LIVE_ATTRS.get(name)
-        if owner is not None:
-            prev = getattr(owner, name)
-            stack = _LIVE_RESTORE.setdefault(name, [])
-            stack.append(prev)
-            if len(stack) > _MAX_RESTORE_DEPTH:
-                del stack[:-_MAX_RESTORE_DEPTH]
-            setattr(owner, name, value)
+        live_owner = _LIVE_SYNC_OWNERS.get(name)
+        if live_owner is not None:
+            super().__setattr__(name, value)
+            types.ModuleType.__setattr__(live_owner, name, value)
             return
 
         was_present = name in self.__dict__
         if not was_present and not (name.startswith("__") and name.endswith("__")):
             saved = {submod: submod.__dict__[name] for submod in _SUBMODULES if name in submod.__dict__}
             if saved and any(old is not value for old in saved.values()):
-                stack_sub = _SUBMOD_RESTORE.setdefault(name, [])
-                stack_sub.append(saved)
-                if len(stack_sub) > _MAX_RESTORE_DEPTH:
-                    del stack_sub[:-_MAX_RESTORE_DEPTH]
+                _SUBMOD_RESTORE.setdefault(name, []).append(saved)
         super().__setattr__(name, value)
         if not (name.startswith("__") and name.endswith("__")):
             for submod in _SUBMODULES:
@@ -335,15 +334,12 @@ class _FacadeModule(types.ModuleType):
                     setattr(submod, name, value)
 
     def __delattr__(self, name: str) -> None:
-        owner = _LIVE_ATTRS.get(name)
-        if owner is not None:
-            stack = _LIVE_RESTORE.get(name)
-            if stack:
-                setattr(owner, name, stack.pop())
-                if not stack:
-                    _LIVE_RESTORE.pop(name, None)
-                return
-            raise AttributeError(f"module {__name__!r} attribute {name!r} cannot be deleted")
+        live_owner = _LIVE_SYNC_OWNERS.get(name)
+        if live_owner is not None:
+            super().__delattr__(name)
+            if name in live_owner.__dict__:
+                types.ModuleType.__delattr__(live_owner, name)
+            return
 
         super().__delattr__(name)
         stack_sub = _SUBMOD_RESTORE.get(name)

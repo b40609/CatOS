@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import subprocess
 import sys
@@ -347,6 +348,19 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
             self.assertNotEqual(first_key, second_key)
             self.assertTrue(first_key.endswith("_1"))
             self.assertTrue(second_key.endswith("_2"))
+
+            # Verify delattr + create=True and 33-level nested patch on _RUN_KEY_SEQ.
+            delattr(odb, "_RUN_KEY_SEQ")
+            with mock.patch.object(odb, "_RUN_KEY_SEQ", 90, create=True):
+                self.assertEqual(odb._RUN_KEY_SEQ, 90)
+            self.assertFalse(hasattr(odb, "_RUN_KEY_SEQ"))
+
+            okx_demo_types._RUN_KEY_SEQ = 7
+            with contextlib.ExitStack() as stack:
+                for idx in range(33):
+                    stack.enter_context(mock.patch.object(odb, "_RUN_KEY_SEQ", 1000 + idx))
+            self.assertEqual(odb._RUN_KEY_SEQ, 7)
+            self.assertEqual(okx_demo_types._RUN_KEY_SEQ, 7)
         finally:
             odb._RUN_KEY_SEQ = orig_seq
 
@@ -437,12 +451,15 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
             self.assertEqual(hdrs.get("x-simulated-trading"), "1")
 
         # Transport-level hard lock: real HTTP wire serialization must emit exactly one x-simulated-trading: 1
-        # even when callers pass mixed-case conflicting headers, and must redact invalid header values on error.
+        # to openapi.okx.com:443 even when callers pass mixed-case conflicting headers, must redact invalid
+        # header values on error, and must preserve the size-limit error even if close() also raises.
         sent_chunks: list[bytes] = []
+        captured_peers: list[tuple[str, int]] = []
 
         class WireConn(okx_shared.http.client.HTTPConnection):
             def __init__(self, host: str, port: int, *, timeout: float, context: object) -> None:
                 _ = context
+                captured_peers.append((host, port))
                 super().__init__(host, port, timeout=timeout)
 
             def send(self, data: bytes) -> None:
@@ -462,7 +479,9 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
             for sender_cls in (okx_shared.DirectHttpsSender, okx_demo.HttpsSender, odb.DirectHttpsSender):
                 for incoming in ({}, {"x-simulated-trading": "0"}, {"X-Simulated-Trading": "0"}):
                     sent_chunks.clear()
+                    captured_peers.clear()
                     sender_cls().send("GET", "/api/v5/public/time", incoming, b"")
+                    self.assertEqual(captured_peers, [("openapi.okx.com", 443)])
                     sim_lines = [
                         line
                         for chunk in sent_chunks
@@ -475,6 +494,39 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
                 with self.assertRaises(Exception) as err_ctx:
                     sender_cls().send("GET", "/api/v5/public/time", {"OK-ACCESS-KEY": f"{canary}\ninvalid"}, b"")
                 self.assertNotIn(canary, str(err_ctx.exception))
+
+        class CloseFailsOnOversize:
+            def __init__(self, *_args: object, **_kwargs: object) -> None:
+                pass
+
+            def request(self, *_args: object, **_kwargs: object) -> None:
+                pass
+
+            def getresponse(self) -> object:
+                class _BigResp:
+                    status = 200
+
+                    @staticmethod
+                    def read(limit: int) -> bytes:
+                        return b"x" * limit
+
+                return _BigResp()
+
+            def close(self) -> None:
+                raise OSError("OFFLINE_FIXTURE_CLOSE")
+
+        oversize_cases = (
+            (okx_shared.DirectHttpsSender, ValueError, "OKX Demo 回應超過大小上限，已中止"),
+            (okx_demo.HttpsSender, okx_demo.DemoError, "OKX 回應太大，已中止"),
+            (odb.DirectHttpsSender, odb.DemoBrokerError, "OKX Demo 回應超過大小上限，已中止"),
+        )
+        with mock.patch.object(okx_shared.http.client, "HTTPSConnection", CloseFailsOnOversize):
+            for sender_cls, expected_err, expected_msg in oversize_cases:
+                sender = sender_cls()
+                sender.max_body = 8
+                with self.assertRaises(expected_err) as oversize_ctx:
+                    sender.send("GET", "/api/v5/public/time", {}, b"")
+                self.assertEqual(str(oversize_ctx.exception), expected_msg)
 
 
 if __name__ == "__main__":
