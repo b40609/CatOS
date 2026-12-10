@@ -152,7 +152,7 @@ class ResearchHttpBridge:
     def submit_validation(self, strategy_binding: StrategyBinding, request: dict[str, Any]):
         return self._mutation("/api/research/validations", strategy_binding, request)
 
-    def check_strategy(self, strategy_id: str, parameters=None, quantity=None):
+    def check_strategy(self, strategy_id: str, parameters=None, quantity=None, timeframe_ms=None):
         if type(strategy_id) is not str or not strategy_id:
             raise ResearchMcpError("strategy_id_required")
         version = self.version()
@@ -163,6 +163,8 @@ class ResearchHttpBridge:
             request["parameters"] = parameters
         if quantity is not None:
             request["quantity"] = quantity
+        if timeframe_ms is not None:
+            request["timeframe_ms"] = timeframe_ms
         return self._json("/api/research/strategy-checks", method="POST", payload=request,
                           build_id=version.get("build_id"), timeout=CHECK_TIMEOUT_SECONDS)
 
@@ -251,10 +253,11 @@ def create_mcp_server(bridge=None):
     @server.tool(name="research_check_strategy",
                  description=("Check a strategies/<id>/ folder strategy now: load it, backtest it twice on "
                               "synthetic bars, and test restart consistency (needed for a Bot). Optional "
-                              "parameters (default: the manifest defaults) and quantity. Not persisted."))
+                              "parameters (default: the manifest defaults), quantity and timeframe_ms. Not persisted."))
     def research_check_strategy(strategy_id: str, parameters: dict[str, int] | None = None,
-                                quantity: str | None = None) -> dict[str, Any]:
-        return call(client.check_strategy, strategy_id, parameters, quantity)
+                                quantity: str | None = None,
+                                timeframe_ms: int | None = None) -> dict[str, Any]:
+        return call(client.check_strategy, strategy_id, parameters, quantity, timeframe_ms)
 
     @server.tool(name="research_submit_validation",
                  description="Create one walk-forward validation after binding the exact strategy version and SHA256.")

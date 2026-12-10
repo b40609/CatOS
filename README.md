@@ -12,7 +12,7 @@
 
 - **OKX 模擬盤**：核准過的策略在 OKX 模擬盤上逐根 K 線自己下單，Kill-Switch 與 Hard 日損會平倉（見「OKX 模擬盤」）。
 
-還不能做的：實盤下單、同時跑多個策略或多個合約、在介面上寫或上傳策略、在介面上啟動模擬盤 Bot。見「[v1 不包含](#v1-不包含)」。
+還不能做的：實盤下單（維持程式層硬鎖）、在介面上直接編輯或上傳策略程式碼（請透過本機 `strategies/` 資料夾或 MCP 提交）。多策略多合約全倉組合（`catos_lite`）與本機介面核准並啟動模擬盤 Bot 均已上線；早期 v1 邊界說明見「[v1 不包含](#v1-不包含)」。
 
 ## 快速開始
 
@@ -84,7 +84,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## 平台與環境需求
 
-- **作業系統**：目前只在 Windows 驗證。`catos/account_lock.py` 的 `AccountLock.acquire()` 在非 `win32` 直接 `RuntimeError`（使用 `msvcrt` 檔案鎖），因此 local-sim 在 macOS／Linux 無法啟動。
+- **作業系統**：主要於 Windows 驗證。`catos/account_lock.py` 的 `AccountLock` 已支援 Windows `msvcrt` 與 POSIX `fcntl.flock`（Linux／macOS／WSL 沙箱亦已可執行 `local_sim_replay` 與 `LocalSupervisor` 隔離測試）；正式常駐與排程腳本（`start.bat`、Windows Task Scheduler）仍以 Windows 為主。
 - **Python**：3.11 以上；本文件的驗證使用 `.venv`（2026-11-11：Python 3.14.6；2026-11-04：3.12.10）。執行與儲存底座只有 Python 與 SQLite（WAL），不使用 Docker、PostgreSQL、Redis。
 - **Node.js**：只用來建置與開發介面，執行時不需要。`frontend/cat-os-vite/package.json` 未宣告 `engines`；Vite 6 需要 Node 18 以上，本文件的驗證使用 Node 26.4.0（2026-11-04：24.19.0）。
 - **換行與策略雜湊**：策略製品的 sha256 直接算在檔案位元組上，`.gitattributes` 已固定所有文字檔為 LF。Windows 使用者請設 `git config core.autocrlf false`（本 repo 已含 `.gitattributes`，兩者擇一即可）；若工作樹被轉成 CRLF，`research_catalog`／`strategy_registry` 會以 `artifact_hash_mismatch` 拒絕載入策略，測試也會失敗。

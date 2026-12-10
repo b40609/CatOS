@@ -1,6 +1,12 @@
 # 下一步
 
-更新：2026-12-09。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-10。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+
+- **Phase 1 低風險稽核收斂（隔離 Draft PR `fix/audit-phase1-low-risk-20261210`，2026-12-10，12-18 凍結期內不併 `main`、不碰 `:8770`，零碰獨立驗收金流核心，未經獨立驗收）**：
+  - **P0-1**：`strategy_folder.check()` 與 `strategy_approvals.folder_check()` 支援傳入部署檔 `timeframe_ms` 與多尺度價格／波動重試（`default 60000` → `low_price 100` → `high_vol 100`）；若重試後仍 `trades == 0` 不一刀切封殺，改為強制標示 `holding_branch_untested = True`，並於 CLI 核准摘要與本機核准抽屜（`DemoDeployDrawer`）以固定 `--bad` 系統紅字警示。
+  - **P2-1 / P2-2 / P2-4 / P2-5**：`account_lock.py` 補齊 POSIX `fcntl.flock`（相容第 1 byte 後 DB 路徑綁定）；`optimization.py` 改為延遲匯入 `optuna`；修正 `README.md:15` 與平台需求過時文案；`demo_bot_control.py` 複用 `research_trades._compact()` 消除 `hard_loss_pct` 科學記號 `"1E+1"`。
+  - **P0-2 / P2-3 文件與診斷**：於 `strategies/README.md` 補寫 `0.50x` 單幣上限下的 ATR 定倉防截斷鐵律與次根開盤市價模型邊界；於純報表層 `catos/reporting.py` 補印純 Decimal `最高觀測槓桿 (max_observed_leverage)` 卡片（零碰 `research.py`／`research_costs.py`／`research_trades.py`）。
+  - **12-18 解凍後路線圖**：落盤 [`docs/post-1218-architecture-roadmap.md`](post-1218-architecture-roadmap.md)（涵蓋 Phase 2 核心效能與多幣定倉、Phase 3 `strategies/` Adapter 接入 `catos_lite/` 規格、以及 P1-2／P1-3 後半明確暫緩條件）。
 
 - **CatOS v2「曝險與配置」卡同時落地「方案 1（卡片下 3 欄純文字建築底座，預設）」與「方案 2（卡片上 3 欄純文字建築格線＋底線封口）」並解鎖雙環尺寸上線 `:8770`（2026-12-09，純前端零碰 `catos/` 與 `catos_lite/`，未重啟 `:8770`，未經獨立驗收）**：
   - **消除截圖上下大片死黑**：`V2AllocationCard.tsx` 將 `maxDonutSide` 由 `156px` 解鎖至隨卡高自適應（`204px / 224px`、`estBodyH * 0.92`、`estBodyW * 0.40`），右側 3–5 列與圓環上下緣齊平（`<= 2` 活躍 Bot 置中聚攏防裂縫、待機列貼底）；同步讓 `AllocationChartViews.tsx` 與 `AllocationSecondaryViews.tsx` 隨卡高彈性撐滿高度。

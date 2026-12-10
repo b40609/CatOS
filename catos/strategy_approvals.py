@@ -462,7 +462,7 @@ def folder_check(profile, artifact, manifest_sha256):
 
     envelope = {"kind": "check",
                 "request": {"strategy_id": profile["strategy_id"], "parameters": profile["parameters"],
-                            "quantity": profile["quantity"]},
+                            "quantity": profile["quantity"], "timeframe_ms": profile["timeframe_ms"]},
                 "provenance": research_catalog.provenance(research_catalog.DATASET_ID, profile["strategy_id"])}
     try:
         report = run_worker(envelope)["payload"]
@@ -495,6 +495,8 @@ def summary_text(profile, artifact, manifest_sha256, check=None):
     if check is not None:
         lines.append(f"  策略資料夾 {artifact['source_files'][0].rsplit('/', 1)[0]}/：重啟一致性檢查通過"
                      f"（合成資料 {check['bars']} 根、{check['trades']} 筆成交、逐根比對 {check['decisions_checked']} 個重啟時點）")
+        if check.get("holding_branch_untested"):
+            lines.append("  [警告 holding_branch_untested] 合成資料經多尺度價格／波動重試後仍為 0 筆成交：持倉分支未經重啟一致性實測！")
     return "\n".join(lines)
 
 

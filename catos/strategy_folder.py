@@ -330,6 +330,22 @@ def build_class(spec, snapshot):
 # ---- the check: runs inside the research worker (a child process) ----
 
 CHECK_TIMEFRAME_MS = 900_000
+CHECK_TIMEFRAMES_MS = frozenset({300_000, 900_000, 3_600_000, 14_400_000, 86_400_000})
+CHECK_TIMEFRAME_LABELS = {
+    300_000: "5m",
+    900_000: "15m",
+    3_600_000: "1H",
+    14_400_000: "4H",
+    86_400_000: "1D",
+}
+# Ordered synthetic market scales tried during check(): default first to preserve exact
+# legacy behavior, then lower unit price (covers SOL/DOGE-sized contracts) and elevated
+# volatility/drift (helps high-threshold breakout strategies exercise holding branches).
+CHECK_SCALES = (
+    ("default", Decimal("60000.0"), Decimal("0.02"), Decimal("0.002"), Decimal("0.1")),
+    ("low_price", Decimal("100.0"), Decimal("0.02"), Decimal("0.002"), Decimal("0.01")),
+    ("high_vol", Decimal("100.0"), Decimal("0.05"), Decimal("0.006"), Decimal("0.01")),
+)
 CHECK_START_MS = 1_704_067_200_000  # 2024-01-01T00:00Z
 # Wall-clock seconds the restart test may spend inside the research worker (whose whole
 # run has research_catalog.TIMEOUT_SECONDS = 30). Every evaluation bar is a restart point;
@@ -338,20 +354,39 @@ CHECK_START_MS = 1_704_067_200_000  # 2024-01-01T00:00Z
 CHECK_RESTART_SECONDS = 15
 
 
-def synthetic_bars(count, seed=20261117):
+def synthetic_bars(
+    count,
+    seed=20261117,
+    *,
+    timeframe_ms=CHECK_TIMEFRAME_MS,
+    start_price=Decimal("60000.0"),
+    step_vol=Decimal("0.02"),
+    drift_step=Decimal("0.002"),
+    tick=Decimal("0.1"),
+):
     """Deterministic trending random walk: alternating 120-bar up and down regimes plus noise."""
+    if type(timeframe_ms) is not int or timeframe_ms not in CHECK_TIMEFRAMES_MS:
+        raise ValueError("timeframe_ms_invalid")
     state = seed
-    price = Decimal("60000.0")
-    tick = Decimal("0.1")
+    price = Decimal(start_price)
+    tick = Decimal(tick)
+    step_vol = Decimal(step_vol)
+    drift_step = Decimal(drift_step)
+    min_price = tick * Decimal("10")
     bars = []
     for index in range(count):
         state = (state * 6364136223846793005 + 1442695040888963407) % 2 ** 64
         unit = Decimal(state >> 11) / Decimal(2 ** 53)
-        drift = Decimal("0.002") if (index // 120) % 2 == 0 else Decimal("-0.002")
-        close = (price * (1 + drift + (unit - Decimal("0.5")) * Decimal("0.02"))).quantize(tick)
+        drift = drift_step if (index // 120) % 2 == 0 else -drift_step
+        raw_close = price * (1 + drift + (unit - Decimal("0.5")) * step_vol)
+        close = max(min_price, raw_close).quantize(tick)
         high = (max(price, close) * (1 + unit * Decimal("0.003"))).quantize(tick, ROUND_CEILING)
-        low = (min(price, close) * (1 - (1 - unit) * Decimal("0.003"))).quantize(tick, ROUND_FLOOR)
-        bars.append(research.Candle(CHECK_START_MS + index * CHECK_TIMEFRAME_MS, price, high, low, close))
+        low = max(tick, (min(price, close) * (1 - (1 - unit) * Decimal("0.003"))).quantize(tick, ROUND_FLOOR))
+        if low > min(price, close):
+            low = min(price, close)
+        if high < max(price, close):
+            high = max(price, close)
+        bars.append(research.Candle(CHECK_START_MS + index * timeframe_ms, price, high, low, close))
         price = close
     return tuple(bars)
 
@@ -366,7 +401,7 @@ def where(error, spec):
     return f" (strategy.py line {frame.lineno}: {(frame.line or '').strip()})"
 
 
-def check(spec, strategy_class, parameters, quantity):
+def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIMEFRAME_MS):
     """Load, run and restart-test one parameter set on synthetic bars; a JSON-ready report.
 
     Two Bot rules (ipc.parse_result, ipc.parse_history):
@@ -379,13 +414,18 @@ def check(spec, strategy_class, parameters, quantity):
     """
     from catos import research_catalog
 
+    if type(timeframe_ms) is not int or timeframe_ms not in CHECK_TIMEFRAMES_MS:
+        raise ValueError("timeframe_ms_invalid")
+    tf_label = CHECK_TIMEFRAME_LABELS[timeframe_ms]
     lookback = parameters[spec.lookback]
     count = min(max(3 * lookback + 300, 600), 6000)
-    bars = synthetic_bars(count)
-    config = research.BacktestConfig(research_catalog.SYNTHETIC_CONTRACT, CHECK_TIMEFRAME_MS, Decimal("10000"),
+    config = research.BacktestConfig(research_catalog.SYNTHETIC_CONTRACT, timeframe_ms, Decimal("10000"),
                                      Decimal("0.0005"), Decimal("2"), ())
-    report = {"parameters": dict(parameters), "quantity": str(quantity), "bars": count, "warmup_bars": lookback,
-              "data": "合成 15m K 線（固定種子的趨勢隨機漫步），只用來檢查程式，不代表績效。",
+    report = {"parameters": dict(parameters), "quantity": str(quantity), "timeframe_ms": timeframe_ms,
+              "bars": count, "warmup_bars": lookback,
+              "data": f"合成 {tf_label} K 線（固定種子的趨勢隨機漫步），只用來檢查程式，不代表績效。",
+              "scale_used": CHECK_SCALES[0][0], "scales_tried": [],
+              "holding_branch_untested": False,
               "stages": [], "trades": None, "decisions_checked": 0, "restart_points": 0, "exhaustive": False,
               "ok": False, "bot_eligible": False, "bot_reason": None}
     stages = report["stages"]
@@ -406,29 +446,75 @@ def check(spec, strategy_class, parameters, quantity):
     def factory():
         return strategy_class(quantity=quantity, **parameters)
 
+    selected_bars = None
+    selected_first = None
+    selected_scale = CHECK_SCALES[0][0]
+    tried_scales = []
     try:
         stage("construct", factory)
-        first = stage("backtest", lambda: research.backtest(strategy=factory, candles=bars, config=config,
-                                                            warmup_bars=lookback))
-        second = research.backtest(strategy=factory, candles=bars, config=config, warmup_bars=lookback)
-        if (second.trades, second.equity_curve) != (first.trades, first.equity_curve):
+        default_scale = CHECK_SCALES[0]
+        tried_scales.append(default_scale[0])
+        selected_bars = synthetic_bars(
+            count, timeframe_ms=timeframe_ms, start_price=default_scale[1],
+            step_vol=default_scale[2], drift_step=default_scale[3], tick=default_scale[4],
+        )
+        selected_first = stage("backtest", lambda: research.backtest(
+            strategy=factory, candles=selected_bars, config=config, warmup_bars=lookback))
+        second = research.backtest(strategy=factory, candles=selected_bars, config=config, warmup_bars=lookback)
+        if (second.trades, second.equity_curve) != (selected_first.trades, selected_first.equity_curve):
             stages.append({"name": "deterministic", "ok": False,
                            "detail": "兩次執行結果不同：策略用了隨機數、時間或外部狀態"})
             return report
+        # If the default synthetic market produced 0 trades, retry alternate price/volatility
+        # scales so holding branches (e.g. non-BTC contract sizes or higher thresholds) are exercised.
+        if len(selected_first.trades) == 0:
+            for scale_name, start_price, step_vol, drift_step, tick in CHECK_SCALES[1:]:
+                tried_scales.append(scale_name)
+                cand_bars = synthetic_bars(
+                    count, timeframe_ms=timeframe_ms, start_price=start_price,
+                    step_vol=step_vol, drift_step=drift_step, tick=tick,
+                )
+                try:
+                    cand_first = research.backtest(
+                        strategy=factory, candles=cand_bars, config=config, warmup_bars=lookback)
+                    cand_second = research.backtest(
+                        strategy=factory, candles=cand_bars, config=config, warmup_bars=lookback)
+                except Exception as error:
+                    detail = f"{type(error).__name__}: {error}{where(error, spec)}"
+                    stages.append({"name": "deterministic", "ok": False,
+                                   "detail": f"多尺度重試（{scale_name}）執行失敗：{detail}"})
+                    return report
+                if (cand_second.trades, cand_second.equity_curve) != (cand_first.trades, cand_first.equity_curve):
+                    stages.append({"name": "deterministic", "ok": False,
+                                   "detail": f"多尺度重試（{scale_name}）兩次執行結果不同：策略用了隨機數、時間或外部狀態"})
+                    return report
+                if len(cand_first.trades) > 0:
+                    selected_bars = cand_bars
+                    selected_first = cand_first
+                    selected_scale = scale_name
+                    break
         stages.append({"name": "deterministic", "ok": True, "detail": None})
     except Exception:
         return report
+    bars = selected_bars
+    first = selected_first
+    report["scale_used"] = selected_scale
+    report["scales_tried"] = tried_scales
+    if selected_scale != CHECK_SCALES[0][0]:
+        report["data"] = (f"合成 {tf_label} K 線（固定種子的趨勢隨機漫步，尺度 {selected_scale}），"
+                          "只用來檢查程式，不代表績效。")
     report["trades"] = len(first.trades)
+    report["holding_branch_untested"] = report["trades"] == 0
     report["ok"] = True
 
     evaluation = bars[lookback:]
     views = first.equity_curve[1:]
     reference = factory()
-    for count, bar in enumerate(bars[:lookback], start=1):
+    for step_count, bar in enumerate(bars[:lookback], start=1):
         research._call(reference.update_indicators, bar)
         ready = research._ready(reference)
-        if report["bot_reason"] is None and ready != (count >= lookback):
-            report["bot_reason"] = (f"餵到第 {count} 根時 ready 是 {ready}：Bot 要求 ready 在剛好餵滿 lookback"
+        if report["bot_reason"] is None and ready != (step_count >= lookback):
+            report["bot_reason"] = (f"餵到第 {step_count} 根時 ready 是 {ready}：Bot 要求 ready 在剛好餵滿 lookback"
                                     f"（{spec.lookback} = {lookback}）根時才變成 True，之前都是 False。"
                                     "基底類別預設的 ready 永遠是 True，要自己寫")
     targets = []
@@ -476,6 +562,7 @@ def check(spec, strategy_class, parameters, quantity):
     report["decisions_checked"] = checked
     report["exhaustive"] = bool(indices) and checked == total
     stages.append({"name": "restart_consistency", "ok": report["bot_eligible"], "detail": report["bot_reason"]})
-    if report["trades"] == 0:
-        report["notice"] = "合成資料上沒有任何成交：重啟一致性只檢查到不下單的情況，參數可能太保守。"
+    if report["holding_branch_untested"]:
+        report["notice"] = ("合成資料經多尺度價格／波動重試後仍沒有任何成交（holding_branch_untested）："
+                            "重啟一致性只檢查到空倉分支，持倉分支未實測，參數可能過於保守。")
     return report

@@ -63,4 +63,7 @@ test('demo-deploy-drawer follows mobile-web and CatOS UI guardrails', async () =
   assert.ok(src.includes('overscroll-contain'), 'scrollable drawer body must contain overscroll');
   assert.ok(src.includes('text-base'), 'mobile inputs must keep >=16px font size to prevent iOS auto-zoom');
   assert.ok(!src.includes('animate-pulse'), 'no decorative pulse animations');
+  assert.ok(src.includes('holding_branch_untested'), 'drawer must surface holding_branch_untested warning');
+  assert.ok(src.includes('holding-branch-untested-banner'), 'drawer must render dedicated red alert banner');
+  assert.ok(src.includes('var(--bad)'), 'holding_branch_untested alert must use fixed --bad system red');
 });
