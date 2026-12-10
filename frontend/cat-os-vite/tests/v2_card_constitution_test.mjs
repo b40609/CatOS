@@ -94,15 +94,48 @@ after(async () => {
   delete globalThis.localStorage;
 });
 
-test('personalOsStore.applyDomSettings 在 v2 模式下嚴格略過，絕不將 --primary 污染為 #f08a3e', async () => {
-  const { root } = installBrowser({ v2Flag: true });
-  root.style.setProperty('--primary', '#D3B273');
+async function collectSourceFiles(dir) {
+  const out = [];
+  for (const ent of await fs.readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...(await collectSourceFiles(full)));
+    else if (/\.(ts|tsx)$/.test(ent.name)) out.push(full);
+  }
+  return out;
+}
+
+test('舊版 personalOsStore.ts 已移除且 src/ 零殘留引用，resolveV2ChartPalette 正確驅動圖表色票', async () => {
+  await assert.rejects(
+    fs.access(path.join(frontend, 'src/state/personalOsStore.ts')),
+    'src/state/personalOsStore.ts 應已移除',
+  );
+  const srcFiles = await collectSourceFiles(path.join(frontend, 'src'));
+  for (const f of srcFiles) {
+    const text = await fs.readFile(f, 'utf8');
+    assert.doesNotMatch(text, /\b(personalOsStore|usePersonalOs)\b/, `${path.relative(frontend, f)} 不得再引用舊 personalOsStore`);
+  }
+
+  installBrowser({ v2Flag: true });
   server.moduleGraph.invalidateAll();
-  const mod = await server.ssrLoadModule('/src/state/personalOsStore.ts');
-  mod.usePersonalOs.getState().setAccentColor('amber');
-  mod.usePersonalOs.getState().setColorConvention('red-up');
-  assert.equal(root.style.getPropertyValue('--primary'), '#D3B273', 'v2 模式下 --primary 不可被舊 store 覆寫');
-  assert.equal(root.style.getPropertyValue('--up'), '', 'v2 模式下 --up 不可被舊 store 覆寫');
+  const theme = await server.ssrLoadModule('/src/v2/store/v2ThemeStore.ts');
+  const intl = theme.resolveV2ChartPalette(theme.SWISS_NOIR_DEFAULT);
+  assert.equal(intl.bgHex, '#000000');
+  assert.equal(intl.upHex, '#24C98B');
+  assert.equal(intl.downHex, '#F05A67');
+  assert.equal(intl.accentHex, theme.hslToHex(39, 52, 64));
+  assert.equal(intl.accentInk, '#0A0907');
+
+  const tw = theme.resolveV2ChartPalette({
+    ...theme.SWISS_NOIR_DEFAULT,
+    colorConvention: 'tw',
+    accentHue: 159,
+    accentSat: 50,
+    accentLight: 47,
+  });
+  assert.equal(tw.upHex, '#F05A67', '台股模式圖表上漲色應反轉為紅');
+  assert.equal(tw.downHex, '#24C98B', '台股模式圖表下跌色應反轉為綠');
+  assert.equal(tw.accentHex, theme.hslToHex(159, 50, 47));
+  assert.equal(tw.accentInk, '#F5F7FA', '深輔色時前景字應自動切亮白');
 });
 
 test('V2CardHeader 渲染統一憲法規格：44px/36px、無硬底線、h3 text-t4 min-w-[4.5em] 與 solo 標記', async () => {
@@ -156,6 +189,17 @@ test('雙軌語意色：台股紅漲綠跌互換 --v2-up/--v2-down，但 ModeCap
   assert.match(capsuleSrc, /var\(--bad-soft\)/, '實盤硬鎖滑塊背景必用固定 --bad-soft');
   assert.match(capsuleSrc, /var\(--bad\)/, '實盤硬鎖文字必用固定 --bad');
   assert.doesNotMatch(capsuleSrc, /isLive\s*\?\s*"var\(--v2-down/, '實盤硬鎖不得使用隨台股反轉的 --v2-down');
+
+  const hardcodedPalette = /\b(?:text|bg|border)-(?:rose|emerald|amber)-[0-9]/;
+  const liveSrc = await fs.readFile(path.join(frontend, 'src/pages/live.tsx'), 'utf8');
+  assert.doesNotMatch(liveSrc, hardcodedPalette, 'live.tsx 不得殘留寫死 rose/emerald/amber 色票');
+  assert.doesNotMatch(liveSrc, /\b(?:text|bg|border)-(?:up|down)\b/, 'live.tsx 實盤安全檢核恆走固定 ok/bad/warn，不得用隨台股反轉的 up/down');
+
+  const radarSrc = await fs.readFile(path.join(frontend, 'src/pages/radar.tsx'), 'utf8');
+  assert.doesNotMatch(radarSrc, hardcodedPalette, 'radar.tsx 不得殘留寫死 rose/emerald/amber 色票');
+
+  const proChartSrc = await fs.readFile(path.join(frontend, 'src/pages/pro-chart.tsx'), 'utf8');
+  assert.doesNotMatch(proChartSrc, hardcodedPalette, 'pro-chart.tsx 不得殘留寫死 rose/emerald/amber 色票');
 });
 
 test('v2.css 完整定義 6 階字級與 --ok-soft/--bad-soft，且全站無殘留亮紫與幽靈 text-t6', async () => {
