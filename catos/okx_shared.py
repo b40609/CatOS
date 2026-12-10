@@ -121,14 +121,18 @@ def iso_stamp(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def sign_okx(secret: str, timestamp: str, method: str, path_and_query: str, body: str) -> str:
+def sign_okx(secret: str, timestamp: str, method: str, target: str, body: str) -> str:
     """Compute base64-encoded OKX REST v5 HMAC-SHA256 signature."""
     digest = hmac.new(
         secret.encode("ascii"),
-        (timestamp + method + path_and_query + body).encode("utf-8"),
+        (timestamp + method + target + body).encode("utf-8"),
         hashlib.sha256,
     ).digest()
     return base64.b64encode(digest).decode("ascii")
+
+
+class _ResponseTooLarge(Exception):
+    """Internal sentinel separating body-limit aborts from untrusted transport exceptions."""
 
 
 class HttpSender(Protocol):
@@ -155,22 +159,23 @@ class DirectHttpsSender:
         self._conn_fail_prefix = conn_fail_prefix
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        req_headers = dict(headers)
+        req_headers = {k: v for k, v in headers.items() if k.lower() != SIMULATED_HEADER[0]}
         req_headers[SIMULATED_HEADER[0]] = SIMULATED_HEADER[1]
-        conn = http.client.HTTPSConnection(
-            DEMO_HOST, 443, timeout=self.timeout, context=ssl.create_default_context()
-        )
         try:
-            conn.request(method, target, body=body or None, headers=req_headers)
-            resp = conn.getresponse()
-            data = resp.read(self.max_body + 1)
-            if len(data) > self.max_body:
-                raise self._error_cls(self._too_large_msg)
-            return resp.status, data
-        except self._error_cls:
-            raise
+            conn = http.client.HTTPSConnection(
+                DEMO_HOST, 443, timeout=self.timeout, context=ssl.create_default_context()
+            )
+            try:
+                conn.request(method, target, body=body or None, headers=req_headers)
+                resp = conn.getresponse()
+                data = resp.read(self.max_body + 1)
+                if len(data) > self.max_body:
+                    raise _ResponseTooLarge()
+                return resp.status, data
+            finally:
+                conn.close()
+        except _ResponseTooLarge:
+            raise self._error_cls(self._too_large_msg) from None
         except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message
             # Omit underlying exception message so raw headers or secrets can never leak.
             raise self._error_cls(f"{self._conn_fail_prefix}（{type(exc).__name__}）") from None
-        finally:
-            conn.close()

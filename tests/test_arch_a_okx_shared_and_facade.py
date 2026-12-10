@@ -249,6 +249,17 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
         sig = okx_shared.sign_okx("demo-sec", ts, "POST", "/api/v5/trade/order", '{"instId":"BTC-USDT-SWAP"}')
         self.assertEqual(okx_demo.sign("demo-sec", ts, "POST", "/api/v5/trade/order", '{"instId":"BTC-USDT-SWAP"}'), sig)
         self.assertEqual(odb._sign_okx("demo-sec", ts, "POST", "/api/v5/trade/order", '{"instId":"BTC-USDT-SWAP"}'), sig)
+        # Keyword argument `target=` backward compatibility across shared, main, and lite engines.
+        kw = {
+            "secret": "demo-sec",
+            "timestamp": ts,
+            "method": "POST",
+            "target": "/api/v5/trade/order",
+            "body": '{"instId":"BTC-USDT-SWAP"}',
+        }
+        self.assertEqual(okx_shared.sign_okx(**kw), sig)
+        self.assertEqual(okx_demo.sign(**kw), sig)
+        self.assertEqual(odb._sign_okx(**kw), sig)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -323,6 +334,32 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
         with mock.patch.object(odb, "_engage_shared_kill_switch_record", return_value=("patched", None)) as m_ks:
             self.assertIs(okx_demo_execution._engage_shared_kill_switch_record, m_ks)
         self.assertIs(okx_demo_execution._engage_shared_kill_switch_record, orig_ks)
+
+        # Verify live-delegated _RUN_KEY_SEQ does not rewind across mock.patch.object restore.
+        orig_seq = odb._RUN_KEY_SEQ
+        try:
+            odb._RUN_KEY_SEQ = 0
+            with mock.patch.object(okx_demo_types.time, "time_ns", return_value=1_700_000_000_000_000_000):
+                first_key = odb._next_run_key("dm")
+                with mock.patch.object(odb, "_RUN_KEY_SEQ", 90):
+                    self.assertEqual(odb._RUN_KEY_SEQ, 90)
+                second_key = odb._next_run_key("dm")
+            self.assertNotEqual(first_key, second_key)
+            self.assertTrue(first_key.endswith("_1"))
+            self.assertTrue(second_key.endswith("_2"))
+        finally:
+            odb._RUN_KEY_SEQ = orig_seq
+
+        # Verify delattr + mock.patch.object(..., create=True) cleanly restores submodules on exit.
+        orig_lock_fn = odb._main_bot_lock_held
+        delattr(odb, "_main_bot_lock_held")
+        try:
+            with mock.patch.object(odb, "_main_bot_lock_held", lambda: False, create=True):
+                self.assertIs(okx_demo_reconcile._main_bot_lock_held, odb._main_bot_lock_held)
+            self.assertFalse(hasattr(odb, "_main_bot_lock_held"))
+            self.assertIs(okx_demo_reconcile._main_bot_lock_held, orig_lock_fn)
+        finally:
+            odb._main_bot_lock_held = orig_lock_fn
 
         # Verify every split module, facade, and okx_shared stays <= 1,100 lines and uses LF only (CR == 0).
         checked_modules = [
@@ -399,41 +436,45 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
         for hdrs in seen_lite:
             self.assertEqual(hdrs.get("x-simulated-trading"), "1")
 
-        # Transport-level hard lock: DirectHttpsSender overwrites/injects x-simulated-trading: 1 unconditionally.
-        captured_wire: list[tuple[str, int, dict[str, str]]] = []
+        # Transport-level hard lock: real HTTP wire serialization must emit exactly one x-simulated-trading: 1
+        # even when callers pass mixed-case conflicting headers, and must redact invalid header values on error.
+        sent_chunks: list[bytes] = []
 
-        class FakeResp:
-            status = 200
+        class WireConn(okx_shared.http.client.HTTPConnection):
+            def __init__(self, host: str, port: int, *, timeout: float, context: object) -> None:
+                _ = context
+                super().__init__(host, port, timeout=timeout)
 
-            @staticmethod
-            def read(_n: int) -> bytes:
-                return b'{"code":"0","data":[]}'
+            def send(self, data: bytes) -> None:
+                sent_chunks.append(bytes(data))
 
-        class FakeConn:
-            def __init__(self, host: str, port: int, **_kwargs: object) -> None:
-                self.host = host
-                self.port = port
+            def getresponse(self) -> object:
+                class _Resp:
+                    status = 200
 
-            def request(self, _method: str, _target: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
-                _ = body
-                captured_wire.append((self.host, self.port, dict(headers or {})))
+                    @staticmethod
+                    def read(_n: int) -> bytes:
+                        return b'{"code":"0","data":[]}'
 
-            @staticmethod
-            def getresponse() -> FakeResp:
-                return FakeResp()
+                return _Resp()
 
-            @staticmethod
-            def close() -> None:
-                return None
+        with mock.patch.object(okx_shared.http.client, "HTTPSConnection", WireConn):
+            for sender_cls in (okx_shared.DirectHttpsSender, okx_demo.HttpsSender, odb.DirectHttpsSender):
+                for incoming in ({}, {"x-simulated-trading": "0"}, {"X-Simulated-Trading": "0"}):
+                    sent_chunks.clear()
+                    sender_cls().send("GET", "/api/v5/public/time", incoming, b"")
+                    sim_lines = [
+                        line
+                        for chunk in sent_chunks
+                        for line in chunk.splitlines()
+                        if line.partition(b":")[0].lower() == b"x-simulated-trading"
+                    ]
+                    self.assertEqual(sim_lines, [b"x-simulated-trading: 1"])
 
-        with mock.patch.object(okx_shared.http.client, "HTTPSConnection", FakeConn):
-            okx_demo.HttpsSender().send("GET", "/api/v5/public/time", {"x-simulated-trading": "0"}, b"")
-            odb.DirectHttpsSender().send("GET", "/api/v5/public/time", {}, b"")
-
-        self.assertEqual(len(captured_wire), 2)
-        for host, port, wire_headers in captured_wire:
-            self.assertEqual((host, port), ("openapi.okx.com", 443))
-            self.assertEqual(wire_headers.get("x-simulated-trading"), "1")
+                canary = "CANARY_HEADER_SECRET_5295"
+                with self.assertRaises(Exception) as err_ctx:
+                    sender_cls().send("GET", "/api/v5/public/time", {"OK-ACCESS-KEY": f"{canary}\ninvalid"}, b"")
+                self.assertNotIn(canary, str(err_ctx.exception))
 
 
 if __name__ == "__main__":
