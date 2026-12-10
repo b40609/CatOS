@@ -1,6 +1,8 @@
 // 2026-12-04：總覽 8888 卡片改讀四大策略帳本。這裡鎖住「拿不到就顯示未取得、不造假」與預覽模式寫入防護。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
@@ -266,4 +268,12 @@ test('預覽模式擋下所有非 GET 的 /api 請求，GET 與非 API 照常', 
   } finally {
     delete globalThis.window;
   }
+});
+
+test('v2 唯一啟動入口 src/v2/main.tsx 於 mount 前呼叫 installShowcaseWriteGuard()', async () => {
+  const mainSrc = await fs.readFile(path.join(frontend, 'src/v2/main.tsx'), 'utf8');
+  assert.match(mainSrc, /import\s*\{[^}]*\binstallShowcaseWriteGuard\b[^}]*\}\s*from\s*["'][^"']*showcase-write-guard["']/);
+  const callIdx = mainSrc.indexOf('installShowcaseWriteGuard()');
+  const mountIdx = mainSrc.indexOf('ReactDOM.createRoot');
+  assert.ok(callIdx >= 0 && mountIdx > callIdx, 'installShowcaseWriteGuard() 必須在 ReactDOM.createRoot 前執行');
 });
