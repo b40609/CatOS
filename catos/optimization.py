@@ -11,12 +11,32 @@ from math import isfinite
 from types import MappingProxyType
 from typing import Callable, Iterable, Mapping
 
-import optuna
-
 from catos.research import (
     BacktestConfig, BacktestResult, Candle, Performance, Strategy, _call, _decimal, _integer,
     _validate, backtest,
 )
+
+
+def _import_optuna():
+    """Lazy-import optional Optuna so standard-library research modules work without it."""
+    mod = globals().get("optuna")
+    if mod is None:
+        import optuna as mod
+        globals()["optuna"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "optuna":
+        return _import_optuna()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _optuna_version() -> str:
+    try:
+        return _import_optuna().__version__
+    except ModuleNotFoundError:
+        return "not_installed"
 
 
 @dataclass(frozen=True)
@@ -161,6 +181,7 @@ def optimize(
     if exhaustive_small_grid and len(grid) <= n_trials:
         return _exhaustive(grid, strategy_factory, bars, config, score, score_name, seed,
                            direction, space, warmup_bars, on_result)
+    optuna = _import_optuna()
     study = optuna.create_study(
         study_name="catos-memory", direction=direction,
         sampler=optuna.samplers.TPESampler(seed=seed),
@@ -234,6 +255,6 @@ def _exhaustive(grid, strategy_factory, bars, config, score, score_name, seed, d
             on_result(tuple(params.items()), result)
         if best is None or (converted > best[1] if direction == "maximize" else converted < best[1]):
             best = (number, converted)
-    return SearchResult(seed, direction, score_name, optuna.__version__, space, config,
+    return SearchResult(seed, direction, score_name, _optuna_version(), space, config,
                         warmup_bars, tuple(records), None if best is None else best[0],
                         "exhaustive_grid")

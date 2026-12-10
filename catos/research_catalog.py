@@ -769,9 +769,11 @@ MAX_CHECK_LOOKBACK = 1900
 
 
 def validate_check_request(value):
-    """{"strategy_id", optional "parameters" (default: the manifest defaults), optional "quantity"}."""
-    if type(value) is not dict or not {"strategy_id"} <= set(value) <= {"strategy_id", "parameters", "quantity"}:
-        raise ValueError("check: strategy_id with optional parameters and quantity required")
+    """{"strategy_id", optional "parameters" (default: the manifest defaults), optional "quantity", optional "timeframe_ms"}."""
+    if type(value) is not dict or not {"strategy_id"} <= set(value) <= {
+        "strategy_id", "parameters", "quantity", "timeframe_ms"
+    }:
+        raise ValueError("check: strategy_id with optional parameters, quantity and timeframe_ms required")
     spec = strategy_spec(value["strategy_id"])
     if spec.origin != "folder":
         raise ValueError("check: only strategies/ folder strategies are checked here")
@@ -791,25 +793,33 @@ def validate_check_request(value):
     quantity = decimal_string(value.get("quantity", "1"), "quantity", positive=True)
     if quantity > Decimal("1000") or quantity % Decimal("1"):
         raise ValueError("quantity: whole contracts in [1, 1000] required")
+    timeframe_ms = value.get("timeframe_ms")
+    if timeframe_ms is not None and (type(timeframe_ms) is not int or timeframe_ms not in strategy_folder.CHECK_TIMEFRAMES_MS):
+        raise ValueError("timeframe_ms: unsupported check timeframe")
     snapshot = {"strategy_id": spec.strategy_id, "parameters": {name: params[name] for name in names},
                 "quantity": str(quantity)}
+    if timeframe_ms is not None:
+        snapshot["timeframe_ms"] = timeframe_ms
     return snapshot, spec, snapshot["parameters"], quantity
 
 
 def execute_check(request, expected_source):
     """Load and check a folder strategy in this (worker) process; the report is the payload."""
     snapshot, spec, params, quantity = validate_check_request(request)
+    timeframe_ms = snapshot.get("timeframe_ms", strategy_folder.CHECK_TIMEFRAME_MS)
     if provenance(DATASET_ID, spec.strategy_id) != expected_source:
         raise ValueError(_changed(spec))
     try:
         strategy_class = verified_strategy_class(spec)
     except Exception as error:  # the module failed to run, or the class is not a Strategy
-        report = {"parameters": params, "quantity": str(quantity), "ok": False, "bot_eligible": False,
+        report = {"parameters": params, "quantity": str(quantity), "timeframe_ms": timeframe_ms,
+                  "holding_branch_untested": False,
+                  "ok": False, "bot_eligible": False,
                   "bot_reason": None, "trades": None, "decisions_checked": 0,
                   "stages": [{"name": "load", "ok": False,
                               "detail": f"{type(error).__name__}: {error}{strategy_folder.where(error, spec)}"}]}
     else:
-        report = strategy_folder.check(spec, strategy_class, params, quantity)
+        report = strategy_folder.check(spec, strategy_class, params, quantity, timeframe_ms=timeframe_ms)
         report["stages"].insert(0, {"name": "load", "ok": True, "detail": None})
     if provenance(DATASET_ID, spec.strategy_id) != expected_source:
         raise ValueError("source_changed_during_check")

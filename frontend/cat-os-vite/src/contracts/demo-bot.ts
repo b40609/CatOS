@@ -216,6 +216,7 @@ export interface DemoBotPreflightDTO {
     next_decision_at_ms: number;
     approval_needed: boolean;
     existing_approval_id: string | null;
+    holding_branch_untested?: boolean;
     start_mode: 'new' | 'resume';
     resume_run_id: string | null;
     source_sha256: string;
