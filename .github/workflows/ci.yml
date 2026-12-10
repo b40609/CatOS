@@ -42,29 +42,38 @@ jobs:
       - name: Install Python runtime & lint dependencies
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirements-http.txt ruff
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Ruff checks (repo-wide safety + full rules on changed Python files)
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
           # 1. 全倉硬性語法與未定義名稱守門
           python -m ruff check --select E9,F63,F7,F82 .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 2. 對本次 PR / push 新增與修改之 Python 檔執行完整 ruff.toml 檢查（0 警告）
           $changed = @()
           if ("${{ github.event_name }}" -eq "pull_request") {
-            $changed = @(git diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- "*.py")
+            $changed = @(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "origin/${{ github.base_ref }}...HEAD" -- "*.py")
           } elseif ("${{ github.event.before }}" -and "${{ github.event.before }}" -ne "0000000000000000000000000000000000000000") {
-            $changed = @(git diff --name-only --diff-filter=ACMR "${{ github.event.before }}..${{ github.sha }}" -- "*.py")
+            $changed = @(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "${{ github.event.before }}..${{ github.sha }}" -- "*.py")
           } else {
-            $changed = @(git show --pretty="" --name-only --diff-filter=ACMR HEAD -- "*.py")
+            $changed = @(git -c core.quotePath=false show --pretty="" --name-only --diff-filter=ACMR HEAD -- "*.py")
           }
-          $changed = @($changed | Where-Object { $_ -and (Test-Path $_) })
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changed = @($changed | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
           if ($changed.Count -gt 0) {
             Write-Host "Checking changed Python files ($($changed.Count)):"
             $changed | ForEach-Object { Write-Host "  $_" }
             python -m ruff check @changed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             Write-Host "No changed Python files detected in diff range."
           }
@@ -85,11 +94,16 @@ jobs:
         if: hashFiles('frontend/cat-os-vite/package.json') != ''
         shell: pwsh
         run: |
-          if (Test-Path "frontend/cat-os-vite/package.json") {
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (Test-Path -LiteralPath "frontend/cat-os-vite/package.json") {
             npm --prefix frontend/cat-os-vite ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             npm --prefix frontend/cat-os-vite run typecheck
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             npm --prefix frontend/cat-os-vite test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             npm --prefix frontend/cat-os-vite run build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
   nightly-full-and-coverage:
@@ -115,8 +129,11 @@ jobs:
       - name: Install Python dependencies & coverage
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirements-http.txt coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run full unittest discover with coverage (offline, zero credentials)
         shell: pwsh
@@ -156,5 +173,6 @@ jobs:
           "## CatOS 錢路徑覆蓋率報表（Nightly Full Suite）" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           '```text' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           python -m coverage report -m --include="$moneyModules" | Tee-Object -FilePath "money-coverage.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content "money-coverage.txt" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           '```' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
