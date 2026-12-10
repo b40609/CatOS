@@ -21,26 +21,50 @@ Hard safety invariants (hardened per Opus 5.5 xhigh cross-model verification Rou
 
 from __future__ import annotations
 
-import base64
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
-from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, localcontext
 import hashlib
-import hmac
-import http.client
 import itertools
 import json
 import os
-import sys
-from pathlib import Path
 import re
 import sqlite3
-import ssl
+import sys
 import threading
 import time
-from typing import Any, Callable, Protocol
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import (
+    ROUND_DOWN,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    FloatOperation,
+    InvalidOperation,
+    localcontext,
+)
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
+
+from catos.okx_shared import (
+    _CRED_LABELS,  # noqa: F401 - re-exported top-level symbol
+    _CRED_LINE_RE,  # noqa: F401 - re-exported top-level symbol
+    DEMO_HOST,  # noqa: F401 - re-exported top-level symbol
+    MAX_BODY,
+    SIMULATED_HEADER,
+    CredentialParseError,
+    HttpSender,
+    iso_stamp,
+    parse_credential_bytes,
+    parse_json_credential_dicts,  # noqa: F401 - re-exported shared parser
+    parse_text_credential_dicts,
+    sign_okx,
+    validate_credential_fields,
+)
+from catos.okx_shared import (
+    DirectHttpsSender as _SharedDirectHttpsSender,
+)
 
 from .broker import (
     BBO,
@@ -50,7 +74,7 @@ from .broker import (
     assert_mode_authorized,
     make_cl_ord_id,
 )
-from .config import STRATEGY_IDS, LitePortfolioConfig
+from .config import STRATEGY_IDS, LitePortfolioConfig  # noqa: F401 - re-exported symbol
 from .ledger import DAY_MS, MarketSeriesStore
 from .reconciler import (
     ReconcileConfig,
@@ -72,12 +96,10 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 ACCOUNTING_CTX = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 ACCOUNTING_CTX.traps[FloatOperation] = True
 
-DEMO_HOST = "openapi.okx.com"
 PORTFOLIO_CREDENTIALS_ENV = "CATOS_PORTFOLIO_DEMO_CREDENTIALS"
 CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"
 MIN_INTERVAL_S = 0.25
 TIMEOUT_S = 12.0
-MAX_BODY = 2_000_000
 ALGO_ORDER_TYPES = ("conditional", "oco", "trigger", "move_order_stop")
 
 _GET_PATHS = frozenset(
@@ -109,19 +131,6 @@ _POST_PATHS = frozenset(
 _PUBLIC_PREFIXES = ("/api/v5/public/", "/api/v5/market/")
 _INST_RE = re.compile(r"^[A-Z0-9]{2,16}-USDT(-SWAP)?$")
 _CL_ORD_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
-
-_CRED_LABELS = {
-    "apikey": "api_key",
-    "okxapikey": "api_key",
-    "secret": "secret",
-    "secretkey": "secret",
-    "apisecret": "secret",
-    "okxsecretkey": "secret",
-    "passphrase": "passphrase",
-    "apipassphrase": "passphrase",
-    "okxpassphrase": "passphrase",
-}
-_CRED_LINE_RE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
 PERMISSION_REJECT_CODE = "50124"
@@ -209,9 +218,10 @@ class DemoCredentials:
     passphrase: str
 
     def __post_init__(self) -> None:
-        for val in (self.api_key, self.secret, self.passphrase):
-            if type(val) is not str or not (1 <= len(val) <= 512) or any(not (33 <= ord(c) <= 126) for c in val):
-                raise DemoBrokerError("金鑰檔格式不正確（欄位須為非空、無空白的可見英數字串）")
+        try:
+            validate_credential_fields(self.api_key, self.secret, self.passphrase)
+        except ValueError:
+            raise DemoBrokerError("金鑰檔格式不正確（欄位須為非空、無空白的可見英數字串）") from None
 
     def __repr__(self) -> str:
         return "DemoCredentials(<redacted>)"
@@ -239,31 +249,17 @@ class QuantizedOrder:
     reason: str = ""
 
 
-class HttpSender(Protocol):
-    def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        """Execute one HTTP request without retry or redirect."""
-
-
-class DirectHttpsSender:
+class DirectHttpsSender(_SharedDirectHttpsSender):
     """Direct TLS connection to openapi.okx.com (no env proxy, no cookies)."""
 
-    def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
-        conn = http.client.HTTPSConnection(
-            DEMO_HOST, 443, timeout=TIMEOUT_S, context=ssl.create_default_context()
+    def __init__(self, *, timeout: float | None = None) -> None:
+        super().__init__(
+            timeout=TIMEOUT_S if timeout is None else timeout,
+            max_body=MAX_BODY,
+            error_cls=DemoBrokerError,
+            too_large_msg="OKX Demo 回應超過大小上限，已中止",
+            conn_fail_prefix="連線 OKX Demo 失敗",
         )
-        try:
-            conn.request(method, target, body=body or None, headers=headers)
-            resp = conn.getresponse()
-            data = resp.read(MAX_BODY + 1)
-            if len(data) > MAX_BODY:
-                raise DemoBrokerError("OKX Demo 回應超過大小上限，已中止")
-            return resp.status, data
-        except DemoBrokerError:
-            raise
-        except Exception as exc:
-            raise DemoBrokerError(f"連線 OKX Demo 失敗（{type(exc).__name__}）") from None
-        finally:
-            conn.close()
 
 
 _RUN_KEY_SEQ = 0
@@ -279,7 +275,7 @@ def _next_run_key(tag: str) -> str:
 
 
 def _taipei_today(now_utc: datetime | None = None) -> str:
-    dt = now_utc or datetime.now(timezone.utc)
+    dt = now_utc or datetime.now(UTC)
     return dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d")
 
 
@@ -306,7 +302,7 @@ def resolve_credentials_path() -> Path:
         return portfolio_json
     if portfolio_txt.exists():
         return portfolio_txt
-    # 與 catos/okx_demo.py credentials_path() 相同順序（catos_lite 不 import catos）
+    # 與 catos/okx_demo.py credentials_path() 相同順序（保留組合引擎獨立尋址契約；底層解析與簽名共用 catos.okx_shared）
     main_raw = os.environ.get("CATOS_OKX_DEMO_CREDENTIALS")
     candidates = (
         [Path(main_raw)]
@@ -360,27 +356,28 @@ def resolve_main_bot_accounts_dir(override: Path | None = None) -> Path:
     return Path.home() / ".catos" / "okx-demo-accounts"
 
 
+def _raise_broker_cred_error(exc: CredentialParseError, resolved: Path) -> None:
+    if exc.code == "file_too_large":
+        raise DemoBrokerError(f"金鑰檔體積異常，已拒絕讀取：{resolved.name}") from None
+    if exc.code == "bad_encoding":
+        raise DemoBrokerError(f"金鑰檔編碼非 UTF-8/UTF-16：{resolved.name}") from None
+    if exc.code == "invalid_json":
+        raise DemoBrokerError(f"金鑰檔 JSON 解析失敗：{resolved.name}") from None
+    if exc.code == "json_missing_fields":
+        raise DemoBrokerError(f"JSON 金鑰檔須剛好包含 api_key、secret、passphrase（{resolved.name}）") from None
+    if exc.code == "text_missing_apikey":
+        raise DemoBrokerError(f"金鑰檔內找不到 apikey 欄位（{resolved.name}）") from None
+    if exc.code == "text_incomplete_set":
+        raise DemoBrokerError(f"金鑰檔第 {exc.index} 組缺少必要欄位（{resolved.name}）") from None
+    raise DemoBrokerError("金鑰檔格式不正確（欄位須為非空、無空白的可見英數字串）") from None
+
+
 def _parse_text_credentials(text: str, path: Path) -> list[DemoCredentials]:
-    sets: list[dict[str, str]] = []
-    for line in text.splitlines():
-        m = _CRED_LINE_RE.match(line)
-        if not m:
-            continue
-        key = _CRED_LABELS.get(re.sub(r"[ _-]", "", m.group(1)).lower())
-        if key is None:
-            continue
-        val = m.group(2).strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
-        # Any field order (OKX's newer export lists passphrase, apikey, secretkey); a repeated field starts the next set.
-        if not sets or key in sets[-1]:
-            sets.append({})
-        sets[-1][key] = val
-    if not sets:
-        raise DemoBrokerError(f"金鑰檔內找不到 apikey 欄位（{path.name}）")
-    for idx, entry in enumerate(sets, 1):
-        if set(entry) != {"api_key", "secret", "passphrase"}:
-            raise DemoBrokerError(f"金鑰檔第 {idx} 組缺少必要欄位（{path.name}）")
+    try:
+        sets = parse_text_credential_dicts(text, path)
+    except CredentialParseError as exc:
+        _raise_broker_cred_error(exc, path)
+        raise AssertionError("unreachable")  # pragma: no cover
     return [DemoCredentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 
@@ -394,30 +391,16 @@ def load_demo_credential_sets(path: Path | None = None) -> tuple[list[DemoCreden
         ) from None
     except OSError:
         raise DemoBrokerError(f"無法讀取 OKX Demo 金鑰檔：{resolved}") from None
-    if len(raw) > 16384:
-        raise DemoBrokerError(f"金鑰檔體積異常，已拒絕讀取：{resolved.name}")
     try:
-        text = raw.decode("utf-16") if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raise DemoBrokerError(f"金鑰檔編碼非 UTF-8/UTF-16：{resolved.name}") from None
-    if text.lstrip().startswith("{"):
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            raise DemoBrokerError(f"金鑰檔 JSON 解析失敗：{resolved.name}") from None
-        if not isinstance(obj, dict) or set(obj) != {"api_key", "secret", "passphrase"}:
-            raise DemoBrokerError(f"JSON 金鑰檔須剛好包含 api_key、secret、passphrase（{resolved.name}）")
-        return [DemoCredentials(obj["api_key"], obj["secret"], obj["passphrase"])], resolved
-    return _parse_text_credentials(text, resolved), resolved
+        sets = parse_credential_bytes(raw, resolved)
+    except CredentialParseError as exc:
+        _raise_broker_cred_error(exc, resolved)
+        raise AssertionError("unreachable")  # pragma: no cover
+    return [DemoCredentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets], resolved
 
 
-def _iso_stamp(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
-def _sign_okx(secret: str, timestamp: str, method: str, target: str, body: str) -> str:
-    digest = hmac.new(secret.encode("ascii"), (timestamp + method + target + body).encode("utf-8"), hashlib.sha256).digest()
-    return base64.b64encode(digest).decode("ascii")
+_iso_stamp = iso_stamp
+_sign_okx = sign_okx
 
 
 def _dec(val: Any, default: Decimal = ZERO) -> Decimal:
@@ -505,7 +488,7 @@ def align_carry_pair_orders(
     spot_px: Decimal,
     swap_px: Decimal,
     target_swap_notional_usdt: Decimal | None = None,
-    max_imbalance_pct: Decimal = D("5.0"),
+    max_imbalance_pct: Decimal = D("5.0"),  # noqa: B008
 ) -> tuple[QuantizedOrder, QuantizedOrder, bool, str]:
     """Quantize paired Spot + Swap carry legs DOWN together with exact precision.
 
@@ -564,7 +547,7 @@ class OkxDemoBroker:
         credentials: DemoCredentials,
         *,
         td_mode: str = "cross",
-        contract_leverage: Decimal = D("3"),
+        contract_leverage: Decimal = D("3"),  # noqa: B008
         sender: HttpSender | None = None,
         clock_ms: Callable[[], int] | None = None,
         sleep: Callable[[float], None] | None = None,
@@ -624,7 +607,7 @@ class OkxDemoBroker:
         headers = {
             "Accept": "application/json",
             "Content-Type": "application/json",
-            "x-simulated-trading": "1",
+            SIMULATED_HEADER[0]: SIMULATED_HEADER[1],
         }
         is_private = not path.startswith(_PUBLIC_PREFIXES)
         with self._gate:
@@ -646,14 +629,14 @@ class OkxDemoBroker:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoBrokerError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message
                 raise DemoBrokerError(f"OKX Demo 請求失敗（{type(exc).__name__}）") from None
             finally:
                 self._last_req = self._monotonic()
 
         try:
             parsed = json.loads(raw.decode("utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001
             raise DemoBrokerError(f"OKX Demo 回應非有效 JSON（HTTP {status}）") from None
         if not isinstance(parsed, dict):
             raise DemoBrokerError("OKX Demo 回應結構異常")
@@ -1488,7 +1471,7 @@ def refresh_market_snapshot_from_okx(
             )
 
         latest_day_ms = sorted_days[-1]
-        as_of_utc = datetime.fromtimestamp((latest_day_ms + DAY_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        as_of_utc = datetime.fromtimestamp((latest_day_ms + DAY_MS) / 1000, tz=UTC).strftime("%Y-%m-%d")
 
         daily_bars: dict[str, list[DailyBar]] = {}
         daily_closes: dict[str, list[Decimal]] = {}
@@ -1533,7 +1516,7 @@ def connect_okx_demo(
     *,
     path: Path | None = None,
     td_mode: str = "cross",
-    contract_leverage: Decimal = D("3"),
+    contract_leverage: Decimal = D("3"),  # noqa: B008
     sender: HttpSender | None = None,
     post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
     post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
@@ -1925,7 +1908,7 @@ class DemoExecutionStore:
         self,
         current_equity_usdt: Decimal,
         *,
-        disaster_daily_loss_pct: Decimal = D("20.0"),
+        disaster_daily_loss_pct: Decimal = D("20.0"),  # noqa: B008
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Clear disaster latch WITHOUT resetting same-day baseline; refuse if same-day loss still >= threshold.
@@ -2005,7 +1988,7 @@ class DemoExecutionStore:
         """
         if not cl_ord_id:
             return
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         ref_s = _fmt_dec(ref_px) if ref_px is not None and ref_px > ZERO else ""
         with self._connect() as conn:
             conn.execute(
@@ -2200,7 +2183,7 @@ class DemoExecutionStore:
 
     def record_order(self, order: OrderResult) -> None:
         """Idempotently record order result while NEVER regressing known filled_qty down on ambiguous UNKNOWN updates."""
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         with localcontext(ACCOUNTING_CTX), self._connect() as conn:
             existing = conn.execute(
                 "SELECT filled_qty, avg_px, fee_usdt, state FROM demo_orders WHERE cl_ord_id = ?",
@@ -2270,7 +2253,7 @@ class DemoExecutionStore:
         return inserted
 
     def log_event(self, level: str, title: str, detail: dict[str, Any] | None = None) -> None:
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO demo_events (ts_utc, level, title, detail_json) VALUES (?, ?, ?, ?)",
