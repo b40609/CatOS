@@ -12,7 +12,6 @@ import { isPreviewPickMode } from "@/adapters/showcase-mode";
 const rawRouteChunkLoaders = {
   v2Performance: () => import("@/v2/pages/V2PerformancePage"),
   v2IntelEngine: () => import("@/v2/pages/V2IntelEnginePage"),
-  performance: () => import("@/pages/performance"),
   risk: () => import("@/pages/risk"),
   strategies: () => import("@/pages/strategies"),
   settings: () => import("@/pages/settings"),
@@ -21,15 +20,10 @@ const rawRouteChunkLoaders = {
   validation: () => import("@/pages/validation"),
   proChart: () => import("@/pages/pro-chart"),
   radar: () => import("@/pages/radar"),
-  flows: () => import("@/pages/flows"),
-  news: () => import("@/pages/news"),
-  copy: () => import("@/pages/copy"),
   botStudio: () => import("@/pages/bot-studio"),
   aiLab: () => import("@/pages/ai-lab"),
   researchLab: () => import("@/pages/research-lab"),
-  account: () => import("@/pages/account"),
   strategyDetail: () => import("@/pages/strategy-detail"),
-  intelHub: () => import("@/pages/intel-hub"),
 } as const;
 
 export type RouteLoaderKey = keyof typeof rawRouteChunkLoaders;
@@ -53,7 +47,6 @@ function memoLoader<K extends RouteLoaderKey>(key: K): () => LoaderReturn<K> {
 export const routeChunkLoaders = {
   v2Performance: memoLoader("v2Performance"),
   v2IntelEngine: memoLoader("v2IntelEngine"),
-  performance: memoLoader("performance"),
   risk: memoLoader("risk"),
   strategies: memoLoader("strategies"),
   settings: memoLoader("settings"),
@@ -62,15 +55,10 @@ export const routeChunkLoaders = {
   validation: memoLoader("validation"),
   proChart: memoLoader("proChart"),
   radar: memoLoader("radar"),
-  flows: memoLoader("flows"),
-  news: memoLoader("news"),
-  copy: memoLoader("copy"),
   botStudio: memoLoader("botStudio"),
   aiLab: memoLoader("aiLab"),
   researchLab: memoLoader("researchLab"),
-  account: memoLoader("account"),
   strategyDetail: memoLoader("strategyDetail"),
-  intelHub: memoLoader("intelHub"),
 } as const;
 
 let v2ShellMode = false;
@@ -85,8 +73,8 @@ export function getRoutePrefetchMode(): "v1" | "v2" {
 }
 
 const PATH_TO_LOADER_BASE: Record<string, RouteLoaderKey> = {
-  "/performance": "performance",
-  "/review": "performance",
+  "/performance": "v2Performance",
+  "/review": "v2Performance",
   "/risk": "risk",
   "/live": "risk",
   "/logs": "risk",
@@ -100,22 +88,18 @@ const PATH_TO_LOADER_BASE: Record<string, RouteLoaderKey> = {
   "/pro-chart": "proChart",
   "/radar": "radar",
   "/markets": "radar",
-  "/flows": "flows",
-  "/news": "news",
-  "/copy": "copy",
   "/bot-studio": "botStudio",
   "/ai-lab": "aiLab",
   "/research-lab": "researchLab",
-  "/account": "account",
-  "/intel-hub": "intelHub",
+  "/intel-hub": "v2IntelEngine",
   "/intel-v2": "v2IntelEngine",
   "/intel-v2/cards": "v2IntelEngine",
   "/intel-v2/proof": "v2IntelEngine",
   "/intel-v2/options": "v2IntelEngine",
   "/intel-v2/onchain": "v2IntelEngine",
-  "/macro": "intelHub",
-  "/derivatives": "intelHub",
-  "/us-stocks": "intelHub",
+  "/macro": "v2IntelEngine",
+  "/derivatives": "v2IntelEngine",
+  "/us-stocks": "v2IntelEngine",
 };
 
 const prefetchedChunks = new Set<RouteLoaderKey>();
@@ -171,7 +155,7 @@ export function prefetchRoute(rawPath: string): void {
   if (now - prev < 15_000) return;
   prefetchedDataAt.set(path, now);
 
-  if (path === "/" || path === "/performance" || path === "/review" || path === "/account" || path.startsWith("/strategy/")) {
+  if (path === "/" || path === "/performance" || path === "/review" || path.startsWith("/strategy/")) {
     prefetchInstances();
   } else if (path === "/strategies" || path === "/demo-bot" || path === "/bots") {
     prefetchInstances();
