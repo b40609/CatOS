@@ -18,24 +18,38 @@ each of them reads; it is not a ledger. Each Bot's ledger keeps its own latch
   resetting the switch means the user deliberately deletes both files. Only an
   engage creates the sidecar; a clear never does.
 - Engaging works on a missing or emptied record file too: it starts a new
-  chain with the engage record. A running run remembers the last record it
-  saw at start and stops when that record is no longer at its place (a new
-  chain), so delete-engage-clear within one check interval still stops it.
+  chain with the engage record. A running run (``Watch``) tracks the highest
+  record count, full-line SHA-256 prefix and chain-head hash it has observed,
+  and latches halted if the count ever drops (trailing whole lines deleted) or
+  any previously seen prefix record changes (a new chain), so delete-engage-clear
+  or truncating back to an earlier clear record still stops it.
   A file with damaged content cannot be appended to (that would hide the
   evidence); it already reads as engaged and stops every run.
+- Known limitations (2026-12-10 CatOS-C2 decision (b)+(c)):
+  1. There is no external anchor across process restarts: a fresh ``read_records`` /
+     ``status`` / ``Watch`` after all processes restart has no memory of whole
+     trailing lines deleted while offline if the remaining prefix still ends on a
+     valid ``clear`` record.
+  2. Within a single ``Watch.check()`` interval, an ``engage`` appended and
+     immediately deleted whole-line before the next ``check()`` leaves the file
+     byte-identical to the last observed ``clear`` chain head and cannot be
+     detected in-memory.
+  Like strategy approvals, this file is a local procedural guard rather than a
+  hostile-tamper security boundary; an external anchor will be evaluated before
+  live trading.
 
 ``CATOS_KILL_SWITCH`` overrides the path for isolated tests and self-tests.
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 
 from catos import research_catalog
 
@@ -80,6 +94,10 @@ def _sha256(data):
 
 def _record_id(record):
     return _sha256(canonical({k: v for k, v in record.items() if k != "record_id"}).encode("utf-8"))[:32]
+
+
+def _line_sha256(record):
+    return _sha256(canonical(record).encode("utf-8") + b"\n")
 
 
 def valid_reason(value):
@@ -251,7 +269,7 @@ def _append(path, action, actor, reason, request_id, records):
     prev = _sha256(path.read_bytes().split(b"\n")[-2] + b"\n") if records else GENESIS
     record = {"schema": SCHEMA, "schema_version": SCHEMA_VERSION, "prev_sha256": prev, "action": action,
               "actor": actor, "reason": reason, "request_id": request_id,
-              "created_at": datetime.now(timezone.utc).isoformat()}
+              "created_at": datetime.now(UTC).isoformat()}
     record["record_id"] = _record_id(record)
     _check(record, prev, bool(records) and records[-1]["action"] == "engage")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -335,10 +353,19 @@ class Watch:
     """Per-run check before every bar.
 
     Fires on the engaged state, on any engage written after the run started
-    (even if it was cleared since) and on any doubt about the file. The file is
-    re-read only when its size or modification time, or the presence of its
-    ``.lock`` sidecar, changed (a run started on a fresh install still sees an
+    (even if it was cleared since), on any drop below the highest record count
+    observed during the Watch's lifetime, on any rewrite of the previously seen
+    record prefix / chain-head hash, and on any doubt about the file. Once
+    fired, the Watch latches and never self-recovers on later ``check()`` calls.
+
+    The file is re-read only when its size, mtime, ctime or the presence of its
+    ``.lock`` sidecar changed (a run started on a fresh install still sees an
     engaged-then-deleted file: the sidecar stays).
+
+    Known limitations (procedural guard, external anchor deferred to pre-live):
+    no external memory across process restarts, and an engage written and
+    deleted whole-line within a single ``check()`` interval before being
+    observed leaves the file identical to the prior clear state.
     """
 
     def __init__(self, path=None):
@@ -352,23 +379,26 @@ class Watch:
         if records and records[-1]["action"] == "engage":
             raise KillSwitchError("kill_switch_engaged")
         self.start_count = len(records)
-        # The chain this run started on: a new chain (file deleted or emptied, then
-        # re-engaged) has a different record here even with the same length.
+        self.max_count = len(records)
+        self.seen_prefix = tuple(_line_sha256(r) for r in records)
+        self.chain_head = self.seen_prefix[-1] if self.seen_prefix else GENESIS
+        # Compatibility attribute for the chain tip record_id at startup.
         self.anchor = records[-1]["record_id"] if records else None
         self._stamp = stamp
         self.fired = None
+        self.error = None
         self.actor = "kill-switch"  # ledger audit actor; "kill-switch-http"/"-cli" once fired
 
     def _stat(self):
         try:
             info = self.path.stat()
-            record = (info.st_size, info.st_mtime_ns)
+            record = (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
         except FileNotFoundError:
             record = None
         return (record, lock_path(self.path).exists())
 
     def check(self):
-        """None while clear; else the evidence string ("kill-switch-<record_id>" or the error)."""
+        """None while clear; else the latched evidence ("kill-switch-<record_id>" or "kill-switch-unreadable")."""
         if self.fired is not None:
             return self.fired
         try:
@@ -380,10 +410,19 @@ class Watch:
             self.fired = "kill-switch-unreadable"
             self.error = str(error)
             return self.fired
-        if len(records) < self.start_count or (
-                self.start_count and records[self.start_count - 1]["record_id"] != self.anchor):
+        hashes = tuple(_line_sha256(r) for r in records)
+        common = min(len(hashes), len(self.seen_prefix))
+        if hashes[:common] != self.seen_prefix[:common]:
             self.fired = "kill-switch-unreadable"
+            self.error = "kill_switch_prefix_rewritten"
             return self.fired
+        if len(records) < self.max_count:
+            self.fired = "kill-switch-unreadable"
+            self.error = "kill_switch_records_truncated"
+            return self.fired
+        self.max_count = len(records)
+        self.seen_prefix = hashes
+        self.chain_head = hashes[-1] if hashes else GENESIS
         engaged = [r for r in records[self.start_count:] if r["action"] == "engage"]
         if engaged:
             self.fired = "kill-switch-" + engaged[0]["record_id"]

@@ -5,10 +5,11 @@
 用 Fraction 重算的參考模型、守恆律或變形關係，不抄被測程式的算式。亂數固定種子。
 零網路、只寫暫存目錄、不讀任何金鑰檔。
 
-找到反例的條目標成 expectedFailure 並帶缺陷代號，凍結期只記錄、不改正式程式：
-  CatOS-C1-reversal-initial-margin  回測的反手成交不檢查初始保證金
-  CatOS-C2-kill-switch-tail         已觸發的總開關紀錄刪掉尾端整行後讀成未觸發
-稽核報告：狀態 repo 的 CatOS/reports/2026-12-09-全專案唯讀稽核與1218後提案.md
+2026-12-09 稽核找到 2 個反例（報告：狀態 repo 的 CatOS/reports/2026-12-09-全專案唯讀稽核與1218後提案.md），
+2026-12-10 依使用者定案修復：
+  CatOS-C1-reversal-initial-margin  已採修法 (b) reversal_close_only 修復並轉為正式性質測試
+  CatOS-C2-kill-switch-tail         已採修法 (b)+(c) 強化 Watch 執行中尾端整行刪除與前綴改寫偵測；
+                                    靜態無 Watch 單次讀檔無外部錨點列為已知限制（保留 expectedFailure）
 """
 
 from __future__ import annotations
@@ -20,7 +21,15 @@ from decimal import Context, Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 
-from catos import ipc, kill_switch, protection, research, research_costs, risk
+from catos import (
+    ipc,
+    kill_switch,
+    protection,
+    research,
+    research_costs,
+    research_trades,
+    risk,
+)
 
 D = Decimal
 F = Fraction
@@ -307,7 +316,82 @@ class KillSwitchFile(unittest.TestCase):
             self.assertIsNotNone(watch.check(), action)
             self.assertIsNotNone(watch.check())  # 觸發後不會自己恢復
 
-    @unittest.expectedFailure  # CatOS-C2-kill-switch-tail：雜湊鏈沒有外部錨點，尾端整行消失驗不出來
+    def test_watch_latches_on_trailing_record_deletion_and_prefix_rewrite_in_flight(self):
+        """CatOS-C2 修法 (b)：Watch 執行期間若尾端整行被刪（筆數低於已見最大筆數，含觸發／解除／再觸發後刪行）
+        或已見前綴被改寫成同長／更長的新鏈，立即判為異常並鎖存停機，事後還原檔案也不會自行恢復。
+        """
+        rng = random.Random(SEED + 9)
+        truncated_cases = post_start_tail_drop = prefix_rewritten = 0
+        for case in range(60):
+            for leftover in (self.path, kill_switch.lock_path(self.path)):
+                leftover.unlink(missing_ok=True)
+            mode = case % 3
+            if mode == 0:
+                # 啟動前已有 2～4 輪正常觸發／解除；執行中再觸發後被刪掉尾端整行退回較早的 clear 鏈
+                rounds = rng.randrange(2, 5)
+                for idx in range(rounds):
+                    kill_switch.engage(reason=f"pre-e-{idx}", actor=rng.choice(("cli", "http")), path=self.path)
+                    kill_switch.clear(reason=f"pre-c-{idx}", actor="cli", confirm="解除", path=self.path)
+                original = self.path.read_bytes()
+                watch = kill_switch.Watch(self.path)
+                self.assertEqual(watch.max_count, rounds * 2)
+                self.assertIsNone(watch.check())
+                kill_switch.engage(reason="in-flight-engage", actor="demo-bot", path=self.path)
+                lines = self.path.read_bytes().split(b"\n")[:-1]
+                keep_pairs = rng.randrange(1, rounds)
+                self.path.write_bytes(b"\n".join(lines[:keep_pairs * 2]) + b"\n")
+                self.assertFalse(kill_switch.status(self.path)["engaged"])
+                self.assertEqual(watch.check(), "kill-switch-unreadable")
+                self.assertEqual(watch.error, "kill_switch_records_truncated")
+                self.path.write_bytes(original)  # 還原檔案仍維持鎖存停機
+                self.assertEqual(watch.check(), "kill-switch-unreadable")
+                truncated_cases += 1
+            elif mode == 1:
+                # 啟動後發生「先正常觸發／解除／再觸發」，隨即尾端最後一行觸發被整行刪掉（靜態讀成 clear）
+                pre_rounds = rng.randrange(0, 3)
+                for idx in range(pre_rounds):
+                    kill_switch.engage(reason=f"p-{idx}", actor="cli", path=self.path)
+                    kill_switch.clear(reason=f"q-{idx}", actor="cli", confirm="解除", path=self.path)
+                original = self.path.read_bytes() if self.path.exists() else None
+                watch = kill_switch.Watch(self.path)
+                first_eng, _ = kill_switch.engage(reason="run-e1", actor="http", path=self.path)
+                kill_switch.clear(reason="run-c1", actor="cli", confirm="解除", path=self.path)
+                kill_switch.engage(reason="run-e2", actor="demo-bot", path=self.path)
+                lines = self.path.read_bytes().split(b"\n")[:-1]
+                self.path.write_bytes(b"\n".join(lines[:-1]) + b"\n")  # 刪掉尾端 run-e2，靜態 status 為未觸發
+                self.assertFalse(kill_switch.status(self.path)["engaged"])
+                fired = watch.check()
+                self.assertEqual(fired, "kill-switch-" + first_eng["record_id"])
+                self.assertEqual(watch.max_count, pre_rounds * 2 + 2)
+                if original is not None:
+                    self.path.write_bytes(original)  # 事後再刪回啟動時的長度也不會恢復
+                self.assertEqual(watch.check(), fired)
+                post_start_tail_drop += 1
+            else:
+                # 歷史前綴被改寫成同長度或更長的新合法 clear 鏈（含同 byte 長度原因字串）
+                rounds = rng.randrange(1, 4)
+                for idx in range(rounds):
+                    kill_switch.engage(reason=f"old-{idx}", actor="cli", path=self.path)
+                    kill_switch.clear(reason=f"clr-{idx}", actor="cli", confirm="解除", path=self.path)
+                original = self.path.read_bytes()
+                watch = kill_switch.Watch(self.path)
+                self.path.unlink()
+                new_rounds = rounds + rng.choice((0, 1))
+                for idx in range(new_rounds):
+                    kill_switch.engage(reason=f"new-{idx}", actor="cli", path=self.path)
+                    kill_switch.clear(reason=f"rst-{idx}", actor="cli", confirm="解除", path=self.path)
+                self.assertFalse(kill_switch.status(self.path)["engaged"])
+                self.assertGreaterEqual(len(kill_switch.read_records(self.path)), watch.max_count)
+                self.assertEqual(watch.check(), "kill-switch-unreadable")
+                self.assertEqual(watch.error, "kill_switch_prefix_rewritten")
+                self.path.write_bytes(original)
+                self.assertEqual(watch.check(), "kill-switch-unreadable")
+                prefix_rewritten += 1
+        self.assertEqual((truncated_cases, post_start_tail_drop, prefix_rewritten), (20, 20, 20))
+
+    # CatOS-C2-kill-switch-tail：2026-12-10 定案採修法 (b)+(c)——執行中已由 Watch 追蹤最大筆數與前綴指紋擋下（見上支測試）；
+    # 靜態無 Watch 單次讀檔無外部錨點（重啟後無外部記憶）列為已知限制，定位為程序防呆，外部錨點待實盤前評估。
+    @unittest.expectedFailure
     def test_dropping_whole_trailing_records_cannot_turn_an_engaged_switch_clear(self):
         kill_switch.engage(reason="first", actor="cli", path=self.path)
         kill_switch.clear(reason="resume", actor="cli", confirm="解除", path=self.path)
@@ -467,12 +551,15 @@ class ResearchLedger(unittest.TestCase):
             replay.apply(trade.quantity, trade.price)
             self.assertEqual(F(trade.position_after), replay.position)
             self.assertLess(abs(F(trade.realized_pnl) - (replay.realized - realized_before)), tolerance)
-            if config.margin is not None and abs(replay.position) > abs(before):
-                # 讓部位變大的成交：成交後權益（以開盤價估值）不低於該檔位的初始保證金
+            if config.margin is not None and (abs(replay.position) > abs(before) or before * replay.position < 0):
+                # 讓部位變大或反手開反向倉的成交：成交後權益（以開盤價估值）不低於該檔位的初始保證金
                 tier = next(t for t in config.margin.tiers if abs(replay.position) <= F(t.max_contracts))
                 equity = (F(views[trade.time_ms].balance) + F(trade.realized_pnl) - F(trade.fee)
                           + replay.position * per_contract * (F(bar.open) - replay.average))
-                required = abs(replay.position) * per_contract * F(bar.open) * F(tier.initial_rate)
+                rate = F(tier.initial_rate)
+                if config.margin.leverage is not None:
+                    rate = max(rate, F(1) / F(config.margin.leverage))
+                required = abs(replay.position) * per_contract * F(bar.open) * rate
                 self.assertGreaterEqual(equity + tolerance, required)
         liquidation = result.liquidation
         if liquidation is not None:
@@ -558,17 +645,18 @@ class ResearchLedger(unittest.TestCase):
             self.assertGreaterEqual(breakdown.fees, 0)
             self.assertGreaterEqual(breakdown.slippage, 0)
 
-    @unittest.expectedFailure  # CatOS-C1-reversal-initial-margin
     def test_a_reversal_needs_the_same_initial_margin_as_opening_from_flat(self):
-        """同一個結果部位、同樣的成交後權益，從空手開出去會被拒，反手過去也應該被拒。
+        """CatOS-C1（2026-12-10 修法 b reversal_close_only）：反手先平倉歸 0，平倉後權益不足開反向倉時只平倉並記錄拒單。
 
         10 張多單（均價 100、餘額 100）跌到 96 後權益剩 60，還沒到強平線（48）。這時反手成
-        10 張空單需要初始保證金 96；空手帶 60 開同一筆會被拒（對照組），反手卻直接成交。
+        10 張空單需要初始保證金 96；平倉歸 0 後權益 60 不足 96，應只平倉歸 0、不開反向倉，且拒單紀錄與空手對照組一致。
+        另驗含手續費、滑價與 tick 不利取整之精確邊界（含縮小尺寸反手與超最大檔位）。
         """
         spec = research.ContractSpec("TEST-USDT-SWAP", D(1), D(1), D(1), D(1))
         margin = research.MarginModel((research.MarginTier(1, D(1_000), D("0.05"), D("0.10")),), "b" * 64)
 
-        def flat(index, price):
+        def flat(index, price, *, tick_spec=spec):
+            _ = tick_spec
             return research.Candle(T0 + index * TF, D(price), D(price), D(price), D(price))
 
         control = research.backtest(
@@ -582,9 +670,155 @@ class ResearchLedger(unittest.TestCase):
             strategy=lambda: _Script([D(10), D(-10)]), candles=bars,
             config=research.BacktestConfig(spec, TF, D(100), D(0), D(0), (), margin))
         self.assertIsNone(reversal.liquidation)
-        # 兩種修法都算修好：整筆拒絕（留著 10 張多單），或只平倉不開反向（歸 0）。
-        # 不該出現的是權益 60 卻開成需要 96 初始保證金的 10 張空單，現況正是這樣。
-        self.assertNotEqual(reversal.equity_curve[-1].position, D(-10))
+        self.assertEqual([t.position_after for t in reversal.trades], [D(10), D(0)])
+        self.assertEqual(reversal.equity_curve[-1].position, D(0))
+        self.assertEqual(reversal.margin_rejection_count, 1)
+        rej, ctrl_rej = reversal.margin_rejections[0], control.margin_rejections[0]
+        self.assertEqual((rej.position, rej.target_position, rej.fill_price, rej.reason,
+                          rej.equity_after, rej.required_initial_margin),
+                         (D(0), ctrl_rej.target_position, ctrl_rej.fill_price, ctrl_rej.reason,
+                          ctrl_rej.equity_after, ctrl_rej.required_initial_margin))
+
+        # 手續費 0.1% + 滑價 10 bps + 0.1 tick 不利取整精確邊界（縮小尺寸反手 +10 -> -8）：
+        # Bar 1 open 100 買 +10 -> 100.1，費 1.001；Bar 2 open 97 賣平 -10 -> floor(97*0.999, 0.1)=96.9，
+        # 平倉損益 -32.0、平倉費 0.969（平倉後權益 = B0 - 33.97）；再開 -8 費 0.7752、order loss 0.8，
+        # 開倉估值權益 = B0 - 35.5452，所需初始保證金 = 8 * 97 * 0.10 = 77.6 -> 臨界 B0 = 113.1452。
+        fine_spec = research.ContractSpec("TEST-USDT-SWAP", D("1"), D("0.1"), D("1"), D("1"))
+        fine_margin = research.MarginModel((research.MarginTier(1, D("20"), D("0.02"), D("0.10")),), "c" * 64)
+        fine_bars = (
+            research.Candle(T0, D("100"), D("100"), D("100"), D("100")),
+            research.Candle(T0 + TF, D("100"), D("100.5"), D("97"), D("97")),
+            research.Candle(T0 + 2 * TF, D("97"), D("97.5"), D("96.5"), D("97")),
+            research.Candle(T0 + 3 * TF, D("97"), D("97"), D("97"), D("97")),
+        )
+        exact_ok = research.backtest(
+            strategy=lambda: _Script([D(10), D(-8)]), candles=fine_bars,
+            config=research.BacktestConfig(fine_spec, TF, D("113.1452"), D("0.001"), D("10"), (), fine_margin))
+        self.assertEqual((exact_ok.margin_rejection_count, [t.position_after for t in exact_ok.trades]),
+                         (0, [D(10), D(-8)]))
+
+        one_short = research.backtest(
+            strategy=lambda: _Script([D(10), D(-8)]), candles=fine_bars,
+            config=research.BacktestConfig(fine_spec, TF, D("113.1451"), D("0.001"), D("10"), (), fine_margin))
+        self.assertEqual((one_short.margin_rejection_count, [t.position_after for t in one_short.trades]),
+                         (1, [D(10), D(0)]))
+        short_rej = one_short.margin_rejections[0]
+        self.assertEqual((short_rej.position, short_rej.target_position, short_rej.fill_price,
+                          short_rej.equity_after, short_rej.required_initial_margin, short_rej.reason),
+                         (D(0), D(-8), D("96.9"), D("77.5999"), D("77.6"), "insufficient_initial_margin"))
+
+        above_tier = research.backtest(
+            strategy=lambda: _Script([D(10), D(-21)]), candles=fine_bars,
+            config=research.BacktestConfig(fine_spec, TF, D("10000"), D("0.001"), D("10"), (), fine_margin))
+        self.assertEqual((above_tier.margin_rejection_count, [t.position_after for t in above_tier.trades]),
+                         (1, [D(10), D(0)]))
+        self.assertEqual((above_tier.margin_rejections[0].position, above_tier.margin_rejections[0].target_position,
+                          above_tier.margin_rejections[0].reason),
+                         (D(0), D(-21), "above_max_tier"))
+
+    def test_reversals_match_flat_reopen_oracle_and_preserve_money_and_cost_invariants(self):
+        """性質測試：任何反手決策的結果必等價於「先平倉歸 0 後從空手開反向目標」，且守恆與成本拆解精確成立。"""
+        rng = random.Random(SEED + 10)
+        tolerance = F(1, 10**30)
+        per_contract = F(SPEC.base_per_contract)
+        close_only_hits = full_reversals = above_tier_hits = costed_close_only = 0
+        for _case in range(240):
+            bars = _bars(rng, 5, swing=16_000)
+            fee_rate = D(rng.choice(("0", "0.0005", "0.001")))
+            slip_bps = D(rng.choice(("0", "3", "10")))
+            balance = D(rng.choice((120, 200, 350, 600, 1_500, 5_000)))
+            first_qty = D(rng.choice((-25, -15, -10, -4, 4, 10, 15, 25)))
+            opp_sign = -1 if first_qty > 0 else 1
+            opp_mag = rng.choice((abs(int(first_qty)) // 2 or 1, abs(int(first_qty)),
+                                  abs(int(first_qty)) + 8, 105))
+            second_qty = D(opp_sign * opp_mag)
+            after_qty = rng.choice((None, D(0), D(opp_sign * 2)))
+            funding = _funding(rng, bars)
+            config = research.BacktestConfig(SPEC, TF, balance, fee_rate, slip_bps, funding, MARGIN)
+            targets = [first_qty, second_qty, after_qty, None, None]
+            result = research.backtest(strategy=lambda t=targets: _Script(list(t)), candles=bars, config=config)
+            self._check(bars, config, result)
+            research_trades.trade_stats(result)
+
+            # 成本拆解恆等式，以及同成交部位路徑在零成本無保證金重跑下之價格損益對帳
+            breakdown = research_costs.cost_breakdown(result, bars, D(1))
+            self.assertLess(
+                abs(F(breakdown.net_pnl) - (F(breakdown.price_pnl) - F(breakdown.fees) - F(breakdown.slippage)
+                    - F(breakdown.funding_paid) - F(breakdown.liquidation_cost))),
+                tolerance,
+            )
+            if result.liquidation is None:
+                by_bar = {t.time_ms: t.position_after for t in result.trades}
+                pos = ZERO
+                realized_script = []
+                for index in range(len(bars) - 1):
+                    next_open_ms = bars[index + 1].open_time_ms
+                    if next_open_ms in by_bar:
+                        pos = by_bar[next_open_ms]
+                        realized_script.append(pos)
+                    else:
+                        realized_script.append(None)
+                free_cfg = research.BacktestConfig(SPEC, TF, balance, D(0), D(0), ())
+                free_run = research.backtest(strategy=lambda s=realized_script: _Script(list(s)),
+                                             candles=bars, config=free_cfg)
+                self.assertEqual([t.position_after for t in free_run.trades],
+                                 [t.position_after for t in result.trades])
+                self.assertLess(abs(F(breakdown.price_pnl) - F(free_run.performance.net_pnl)), tolerance)
+
+            # 若第一筆開倉成功且在 Bar 2 開盤未先被強平，獨立用空手對照組驗證 Bar 2 的反手裁決
+            bar2_ms = bars[2].open_time_ms
+            opened = any(t.time_ms == bars[1].open_time_ms and t.position_after == first_qty for t in result.trades)
+            liq_before_or_at_open = (
+                result.liquidation is not None
+                and (result.liquidation.time_ms < bar2_ms
+                     or (result.liquidation.time_ms == bar2_ms and result.liquidation.trigger == "open"))
+            )
+            if not opened or liq_before_or_at_open:
+                continue
+            entry_trade = result.trades[0]
+            paid_before = sum((F(p.amount_paid) for p in result.funding if p.time_ms <= bar2_ms), F(0))
+            # 獨立計算 Bar 2 開盤把 first_qty 平倉歸 0 後的精確餘額
+            close_dir = 1 if -first_qty > 0 else -1
+            raw_close = F(bars[2].open) * (1 + close_dir * F(slip_bps) / 10_000)
+            steps = raw_close / F(SPEC.tick_size)
+            tick_steps = -((-steps.numerator) // steps.denominator) if close_dir > 0 else steps.numerator // steps.denominator
+            close_price = F(tick_steps) * F(SPEC.tick_size)
+            close_fee = abs(F(first_qty)) * per_contract * close_price * F(fee_rate)
+            close_pnl = F(first_qty) * per_contract * (close_price - F(entry_trade.price))
+            flat_balance_f = F(balance) - F(entry_trade.fee) - paid_before + close_pnl - close_fee
+            if flat_balance_f <= 0:
+                continue
+            flat_balance_d = (D(flat_balance_f.numerator) / D(flat_balance_f.denominator)).quantize(D("1e-18"))
+            ctrl_bars = (bars[1], bars[2], bars[3])
+            ctrl_cfg = research.BacktestConfig(SPEC, TF, flat_balance_d, fee_rate, slip_bps, (), MARGIN)
+            control = research.backtest(strategy=lambda q=second_qty: _Script([q]), candles=ctrl_bars, config=ctrl_cfg)
+            bar2_trades = [t for t in result.trades if t.time_ms == bar2_ms and (
+                result.liquidation is None or t is not result.trades[-1])]
+            bar2_rejs = [r for r in result.margin_rejections if r.time_ms == bar2_ms]
+            self.assertEqual(len(bar2_trades), 1)
+            if control.margin_rejection_count == 0:
+                self.assertEqual(bar2_trades[0].position_after, second_qty)
+                self.assertEqual(len(bar2_rejs), 0)
+                full_reversals += 1
+            else:
+                self.assertEqual((bar2_trades[0].quantity, bar2_trades[0].position_after), (-first_qty, ZERO))
+                self.assertEqual(len(bar2_rejs), 1)
+                crej, rrej = control.margin_rejections[0], bar2_rejs[0]
+                self.assertEqual((rrej.position, rrej.target_position, rrej.fill_price, rrej.reason),
+                                 (ZERO, second_qty, crej.fill_price, crej.reason))
+                if rrej.reason == "above_max_tier":
+                    self.assertIsNone(rrej.required_initial_margin)
+                    above_tier_hits += 1
+                else:
+                    self.assertEqual(rrej.required_initial_margin, crej.required_initial_margin)
+                    self.assertLess(abs(F(rrej.equity_after) - F(crej.equity_after)), F(1, 10**15))
+                close_only_hits += 1
+                if fee_rate > 0 and slip_bps > 0:
+                    costed_close_only += 1
+        self.assertGreater(full_reversals, 20)
+        self.assertGreater(close_only_hits, 20)
+        self.assertGreater(above_tier_hits, 5)
+        self.assertGreater(costed_close_only, 5)
 
 
 if __name__ == "__main__":

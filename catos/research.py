@@ -5,24 +5,29 @@ Prices and sizes must already be Decimal; timestamps and counts are integers.
 
 An optional MarginModel (config.margin) adds single-contract cross margin in net
 mode from OKX position tiers: initial-margin checks on fills that grow the
-position, and a liquidation check at each bar's adverse extreme. Formulas and
-their OKX sources are in docs/research-margin-model.md.
+position or reverse sign (closing to zero only when the opposite leg lacks
+initial margin or exceeds the last tier), and a liquidation check at each bar's
+adverse extreme. Formulas and their OKX sources are in docs/research-margin-model.md.
 """
 
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import (
-    Context, Decimal, FloatOperation, ROUND_CEILING, ROUND_FLOOR,
-    ROUND_HALF_EVEN, localcontext,
+    ROUND_CEILING,
+    ROUND_FLOOR,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    FloatOperation,
+    localcontext,
 )
-import re
-from typing import Callable, Iterable
 
-
-ZERO = Decimal("0")
-ONE = Decimal("1")
-HUNDRED = Decimal("100")
-BPS = Decimal("10000")
+ZERO = Decimal(0)
+ONE = Decimal(1)
+HUNDRED = Decimal(100)
+BPS = Decimal(10000)
 _CONTEXT = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 _CONTEXT.traps[FloatOperation] = True
 
@@ -284,14 +289,21 @@ _ASSUMPTIONS = (
 )
 _MARGIN_ASSUMPTIONS = (
     "Single-contract cross margin, net mode, OKX position tiers; no Guardian or live order state machine.",
-    "Liquidation when equity <= maintenance margin + fee_rate liquidation fee at the bar's adverse extreme "
-    "(low for longs, high for shorts); trade prices stand in for the mark price.",
+    (
+        "Liquidation when equity <= maintenance margin + fee_rate liquidation fee at the bar's adverse extreme "
+        "(low for longs, high for shorts); trade prices stand in for the mark price."
+    ),
     "A position the open gapped through is liquidated at the open before any fill; the pending intent is void.",
-    "Liquidation fills at the tick-rounded liquidation price (the open if it gapped through), charges the "
-    "liquidation fee and a tier-MMR clearance fee, floors equity at 0 and stops trading; "
-    "tier 3+ is not reduced in steps.",
-    "Fills that grow the position are rejected when post-fill equity, valued at the open (mark stand-in, so "
-    "slippage counts as order loss), is below the tier initial margin there.",
+    (
+        "Liquidation fills at the tick-rounded liquidation price (the open if it gapped through), charges the "
+        "liquidation fee and a tier-MMR clearance fee, floors equity at 0 and stops trading; "
+        "tier 3+ is not reduced in steps."
+    ),
+    (
+        "Fills that grow the position are rejected when post-fill equity, valued at the open (mark stand-in, so "
+        "slippage counts as order loss), is below the tier initial margin there; reversals close the old position "
+        "to zero first and leave it flat (recording the rejected opposite target) when the opening leg cannot pass."
+    ),
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -441,28 +453,41 @@ class _Ledger:
         return Trade(bar.open_time_ms, intent.decision_time_ms, delta, price, fee, realized, target)
 
     def margin_rejection(self, intent: Intent, bar: Candle, execution) -> MarginRejection | None:
-        """Initial-margin check for a fill that grows |position|; reductions always pass.
+        """Initial-margin check for a fill that grows |position| or reverses sign; reductions always pass.
 
-        The bar open stands in for the mark price: post-fill equity is valued
-        there, so the slippage between the open and the fill price counts as the
-        order loss OKX charges against an opening order.
+        A reversal is evaluated as closing the existing position to zero first
+        (settling its realized PnL, fee and slippage) and then checking initial
+        margin for the new opposite target from flat. The bar open stands in for
+        the mark price: post-fill equity is valued there, so the slippage
+        between the open and the fill price counts as the order loss OKX charges
+        against an opening order.
         """
         margin = self.config.margin
         target = intent.target_position
-        if margin is None or abs(target) <= abs(self.position):
+        reversal = self.position * target < ZERO
+        if margin is None or (not reversal and abs(target) <= abs(self.position)):
             return None
         _, price, fee, realized, average = execution
         per_contract = self.config.contract.base_per_contract
+        if reversal:
+            _, _, close_fee, close_realized, _ = self.execution(ZERO, bar)
+            flat_equity = self.balance + close_realized - close_fee
+            open_fee = abs(target) * per_contract * price * self.config.fee_rate
+            post_balance = flat_equity - open_fee
+            rejection_position = ZERO
+        else:
+            post_balance = self.balance + realized - fee
+            rejection_position = self.position
         tier = margin.tier_for(abs(target))
         if tier is None:
-            return MarginRejection(intent.decision_time_ms, bar.open_time_ms, self.position, target, price,
+            return MarginRejection(intent.decision_time_ms, bar.open_time_ms, rejection_position, target, price,
                                    "above_max_tier", None, None)
         mark = bar.open
-        equity = self.balance + realized - fee + target * per_contract * (mark - average)
+        equity = post_balance + target * per_contract * (mark - average)
         required = abs(target) * per_contract * mark * margin.initial_rate(tier)
         if equity >= required:
             return None
-        return MarginRejection(intent.decision_time_ms, bar.open_time_ms, self.position, target, price,
+        return MarginRejection(intent.decision_time_ms, bar.open_time_ms, rejection_position, target, price,
                                "insufficient_initial_margin", equity, required)
 
     def liquidation_price(self, price: Decimal, reference: Decimal):
@@ -603,11 +628,14 @@ def backtest(
                     trades.append(trade)
                     pending = None
             if pending is not None:
+                reversal = ledger.position * pending.target_position < ZERO
                 execution = ledger.execution(pending.target_position, bar)
                 rejection = ledger.margin_rejection(pending, bar, execution)
                 if rejection is None:
                     trades.append(ledger.fill(pending, bar, execution))
                 else:
+                    if reversal:
+                        trades.append(ledger.fill(Intent(pending.decision_time_ms, ZERO), bar))
                     rejection_count += 1
                     if len(rejections) < MAX_REJECTIONS_KEPT:
                         rejections.append(rejection)
