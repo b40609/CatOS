@@ -148,13 +148,17 @@ class RealShell(unittest.TestCase):
     def test_powershell_writes_a_shortcut_holding_the_exact_paths(self):
         lnk, _bat = shortcut.install(self.desktop)
         self.assertTrue(lnk.is_file())
+        # WScript.Shell.CreateShortcut only resolves paths representable in the system ANSI code page;
+        # copy the created Chinese-named .lnk to a plain ASCII path so read-back works on English Windows CI too.
+        probe = self.tmp / "readback.lnk"
+        shutil.copy2(lnk, probe)
         read_back = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
                      "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CATOS_TEST_LNK); "
                      "@{ target = $s.TargetPath; arguments = $s.Arguments; workdir = $s.WorkingDirectory } "
                      "| ConvertTo-Json -Compress")
         done = subprocess.run(["powershell", "-NoProfile", "-EncodedCommand", shortcut._encoded(read_back)],
                               capture_output=True, text=True, encoding="utf-8", timeout=60, check=True,
-                              env={**os.environ, "CATOS_TEST_LNK": str(lnk)})
+                              env={**os.environ, "CATOS_TEST_LNK": str(probe)})
         saved = json.loads(done.stdout)
         self.assertTrue(saved["target"].lower().endswith("powershell.exe"), saved)
         self.assertEqual(saved["arguments"],
