@@ -284,6 +284,47 @@ const FONT_STACKS: Record<V2FontFamily, { sans: string; display: string }> = {
   },
 };
 
+export interface V2ChartPalette {
+  bgHex: string;
+  surfaceHex: string;
+  raisedHex: string;
+  accentHex: string;
+  accentInk: string;
+  upHex: string;
+  downHex: string;
+  mutedHex: string;
+  fgHex: string;
+}
+
+/** 將 V2 主題設定解析為具體 Hex 色票，供 Canvas／KLineCharts／Recharts 等不吃 CSS 變數的繪圖引擎共用 */
+export function resolveV2ChartPalette(cfg: V2ThemeConfig): V2ChartPalette {
+  const tintSat = Math.round((cfg.tintStrength / 100) * 14);
+  const surfaceHue = tintSat > 2 ? cfg.accentHue : 225;
+  const baseSat = tintSat > 2 ? tintSat : 9;
+
+  const bgHex = hslToHex(surfaceHue, Math.round(tintSat * 0.4), cfg.bgLightness);
+  const surfaceHex = hslToHex(surfaceHue, baseSat, Math.min(20, cfg.bgLightness + cfg.cardElevation));
+  const raisedHex = hslToHex(surfaceHue, baseSat + 2, Math.min(24, cfg.bgLightness + cfg.cardElevation + 3.5));
+  const accentHex = hslToHex(cfg.accentHue, cfg.accentSat, cfg.accentLight);
+  const accentInk = cfg.accentLight >= 52 ? "#0A0907" : "#F5F7FA";
+  const mutedL = Math.max(50, Math.min(80, Math.round(60 * (cfg.contrastBoost / 100))));
+  const mutedHex = hslToHex(220, 7, mutedL);
+  const upHex = cfg.colorConvention === "tw" ? "#F05A67" : "#24C98B";
+  const downHex = cfg.colorConvention === "tw" ? "#24C98B" : "#F05A67";
+
+  return {
+    bgHex,
+    surfaceHex,
+    raisedHex,
+    accentHex,
+    accentInk,
+    upHex,
+    downHex,
+    mutedHex,
+    fgHex: "#F5F7FA",
+  };
+}
+
 export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
@@ -292,25 +333,20 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   const surfaceHue = tintSat > 2 ? cfg.accentHue : 225;
   const baseSat = tintSat > 2 ? tintSat : 9;
 
-  const bgHex = hslToHex(surfaceHue, Math.round(tintSat * 0.4), cfg.bgLightness);
+  const { bgHex, surfaceHex, raisedHex, accentHex, accentInk, mutedHex, upHex, downHex } =
+    resolveV2ChartPalette(cfg);
   // A1 無縫側邊欄預設直接融入純黑畫布，不再浮出灰藍厚柱；僅於開啟側欄微染時輕微抬升色調
   const sidebarHex = cfg.accentOnSidebar
     ? hslToHex(surfaceHue, Math.min(20, tintSat + 6), Math.min(14, cfg.bgLightness + 2.2))
     : bgHex;
-  const surfaceHex = hslToHex(surfaceHue, baseSat, Math.min(20, cfg.bgLightness + cfg.cardElevation));
-  const raisedHex = hslToHex(surfaceHue, baseSat + 2, Math.min(24, cfg.bgLightness + cfg.cardElevation + 3.5));
   const popoverHex = hslToHex(surfaceHue, baseSat + 2, Math.min(22, cfg.bgLightness + cfg.cardElevation + 2));
 
-  const accentHex = hslToHex(cfg.accentHue, cfg.accentSat, cfg.accentLight);
-  const accentInk = cfg.accentLight >= 52 ? "#0A0907" : "#F5F7FA";
   const effectiveBorderOpacity = Math.min(38, cfg.borderOpacity * (cfg.contrastBoost / 100));
   const borderAlpha = (effectiveBorderOpacity / 100).toFixed(3);
   const borderStrongAlpha = Math.min(0.5, (effectiveBorderOpacity / 100) * 2).toFixed(3);
 
   // 對比增強影響次要文字亮度（純淨中性冷灰，告別混濁暗褐，保底 WCAG AA 可讀對比）
-  const mutedL = Math.max(50, Math.min(80, Math.round(60 * (cfg.contrastBoost / 100))));
   const dimL = Math.max(46, Math.min(68, Math.round(50 * (cfg.contrastBoost / 100))));
-  const mutedHex = hslToHex(220, 7, mutedL);
   const dimHex = hslToHex(220, 6, dimL);
 
   const effectiveBlur = cfg.material === "acrylic" ? Math.max(0, cfg.glassBlur) : 0;
@@ -428,17 +464,16 @@ export function applyV2ThemeToDom(cfg: V2ThemeConfig): void {
   root.style.setProperty("--v2-density", (cfg.density / 100).toFixed(3));
   root.style.setProperty("--v2-motion-ms", `${Math.round(180 * (cfg.motionScale / 100))}ms`);
 
-  if (cfg.colorConvention === "tw") {
-    root.style.setProperty("--v2-up", "#F05A67");
-    root.style.setProperty("--v2-up-soft", "rgba(240, 90, 103, 0.14)");
-    root.style.setProperty("--v2-down", "#24C98B");
-    root.style.setProperty("--v2-down-soft", "rgba(36, 201, 139, 0.14)");
-  } else {
-    root.style.setProperty("--v2-up", "#24C98B");
-    root.style.setProperty("--v2-up-soft", "rgba(36, 201, 139, 0.14)");
-    root.style.setProperty("--v2-down", "#F05A67");
-    root.style.setProperty("--v2-down-soft", "rgba(240, 90, 103, 0.14)");
-  }
+  root.style.setProperty("--v2-up", upHex);
+  root.style.setProperty(
+    "--v2-up-soft",
+    cfg.colorConvention === "tw" ? "rgba(240, 90, 103, 0.14)" : "rgba(36, 201, 139, 0.14)"
+  );
+  root.style.setProperty("--v2-down", downHex);
+  root.style.setProperty(
+    "--v2-down-soft",
+    cfg.colorConvention === "tw" ? "rgba(36, 201, 139, 0.14)" : "rgba(240, 90, 103, 0.14)"
+  );
 
   root.lang = cfg.language === "en" ? "en" : "zh-Hant";
 }

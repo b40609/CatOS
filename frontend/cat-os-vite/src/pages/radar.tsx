@@ -212,7 +212,7 @@ function RadarPage() {
                   <span
                     className={cn(
                       "size-1.5 rounded-full",
-                      isLiveConnected ? "bg-emerald-400" : liveLoading ? "bg-muted-foreground/60" : "bg-amber-400"
+                      isLiveConnected ? "bg-ok" : liveLoading ? "bg-muted-foreground/60" : "bg-warn"
                     )}
                   />
                   {isLiveConnected
@@ -293,14 +293,14 @@ function RadarPage() {
         </section>
 
         {error && (
-          <div className="panel border-rose-500/35 bg-rose-500/[0.08] p-4 text-t3 text-rose-300">
+          <div className="panel border-bad/35 bg-bad/[0.08] p-4 text-t3 text-bad">
             {error}
           </div>
         )}
 
         {liveError && (
-          <div className="panel flex items-center gap-2 border-amber-500/35 bg-amber-500/[0.06] px-4 py-2.5 text-t2 text-amber-200">
-            <AlertTriangle className="size-4 shrink-0 text-amber-400" />
+          <div className="panel flex items-center gap-2 border-warn/35 bg-warn/[0.08] px-4 py-2.5 text-t2 text-warn">
+            <AlertTriangle className="size-4 shrink-0 text-warn" />
             <span>
               OKX 公開即時行情同步失敗（{liveError}），以下主力表維持顯示本機授權歸檔切面。
             </span>
@@ -348,7 +348,7 @@ function RadarPage() {
                     </div>
                     <div className="text-right">
                       <div className="text-muted-foreground">資金費率</div>
-                      <div className={cn("mt-0.5 font-medium", (r.funding_rate_pct ?? 0) < 0 ? "text-emerald-400" : "text-foreground/90")}>
+                      <div className={cn("mt-0.5 font-medium", (r.funding_rate_pct ?? 0) < 0 ? "text-up" : "text-foreground/90")}>
                         {r.funding_rate_pct !== null ? `${fmtNum(r.funding_rate_pct, 4, true)}%` : "—"}
                       </div>
                     </div>
@@ -422,7 +422,7 @@ function RadarPage() {
                             <span
                               className={
                                 r.funding_rate_pct < 0
-                                  ? "text-emerald-400 font-semibold"
+                                  ? "text-up font-semibold"
                                   : "text-foreground"
                               }
                             >
@@ -553,12 +553,12 @@ function RadarPage() {
 
                   {/* 左：空單擠（軋空風險） */}
                   <div className="col-span-4 flex items-center justify-end gap-2">
-                    <span className="w-7 text-right text-emerald-400 font-medium">
+                    <span className="w-7 text-right text-up font-medium">
                       {row.crowding_short}
                     </span>
                     <div className="relative h-2.5 w-full max-w-[180px] overflow-hidden rounded-full bg-white/[0.06]">
                       <div
-                        className="absolute inset-y-0 right-0 rounded-full bg-emerald-400/80"
+                        className="absolute inset-y-0 right-0 rounded-full bg-up/80"
                         style={{ width: `${row.crowding_short}%` }}
                       />
                     </div>
@@ -570,11 +570,11 @@ function RadarPage() {
                   <div className="col-span-4 sm:col-span-5 flex items-center gap-2">
                     <div className="relative h-2.5 w-full max-w-[180px] overflow-hidden rounded-full bg-white/[0.06]">
                       <div
-                        className="absolute inset-y-0 left-0 rounded-full bg-rose-400/80"
+                        className="absolute inset-y-0 left-0 rounded-full bg-down/80"
                         style={{ width: `${row.crowding_long}%` }}
                       />
                     </div>
-                    <span className="w-7 text-rose-400 font-medium">{row.crowding_long}</span>
+                    <span className="w-7 text-down font-medium">{row.crowding_long}</span>
                     <span className="hidden md:inline text-t1 text-muted-foreground">
                       費率年化 {fmtNum(row.funding_apr_pct, 1, true)}%
                     </span>
@@ -658,9 +658,9 @@ function RadarPage() {
                           className={cn(
                             "mt-0.5 font-medium",
                             row.rsi_4h >= 65
-                              ? "text-amber-300"
+                              ? "text-warn"
                               : row.rsi_4h <= 35
-                              ? "text-emerald-400"
+                              ? "text-up"
                               : "text-foreground/90"
                           )}
                         >
@@ -670,7 +670,7 @@ function RadarPage() {
                       </div>
                       <div className="text-right">
                         <div className="text-muted-foreground">費率 / 年化</div>
-                        <div className={cn("mt-0.5 font-medium", row.funding_rate_pct < 0 ? "text-emerald-400" : "text-foreground")}>
+                        <div className={cn("mt-0.5 font-medium", row.funding_rate_pct < 0 ? "text-up" : "text-foreground")}>
                           {fmtNum(row.funding_rate_pct, 4, true)}%
                         </div>
                         <div className="text-muted-foreground">{fmtNum(row.funding_apr_pct, 1, true)}%</div>
@@ -683,7 +683,7 @@ function RadarPage() {
                           row.risk_flags.map((f) => (
                             <span
                               key={f}
-                              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 py-0.5 text-t1 text-amber-300"
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-warn/12 px-1.5 py-0.5 text-t1 text-warn"
                             >
                               <AlertTriangle className="size-3 shrink-0" />
                               {f}
@@ -795,9 +795,9 @@ function RadarPage() {
                           className={cn(
                             "font-medium",
                             row.rsi_4h >= 65
-                              ? "text-amber-300"
+                              ? "text-warn"
                               : row.rsi_4h <= 35
-                              ? "text-emerald-400"
+                              ? "text-up"
                               : "text-foreground/90"
                           )}
                         >
@@ -805,7 +805,7 @@ function RadarPage() {
                         </span>
                       </td>
                       <td className="px-3.5 py-2.5 text-right">
-                        <div className={row.funding_rate_pct < 0 ? "text-emerald-400 font-semibold" : "text-foreground"}>
+                        <div className={row.funding_rate_pct < 0 ? "text-up font-semibold" : "text-foreground"}>
                           {fmtNum(row.funding_rate_pct, 4, true)}%
                         </div>
                         <div className="text-t1 text-muted-foreground font-sans">
@@ -827,7 +827,7 @@ function RadarPage() {
                             {row.risk_flags.map((f) => (
                               <span
                                 key={f}
-                                className="inline-flex items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-t1 text-amber-300"
+                                className="inline-flex items-center gap-1 rounded bg-warn/12 px-1.5 py-0.5 text-t1 text-warn"
                               >
                                 <AlertTriangle className="size-3" />
                                 {f}

@@ -19,7 +19,7 @@ import {
   type ProBotSimulateResponse,
   type ProSymbolMeta,
 } from "@/adapters/pro-analytics-adapter";
-import { ACCENT_PALETTE, usePersonalOs } from "@/state/personalOsStore";
+import { resolveV2ChartPalette, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/bot-studio")({
@@ -68,8 +68,8 @@ function fmtDate(ts: number) {
 }
 
 function BotStudioPage() {
-  const accentColor = usePersonalOs((s) => s.accentColor);
-  const accentHex = (ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber).hex;
+  const themeConfig = useV2ThemeStore((s) => s.config);
+  const accentHex = resolveV2ChartPalette(themeConfig).accentHex;
 
   const [botType, setBotType] = useState<BotType>("GRID");
   const [symbols, setSymbols] = useState<ProSymbolMeta[]>([]);
