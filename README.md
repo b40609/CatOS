@@ -306,6 +306,7 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 - `docs/next-steps.md`：v1 之後的候選工作包、建議順序與收尾雜項。
 - `docs/research-real-data-plan.md`：研究線（真實歷史 K 線）方案、採集授權範圍與實作紀錄。
 - `docs/research-validation-api.md`：滾動驗證任務的請求、限制與結果欄位（v2）。
+- [`docs/research/strategy-research-synthesis-and-gates.md`](docs/research/strategy-research-synthesis-and-gates.md)：策略研究總吸收報告（2,708 次試驗淘汰帳本、四項風控營運規格、五條防敷衍研究守門規範與 1A 補驗追蹤規格）。
 - API 參考：服務啟動後開 `http://127.0.0.1:8770/docs`（FastAPI 依現行路由自動產生）。
 - `docs/backend-frontend-integration-map.md`：研究與模擬 API 的請求範例與欄位對照（2026-10-25 的交接文件，狀態敘述已過時，範例仍可用）。
 - `docs/worker.md`：Worker／IPC 契約與策略登錄。
