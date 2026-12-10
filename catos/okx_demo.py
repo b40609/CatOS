@@ -28,12 +28,15 @@ import threading
 import time
 from typing import Callable, Protocol
 from urllib.parse import urlencode
+import warnings
 
 # 2026-09 唯讀採集時以這個主機成功完成簽名請求（docs/demo-collection-handoff.md）。
 DEMO_HOST = "openapi.okx.com"
 TAG = "41cb53c54d6dABDE"
 DEFAULT_INST = "BTC-USDT-SWAP"
 CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"
+DISABLE_DESKTOP_KEY_FALLBACK_ENV = "CATOS_DISABLE_DESKTOP_KEY_FALLBACK"
+_DESKTOP_KEY_FALLBACK_WARNED = False
 MIN_INTERVAL_S = 0.25
 TIMEOUT_S = 10.0
 MAX_BODY = 2_000_000
@@ -87,14 +90,36 @@ class Credentials:
         return "Credentials(<redacted>)"
 
 
+def desktop_key_fallback_disabled() -> bool:
+    """設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1（或 true）時停用桌面明文 OKX_API.txt 回退。"""
+    return os.environ.get(DISABLE_DESKTOP_KEY_FALLBACK_ENV, "").strip().lower() in ("1", "true")
+
+
 def credentials_path() -> Path:
-    """環境變數優先；否則用 ~/.catos/okx-demo.json，沒有再用桌面的 OKX_API.txt（2026-11-16 使用者指定）。"""
+    """環境變數優先；否則用 ~/.catos/okx-demo.json，沒有再用桌面的 OKX_API.txt（2026-11-16 使用者指定）。
+
+    設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1（或 true）時停用桌面明文回退，直接回傳 ~/.catos/okx-demo.json。
+    預設回退至桌面 OKX_API.txt 時發出單次明確警告（只檢查檔案是否存在，絕不讀取或輸出金鑰內容）。
+    """
+    global _DESKTOP_KEY_FALLBACK_WARNED
     raw = os.environ.get(CREDENTIALS_ENV)
     if raw:
         return Path(raw)
     primary = Path.home() / ".catos" / "okx-demo.json"
+    if desktop_key_fallback_disabled():
+        return primary
     desktop = Path.home() / "Desktop" / "OKX_API.txt"
-    return desktop if not primary.exists() and desktop.exists() else primary
+    if not primary.exists() and desktop.exists():
+        if not _DESKTOP_KEY_FALLBACK_WARNED:
+            _DESKTOP_KEY_FALLBACK_WARNED = True
+            warnings.warn(
+                "正在回退使用桌面明文金鑰檔 Desktop/OKX_API.txt；建議將檔案移至 ~/.catos/okx-demo.json"
+                "（或設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1 停用桌面明文回退）。",
+                UserWarning,
+                stacklevel=2,
+            )
+        return desktop
+    return primary
 
 
 _LABELS = {"apikey": "api_key", "okxapikey": "api_key",
