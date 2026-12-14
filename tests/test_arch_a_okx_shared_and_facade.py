@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib
 import json
 import subprocess
 import sys
@@ -350,10 +351,17 @@ class ArchAOkxSharedAndFacadeTests(unittest.TestCase):
             self.assertTrue(second_key.endswith("_2"))
 
             # Verify delattr + create=True and 33-level nested patch on _RUN_KEY_SEQ.
+            seq_before = odb._RUN_KEY_SEQ
             delattr(odb, "_RUN_KEY_SEQ")
             with mock.patch.object(odb, "_RUN_KEY_SEQ", 90, create=True):
                 self.assertEqual(odb._RUN_KEY_SEQ, 90)
             self.assertFalse(hasattr(odb, "_RUN_KEY_SEQ"))
+
+            # Verify reload recovers after delattr + create=True restore (R3 P2).
+            importlib.reload(odb)
+            self.assertEqual(odb._RUN_KEY_SEQ, seq_before)
+            with mock.patch.object(okx_demo_types.time, "time_ns", return_value=1_700_000_000_000_000_000):
+                self.assertTrue(odb._next_run_key("dm").endswith(f"_{(seq_before + 1) % 10000}"))
 
             okx_demo_types._RUN_KEY_SEQ = 7
             with contextlib.ExitStack() as stack:

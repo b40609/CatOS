@@ -297,6 +297,7 @@ _LIVE_SYNC_OWNERS: dict[str, types.ModuleType] = {
     "_RUN_KEY_SEQ": _okx_demo_types,
 }
 _SUBMOD_RESTORE: dict[str, list[dict[types.ModuleType, object]]] = {}
+_LIVE_SAVED: dict[str, object] = {}
 
 
 def _sync_from_owner(name: str, value: object, present: bool) -> None:
@@ -337,8 +338,10 @@ class _FacadeModule(types.ModuleType):
         live_owner = _LIVE_SYNC_OWNERS.get(name)
         if live_owner is not None:
             super().__delattr__(name)
-            if name in live_owner.__dict__:
-                types.ModuleType.__delattr__(live_owner, name)
+            if name in _LIVE_SAVED:
+                types.ModuleType.__setattr__(live_owner, name, _LIVE_SAVED.pop(name))
+            elif name in live_owner.__dict__:
+                _LIVE_SAVED[name] = live_owner.__dict__[name]
             return
 
         super().__delattr__(name)
