@@ -68,15 +68,6 @@ const ProChartPage = lazy(() =>
 const RadarPage = lazy(() =>
   routeChunkLoaders.radar().then((m) => ({ default: m.Route.component }))
 );
-const FlowsPage = lazy(() =>
-  routeChunkLoaders.flows().then((m) => ({ default: m.Route.component }))
-);
-const NewsPage = lazy(() =>
-  routeChunkLoaders.news().then((m) => ({ default: m.Route.component }))
-);
-const CopyPage = lazy(() =>
-  routeChunkLoaders.copy().then((m) => ({ default: m.Route.component }))
-);
 const BotStudioPage = lazy(() =>
   routeChunkLoaders.botStudio().then((m) => ({ default: m.Route.component }))
 );
@@ -86,23 +77,8 @@ const AiLabPage = lazy(() =>
 const ResearchLabPage = lazy(() =>
   routeChunkLoaders.researchLab().then((m) => ({ default: m.Route.component }))
 );
-const AccountPage = lazy(() =>
-  routeChunkLoaders.account().then((m) => ({ default: m.Route.component }))
-);
 const StrategyDetailPage = lazy(() =>
   routeChunkLoaders.strategyDetail().then((m) => ({ default: m.Route.component }))
-);
-const IntelHubPage = lazy(() =>
-  routeChunkLoaders.intelHub().then((m) => ({ default: m.IntelHubPage }))
-);
-const IntelMacroRoutePage = lazy(() =>
-  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="macro" /> }))
-);
-const IntelOptionsRoutePage = lazy(() =>
-  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="options" /> }))
-);
-const IntelUsStocksRoutePage = lazy(() =>
-  routeChunkLoaders.intelHub().then((m) => ({ default: () => <m.IntelHubPage initialTab="us-stocks" /> }))
 );
 
 const LEGACY_ROUTES: Record<string, React.ComponentType> = {
@@ -119,17 +95,9 @@ const LEGACY_ROUTES: Record<string, React.ComponentType> = {
   "/pro-chart": ProChartPage,
   "/markets": RadarPage,
   "/radar": RadarPage,
-  "/derivatives": IntelOptionsRoutePage,
-  "/flows": FlowsPage,
-  "/us-stocks": IntelUsStocksRoutePage,
-  "/macro": IntelMacroRoutePage,
-  "/news": NewsPage,
-  "/copy": CopyPage,
   "/bot-studio": BotStudioPage,
   "/ai-lab": AiLabPage,
   "/research-lab": ResearchLabPage,
-  "/intel-hub": IntelHubPage,
-  "/account": AccountPage,
 };
 
 function LoadingView() {

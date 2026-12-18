@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   STRATEGY_SHORT,
+  instanceActionFeedback,
   instancesApi,
   type InstancePreview,
   type StopMode,
@@ -45,8 +46,14 @@ export function StopDialog({
     try {
       const res = await instancesApi.stop(instance.strategy_id, keepHeld ? "flatten" : mode);
       invalidateInstancesCache();
-      if (res.ok) toast.success(mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止並平掉這個策略的部位");
-      else toast.error(`已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`);
+      const fb = instanceActionFeedback(
+        res,
+        mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止並平掉這個策略的部位",
+        `已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
+      );
+      if (fb.kind === "warning") toast.warning(fb.text);
+      else if (fb.kind === "success") toast.success(fb.text);
+      else toast.error(fb.text);
       onOpenChange(false);
     } catch (e) {
       toast.error((e as Error).message);
@@ -168,8 +175,14 @@ export function EnableDialog({
     try {
       const res = await instancesApi.start(instance.strategy_id, alloc, isCarry ? "1" : mult);
       invalidateInstancesCache();
-      if (res.ok) toast.success("已啟用，第一次調倉完成；之後每天 08:05 自動調倉，直到你按停止");
-      else toast.error(`已啟用，但第一次調倉沒成功：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`);
+      const fb = instanceActionFeedback(
+        res,
+        "已啟用，第一次調倉完成；之後每天 08:05 自動調倉，直到你按停止",
+        `已啟用，但第一次調倉沒成功：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
+      );
+      if (fb.kind === "warning") toast.warning(fb.text);
+      else if (fb.kind === "success") toast.success(fb.text);
+      else toast.error(fb.text);
       onOpenChange(false);
     } catch (e) {
       toast.error((e as Error).message);

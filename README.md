@@ -26,6 +26,8 @@ start.bat
 
 第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；之後只會啟動服務。在視窗按 Ctrl+C 停止。
 
+裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、目前的限制）見 `docs/selfhost-install.md`。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
+
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
 ### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
@@ -231,12 +233,24 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 
 ## 測試
 
-以下每條指令都實際執行過（2026-11-11，除非另外註明）。
+後端測試分為**日常快測試組**（每次 push / PR CI 執行，目標 3 分鐘內完成，涵蓋核心邏輯、風控、帳務、研究、錢路徑性質測試與自裝檢查，不使用 `.skip` 跳過測試）與**完整套件**（含 16 支長時多日歷史重播與多子行程整合測試，歸入每日夜間 CI 與交付前完整驗證）：
 
-後端完整套件（約 3 分鐘；2026-11-17 刪除從沒接上的上傳合約後已沒有 skipped，最新結果見 `docs/next-steps.md`）：
+後端快測試組（日常開發與 PR 驗證；加 `--list` 可檢視快／慢分層明細，加 `--slow-only` 可單獨補跑慢測試組）：
 
 ```bash
-.venv/Scripts/python.exe -m unittest discover -s tests -p "test_*.py"
+.venv/Scripts/python.exe -B tools/run_fast_tests.py
+```
+
+後端完整套件（全倉快＋慢測試，單行程約 25～30 分鐘）：
+
+```bash
+.venv/Scripts/python.exe -B -m unittest discover -s tests -p "test_*.py"
+```
+
+Python 靜態檢查（設定檔 `ruff.toml`）：
+
+```bash
+uvx ruff check <修改或新增的.py檔>
 ```
 
 後端示範回測（純標準函式庫，印出合成 SMA 回測 JSON）：
@@ -302,10 +316,12 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 ## 文件索引
 
 - `AGENTS.md`：專案規則、不變量、授權邊界與工作流程。
+- `docs/selfhost-install.md`：在自己的電腦安裝：需求、金鑰位置、組合歷史資料、排程與限制；`tools/selfhost_doctor.py` 是配套的唯讀自檢。
 - `docs/simulation-api-contract-draft.md`：local-sim 控制面投影 HTTP 契約與第 3／4 步、v1.1 實作紀錄。
 - `docs/next-steps.md`：v1 之後的候選工作包、建議順序與收尾雜項。
 - `docs/research-real-data-plan.md`：研究線（真實歷史 K 線）方案、採集授權範圍與實作紀錄。
 - `docs/research-validation-api.md`：滾動驗證任務的請求、限制與結果欄位（v2）。
+- [`docs/research/strategy-research-synthesis-and-gates.md`](docs/research/strategy-research-synthesis-and-gates.md)：策略研究總吸收報告（2,708 次試驗淘汰帳本、四項風控營運規格、五條防敷衍研究守門規範與 1A 補驗追蹤規格）。
 - API 參考：服務啟動後開 `http://127.0.0.1:8770/docs`（FastAPI 依現行路由自動產生）。
 - `docs/backend-frontend-integration-map.md`：研究與模擬 API 的請求範例與欄位對照（2026-10-25 的交接文件，狀態敘述已過時，範例仍可用）。
 - `docs/worker.md`：Worker／IPC 契約與策略登錄。

@@ -11,14 +11,13 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
-import hashlib
-import json
-import os
 from pathlib import Path
-import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,38 +34,41 @@ from .demo_instances import (
     EQUITY_CURVE_KV,
     STOP_MODES,
     STRATEGY_META,
+    XSMOM_KV,
     PortfolioScheduler,
-    accrue_marks,
-    append_equity_point,
     attribute_positions,
-    build_instance_targets,
     clear_flattened_shares,
     committed_alloc_pct,
-    fetch_account_view,
-    flattening_instruments,
     load_instances,
-    record_failure,
-    record_run,
+    resolve_xsmom_prev_tranches,
     save_instances,
     single_strategy_targets,
     spot_permission_missing,
+    stale_signal_reason,
     validate_params,
 )
-from .ledger import LitePaperEngine, MarketSeriesStore
+from .ledger import MarketSeriesStore
 from .okx_demo_broker import (
     DemoBrokerError,
-    DemoExecutionStore,
     HttpSender,
     check_market_signal_freshness,
-    connect_okx_demo,
-    execute_demo_rebalance,
     flatten_demo_account,
+    hard_latch_rearm_block,
     preflight_demo_account,
-    refresh_market_snapshot_from_okx,
     resolve_credentials_path,
     run_demo_min_roundtrip_test,
+    taipei_day_start_utc,
 )
 from .optimizer import run_plateau_optimization
+from .portfolio_runtime import (
+    _MARKET_STORE_CACHE,  # noqa: F401 - re-exported for callers of the pre-Phase-B module layout
+    HTTP_LOCK_WAIT_S,
+    PortfolioRuntime,
+    env_float,
+    get_cached_market_store,
+    normalize_scheduler_mode,
+)
+from .process_lock import ExecLockBusy
 from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
@@ -204,18 +206,9 @@ class InstancesRebalanceRequest(BaseModel):
     dry_run: bool = Field(default=True)
 
 
-_MARKET_STORE_CACHE: dict[Path, MarketSeriesStore] = {}
-_MARKET_STORE_LOCK = threading.Lock()
-
-
 def _get_cached_market_store(data_dir: Path) -> MarketSeriesStore:
-    key = data_dir.resolve()
-    with _MARKET_STORE_LOCK:
-        cached = _MARKET_STORE_CACHE.get(key)
-        if cached is None:
-            cached = MarketSeriesStore(data_dir)
-            _MARKET_STORE_CACHE[key] = cached
-        return cached
+    """Kept for callers of the pre-Phase-B layout (tools/catos_e2e_accept.py)."""
+    return get_cached_market_store(data_dir)
 
 
 def _guard_local_origin(request: Request) -> None:
@@ -368,156 +361,78 @@ def mount_portfolio_routes(
     pro_modules_loaded: bool = False,
     auto_scheduler: bool = False,
     notifier: Any = None,
+    scheduler_mode: str | None = None,
 ) -> FastAPI:
     root = (project_root or Path.cwd()).resolve()
-    if data_dir is not None:
-        resolved_data = data_dir
-    elif os.environ.get("CATOS_LITE_DATA_DIR"):
-        resolved_data = Path(os.environ["CATOS_LITE_DATA_DIR"])
-    elif (root / "data" / "okx" / "btcdom-research").is_dir():
-        resolved_data = root / "data" / "okx" / "btcdom-research"
-    elif (root.parent / "CatOS" / "data" / "okx" / "btcdom-research").is_dir():
-        resolved_data = root.parent / "CatOS" / "data" / "okx" / "btcdom-research"
-    else:
-        resolved_data = root / "data" / "okx" / "btcdom-research"
-
     resolved_work = work_dir if work_dir is not None else (root / "outputs" / "core-portfolio")
     resolved_dist = dist_dir if dist_dir is not None else (root / "frontend" / "cat-os-vite" / "dist")
+    # 2026-12-07 Phase B: None keeps the legacy switch (auto_scheduler True -> embedded thread, else none).
+    mode = normalize_scheduler_mode(scheduler_mode)
+    if mode is None:
+        mode = "embedded" if auto_scheduler else "off"
 
-    def _resolve_ks() -> Path:
-        if external_kill_switch_path is not None:
-            return external_kill_switch_path
-        if os.environ.get("CATOS_KILL_SWITCH"):
-            return Path(os.environ["CATOS_KILL_SWITCH"])
-        if (root / "outputs" / "controls" / "kill-switch.jsonl").is_file():
-            return root / "outputs" / "controls" / "kill-switch.jsonl"
-        if (root.parent / "CatOS" / "outputs" / "controls" / "kill-switch.jsonl").is_file():
-            return root.parent / "CatOS" / "outputs" / "controls" / "kill-switch.jsonl"
-        return root / "outputs" / "controls" / "kill-switch.jsonl"
+    def _publish_ctx(built: dict[str, Any]) -> None:
+        app.state.engine = built["engine"]
+        app.state.market_store = built["market_store"]
+        app.state.demo_store = built["demo_store"]
+        app.state.approval_ledger = built["approval_ledger"]
 
-    def _resolve_approvals() -> Path:
-        if approvals_path is not None:
-            return approvals_path
-        if os.environ.get("CATOS_PORTFOLIO_STRATEGY_APPROVALS"):
-            return Path(os.environ["CATOS_PORTFOLIO_STRATEGY_APPROVALS"])
-        return resolved_work / "strategy-approvals" / "approvals.jsonl"
+    runtime = PortfolioRuntime(
+        project_root=root,
+        data_dir=data_dir,
+        work_dir=resolved_work,
+        kill_switch_path=external_kill_switch_path,
+        approvals_path=approvals_path,
+        demo_credentials_path=demo_credentials_path,
+        main_bot_accounts_dir=main_bot_accounts_dir,
+        demo_sender=demo_sender,
+        lazy=lazy,
+        on_ctx=_publish_ctx,
+    )
+    app.state.portfolio_runtime = runtime
+    app.state.portfolio_scheduler_mode = mode
+    # Paper engine (local SQLite, no OKX I/O) keeps its own in-process lock; it never waits for the exec lock.
+    paper_lock = threading.RLock()
+    http_wait = env_float("CATOS_PORTFOLIO_HTTP_LOCK_WAIT_S", HTTP_LOCK_WAIT_S)
 
-    lock = threading.RLock()
-    ctx_holder: dict[str, Any] = {}
+    if not getattr(app.state, "portfolio_exec_busy_handler", False):
+
+        async def _exec_busy_handler(_request: Request, exc: Exception) -> JSONResponse:
+            busy = exc if isinstance(exc, ExecLockBusy) else ExecLockBusy("unknown")
+            return JSONResponse(
+                status_code=409,
+                content={"detail": busy.message_zh(), "code": "portfolio_exec_lock_busy", "holder": busy.holder},
+            )
+
+        app.add_exception_handler(ExecLockBusy, _exec_busy_handler)
+        app.state.portfolio_exec_busy_handler = True
 
     def _ctx() -> dict[str, Any]:
-        with lock:
-            if not ctx_holder:
-                m_store = _get_cached_market_store(resolved_data) if lazy else MarketSeriesStore(resolved_data)
-                ks_path = _resolve_ks()
-                eng = LitePaperEngine(
-                    work_dir=resolved_work,
-                    market_store=m_store,
-                    external_kill_switch_path=ks_path,
-                )
-                d_store = DemoExecutionStore(resolved_work)
-                a_ledger = StrategyApprovalLedger(_resolve_approvals())
-                ctx_holder["market_store"] = m_store
-                ctx_holder["engine"] = eng
-                ctx_holder["demo_store"] = d_store
-                ctx_holder["approval_ledger"] = a_ledger
-                app.state.engine = eng
-                app.state.market_store = m_store
-                app.state.demo_store = d_store
-                app.state.approval_ledger = a_ledger
-            return ctx_holder
+        return runtime.ctx()
 
     if not lazy:
         _ctx()
 
-    def _connect_demo_from_config():
-        c = _ctx()
-        cfg = c["engine"].get_config()
-        return connect_okx_demo(
-            path=demo_credentials_path,
-            td_mode=cfg.td_mode,
-            contract_leverage=cfg.contract_leverage,
-            sender=demo_sender,
-            post_only_wait_s=0.0 if demo_sender is not None else 2.0,
-        )
+    def _resolve_ks() -> Path:
+        return runtime.resolve_ks()
 
-    def _latest_market_snap(broker: Any) -> dict[str, Any]:
-        market_store = _ctx()["market_store"]
-        if demo_sender is None and market_store.source == "okx_local_archive":
-            return refresh_market_snapshot_from_okx(broker, market_store)
-        return market_store.snapshot_at(len(market_store.common_days) - 1)
+    def _http_exec(purpose: str):
+        """Cross-process single-writer section for an HTTP write; busy -> ExecLockBusy -> 409 (nothing written)."""
+        return runtime.exec_section(f"http:{purpose}", wait=http_wait)
+
+    def _connect_demo_from_config():
+        return runtime.connect_demo()
 
     def _refresh_account() -> dict[str, Any]:
-        broker, _ = _connect_demo_from_config()
-        view = fetch_account_view(broker)
-        with lock:
-            c = _ctx()
-            store = c["demo_store"]
-            store.kv_set(ACCOUNT_KV, view)
-            append_equity_point(store, view["equity_usdt"])
-            instances = load_instances(store, c["engine"].get_config())
-            accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
-            save_instances(store, instances)
-        return view
+        return runtime.refresh_account(wait=http_wait)
 
     def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
-        """Rebalance the OKX Demo book from the independent strategy instances (single writer, under lock)."""
-        with lock:
-            c = _ctx()
-            store = c["demo_store"]
-            cfg = c["engine"].get_config()
-            instances = load_instances(store, cfg)
-            try:
-                broker, _ = _connect_demo_from_config()
-                snap = _latest_market_snap(broker)
-
-                def _builder(equity: Decimal, marks: dict[str, Decimal]):
-                    return build_instance_targets(cfg, snap, equity_usdt=equity, marks=marks, instances=instances)
-
-                res = execute_demo_rebalance(
-                    broker,
-                    store,
-                    config=cfg,
-                    market_snap=snap,
-                    kill_switch_path=_resolve_ks(),
-                    main_bot_accounts_dir=main_bot_accounts_dir,
-                    dry_run=dry_run,
-                    virtual_targets_builder=_builder,
-                    no_buffer_insts=flattening_instruments(instances),
-                )
-            except DemoBrokerError as exc:
-                if not dry_run:
-                    record_failure(instances, str(exc), trigger=trigger)
-                    save_instances(store, instances)
-                raise
-            if not dry_run:
-                marks = {k: D(v) for k, v in (res.get("mark_prices") or {}).items()}
-                accrue_marks(instances, marks)
-                record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
-                save_instances(store, instances)
-        if not dry_run:
-            try:
-                _refresh_account()
-            except (DemoBrokerError, OSError):
-                pass
-        return res
+        """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock)."""
+        return runtime.instances_rebalance(trigger, dry_run=dry_run, wait=http_wait)
 
     scheduler: PortfolioScheduler | None = None
-    if auto_scheduler:
-
-        def _scheduler_instances() -> dict[str, dict[str, Any]]:
-            with lock:
-                c = _ctx()
-                return load_instances(c["demo_store"], c["engine"].get_config())
-
-        scheduler = PortfolioScheduler(
-            work_dir=resolved_work,
-            get_store=lambda: _ctx()["demo_store"],
-            get_instances=_scheduler_instances,
-            run_rebalance=lambda trigger: _instances_rebalance(trigger),
-            refresh_account=_refresh_account,
-            notify=notifier,
-        )
+    if mode == "embedded":
+        scheduler = runtime.build_scheduler(notifier=notifier, mode="embedded")
         previous_lifespan = app.router.lifespan_context
         sched = scheduler
 
@@ -534,9 +449,51 @@ def mount_portfolio_routes(
     app.state.portfolio_scheduler = scheduler
 
     def _scheduler_status(instances: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        if mode == "external":
+            return runtime.external_scheduler_status(instances)
         if scheduler is None:
-            return {"enabled": False, "thread_alive": False, "next_run_at": None, "daily_run_time_taipei": "08:05"}
+            return {
+                "enabled": False,
+                "thread_alive": False,
+                "next_run_at": None,
+                "daily_run_time_taipei": "08:05",
+                "mode": "off",
+            }
         return scheduler.public_status(instances)
+
+    def _save_or_queue(store: Any, instances: dict[str, dict[str, Any]], sid: str, trigger: str) -> dict[str, Any] | None:
+        """External mode: save the instances AND queue the run for the daemon in ONE SQLite transaction (the
+        daemon reads lock-free, so it sees both or neither). Other modes: plain save, None."""
+        if mode != "external":
+            save_instances(store, instances)
+            return None
+        return runtime.queue_run_request(trigger, sid=sid, instances=instances)
+
+    def _save_or_cancel(store: Any, instances: dict[str, dict[str, Any]], sid: str) -> None:
+        """R1 B3 (2026-12-08): a pause / stop-keep revokes this strategy's queued start/resume in the same
+        transaction as the state change (external mode); other strategies' queued requests are untouched."""
+        if mode == "external":
+            runtime.cancel_run_request(sid, instances=instances)
+        else:
+            save_instances(store, instances)
+
+    def _bump_intent(rec: dict[str, Any]) -> None:
+        rec["intent_rev"] = int(rec.get("intent_rev") or 0) + 1
+
+    def _queued_response(sid: str, rec: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
+        """External mode: the change is saved and a run is queued for the daemon (returns at once)."""
+        status = runtime.external_scheduler_status(runtime.peek_instances())
+        out: dict[str, Any] = {
+            "ok": True,
+            "queued_for_daemon": True,
+            "request": req,
+            "instance": _public_instance(sid, rec),
+            "daemon_alive": bool(status.get("daemon_alive")),
+            "note": "已存檔並排入獨立排程行程，數秒內自動調倉；結果看策略的最近執行紀錄。",
+        }
+        if not status.get("daemon_alive"):
+            out["warning"] = "獨立排程行程目前沒有心跳（可能未啟動）；變更已保存，排程行程啟動後會自動接手。"
+        return out
 
     history_cards_cache: dict[str, Any] = {}
 
@@ -604,12 +561,12 @@ def mount_portfolio_routes(
 
     @router.get("/overview")
     def portfolio_overview() -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             return _ctx()["engine"].get_overview()
 
     @router.get("/strategies")
     def portfolio_strategies() -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             cfg = eng.get_config()
             preview = eng.preview_config({})
@@ -622,7 +579,7 @@ def mount_portfolio_routes(
 
     @router.post("/config/preview")
     def portfolio_config_preview(req: ConfigPatchRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             try:
                 return _ctx()["engine"].preview_config(req.patch)
             except Exception as exc:
@@ -630,7 +587,7 @@ def mount_portfolio_routes(
 
     @router.post("/config/apply")
     def portfolio_config_apply(req: ConfigPatchRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             try:
                 res = _ctx()["engine"].apply_config(req.patch)
             except Exception as exc:
@@ -641,7 +598,7 @@ def mount_portfolio_routes(
 
     @router.post("/paper/step")
     def portfolio_paper_step(req: PaperStepRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             res = eng.step_rebalance(advance_days=req.advance_days)
             if not res.get("ok"):
@@ -650,7 +607,7 @@ def mount_portfolio_routes(
 
     @router.post("/paper/reset")
     def portfolio_paper_reset(req: PaperResetRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             try:
                 cap = D(req.total_capital_usdt)
@@ -661,26 +618,26 @@ def mount_portfolio_routes(
 
     @router.get("/trading")
     def portfolio_trading() -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             return _ctx()["engine"].get_trading_view()
 
     @router.post("/actions/pause")
     def portfolio_action_pause(req: PauseRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             res = eng.set_pause_new_entries(req.paused)
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/cancel-orders")
     def portfolio_action_cancel_orders() -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             res = eng.cancel_all_open_orders()
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/exit-strategy")
     def portfolio_action_exit_strategy(req: ExitStrategyRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             res = eng.exit_single_strategy(req.strategy_id)
             if not res.get("ok"):
@@ -691,7 +648,7 @@ def mount_portfolio_routes(
     def portfolio_action_flatten_all(req: FlattenAllRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "全平清倉":
             raise HTTPException(status_code=400, detail="請正確輸入「全平清倉」四字確認執行緊急全平。")
-        with lock:
+        with paper_lock:
             eng = _ctx()["engine"]
             res = eng.emergency_flatten_all(reason=req.reason or "operator_ui_flatten")
             return {"action": res, "trading": eng.get_trading_view()}
@@ -739,7 +696,7 @@ def mount_portfolio_routes(
 
     @router.post("/strategies/folder/{folder}/approve")
     def portfolio_strategy_folder_approve(folder: str, req: StrategyApproveRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             c = _ctx()
             try:
                 ver = verify_folder_strategy(root, folder, c["market_store"])
@@ -763,7 +720,7 @@ def mount_portfolio_routes(
 
     @router.post("/strategies/folder/{approval_id}/revoke")
     def portfolio_strategy_folder_revoke(approval_id: str, req: StrategyRevokeRequest) -> dict[str, Any]:
-        with lock:
+        with paper_lock:
             c = _ctx()
             try:
                 rec = c["approval_ledger"].append_revoke(
@@ -783,17 +740,21 @@ def mount_portfolio_routes(
 
     @router.get("/demo/history")
     def portfolio_demo_history() -> dict[str, Any]:
-        """Local ledger only (no OKX request): recent orders, events and engine-owned positions."""
-        with lock:
-            demo_store = _ctx()["demo_store"]
-            hist = demo_store.get_history(limit=20)
-            hist["owned_positions"] = {k: str(v) for k, v in demo_store.get_owned_positions_qty().items() if v}
-            return hist
+        """Local ledger only (no OKX request, no lock): recent orders, events and engine-owned positions."""
+        demo_store = _ctx()["demo_store"]
+        hist = demo_store.get_history(limit=20)
+        hist["owned_positions"] = {k: str(v) for k, v in demo_store.get_owned_positions_qty().items() if v}
+        # Obs-R2-1 (2026-12-08): the whole current Taipei day of orders for the soak guard's daily statistics.
+        hist["today_orders"] = demo_store.get_orders_since(taipei_day_start_utc())
+        return hist
 
     @router.get("/demo/status")
     def portfolio_demo_status() -> dict[str, Any]:
-        """Explicitly triggered OKX Demo preflight (read-only; NEVER runs automatically in Paper mode)."""
-        with lock:
+        """Explicitly triggered OKX Demo preflight (NEVER runs automatically in Paper mode).
+
+        2026-12-07 Phase B: runs in the exec lock because the preflight resolves our unresolved orders
+        (it writes them); while a rebalance holds the lock this answers 409 instead of racing it."""
+        with _http_exec("demo_status"):
             c = _ctx()
             demo_store = c["demo_store"]
             market_store = c["market_store"]
@@ -828,7 +789,7 @@ def mount_portfolio_routes(
     def portfolio_demo_test_roundtrip(req: DemoRoundtripRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "測試最小開平":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 最小連通測試單前，請正確輸入「測試最小開平」五字確認。")
-        with lock:
+        with _http_exec("demo_test_roundtrip"):
             c = _ctx()
             demo_store = c["demo_store"]
             try:
@@ -852,14 +813,13 @@ def mount_portfolio_routes(
             res = _instances_rebalance("manual", dry_run=req.dry_run)
         except DemoBrokerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        with lock:
-            return {"rebalance": res, "history": _ctx()["demo_store"].get_history(limit=25)}
+        return {"rebalance": res, "history": _ctx()["demo_store"].get_history(limit=25)}
 
     @router.post("/demo/flatten")
     def portfolio_demo_flatten(req: DemoFlattenRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "全平模擬盤":
             raise HTTPException(status_code=400, detail="請正確輸入「全平模擬盤」五字確認全平 OKX Demo 全部持倉。")
-        with lock:
+        with _http_exec("demo_flatten"):
             c = _ctx()
             demo_store = c["demo_store"]
             cfg = c["engine"].get_config()
@@ -872,33 +832,47 @@ def mount_portfolio_routes(
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        try:
-            _refresh_account()
-        except (DemoBrokerError, OSError):
-            pass
+            try:
+                _refresh_account()
+            except (DemoBrokerError, OSError):
+                pass
         return {"flatten": res, "history": hist}
 
     @router.post("/demo/rearm")
     def portfolio_demo_rearm(req: DemoRearmRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "解除日損鎖定":
             raise HTTPException(status_code=400, detail="請正確輸入「解除日損鎖定」六字確認解除極端日損停新增鎖存。")
-        with lock:
+        with _http_exec("demo_rearm"):
             from .reconciler import is_kill_switch_engaged
 
             if is_kill_switch_engaged(_resolve_ks()):
                 raise HTTPException(status_code=409, detail="共用 Kill-Switch 仍處於鎖定狀態，請先解除總開關再重設日損鎖定。")
             c = _ctx()
             demo_store = c["demo_store"]
+            # R1 B9 (2026-12-08): a hard latch is re-armed only after its shared Kill-Switch engage was written
+            # and then cleared by the user; an unwritten one is written now and this re-arm refused.
+            block = hard_latch_rearm_block(demo_store, _resolve_ks())
+            if block is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "硬日損鎖存尚未經過共用 Kill-Switch 觸發並由你解除（"
+                        f"{block}）；已補寫總開關，請先檢視並解除總開關後再重設日損鎖定。"
+                    ),
+                )
             try:
                 broker, _ = _connect_demo_from_config()
                 cfg = c["engine"].get_config()
                 snap = broker.get_snapshot()
+                # R2-B1: the re-arm commits with an account_state_rev bump, so a refresh that read the account
+                # lock-free before it is dropped as stale instead of rolling the re-arm back.
                 rearm_res = demo_store.clear_disaster_latch(
                     snap.equity_usdt,
                     disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 )
                 return {
                     "ok": True,
+                    "account_rev": rearm_res.get("account_rev"),
                     "taipei_day": rearm_res["taipei_day"],
                     "day_baseline_usdt": rearm_res["day_baseline_usdt"],
                     "new_day_baseline_usdt": rearm_res["day_baseline_usdt"],
@@ -913,109 +887,126 @@ def mount_portfolio_routes(
 
     @router.get("/instances")
     def portfolio_instances() -> dict[str, Any]:
-        """Local ledger only (no OKX request): instances, scheduler, cached account view, orders and events."""
+        """Local ledger only (no OKX request, NO lock): instances, scheduler, cached account view, orders, events.
+
+        2026-12-07 Phase B (P1-4): never waits for a rebalance; SQLite WAL serves the last committed state."""
         from .reconciler import is_kill_switch_engaged
 
-        with lock:
-            c = _ctx()
-            store = c["demo_store"]
-            cfg = c["engine"].get_config()
-            instances = load_instances(store, cfg)
-            account = store.kv_get(ACCOUNT_KV)
-            hist = store.get_history(limit=40)
-            risk = store.peek_risk_state(
-                None if not account else D(str(account.get("equity_usdt") or "0")),
-                disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
-            )
-            return {
-                "instances": [_public_instance(sid, instances[sid]) for sid in STRATEGY_IDS],
-                "scheduler": _scheduler_status(instances),
-                "account": account,
-                "equity_curve": (store.kv_get(EQUITY_CURVE_KV, []) or [])[-600:],
-                "attribution": attribute_positions(account, instances),
-                "recent_orders": hist["orders"],
-                "events": hist["events"],
-                "funding_total_usdt": hist["total_funding_reconciled_usdt"],
-                "spot_permission_missing": spot_permission_missing(store),
-                "alloc_used_pct": str(committed_alloc_pct(instances)),
-                "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
-                "disaster_latched": bool(risk.get("disaster_latched")),
-                "day_baseline_usdt": str(risk.get("day_baseline_equity") or ""),
-                "day_baseline_known": bool(account) and bool(risk.get("baseline_known")),
-                "taipei_day": risk.get("taipei_day"),
-                "day_dd_pct": (
-                    str(round(D(str(risk.get("dd_pct") or "0")), 4))
-                    if account and risk.get("baseline_known")
-                    else None
-                ),
-                "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
-                "fees_total_usdt": hist["total_fees_usdt"],
-                "orders_total_count": hist["total_orders_count"],
-                "contract_leverage": str(cfg.contract_leverage),
-                "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
-                "live_locked": True,
-            }
+        c = _ctx()
+        store = c["demo_store"]
+        cfg = c["engine"].get_config()
+        instances = runtime.peek_instances()
+        account = store.kv_get(ACCOUNT_KV)
+        hist = store.get_history(limit=40)
+        risk = store.peek_risk_state(
+            None if not account else D(str(account.get("equity_usdt") or "0")),
+            disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+        )
+        return {
+            "instances": [_public_instance(sid, instances[sid]) for sid in STRATEGY_IDS],
+            "scheduler": _scheduler_status(instances),
+            "account": account,
+            "equity_curve": (store.kv_get(EQUITY_CURVE_KV, []) or [])[-600:],
+            "attribution": attribute_positions(account, instances),
+            "recent_orders": hist["orders"],
+            # Obs-R2-1 (2026-12-08): every order of the current Taipei day (the 40-row window above is for
+            # display; segmented BBO chases can exceed it, and the guard's daily statistics need all rows).
+            "today_orders": store.get_orders_since(taipei_day_start_utc()),
+            "events": hist["events"],
+            "funding_total_usdt": hist["total_funding_reconciled_usdt"],
+            "spot_permission_missing": spot_permission_missing(store),
+            "alloc_used_pct": str(committed_alloc_pct(instances)),
+            "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
+            "disaster_latched": bool(risk.get("disaster_latched")),
+            "day_baseline_usdt": str(risk.get("day_baseline_equity") or ""),
+            "day_baseline_known": bool(account) and bool(risk.get("baseline_known")),
+            "taipei_day": risk.get("taipei_day"),
+            "day_dd_pct": (
+                str(round(D(str(risk.get("dd_pct") or "0")), 4))
+                if account and risk.get("baseline_known")
+                else None
+            ),
+            "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
+            "hard_daily_loss_pct": str(cfg.hard_daily_loss_pct),
+            "hard_latched": bool(risk.get("hard_latched")),
+            "max_total_short_pct": str(cfg.max_total_short_pct),
+            "xsmom_tranches": store.kv_get(XSMOM_KV),
+            "external_adjustments": hist.get("external_adjustments", []),
+            "fees_total_usdt": hist["total_fees_usdt"],
+            "orders_total_count": hist["total_orders_count"],
+            "contract_leverage": str(cfg.contract_leverage),
+            "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+            "scheduler_mode": mode,
+            "exec_lock": runtime.exec_lock.probe(),
+            "live_locked": True,
+        }
 
     @router.get("/instances/{sid}")
     def portfolio_instance_detail(sid: str) -> dict[str, Any]:
-        with lock:
-            c = _ctx()
-            store = c["demo_store"]
-            instances = load_instances(store, c["engine"].get_config())
-            rec = _instance_or_404(instances, sid)
-            return {
-                "instance": _public_instance(sid, rec, curve_points=2000),
-                "scheduler": _scheduler_status(instances),
-                "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
-            }
+        c = _ctx()
+        store = c["demo_store"]
+        instances = runtime.peek_instances()
+        rec = _instance_or_404(instances, sid)
+        return {
+            "instance": _public_instance(sid, rec, curve_points=2000),
+            "scheduler": _scheduler_status(instances),
+            "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
+        }
 
     @router.post("/instances/{sid}/preview")
     def portfolio_instance_preview(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
-        """Pure computation (no OKX request): what this strategy would hold with these settings."""
-        with lock:
-            c = _ctx()
-            store = c["demo_store"]
-            cfg = c["engine"].get_config()
-            instances = load_instances(store, cfg)
-            rec = _instance_or_404(instances, sid)
-            alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
-            mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
-            errors = validate_params(instances, sid, alloc, mult)
-            account = store.kv_get(ACCOUNT_KV)
-            equity = (
-                D(str(account["equity_usdt"])) if account and account.get("equity_usdt") else cfg.total_capital_usdt
-            )
-            market_store = c["market_store"]
-            snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-            legs, _ = single_strategy_targets(
-                cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult
-            )
-            gross = sum((abs(v) for v in legs.values()), ZERO)
-            swap_gross = sum((abs(v) for k, v in legs.items() if k.endswith("-SWAP")), ZERO)
-            lev = cfg.contract_leverage
-            return {
-                "strategy_id": sid,
-                "alloc_pct": str(alloc),
-                "multiplier": str(mult),
-                "equity_usdt": str(round(equity, 2)),
-                "equity_source": "okx_demo_cache" if account else "config_total_capital",
-                "capital_usdt": str(round(equity * alloc / D("100"), 2)),
-                "legs": [
-                    {"inst_id": k, "notional_usdt": str(round(v, 2)), "side": "long" if v > ZERO else "short"}
-                    for k, v in sorted(legs.items(), key=lambda kv: -abs(kv[1]))
-                ],
-                "gross_usdt": str(round(gross, 2)),
-                "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
-                "signal_as_of_utc": snap.get("as_of_utc"),
-                "errors": errors,
-                "spot_permission_missing": sid == "carry_3_spot_swap" and spot_permission_missing(store),
-                "alloc_used_by_others_pct": str(committed_alloc_pct(instances, exclude=sid)),
-                "history_card": _history_card(sid),
-            }
+        """Pure computation (no OKX request, no lock): what this strategy would hold with these settings."""
+        c = _ctx()
+        store = c["demo_store"]
+        cfg = c["engine"].get_config()
+        instances = runtime.peek_instances()
+        rec = _instance_or_404(instances, sid)
+        alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
+        mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
+        errors = validate_params(instances, sid, alloc, mult)
+        account = store.kv_get(ACCOUNT_KV)
+        equity = (
+            D(str(account["equity_usdt"])) if account and account.get("equity_usdt") else cfg.total_capital_usdt
+        )
+        market_store = c["market_store"]
+        snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+        stale_reason = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
+        legs, _ = single_strategy_targets(
+            cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
+            # read-only: the saved 7-tranche book is fed in, nothing is written back
+            xsmom_prev_tranches=resolve_xsmom_prev_tranches(store.kv_get(XSMOM_KV), snap),
+        )
+        gross = sum((abs(v) for v in legs.values()), ZERO)
+        swap_gross = sum((abs(v) for k, v in legs.items() if k.endswith("-SWAP")), ZERO)
+        lev = cfg.contract_leverage
+        return {
+            "strategy_id": sid,
+            "alloc_pct": str(alloc),
+            "multiplier": str(mult),
+            "equity_usdt": str(round(equity, 2)),
+            "equity_source": "okx_demo_cache" if account else "config_total_capital",
+            "capital_usdt": str(round(equity * alloc / D("100"), 2)),
+            "legs": [
+                {"inst_id": k, "notional_usdt": str(round(v, 2)), "side": "long" if v > ZERO else "short"}
+                for k, v in sorted(legs.items(), key=lambda kv: -abs(kv[1]))
+            ],
+            "gross_usdt": str(round(gross, 2)),
+            "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
+            "signal_as_of_utc": snap.get("as_of_utc"),
+            # R1 B6: the snapshot is older than the bar XSMOM already traded on; a real run refuses to send.
+            "stale_market_snapshot": stale_reason is not None,
+            "stale_reason": stale_reason,
+            "errors": errors,
+            "spot_permission_missing": sid == "carry_3_spot_swap" and spot_permission_missing(store),
+            "alloc_used_by_others_pct": str(committed_alloc_pct(instances, exclude=sid)),
+            "history_card": _history_card(sid),
+        }
 
     @router.post("/instances/{sid}/start")
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
-        with lock:
+        # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
+        # never slip in between; external mode saves, queues the run for the daemon and returns at once.
+        with _http_exec(f"instance_start:{sid}"):
             c = _ctx()
             store = c["demo_store"]
             cfg = c["engine"].get_config()
@@ -1046,17 +1037,20 @@ def mount_portfolio_routes(
                     "updated_at": now,
                 }
             )
-            save_instances(store, instances)
+            _bump_intent(rec)
+            queued = _save_or_queue(store, instances, sid, "start")
             store.log_event(
                 "info",
                 f"啟用策略：{STRATEGY_LABELS.get(sid, sid)}",
                 {"alloc_pct": str(alloc), "multiplier": str(mult)},
             )
-        return _run_after_change("start")
+            if queued is not None:
+                return _queued_response(sid, rec, queued)
+            return _run_after_change("start")
 
     @router.post("/instances/{sid}/pause")
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
-        with lock:
+        with _http_exec(f"instance_pause:{sid}"):
             c = _ctx()
             store = c["demo_store"]
             instances = load_instances(store, c["engine"].get_config())
@@ -1064,14 +1058,17 @@ def mount_portfolio_routes(
             if rec.get("state") != "running":
                 raise HTTPException(status_code=409, detail="只有運行中的策略可以暫停。")
             rec["state"] = "paused"
+            # R1 B3: a paused share is frozen and needs no run: an unrun start/resume is revoked.
+            rec["pending_run"] = False
             rec["updated_at"] = _now_iso()
-            save_instances(store, instances)
+            _bump_intent(rec)
+            _save_or_cancel(store, instances, sid)
             store.log_event("info", f"暫停策略：{STRATEGY_LABELS.get(sid, sid)}（部位留著、不調倉）", {})
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
     @router.post("/instances/{sid}/resume")
     def portfolio_instance_resume(sid: str) -> dict[str, Any]:
-        with lock:
+        with _http_exec(f"instance_resume:{sid}"):
             c = _ctx()
             store = c["demo_store"]
             instances = load_instances(store, c["engine"].get_config())
@@ -1081,15 +1078,18 @@ def mount_portfolio_routes(
             rec["state"] = "running"
             rec["pending_run"] = True
             rec["updated_at"] = _now_iso()
-            save_instances(store, instances)
+            _bump_intent(rec)
+            queued = _save_or_queue(store, instances, sid, "resume")
             store.log_event("info", f"繼續策略：{STRATEGY_LABELS.get(sid, sid)}", {})
-        return _run_after_change("resume")
+            if queued is not None:
+                return _queued_response(sid, rec, queued)
+            return _run_after_change("resume")
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:
         if req.mode not in STOP_MODES:
             raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
-        with lock:
+        with _http_exec(f"instance_stop:{sid}"):
             c = _ctx()
             store = c["demo_store"]
             instances = load_instances(store, c["engine"].get_config())
@@ -1114,7 +1114,10 @@ def mount_portfolio_routes(
             rec["stop_mode"] = req.mode
             rec["pending_run"] = req.mode == "flatten" and bool(rec.get("last_qty"))
             rec["updated_at"] = now
-            save_instances(store, instances)
+            _bump_intent(rec)
+            queued = _save_or_queue(store, instances, sid, "stop_flatten") if rec["pending_run"] else None
+            if queued is None:
+                _save_or_cancel(store, instances, sid)
             store.log_event(
                 "info",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",
@@ -1122,13 +1125,15 @@ def mount_portfolio_routes(
             )
             needs_run = bool(rec["pending_run"])
             public = _public_instance(sid, rec)
-        if not needs_run:
-            return {"ok": True, "instance": public}
-        return _run_after_change("stop_flatten")
+            if not needs_run:
+                return {"ok": True, "instance": public}
+            if queued is not None:
+                return _queued_response(sid, rec, queued)
+            return _run_after_change("stop_flatten")
 
     @router.post("/instances/{sid}/params")
     def portfolio_instance_params(sid: str, req: InstanceParamsRequest) -> dict[str, Any]:
-        with lock:
+        with _http_exec(f"instance_params:{sid}"):
             c = _ctx()
             store = c["demo_store"]
             instances = load_instances(store, c["engine"].get_config())
@@ -1164,6 +1169,34 @@ def mount_portfolio_routes(
         except DemoBrokerError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"account": view}
+
+    @router.get("/status")
+    def portfolio_status() -> dict[str, Any]:
+        """2026-12-07 Phase B: compact lock-free status (no OKX request): scheduler mode / daemon heartbeat,
+        execution-lock holder, Kill-Switch and daily-loss latches."""
+        from .reconciler import is_kill_switch_engaged
+
+        c = _ctx()
+        store = c["demo_store"]
+        cfg = c["engine"].get_config()
+        instances = runtime.peek_instances()
+        account = store.kv_get(ACCOUNT_KV)
+        risk = store.peek_risk_state(
+            None if not account else D(str(account.get("equity_usdt") or "0")),
+            disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+        )
+        return {
+            "scheduler_mode": mode,
+            "scheduler": _scheduler_status(instances),
+            "exec_lock": runtime.exec_lock.probe(),
+            "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
+            "disaster_latched": bool(risk.get("disaster_latched")),
+            "hard_latched": bool(risk.get("hard_latched")),
+            "running": [sid for sid in STRATEGY_IDS if instances[sid].get("state") == "running"],
+            "pending_run": [sid for sid in STRATEGY_IDS if instances[sid].get("pending_run")],
+            "account_ts": (account or {}).get("ts"),
+            "live_locked": True,
+        }
 
     @router.get("/extensions")
     def portfolio_extensions() -> dict[str, Any]:

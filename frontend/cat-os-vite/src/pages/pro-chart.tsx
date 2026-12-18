@@ -31,12 +31,7 @@ import {
   type ProSmcResponse,
   type ProSymbolMeta,
 } from "@/adapters/pro-analytics-adapter";
-import {
-  ACCENT_PALETTE,
-  COLOR_CONVENTIONS,
-  SURFACE_PALETTE,
-  usePersonalOs,
-} from "@/state/personalOsStore";
+import { resolveV2ChartPalette, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -140,12 +135,8 @@ function ProChartPage() {
   const { language } = useI18n();
   const isZh = language === "zh-TW";
 
-  const surfaceTone = usePersonalOs((s) => s.surfaceTone);
-  const accentColor = usePersonalOs((s) => s.accentColor);
-  const colorConvention = usePersonalOs((s) => s.colorConvention);
-  const surface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.oled;
-  const accent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.amber;
-  const conv = COLOR_CONVENTIONS[colorConvention] || COLOR_CONVENTIONS["green-up"];
+  const themeConfig = useV2ThemeStore((s) => s.config);
+  const palette = useMemo(() => resolveV2ChartPalette(themeConfig), [themeConfig]);
 
   const [dataSource, setDataSource] = useState<"live" | "archive">("live");
   const [symbols, setSymbols] = useState<ProSymbolMeta[]>(() => getCachedProCatalog()?.symbols ?? []);
@@ -296,22 +287,22 @@ function ProChartPage() {
       candle: {
         type: candleStyle,
         bar: {
-          upColor: conv.upHex,
-          downColor: conv.downHex,
-          noChangeColor: "#8a8d96",
-          upBorderColor: conv.upHex,
-          downBorderColor: conv.downHex,
-          noChangeBorderColor: "#8a8d96",
-          upWickColor: conv.upHex,
-          downWickColor: conv.downHex,
-          noChangeWickColor: "#8a8d96",
+          upColor: palette.upHex,
+          downColor: palette.downHex,
+          noChangeColor: palette.mutedHex,
+          upBorderColor: palette.upHex,
+          downBorderColor: palette.downHex,
+          noChangeBorderColor: palette.mutedHex,
+          upWickColor: palette.upHex,
+          downWickColor: palette.downHex,
+          noChangeWickColor: palette.mutedHex,
         },
         area: {
           lineSize: 2,
-          lineColor: accent.hex,
+          lineColor: palette.accentHex,
           backgroundColor: [
-            { offset: 0, color: `${accent.hex}30` },
-            { offset: 1, color: `${accent.hex}02` },
+            { offset: 0, color: `${palette.accentHex}30` },
+            { offset: 1, color: `${palette.accentHex}02` },
           ],
         },
         priceMark: {
@@ -326,9 +317,9 @@ function ProChartPage() {
           },
           last: {
             show: true,
-            upColor: conv.upHex,
-            downColor: conv.downHex,
-            noChangeColor: accent.hex,
+            upColor: palette.upHex,
+            downColor: palette.downHex,
+            noChangeColor: palette.accentHex,
             line: { show: true, style: "dashed", size: 1 },
           },
         },
@@ -345,25 +336,25 @@ function ProChartPage() {
       },
       xAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
+        tickText: { color: palette.mutedHex, size: 11, family: chartFontFamily },
       },
       yAxis: {
         axisLine: { color: "rgba(255,255,255,0.10)" },
-        tickText: { color: "#8a8d96", size: 11, family: chartFontFamily },
+        tickText: { color: palette.mutedHex, size: 11, family: chartFontFamily },
       },
       separator: { color: "rgba(255,255,255,0.08)" },
       crosshair: {
         horizontal: {
           line: { color: "rgba(255,255,255,0.28)", style: "dashed" },
-          text: { backgroundColor: surface.raised, color: "#f2f2f2" },
+          text: { backgroundColor: palette.raisedHex, color: palette.fgHex },
         },
         vertical: {
           line: { color: "rgba(255,255,255,0.28)", style: "dashed" },
-          text: { backgroundColor: surface.raised, color: "#f2f2f2" },
+          text: { backgroundColor: palette.raisedHex, color: palette.fgHex },
         },
       },
     });
-  }, [candleStyle, conv, accent, surface, isMobile]);
+  }, [candleStyle, palette, isMobile]);
 
   // 1) K 線資料更新：只在 payload 變更時重建資料源（不再被切換指標或支撐壓力線牽連重算）
   useEffect(() => {
@@ -431,8 +422,8 @@ function ProChartPage() {
     if (showKeyLevels && payload.bars.length > 0) {
       const firstTs = payload.bars[0].t;
       const levels = [
-        ...payload.key_levels.resistances.slice(0, 2).map((p) => ({ price: p, color: conv.downHex })),
-        ...payload.key_levels.supports.slice(0, 2).map((p) => ({ price: p, color: conv.upHex })),
+        ...payload.key_levels.resistances.slice(0, 2).map((p) => ({ price: p, color: palette.downHex })),
+        ...payload.key_levels.supports.slice(0, 2).map((p) => ({ price: p, color: palette.upHex })),
       ];
       for (const lv of levels) {
         chart.createOverlay({
@@ -446,7 +437,7 @@ function ProChartPage() {
         });
       }
     }
-  }, [payload, showKeyLevels, conv]);
+  }, [payload, showKeyLevels, palette]);
 
   const updateActiveTab = (patch: Partial<ChartTab>) => {
     setTabs((prev) =>
@@ -576,8 +567,8 @@ function ProChartPage() {
                   dataSource === "archive"
                     ? "bg-muted-foreground/70"
                     : isLiveOk
-                    ? "bg-emerald-400"
-                    : "bg-amber-400"
+                    ? "bg-ok"
+                    : "bg-warn"
                 )}
               />
               <span>
@@ -594,8 +585,8 @@ function ProChartPage() {
         </div>
 
         {isLiveDegraded && (
-          <div className="panel flex items-center gap-2 border-amber-500/35 bg-amber-500/[0.07] px-3.5 py-2 text-t2 text-amber-200">
-            <AlertTriangle className="size-3.5 shrink-0 text-amber-400" />
+          <div className="panel flex items-center gap-2 border-warn/35 bg-warn/[0.08] px-3.5 py-2 text-t2 text-warn">
+            <AlertTriangle className="size-3.5 shrink-0 text-warn" />
             <span>
               OKX 公開即時行情暫時無法取得（{payload?.live_error ?? "網路異常"}），已自動降級顯示本機授權歷史歸檔，請勿視為即時報價。
             </span>
@@ -686,7 +677,7 @@ function ProChartPage() {
                   資金費率 / 年化{countdownText ? ` · 結算 ${countdownText}` : ""}
                 </div>
                 <div className="mt-0.5 font-semibold num">
-                  <span className={(summary?.funding_rate_pct ?? 0) >= 0 ? "text-amber-300" : "text-emerald-400"}>
+                  <span className={(summary?.funding_rate_pct ?? 0) >= 0 ? "text-warn" : "text-up"}>
                     {summary ? `${summary.funding_rate_pct >= 0 ? "+" : ""}${summary.funding_rate_pct.toFixed(4)}%` : "—"}
                   </span>
                   <span className="ml-1.5 text-muted-foreground">
@@ -849,7 +840,10 @@ function ProChartPage() {
             </div>
 
             {/* KLineChart v10 容器 */}
-            <div className="relative h-[460px] sm:h-[520px] xl:h-auto xl:min-h-[520px] xl:flex-1 w-full bg-background/40">
+            <div
+              className="relative h-[460px] sm:h-[520px] xl:h-auto xl:min-h-[520px] xl:flex-1 w-full"
+              style={{ backgroundColor: palette.bgHex }}
+            >
               <div ref={chartHostRef} className="size-full" />
               {loading && (
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 text-t3 text-muted-foreground">
@@ -858,7 +852,7 @@ function ProChartPage() {
                 </div>
               )}
               {error && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black/75 p-4 text-center text-t3 text-rose-400">
+                <div className="absolute inset-0 flex items-center justify-center bg-black/75 p-4 text-center text-t3 text-bad">
                   {error}
                 </div>
               )}
@@ -887,7 +881,7 @@ function ProChartPage() {
                 summary?.price &&
                 smc?.plan?.entry_high &&
                 Math.abs(smc.plan.entry_high - summary.price) / summary.price > 0.05 && (
-                  <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-t1 text-amber-200/90 leading-snug">
+                  <div className="rounded-lg border border-warn/30 bg-warn/[0.08] px-2.5 py-1.5 text-t1 text-warn leading-snug">
                     SMC 結構價位係依本機歷史歸檔計算，與目前 OKX 即時價有落差，僅供結構參考。
                   </div>
                 )}
@@ -900,8 +894,8 @@ function ProChartPage() {
                         className={cn(
                           "rounded-md px-2 py-0.5 text-t2 font-semibold",
                           smc.side === "long"
-                            ? "bg-emerald-500/15 text-emerald-400"
-                            : "bg-rose-500/15 text-rose-400"
+                            ? "bg-up/15 text-up"
+                            : "bg-down/15 text-down"
                         )}
                       >
                         {smc.side_zh}

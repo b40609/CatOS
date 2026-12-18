@@ -932,7 +932,13 @@ export function SchedulerLine({ data }: { data: InstancesResponse }) {
   const s = data.scheduler;
   const running = data.instances.filter((i) => i.state === "running").length;
   if (!s.enabled) {
-    return <Pill tone="bad">自動排程沒在跑（服務要用 start.bat 啟動）</Pill>;
+    return (
+      <Pill tone="bad">
+        {s.mode === "external"
+          ? "獨立排程行程沒在跑（未收到心跳）"
+          : "自動排程沒在跑（服務要用 start.bat 啟動）"}
+      </Pill>
+    );
   }
   if (s.error) {
     return (

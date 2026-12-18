@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
-from pathlib import Path
 import tempfile
 import unittest
+from decimal import Decimal
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -326,8 +326,8 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_zero_coupling_to_full_catos_pro_backend_and_unified_workspace_mount(self):
         import ast
 
-        # Only shared fail-closed catos.kill_switch is permitted inside catos_lite
-        allowed_catos_mods = {"catos.kill_switch"}
+        # Only shared fail-closed catos.kill_switch and stateless catos.okx_shared are permitted inside catos_lite
+        allowed_catos_mods = {"catos.kill_switch", "catos.okx_shared"}
         py_bad: list[tuple[str, str]] = []
         for p in sorted(Path("catos_lite").glob("*.py")):
             tree = ast.parse(p.read_text(encoding="utf-8"))

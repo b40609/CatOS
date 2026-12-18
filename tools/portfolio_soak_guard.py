@@ -13,7 +13,7 @@ Usage:
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-pause 20
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --dev-resume
     .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --verify-chain
-    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u
+    .venv/Scripts/python.exe  tools/portfolio_soak_guard.py --install-task [--soak-start-day YYYY-MM-DD] --logon-type interactive|s4u
 
 Exit code:
     0  healthy (or maintenance paused / within normal retry window)
@@ -71,6 +71,10 @@ MAX_AVG_FEE_BPS = D("15")    # OKX LV1 taker is 5 bps; > 15 bps flags fee/curren
 NEAR_FILL_WINDOW_MINUTES = 15.0
 DEV_PAUSE_DEFAULT_EXPIRE_H = 4
 TASK_NAME = "CatOS-Portfolio-SoakGuard-10m"
+# 2026-12-07 Phase B: external scheduler mode (standalone catos_lite.portfolio_daemon).
+DAEMON_HEARTBEAT_MAX_AGE_S = 120     # the daemon beats every 10 s; > 2 minutes silent = stale or down
+EXEC_DEFER_MAX_S = 900               # a rebalance holding the exec lock defers the check for up to 15 minutes
+DAEMON_RECOVER_TITLE = "CatOS 組合排程行程已自動拉起"
 DIRECTIONAL_IDS = ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7")
 
 ALERT_TITLE = "CatOS 模擬盤守護：需要你看一下"
@@ -104,6 +108,17 @@ def _parse_iso(ts: str | None) -> datetime | None:
 
 def _taipei_day(dt: datetime) -> str:
     return dt.astimezone(TPE).strftime("%Y-%m-%d")
+
+
+def _validate_soak_day(day_str: str) -> str:
+    text = str(day_str).strip()
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"invalid soak_start_day (expected YYYY-MM-DD): {day_str!r}") from exc
+    if parsed.strftime("%Y-%m-%d") != text:
+        raise ValueError(f"invalid soak_start_day (expected YYYY-MM-DD): {day_str!r}")
+    return text
 
 
 def _day_num(day_str: str, start_day: str) -> int:
@@ -383,10 +398,17 @@ def build_task_install_command(
     task_name: str = TASK_NAME,
     logon_type: str = "interactive",
     interval_minutes: int = 10,
+    soak_start_day: str | None = None,
+    now_utc: datetime | None = None,
 ) -> str:
     """Build a single-line PowerShell command to install/update the Windows Scheduled Task."""
     if logon_type not in ("interactive", "s4u"):
         raise ValueError(f"unsupported logon_type: {logon_type}")
+    resolved_day = (
+        _taipei_day(now_utc or datetime.now(UTC))
+        if soak_start_day is None
+        else _validate_soak_day(soak_start_day)
+    )
     mins = max(1, min(60, int(interval_minutes)))
     repo_str = str(Path(repo).resolve()).replace("'", "''")
     pyw = str(Path(repo).resolve() / ".venv" / "Scripts" / "pythonw.exe").replace("'", "''")
@@ -394,7 +416,7 @@ def build_task_install_command(
     action = (
         "$ErrorActionPreference = 'Stop'; "
         f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
-        f"-Argument '-B tools\\portfolio_soak_guard.py --once' -WorkingDirectory '{repo_str}'; "
+        f"-Argument '-B tools\\portfolio_soak_guard.py --once --soak-start-day {resolved_day}' -WorkingDirectory '{repo_str}'; "
     )
     if logon_type == "s4u":
         triggers = (
@@ -428,21 +450,32 @@ def install_scheduled_task(
     task_name: str = TASK_NAME,
     logon_type: str = "interactive",
     interval_minutes: int = 10,
+    soak_start_day: str | None = None,
+    now_utc: datetime | None = None,
+    run_cmd=None,
 ) -> dict[str, Any]:
     """Register or update the Windows Scheduled Task; returns an admin upgrade command if S4U lacks privileges."""
+    runner = subprocess.run if run_cmd is None else run_cmd
+    resolved_day = (
+        _taipei_day(now_utc or datetime.now(UTC))
+        if soak_start_day is None
+        else _validate_soak_day(soak_start_day)
+    )
     ps_cmd = build_task_install_command(
         repo=repo,
         task_name=task_name,
         logon_type=logon_type,
         interval_minutes=interval_minutes,
+        soak_start_day=resolved_day,
     )
     s4u_cmd = build_task_install_command(
         repo=repo,
         task_name=task_name,
         logon_type="s4u",
         interval_minutes=interval_minutes,
+        soak_start_day=resolved_day,
     )
-    proc = subprocess.run(
+    proc = runner(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
         cwd=str(repo),
         capture_output=True,
@@ -462,6 +495,7 @@ def install_scheduled_task(
             "task_name": task_name,
             "logon_type": logon_type,
             "interval_minutes": max(1, min(60, int(interval_minutes))),
+            "soak_start_day": resolved_day,
             "stdout": stdout,
             "admin_s4u_upgrade_command": None if logon_type == "s4u" else s4u_cmd,
         }
@@ -470,10 +504,27 @@ def install_scheduled_task(
         "ok": False,
         "task_name": task_name,
         "logon_type": logon_type,
+        "soak_start_day": resolved_day,
         "reason": "admin_required_for_s4u" if logon_type == "s4u" else "register_scheduled_task_failed",
         "stderr": combined_err[:600],
         "admin_s4u_upgrade_command": s4u_cmd,
     }
+
+
+def merge_order_rows(*sources: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Obs-R2-1: union of order-row lists, first occurrence per ``cl_ord_id`` wins (an id-less row is keyed by
+    its whole content, so the same row seen in two windows still counts once)."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for rows in sources:
+        for o in rows or []:
+            cid = str(o.get("cl_ord_id") or "")
+            key = cid or "row:" + json.dumps(o, sort_keys=True, ensure_ascii=False, default=str)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(o)
+    return out
 
 
 def compute_implementation_shortfall(
@@ -491,10 +542,23 @@ def compute_implementation_shortfall(
         if dt is not None and _taipei_day(dt) == today_taipei:
             day_orders.append(o)
 
-    filled = [o for o in day_orders if str(o.get("state") or "") == "FILLED"]
-    maker_attempts = [
-        o for o in day_orders if str(o.get("order_type") or "") == "post_only" or str(o.get("cl_ord_id") or "").startswith("mkr")
-    ]
+    # 2026-12-08 R1 B4: every order with a real fill counts, whatever its terminal state (a post-only that
+    # filled 9 of 10 and was then cancelled, a partial before a reject). One row per client order id, so a
+    # ledger row seen twice is never double counted.
+    filled_by_id: dict[str, dict[str, Any]] = {}
+    for o in day_orders:
+        if abs(_d(o.get("filled_qty"))) <= ZERO:
+            continue
+        key = str(o.get("cl_ord_id") or "") or f"_row{len(filled_by_id)}"
+        filled_by_id[key] = o
+    filled = list(filled_by_id.values())
+    # One maker attempt per leg: segmented BBO re-quotes (2026-12-07, ids "mkrr<n>...") are the same leg.
+    maker_ids: dict[str, dict[str, Any]] = {}
+    for o in day_orders:
+        cid = str(o.get("cl_ord_id") or "")
+        if (str(o.get("order_type") or "") == "post_only" or cid.startswith("mkr")) and not cid.startswith("mkrr"):
+            maker_ids[cid or f"_row{len(maker_ids)}"] = o
+    maker_attempts = list(maker_ids.values())
     chase_fills = [o for o in filled if str(o.get("cl_ord_id") or "").startswith("chs")]
 
     total_notional = ZERO
@@ -582,7 +646,13 @@ def evaluate_invariants(
     sched = inst_payload.get("scheduler") or {}
     acct = inst_payload.get("account") or {}
     instances = inst_payload.get("instances") or []
-    recent_orders = inst_payload.get("recent_orders") or hist_payload.get("orders") or []
+    # Obs-R2-1 (2026-12-08): the daily statistics read the whole Taipei day (``today_orders``) merged with the
+    # display windows, one row per client order id, so a busy day never drops its early fills or maker legs.
+    recent_orders = merge_order_rows(
+        inst_payload.get("today_orders"),
+        hist_payload.get("today_orders"),
+        inst_payload.get("recent_orders") or hist_payload.get("orders"),
+    )
 
     # 1. Daily run status + honest catch-up delay + retry window awareness
     last_day = str(sched.get("last_auto_run_day") or "")
@@ -686,17 +756,31 @@ def evaluate_invariants(
         "issues": halt_issues,
     }
 
-    # 5. Scheduler thread alive & monitor heartbeat fresh
+    # 5. Scheduler thread (embedded) or daemon heartbeat (external) alive & monitor heartbeat fresh
+    # 2026-12-08 R1 B10: freshness is measured on the last SUCCESSFUL account read (``last_monitor_ok_at``;
+    # older payloads only have ``last_monitor_at``, which the fixed scheduler also writes on success only),
+    # and a standing ``monitor_error`` fails the check: a live heartbeat plus failing reads is not healthy.
     thread_alive = bool(sched.get("thread_alive"))
-    mon_dt = _parse_iso(sched.get("last_monitor_at"))
+    mon_ok_ts = sched.get("last_monitor_ok_at") or sched.get("last_monitor_at")
+    mon_dt = _parse_iso(mon_ok_ts)
     mon_age_s = round((now_utc - mon_dt).total_seconds(), 1) if mon_dt is not None else None
-    mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S)
+    monitor_error = sched.get("monitor_error") or None
+    mon_ok = thread_alive and (mon_age_s is not None and mon_age_s <= MONITOR_MAX_AGE_S) and not monitor_error
+    sched_mode = str(sched.get("mode") or "embedded")
     inv_monitor = {
         "passed": mon_ok,
+        "mode": sched_mode,
         "thread_alive": thread_alive,
         "last_monitor_at": sched.get("last_monitor_at"),
+        "last_monitor_ok_at": mon_ok_ts,
+        "last_monitor_attempt_at": sched.get("last_monitor_attempt_at"),
+        "monitor_error": monitor_error,
         "monitor_age_s": mon_age_s,
     }
+    if sched_mode == "external":
+        daemon_ok, hb_age_s = daemon_health(sched, now_utc)
+        inv_monitor.update({"daemon_alive": bool(sched.get("daemon_alive")), "heartbeat_age_s": hb_age_s})
+        inv_monitor["passed"] = bool(mon_ok and daemon_ok)
 
     # 6. Implementation shortfall telemetry
     shortfall = compute_implementation_shortfall(
@@ -730,15 +814,131 @@ def evaluate_invariants(
     }
 
 
-def _record_autostart_attempt(state_dir: Path, now_utc: datetime, outcome: dict[str, Any]) -> None:
-    path = state_dir / "autostart_history.jsonl"
+def daemon_health(sched: dict[str, Any], now_utc: datetime) -> tuple[bool, float | None]:
+    """External mode: (daemon alive with a fresh heartbeat, heartbeat age in seconds)."""
+    hb = _parse_iso(sched.get("last_heartbeat_at"))
+    age = round((now_utc - hb).total_seconds(), 1) if hb is not None else None
+    ok = bool(sched.get("daemon_alive")) and age is not None and age <= DAEMON_HEARTBEAT_MAX_AGE_S
+    return ok, age
+
+
+EXEC_BUSY_STATE_FILE = "exec_busy_since.json"
+HOLDER_CLOCK_SKEW_S = 60.0
+
+
+def _read_busy_since(state_dir: Path | None) -> datetime | None:
+    if state_dir is None:
+        return None
+    try:
+        raw = json.loads((Path(state_dir) / EXEC_BUSY_STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _parse_iso(raw.get("since")) if isinstance(raw, dict) else None
+
+
+def exec_in_progress(
+    inst_payload: dict[str, Any], now_utc: datetime, *, state_dir: Path | None = None
+) -> dict[str, Any] | None:
+    """The portfolio exec lock is held (a rebalance / flatten is mid-flight): the lock-free snapshot may show
+    half a run (orders filled, shares not yet saved), so the invariants wait for the next round. A holder
+    older than EXEC_DEFER_MAX_S is not deferred any more (stuck run must surface).
+
+    2026-12-08 R1 B2: the holder's own ``acquired_at`` is only a hint (its sidecar can fail to publish on
+    Windows, leaving ``held_s`` null). With ``state_dir`` the guard keeps its own clock of how long it has
+    seen the lock busy without a break; past EXEC_DEFER_MAX_S it evaluates regardless of what the sidecar
+    says. A holder whose age cannot be verified (missing / future ``acquired_at``) may not hide a stale
+    monitor either: then the check runs at once."""
+    lock = inst_payload.get("exec_lock")
+    busy_file = Path(state_dir) / EXEC_BUSY_STATE_FILE if state_dir is not None else None
+    if not isinstance(lock, dict) or lock.get("busy") is not True:
+        if busy_file is not None:
+            try:
+                busy_file.unlink()
+            except OSError:
+                pass
+        return None
+    since_busy = _read_busy_since(state_dir)
+    if since_busy is None or since_busy > now_utc:
+        since_busy = now_utc
+        if busy_file is not None:
+            try:
+                busy_file.parent.mkdir(parents=True, exist_ok=True)
+                notifier.save(busy_file, {"since": now_utc.isoformat(), "purpose": lock.get("purpose"), "pid": lock.get("pid")})
+            except OSError:
+                return None  # cannot keep the busy clock: never defer blindly (fail closed)
+    busy_for_s = round((now_utc - since_busy).total_seconds(), 1)
+    if busy_for_s > EXEC_DEFER_MAX_S:
+        return None
+    since = _parse_iso(lock.get("acquired_at"))
+    age = round((now_utc - since).total_seconds(), 1) if since is not None else None
+    holder_known = age is not None and age >= -HOLDER_CLOCK_SKEW_S
+    if holder_known and age is not None and age > EXEC_DEFER_MAX_S:
+        return None
+    if not holder_known:
+        sched = inst_payload.get("scheduler") or {}
+        mon_dt = _parse_iso(sched.get("last_monitor_ok_at") or sched.get("last_monitor_at"))
+        if mon_dt is None or (now_utc - mon_dt).total_seconds() > MONITOR_MAX_AGE_S:
+            return None
+    return {
+        "purpose": lock.get("purpose"),
+        "pid": lock.get("pid"),
+        "held_s": age if holder_known else None,
+        "holder_known": holder_known,
+        "busy_for_s": busy_for_s,
+    }
+
+
+def _autostart_daemon(
+    repo: Path,
+    state_dir: Path,
+    base_url: str,
+    *,
+    launch_cmd: list[str] | None = None,
+    wait_timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Launch the standalone portfolio daemon windowless and wait for its heartbeat on /instances.
+
+    Safe by construction: a second daemon exits on scheduler.lock (code 3), so this never doubles a writer."""
+    pythonw = repo / ".venv" / "Scripts" / "pythonw.exe"
+    exe = pythonw if pythonw.is_file() else Path(sys.executable)
+    cmd = list(launch_cmd) if launch_cmd is not None else [
+        str(exe), "-B", "-m", "catos_lite.portfolio_daemon", "run", "--log", str(Path("outputs") / "core-portfolio" / "daemon.log"),
+    ]
+    state_dir.mkdir(parents=True, exist_ok=True)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    # A Windows venv pythonw.exe is a launcher whose interpreter is a child process with another pid, so the
+    # new daemon is recognised by a heartbeat that started after this launch, not by Popen.pid.
+    launched_at = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=1)
+    with (state_dir / "daemon-autostart.log").open("a", encoding="utf-8") as logf:
+        logf.write(f"\n[{datetime.now(UTC).isoformat()}] autostarting daemon via {' '.join(cmd)}\n")
+        proc = subprocess.Popen(cmd, cwd=str(repo), stdout=logf, stderr=logf, creationflags=flags, close_fds=True)
+    _DETACHED_PROCS[:] = [p for p in _DETACHED_PROCS if p.poll() is None]
+    _DETACHED_PROCS.append(proc)
+    deadline = time.monotonic() + max(1.0, float(wait_timeout_s))
+    last_err = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return {"ok": False, "reason": "daemon_exited", "pid": proc.pid, "exit_code": proc.returncode}
+        try:
+            sched = (_http_get_json(f"{base_url}/api/portfolio/instances", timeout=2.0).get("scheduler") or {})
+            started = _parse_iso(sched.get("daemon_started_at"))
+            if sched.get("daemon_alive") and started is not None and started >= launched_at:
+                return {"ok": True, "pid": sched.get("daemon_pid"), "launcher_pid": proc.pid}
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+        time.sleep(0.5)
+    return {"ok": False, "reason": "daemon_heartbeat_timeout", "pid": proc.pid, "last_error": last_err}
+
+
+def _record_autostart_attempt(state_dir: Path, now_utc: datetime, outcome: dict[str, Any], *, kind: str = "server") -> None:
+    path = state_dir / ("autostart_history.jsonl" if kind == "server" else f"{kind}_autostart_history.jsonl")
     state_dir.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"ts_utc": now_utc.isoformat(), **outcome}, ensure_ascii=False) + "\n")
 
 
-def _recent_autostarts(state_dir: Path, now_utc: datetime) -> list[datetime]:
-    path = state_dir / "autostart_history.jsonl"
+def _recent_autostarts(state_dir: Path, now_utc: datetime, *, kind: str = "server") -> list[datetime]:
+    path = state_dir / ("autostart_history.jsonl" if kind == "server" else f"{kind}_autostart_history.jsonl")
     if not path.is_file():
         return []
     out: list[datetime] = []
@@ -836,6 +1036,8 @@ def run_once(
     autostart_fn=None,
     local_notify=None,
     remote_notify=None,
+    daemon_autostart: bool = False,
+    daemon_autostart_fn=None,
 ) -> dict[str, Any]:
     now = now_utc or datetime.now(UTC)
     now_ms = int(now.timestamp() * 1000)
@@ -934,12 +1136,89 @@ def run_once(
     promotions: list[dict[str, Any]] = []
     clean_streak = 0
 
+    portfolio_payloads: tuple[dict[str, Any], dict[str, Any]] | None = None
     if ver is not None:
-        inst_payload = fetch(f"{base_url}/api/portfolio/instances")
-        hist_payload = fetch(f"{base_url}/api/portfolio/demo/history")
+        # 2026-12-07 Phase A (P1-4 prerequisite): the portfolio API can be busy for seconds while a rebalance
+        # holds its lock; a timeout here is a structured finding, never a crash into _own_failure.
+        try:
+            portfolio_payloads = (
+                fetch(f"{base_url}/api/portfolio/instances"),
+                fetch(f"{base_url}/api/portfolio/demo/history"),
+            )
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            findings.append(
+                {
+                    "key": "portfolio_api_unavailable",
+                    "repeat": True,
+                    "message": (
+                        f"CatOS 8770 組合 API 讀取失敗（{type(exc).__name__}: {str(exc)[:160]}），"
+                        "可能正在調倉持鎖；本輪跳過不變式檢查，下一輪重試。"
+                    ),
+                }
+            )
+
+    # 2026-12-07 Phase B: external scheduler mode. The web answering while the standalone daemon is down or
+    # silent is its own problem (never reported as server_unreachable); optionally relaunch it.
+    daemon_event: dict[str, Any] | None = None
+    daemon_down = False
+    deferred: dict[str, Any] | None = None
+    if portfolio_payloads is not None:
+        sched0 = portfolio_payloads[0].get("scheduler") or {}
+        if str(sched0.get("mode") or "") == "external":
+            d_ok, d_age = daemon_health(sched0, now)
+            if not d_ok and daemon_autostart:
+                recent_d = _recent_autostarts(state_dir, now, kind="daemon")
+                if len(recent_d) < MAX_AUTOSTARTS_24H and not any(
+                    (now - t).total_seconds() < AUTOSTART_COOLDOWN_S for t in recent_d
+                ):
+                    d_starter = (
+                        (lambda: _autostart_daemon(REPO, state_dir, base_url))
+                        if daemon_autostart_fn is None
+                        else daemon_autostart_fn
+                    )
+                    daemon_event = d_starter()
+                    _record_autostart_attempt(state_dir, now, daemon_event, kind="daemon")
+                    if daemon_event.get("ok"):
+                        try:
+                            portfolio_payloads = (fetch(f"{base_url}/api/portfolio/instances"), portfolio_payloads[1])
+                            d_ok, d_age = daemon_health(portfolio_payloads[0].get("scheduler") or {}, now)
+                        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+                            d_ok = False
+                        if d_ok:
+                            notifier.deliver(
+                                state_dir,
+                                f"daemon_autostart_recovered:{_taipei_day(now)}:{len(recent_d) + 1}",
+                                DAEMON_RECOVER_TITLE,
+                                f"偵測到組合排程行程沒有心跳，守護程式已自動拉起並驗證心跳（PID {daemon_event.get('pid')}）。",
+                                now_ms,
+                                local=local_n,
+                                remote=remote_n,
+                                repeat=False,
+                                fields={"event": "daemon_autostart_recovered"},
+                            )
+            if not d_ok:
+                daemon_down = True
+                findings.append(
+                    {
+                        "key": "portfolio_daemon_stale_or_down",
+                        "repeat": True,
+                        "message": (
+                            "CatOS 8770 正常回應，但獨立組合排程行程沒有心跳（"
+                            f"daemon_alive={sched0.get('daemon_alive')}，最後心跳 {sched0.get('last_heartbeat_at') or '無'}，"
+                            f"距今 {d_age if d_age is not None else '—'} 秒）；自動調倉、5 分鐘監看與 Kill-Switch 全平都不會執行。"
+                            + (f" 自動拉起：{daemon_event.get('reason') or daemon_event.get('ok')}" if daemon_event else "")
+                        ),
+                    }
+                )
+        deferred = exec_in_progress(portfolio_payloads[0], now, state_dir=state_dir)
+
+    if portfolio_payloads is not None and deferred is None:
+        inst_payload, hist_payload = portfolio_payloads
         eval_res = evaluate_invariants(inst_payload, hist_payload, now_utc=now)
 
         for name, detail in eval_res["invariants"].items():
+            if daemon_down and name == "5_monitor_fresh":
+                continue  # already reported once as portfolio_daemon_stale_or_down
             if not detail.get("passed"):
                 findings.append(
                     {
@@ -1022,6 +1301,8 @@ def run_once(
         "status": "ok" if not any(f["repeat"] for f in findings) else "problem",
         "server_healthy": ver is not None,
         "autostart_event": autostart_event,
+        "daemon_autostart_event": daemon_event,
+        "deferred": ({"reason": "exec_in_progress", **deferred} if deferred is not None else None),
         "evaluation": eval_res,
         "attestation_written": attestation_written,
         "attestation_chain_ok": chain_ok,
@@ -1064,10 +1345,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     parser.add_argument("--attestations", type=Path, default=DEFAULT_ATTESTATIONS)
     parser.add_argument("--dev-pause-file", type=Path, default=DEFAULT_DEV_PAUSE)
-    parser.add_argument("--soak-start-day", default=DEFAULT_SOAK_START_DAY)
+    parser.add_argument(
+        "--soak-start-day",
+        default=None,
+        help=(
+            "soak start date YYYY-MM-DD (defaults to today in Taipei for --install-task, "
+            f"or {DEFAULT_SOAK_START_DAY} for direct check runs)"
+        ),
+    )
     parser.add_argument("--new-engine-start-day", default=DEFAULT_NEW_ENGINE_START_DAY)
     parser.add_argument("--once", action="store_true", help="run a single check (default behaviour)")
     parser.add_argument("--no-autostart", action="store_true", help="never attempt to launch workspace_api")
+    parser.add_argument(
+        "--daemon-autostart",
+        action="store_true",
+        help="external scheduler mode: relaunch the standalone portfolio daemon when its heartbeat is missing (default off)",
+    )
     parser.add_argument("--no-notify", action="store_true", help="record state only without toast/OmniKeep alerts")
     parser.add_argument("--dev-pause", type=int, metavar="MINUTES", help="create dev-pause.lock for N minutes and exit")
     parser.add_argument("--dev-resume", action="store_true", help="remove dev-pause.lock and exit")
@@ -1077,6 +1370,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--logon-type", choices=("interactive", "s4u"), default="interactive", help="task logon type for --install-task")
     parser.add_argument("--interval-minutes", type=int, default=10, help="task repeat interval in minutes for --install-task")
     args = parser.parse_args(argv)
+    if args.soak_start_day is not None:
+        try:
+            args.soak_start_day = _validate_soak_day(args.soak_start_day)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.verify_chain:
         info = inspect_attestation_chain(args.attestations)
@@ -1102,6 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
             task_name=args.task_name,
             logon_type=args.logon_type,
             interval_minutes=args.interval_minutes,
+            soak_start_day=args.soak_start_day,
         )
         print(json.dumps(res_task, ensure_ascii=False, indent=2))
         return 0 if res_task.get("ok") else 2
@@ -1127,11 +1426,12 @@ def main(argv: list[str] | None = None) -> int:
             state_dir=args.state_dir,
             attestations_path=args.attestations,
             dev_pause_path=args.dev_pause_file,
-            soak_start_day=args.soak_start_day,
+            soak_start_day=args.soak_start_day or DEFAULT_SOAK_START_DAY,
             new_engine_start_day=args.new_engine_start_day,
             allow_autostart=not args.no_autostart,
             local_notify=local_n,
             remote_notify=remote_n,
+            daemon_autostart=bool(args.daemon_autostart),
         )
     except Exception:  # noqa: BLE001
         return _own_failure(args.state_dir, local_n, remote_n)

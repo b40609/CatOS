@@ -21,6 +21,7 @@ qty); fees and funding are not split per strategy. The UI says so.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
@@ -39,8 +40,18 @@ from .config import (
     STRATEGY_LABELS,
     LitePortfolioConfig,
 )
-from .okx_demo_broker import DemoBrokerError
-from .risk import compute_virtual_and_net_targets
+from .ledger import DAY_MS
+from .okx_demo_broker import (
+    DemoBrokerError,
+    emergency_flatten_and_lock,
+    execute_demo_rebalance,
+)
+from .process_lock import SCHEDULER_LOCK_NAME, SingleInstanceLock
+from .risk import (
+    apply_total_short_cap,
+    compute_virtual_and_net_targets,
+    directional_short_total,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -54,6 +65,17 @@ INSTANCE_KV = "strategy_instances_v1"
 SCHEDULER_KV = "portfolio_scheduler_v1"
 ACCOUNT_KV = "account_view_v1"
 EQUITY_CURVE_KV = "account_equity_curve_v1"
+# 2026-12-07 Phase A (P0-1): the 7-tranche XSMOM book survives across days (it used to be re-seeded
+# from today's rank on every run). Keyed by the signal bar (market ``day_ms``) so same-day retries,
+# manual runs and previews never advance a slot twice.
+XSMOM_KV = "xsmom_tranches_v1"
+# 2026-12-07 Phase B (P1-4): the standalone scheduler process writes its own heartbeat/status here (never
+# mixed into strategy_instances_v1), and the web process queues "run now" requests for it here.
+DAEMON_STATUS_KV = "portfolio_daemon_status_v1"
+RUN_REQUEST_KV = "portfolio_run_request_v1"
+XSMOM_TRANCHES = 7
+EMERGENCY_RETRY_S = 60
+EMERGENCY_RENOTIFY_S = 1800  # an unfinished emergency flatten retries every minute but re-notifies every 30 min
 
 STATES = ("running", "paused", "stopped")
 STOP_MODES = ("flatten", "keep")
@@ -167,12 +189,17 @@ def _blank_instance(config: LitePortfolioConfig, sid: str) -> dict[str, Any]:
     }
 
 
-def default_instances(config: LitePortfolioConfig, owned_positions: dict[str, Decimal]) -> dict[str, dict[str, Any]]:
+def default_instances(
+    config: LitePortfolioConfig,
+    owned_positions: dict[str, Decimal],
+    *,
+    stamp_now: bool = True,
+) -> dict[str, dict[str, Any]]:
     """First load: directional strategies the old all-in-one config had enabled count as running when the
     engine already holds positions (the user had started the portfolio); carry stays off (no spot permission)."""
     started = any(v != ZERO for v in owned_positions.values())
     out: dict[str, dict[str, Any]] = {}
-    now = _iso(_now_utc())
+    now = _iso(_now_utc()) if stamp_now else None
     for sid in STRATEGY_IDS:
         rec = _blank_instance(config, sid)
         if started and sid in DIRECTIONAL_STRATEGY_IDS and config.strategy_enabled.get(sid, True):
@@ -190,6 +217,18 @@ def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
         return inst
+    for sid in STRATEGY_IDS:
+        if sid not in raw:
+            raw[sid] = _blank_instance(config, sid)
+    return raw
+
+
+def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
+    """Read-only twin of ``load_instances`` (2026-12-07 Phase B): never writes, so lock-free readers
+    (``GET /instances``, the scheduler's due check) cannot race a writer's read-modify-write."""
+    raw = store.kv_get(INSTANCE_KV)
+    if not isinstance(raw, dict) or not raw:
+        return default_instances(config, store.get_owned_positions_qty(), stamp_now=False)
     for sid in STRATEGY_IDS:
         if sid not in raw:
             raw[sid] = _blank_instance(config, sid)
@@ -301,8 +340,14 @@ def single_strategy_targets(
     sid: str,
     alloc_pct: Decimal,
     multiplier: Decimal,
+    xsmom_prev_tranches: list[dict[str, Decimal]] | None = None,
+    xsmom_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Decimal], dict[str, str]]:
-    """This strategy's own targets, sized only by its own alloc and multiplier (no cross-strategy normalising)."""
+    """This strategy's own targets, sized only by its own alloc and multiplier (no cross-strategy normalising).
+
+    For ``xsmom_14d_stagger7`` the previous 7 tranches are fed in and the new ones are handed back in
+    ``xsmom_out["new_tranches"]`` (nothing is persisted here; see ``build_instance_targets``).
+    """
     with localcontext(ACCOUNTING_CTX):
         only = {s: (s == sid) for s in STRATEGY_IDS}
         if sid == "carry_3_spot_swap":
@@ -324,10 +369,107 @@ def single_strategy_targets(
                 directional_weights={sid: ONE},
                 directional_multiplier=multiplier,
                 single_coin_dir_cap_pct=D("100000"),  # account-level cap is applied after merging
+                max_total_short_pct=D("100000"),  # account-level short cap too
             )
-            virtual, _, modes, _, _ = compute_virtual_and_net_targets(cfg, market, total_equity_usdt=sub_eq)
+            virtual, _, modes, new_tranches, _ = compute_virtual_and_net_targets(
+                cfg,
+                market,
+                total_equity_usdt=sub_eq,
+                prev_xsmom_tranches=xsmom_prev_tranches if sid == "xsmom_14d_stagger7" else None,
+            )
+            if xsmom_out is not None and sid == "xsmom_14d_stagger7":
+                xsmom_out["new_tranches"] = new_tranches
         legs = {k: v for k, v in virtual.get(sid, {}).items() if v != ZERO}
         return legs, {k: modes.get(k, "TAKER") for k in legs}
+
+
+def _tranches_from_json(raw: Any) -> list[dict[str, Decimal]] | None:
+    if not isinstance(raw, list) or len(raw) != XSMOM_TRANCHES:
+        return None
+    out: list[dict[str, Decimal]] = []
+    for tr in raw:
+        if not isinstance(tr, dict):
+            return None
+        out.append({str(k): _d(v) for k, v in tr.items()})
+    return out
+
+
+def _tranches_to_json(tranches: list[dict[str, Decimal]] | None) -> list[dict[str, str]] | None:
+    if tranches is None:
+        return None
+    return [{k: str(v) for k, v in tr.items()} for tr in tranches]
+
+
+def resolve_xsmom_prev_tranches(state: dict[str, Any] | None, market: dict[str, Any]) -> list[dict[str, Decimal]] | None:
+    """Tranches to feed for this market's signal bar (P0-1, 2026-12-07).
+
+    - same signal bar as the saved state -> the tranches from BEFORE that bar's advance, so a retry,
+      a manual run or a preview recomputes exactly the same book and never advances a slot twice;
+    - a newer signal bar within 7 days -> the saved tranches (one slot is replaced by the new rank);
+    - no state, unreadable state, or a gap of 7+ days -> None (cold start: all 7 seeded with today's rank).
+    """
+    if not isinstance(state, dict):
+        return None
+    saved = _tranches_from_json(state.get("tranches"))
+    if saved is None:
+        return None
+    day_ms = market.get("day_ms")
+    st_day = state.get("signal_day_ms")
+    if day_ms is None or st_day is None:
+        return saved
+    day_ms, st_day = int(day_ms), int(st_day)
+    if day_ms == st_day:
+        return _tranches_from_json(state.get("base_tranches"))
+    if day_ms < st_day:
+        return saved  # an older snapshot (e.g. a stale preview) never rewinds the book
+    if (day_ms - st_day) // DAY_MS >= XSMOM_TRANCHES:
+        return None
+    return saved
+
+
+def _xsmom_state_is_older(new_state: dict[str, Any], saved: Any) -> bool:
+    """True when ``new_state`` comes from an older signal bar than the saved book (never rewind it)."""
+    if not isinstance(saved, dict):
+        return False
+    new_day, saved_day = new_state.get("signal_day_ms"), saved.get("signal_day_ms")
+    if new_day is None or saved_day is None:
+        return False
+    return int(new_day) < int(saved_day)
+
+
+def stale_signal_reason(state: Any, market: dict[str, Any]) -> str | None:
+    """2026-12-08 R1 B6: the market snapshot is older than the signal bar the XSMOM book already traded on.
+
+    Trading such a snapshot would re-target today's positions from yesterday's ranks, so every order path
+    refuses it (``stale_xsmom_market_snapshot``) and previews flag it; nothing is computed into orders."""
+    if not isinstance(state, dict):
+        return None
+    saved, day_ms = state.get("signal_day_ms"), market.get("day_ms")
+    if saved is None or day_ms is None:
+        return None
+    try:
+        return "stale_xsmom_market_snapshot" if int(day_ms) < int(saved) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def next_xsmom_state(
+    market: dict[str, Any],
+    prev_tranches: list[dict[str, Decimal]] | None,
+    new_tranches: list[dict[str, Decimal]],
+    *,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    now = now_utc or _now_utc()
+    return {
+        "signal_day_ms": int(market["day_ms"]) if market.get("day_ms") is not None else None,
+        "signal_as_of_utc": market.get("as_of_utc"),
+        "day_slot": int(market.get("day_slot", 0)),
+        "base_tranches": _tranches_to_json(prev_tranches),
+        "tranches": _tranches_to_json(new_tranches),
+        "taipei_day": taipei_day(now),
+        "updated_at": _iso(now),
+    }
 
 
 def frozen_targets(rec: dict[str, Any], marks: dict[str, Decimal]) -> tuple[dict[str, Decimal], list[str]]:
@@ -356,17 +498,32 @@ def build_instance_targets(
     equity_usdt: Decimal,
     marks: dict[str, Decimal],
     instances: dict[str, dict[str, Any]],
+    xsmom_state: dict[str, Any] | None = None,
+    xsmom_out: dict[str, Any] | None = None,
+    cap_out: dict[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Decimal]], dict[str, str], list[str]]:
-    """Merged per-strategy virtual targets for the reconciler, honouring each instance's own state."""
+    """Merged per-strategy virtual targets for the reconciler, honouring each instance's own state.
+
+    ``cap_out`` (2026-12-08 R1 B8) receives ``no_buffer_insts`` (every instrument a hard account cap shrank:
+    the reduction must really trade, so the ordinary rebalance buffer may not swallow it) and ``short_cap``
+    (cap, merged short total after capping, and ``breach_unavoidable`` when frozen legs alone exceed it).
+
+    ``xsmom_state`` is the persisted 7-tranche book (``XSMOM_KV``); when XSMOM runs, the next state is
+    put in ``xsmom_out["state"]`` for the caller to persist after a real (non-dry) run. Nothing is
+    written here, so dry runs and previews cannot advance the book.
+    """
     virtual: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
     running: set[str] = set()
     modes: dict[str, str] = {}
     notes: list[str] = []
+    capped: set[str] = set()
     with localcontext(ACCOUNTING_CTX):
         for sid in STRATEGY_IDS:
             rec = instances.get(sid) or {}
             state = rec.get("state", "stopped")
             if state == "running":
+                tranche_io: dict[str, Any] = {}
+                prev_tr = resolve_xsmom_prev_tranches(xsmom_state, market) if sid == "xsmom_14d_stagger7" else None
                 legs, em = single_strategy_targets(
                     config,
                     market,
@@ -374,7 +531,12 @@ def build_instance_targets(
                     sid=sid,
                     alloc_pct=_d(rec.get("alloc_pct")),
                     multiplier=_d(rec.get("multiplier"), ONE),
+                    xsmom_prev_tranches=prev_tr,
+                    xsmom_out=tranche_io,
                 )
+                new_tr = tranche_io.get("new_tranches")
+                if xsmom_out is not None and sid == "xsmom_14d_stagger7" and new_tr and len(new_tr) == XSMOM_TRANCHES:
+                    xsmom_out["state"] = next_xsmom_state(market, prev_tr, new_tr)
                 virtual[sid] = legs
                 running.add(sid)
                 for k, m in em.items():
@@ -407,7 +569,36 @@ def build_instance_targets(
                 for sid in DIRECTIONAL_STRATEGY_IDS:
                     if sid in running and sym in virtual[sid]:
                         virtual[sid][sym] = round(virtual[sid][sym] * k, 2)
+                capped.add(sym)
                 notes.append(f"{sym.replace('-USDT-SWAP', '')} 單幣上限 {config.single_coin_dir_cap_pct}% 已壓帽")
+        # P0-3 (2026-12-07): merged directional short book cap; only running legs are scaled.
+        short_cap_usdt = equity_usdt * (config.max_total_short_pct / HUNDRED)
+        short_before = directional_short_total(virtual)
+        legs_before = {(sid, s): v for sid in DIRECTIONAL_STRATEGY_IDS for s, v in virtual[sid].items()}
+        short_scaled = apply_total_short_cap(virtual, short_cap_usdt, scalable=frozenset(running))
+        # apply_total_short_cap reports display coins; the reconciler needs the instrument ids it shrank
+        scaled_insts = sorted(
+            {s for sid in DIRECTIONAL_STRATEGY_IDS for s, v in virtual[sid].items() if legs_before.get((sid, s)) != v}
+        )
+        if short_scaled:
+            capped.update(scaled_insts)
+            notes.append(f"全組合總空頭上限 {config.max_total_short_pct}% 已等比壓縮空腿：{', '.join(short_scaled)}")
+        short_after = directional_short_total(virtual)
+        breach = short_cap_usdt > ZERO and short_after > short_cap_usdt
+        if breach:
+            notes.append(
+                f"全組合總空頭 {round(short_after, 2)} U 仍超過上限 {round(short_cap_usdt, 2)} U（凍結部位），本次禁止新增空頭"
+            )
+        if cap_out is not None:
+            cap_out["no_buffer_insts"] = set(capped)
+            cap_out["short_cap"] = {
+                "cap_usdt": str(round(short_cap_usdt, 2)),
+                "target_short_usdt_before": str(round(short_before, 2)),
+                "target_short_usdt": str(round(short_after, 2)),
+                "scaled": list(short_scaled),
+                "scaled_insts": scaled_insts,
+                "breach_unavoidable": bool(breach),
+            }
         virtual = {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in virtual.items()}
     return virtual, modes, notes
 
@@ -902,6 +1093,84 @@ def _shares_after_run(
     return {sid: {k: v for k, v in legs.items() if v != ZERO} for sid, legs in targets.items()}
 
 
+def apply_position_adjustments(
+    instances: dict[str, dict[str, Any]],
+    adjustments: list[dict[str, Any]],
+    lot_steps: dict[str, Decimal] | None = None,
+) -> list[str]:
+    """P1-3 (2026-12-07): take a verified exchange-side reduction (ADL) out of the strategies' shares.
+
+    The reduction is split over the strategies whose share it reduces (opposite sign to the bill's side),
+    pro rata to their size, never flipping a share; with a known lot step and whole-lot shares the split
+    is in whole lots (largest remainder), otherwise exact. Paused and stopped-keep shares are reduced too:
+    the exchange already closed that size, the share must follow so ``sum(shares) == owned_qty``. Returns
+    the bill ids handled (the caller marks them applied in the same write as the instances).
+    """
+    done: list[str] = []
+    with localcontext(ACCOUNTING_CTX):
+        for adj in adjustments:
+            inst = str(adj.get("inst_id") or "")
+            qty = _d(adj.get("base_qty"))
+            side = str(adj.get("side") or "").lower()
+            bid = str(adj.get("bill_id") or "")
+            if not inst or qty <= ZERO or side not in ("buy", "sell"):
+                if bid:
+                    done.append(bid)
+                continue
+            # a buy shrinks shorts, a sell shrinks longs
+            holders = {
+                sid: _d((rec.get("last_qty") or {}).get(inst))
+                for sid, rec in instances.items()
+                if (side == "buy" and _d((rec.get("last_qty") or {}).get(inst)) < ZERO)
+                or (side == "sell" and _d((rec.get("last_qty") or {}).get(inst)) > ZERO)
+            }
+            total = sum((abs(v) for v in holders.values()), ZERO)
+            take = min(qty, total)
+            if take > ZERO:
+                cuts: dict[str, Decimal] = {}
+                lot = (lot_steps or {}).get(inst, ZERO)
+                whole = lot > ZERO and all((abs(v) / lot) == (abs(v) / lot).to_integral_value() for v in holders.values())
+                if whole and (take / lot) == (take / lot).to_integral_value():
+                    units = int(take / lot)
+                    ideal = {sid: D(units) * abs(v) / total for sid, v in holders.items()}
+                    base = {sid: int(x.to_integral_value(rounding=ROUND_DOWN)) for sid, x in ideal.items()}
+                    left = units - sum(base.values())
+                    for sid in sorted(holders, key=lambda k: (-(ideal[k] - base[k]), k)):
+                        if left <= 0:
+                            break
+                        if (base[sid] + 1) * lot <= abs(holders[sid]):
+                            base[sid] += 1
+                            left -= 1
+                    cuts = {sid: D(n) * lot for sid, n in base.items()}
+                else:
+                    order = sorted(holders)
+                    given = ZERO
+                    for i, sid in enumerate(order):
+                        part = take - given if i == len(order) - 1 else round(take * abs(holders[sid]) / total, 10)
+                        cuts[sid] = min(part, abs(holders[sid]))
+                        given += cuts[sid]
+                for sid, cut in cuts.items():
+                    if cut <= ZERO:
+                        continue
+                    rec = instances[sid]
+                    cur = holders[sid]
+                    new = cur + cut if cur < ZERO else cur - cut
+                    last_qty = dict(rec.get("last_qty") or {})
+                    if new == ZERO:
+                        last_qty.pop(inst, None)
+                        marks = dict(rec.get("last_marks") or {})
+                        marks.pop(inst, None)
+                        rec["last_marks"] = marks
+                    else:
+                        last_qty[inst] = str(new)
+                    rec["last_qty"] = last_qty
+                    log = list(rec.get("external_adjustments") or [])
+                    log.append({"bill_id": bid, "inst_id": inst, "side": side, "qty": str(cut)})
+                    rec["external_adjustments"] = log[-20:]
+            done.append(bid)
+    return done
+
+
 def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigger: str, now_utc: datetime | None = None) -> None:
     ts = _iso(now_utc or _now_utc())
     for rec in instances.values():
@@ -910,6 +1179,179 @@ def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigge
             runs = list(rec.get("runs") or [])
             runs.append(rec["last_run"])
             rec["runs"] = runs[-60:]
+
+
+# ---------------------------------------------------------------- one rebalance of the instance book
+
+
+def rebalance_instances(
+    broker: Any,
+    store: Any,
+    *,
+    config: LitePortfolioConfig,
+    market_snap: dict[str, Any],
+    instances: dict[str, dict[str, Any]],
+    trigger: str,
+    kill_switch_path: Path | None = None,
+    main_bot_accounts_dir: Path | None = None,
+    dry_run: bool = False,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Rebalance the OKX Demo book from the independent strategy instances (single writer; caller holds the lock).
+
+    2026-12-07 Phase A: moved out of ``api.py`` so a scheduler process (Phase B) can call it without FastAPI.
+    Persists, only after a real run: the instances, verified ADL share reductions (atomically with the
+    instances) and the advanced XSMOM 7-tranche book. A dry run writes none of them.
+    """
+    xsmom_state = store.kv_get(XSMOM_KV)
+    xsmom_out: dict[str, Any] = {}
+    applied_ids: list[str] = []
+    adl_preview: dict[str, Any] = {}
+    # Bill ids already split into ``instances`` by THIS call: every catch-up below may run more than once
+    # (before the run, in the builder, on failure, after a flatten) without ever splitting a bill twice.
+    split_ids: set[str] = set()
+
+    def _apply_pending(rows: list[dict[str, Any]], *, track: bool) -> None:
+        rows = [r for r in rows if str(r.get("bill_id") or "") not in split_ids]
+        if not rows:
+            return
+        lots: dict[str, Decimal] = {}
+        for inst in {str(a["inst_id"]) for a in rows}:
+            try:
+                spec = broker.get_spec(inst)
+                lots[inst] = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+            except (DemoBrokerError, OSError, AttributeError):
+                continue
+        done = apply_position_adjustments(instances, rows, lots)
+        split_ids.update(done)
+        if track:
+            applied_ids.extend(done)
+
+    def _catch_up_recorded_adl() -> None:
+        """2026-12-08 R2-B3: split every recorded-but-unsplit ADL bill into the shares (a real run tracks it so
+        ``_save`` marks it ``shares_applied`` in the same write as the instances; a dry run only projects it)."""
+        _apply_pending(store.get_external_adjustments(pending_shares_only=True), track=not dry_run)
+
+    def _save() -> None:
+        if applied_ids:
+            store.kv_set_marking_adjustments(INSTANCE_KV, instances, list(applied_ids))
+        else:
+            save_instances(store, instances)
+
+    # R2-B3: a recorded ADL that an earlier run left unsplit (any failure path) is split first, so every exit
+    # below (stale gate, preflight blocker, success, flatten) saves shares that match the owned ledger.
+    _catch_up_recorded_adl()
+
+    # R1 B6 (2026-12-08): never trade a snapshot older than the bar the XSMOM book already traded on. The
+    # Kill-Switch / hard-latch flatten paths do not use targets and still run (inside execute_demo_rebalance).
+    stale = stale_signal_reason(xsmom_state, market_snap)
+    if stale is not None and not _emergency_pending(store, kill_switch_path):
+        msg = (
+            f"行情快照（day_ms={market_snap.get('day_ms')}）早於 XSMOM 已交易的訊號日（day_ms="
+            f"{(xsmom_state or {}).get('signal_day_ms')}），拒絕送單"
+        )
+        if not dry_run:
+            store.log_event("error", "Demo 調倉遭過時行情門禁擋下（XSMOM 訊號倒退）", {"reason": stale, "detail": msg})
+            record_failure(instances, f"{stale}：{msg}", trigger=trigger)
+            _save()
+        return {
+            "ok": False, "dry_run": dry_run, "halted": True, "halt_reason": stale, "stale_market_snapshot": True,
+            "signal_as_of_utc": market_snap.get("as_of_utc"), "planned_orders": [], "executed_orders": [],
+            "skipped": [], "strategy_virtual_targets": {}, "mark_prices": {}, "quant_notes": [msg],
+        }
+
+    def _builder(equity: Decimal, marks: dict[str, Decimal]):
+        # ADL recorded by this run's preflight (plus any catch-up) not yet split into the shares.
+        _catch_up_recorded_adl()
+        if dry_run:
+            # R1 B7: a dry run projects the would-be ADL rows in memory only (nothing was recorded).
+            _apply_pending(list(adl_preview.get("rows") or []), track=False)
+        cap_out: dict[str, Any] = {}
+        virtual, modes, notes = build_instance_targets(
+            config, market_snap, equity_usdt=equity, marks=marks, instances=instances,
+            xsmom_state=xsmom_state, xsmom_out=xsmom_out, cap_out=cap_out,
+        )
+        return virtual, modes, notes, cap_out
+
+    try:
+        res = execute_demo_rebalance(
+            broker,
+            store,
+            config=config,
+            market_snap=market_snap,
+            kill_switch_path=kill_switch_path,
+            main_bot_accounts_dir=main_bot_accounts_dir,
+            dry_run=dry_run,
+            now_utc=now_utc,
+            virtual_targets_builder=_builder,
+            no_buffer_insts=flattening_instruments(instances),
+            adl_preview=adl_preview,
+        )
+    except DemoBrokerError as exc:
+        if not dry_run:
+            # R2-B3: the preflight may have recorded a verified ADL bill before another blocker raised; split it
+            # into the shares in the SAME write that saves this failure, so the ledger never stays half-committed
+            # (OKX == owned != sum of shares) while the blocker keeps every retry away from the builder.
+            _catch_up_recorded_adl()
+            record_failure(instances, str(exc), trigger=trigger)
+            _save()
+        raise
+    except Exception:
+        if not dry_run:
+            # Any other abort: commit only the ADL split (shares + shares_applied in one write), nothing else.
+            _catch_up_recorded_adl()
+            if applied_ids:
+                _save()
+        raise
+    if dry_run:
+        return res
+    if res.get("emergency_flatten") is not None:
+        # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
+        _catch_up_recorded_adl()
+        clear_flattened_shares(instances, store.get_owned_positions_qty())
+        record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
+        _save()
+        return res
+    marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
+    accrue_marks(instances, marks)
+    record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
+    new_state = xsmom_out.get("state")
+    if new_state is not None and not _xsmom_state_is_older(new_state, store.kv_get(XSMOM_KV)):
+        store.kv_set(XSMOM_KV, new_state)
+    _save()
+    return res
+
+
+def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
+    """Kill-Switch engaged or hard latch set: the run will only flatten (no target is traded)."""
+    try:
+        from .reconciler import is_kill_switch_engaged
+
+        if is_kill_switch_engaged(kill_switch_path):
+            return True
+        return bool(store.kv_get("hard_latched", False))
+    except Exception:  # unreadable: treat as emergency so the flatten path decides (fail closed)
+        LOG.warning("emergency state unreadable; treating as emergency", exc_info=True)
+        return True
+
+
+def emergency_flatten_instances(
+    broker: Any,
+    store: Any,
+    *,
+    config: LitePortfolioConfig,
+    reason: str,
+    kill_switch_path: Path | None,
+    engage_kill_switch: bool,
+) -> dict[str, Any]:
+    """Kill-Switch / hard-line flatten outside the daily run (5-minute monitor). Caller holds the lock."""
+    res = emergency_flatten_and_lock(
+        broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
+    )
+    instances = load_instances(store, config)
+    if clear_flattened_shares(instances, store.get_owned_positions_qty()):
+        save_instances(store, instances)
+    return res
 
 
 # ---------------------------------------------------------------- account view (read-only private GETs)
@@ -1072,6 +1514,54 @@ def attribute_positions(
     return out
 
 
+# ---------------------------------------------------------------- queued run requests (external mode)
+
+
+START_TRIGGERS = ("start", "resume")
+
+
+def request_entries(request: dict[str, Any] | None, handled_seq: int) -> list[dict[str, Any]]:
+    """Unhandled run-request entries (2026-12-08 R1 B3).
+
+    New format: ``request["requests"]`` keeps ONE latest entry per strategy (a pause / stop-keep removes
+    that strategy's entry), so a stale request of one strategy never shadows another's. Legacy single
+    requests (no ``requests`` map) become one entry."""
+    if not isinstance(request, dict):
+        return []
+    per = request.get("requests")
+    if isinstance(per, dict):
+        out = [dict(e) for e in per.values() if isinstance(e, dict) and int(e.get("seq") or 0) > handled_seq]
+    elif int(request.get("seq") or 0) > handled_seq:
+        out = [{k: request.get(k) for k in ("seq", "trigger", "strategy_id", "intent_rev")}]
+    else:
+        out = []
+    return sorted(out, key=lambda e: int(e.get("seq") or 0))
+
+
+def request_still_valid(entry: dict[str, Any], instances: dict[str, dict[str, Any]]) -> bool:
+    """Is this queued request still what its strategy wants right now (checked again under the exec lock)?
+
+    start/resume: the strategy is still running with ``pending_run``; stop_flatten: still stopped-flatten with
+    ``pending_run``; any other trigger: the strategy still has ``pending_run``. When both carry an
+    ``intent_rev`` they must match (a later start/pause/stop of the same strategy supersedes the request).
+    A request without a strategy id (legacy) is valid only while some strategy has ``pending_run``."""
+    sid = entry.get("strategy_id")
+    if not sid:
+        return any(r.get("pending_run") for r in instances.values())
+    rec = instances.get(str(sid))
+    if not isinstance(rec, dict) or not rec.get("pending_run"):
+        return False
+    want, have = entry.get("intent_rev"), rec.get("intent_rev")
+    if want is not None and have is not None and int(want) != int(have):
+        return False
+    trigger = str(entry.get("trigger") or "")
+    if trigger in START_TRIGGERS:
+        return rec.get("state") == "running"
+    if trigger == "stop_flatten":
+        return rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten"
+    return True
+
+
 # ---------------------------------------------------------------- scheduler
 
 
@@ -1091,6 +1581,12 @@ class PortfolioScheduler:
         refresh_account: Callable[[], dict[str, Any]],
         notify: Callable[[str, str], Any] | None = None,
         tick_seconds: float = 30.0,
+        kill_switch_engaged: Callable[[], bool] | None = None,
+        emergency_flatten: Callable[[str, bool], dict[str, Any]] | None = None,
+        get_run_request: Callable[[], dict[str, Any] | None] | None = None,
+        mode: str = "embedded",
+        run_checked: Callable[[str, list[dict[str, Any]], bool], dict[str, Any]] | None = None,
+        ensure_hard_kill_switch: Callable[[], str] | None = None,
     ) -> None:
         self.work_dir = work_dir
         self.get_store = get_store
@@ -1099,35 +1595,34 @@ class PortfolioScheduler:
         self.refresh_account = refresh_account
         self.notify = notify
         self.tick_seconds = tick_seconds
+        # 2026-12-07 Phase A (P0-2): checked every tick; with positions on, a reduce-only flatten runs.
+        self.kill_switch_engaged = kill_switch_engaged
+        self.emergency_flatten = emergency_flatten
+        # 2026-12-07 Phase B: "run now" requests queued by the web process (external mode).
+        self.get_run_request = get_run_request
+        self.mode = mode
+        # 2026-12-08 R1 B3: queued / pending runs re-check, under the exec lock, that a strategy still wants
+        # them (``run_checked(trigger, entries, include_pending)``; result ``stale_request`` = nothing traded).
+        self.run_checked = run_checked
+        # 2026-12-08 R1 B9: a hard latch whose shared Kill-Switch write is not confirmed is retried every tick.
+        self.ensure_hard_kill_switch = ensure_hard_kill_switch
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._lock_handle: Any = None
+        self._instance_lock = SingleInstanceLock(work_dir / SCHEDULER_LOCK_NAME)
         self.owner = False
         self.last_tick_error: str | None = None
 
-    # --- process guard
+    # --- process guard (2026-12-07 Phase B: shared cross-platform implementation in process_lock)
     def _acquire_lock(self) -> bool:
-        self.work_dir.mkdir(parents=True, exist_ok=True)
-        path = self.work_dir / "scheduler.lock"
-        handle = path.open("a+b")
-        try:
-            if handle.tell() == 0:
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            try:
-                import msvcrt
+        return self._instance_lock.acquire(purpose=f"portfolio_scheduler:{self.mode}")
 
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except ImportError:  # pragma: no cover - non-Windows
-                import fcntl
+    def acquire_ownership(self) -> bool:
+        """Take ``scheduler.lock`` without starting the thread (the standalone daemon runs ``tick`` itself)."""
+        self.owner = self._acquire_lock()
+        return self.owner
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            handle.close()
-            return False
-        self._lock_handle = handle
-        return True
+    def release_ownership(self) -> None:
+        self._release_lock()
 
     def start(self) -> bool:
         if self._thread is not None:
@@ -1151,24 +1646,8 @@ class PortfolioScheduler:
         self._release_lock()
 
     def _release_lock(self) -> None:
-        handle, self._lock_handle = self._lock_handle, None
         self.owner = False
-        if handle is None:
-            return
-        try:
-            handle.seek(0)
-            try:
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            except ImportError:  # pragma: no cover - non-Windows
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-        finally:
-            handle.close()
+        self._instance_lock.release()
 
     # --- state
     def state(self) -> dict[str, Any]:
@@ -1197,12 +1676,135 @@ class PortfolioScheduler:
                 LOG.exception("portfolio scheduler tick failed")
             self._stop.wait(self.tick_seconds)
 
+    def _owned_positions(self) -> dict[str, Decimal]:
+        try:
+            return dict(self.get_store().get_owned_positions_qty())
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            return {}
+
+    def _lock_reason(self) -> str | None:
+        """Why trading is locked (Kill-Switch first, then the persisted hard daily-loss latch)."""
+        if self.kill_switch_engaged is not None:
+            try:
+                if self.kill_switch_engaged():
+                    return "kill_switch_engaged"
+            except Exception:  # unreadable switch reads as engaged (fail-closed)
+                LOG.warning("kill switch unreadable; treating as engaged", exc_info=True)
+                return "kill_switch_engaged"
+        try:
+            if bool(self.get_store().kv_get("hard_latched", False)):
+                return "hard_daily_loss_latched"
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def _owned_fingerprint(owned: dict[str, Decimal]) -> str:
+        return json.dumps({k: str(v) for k, v in sorted(owned.items())}, sort_keys=True)
+
+    def _emergency_settled(self, st: dict[str, Any], reason: str, owned: dict[str, Decimal]) -> bool:
+        """A finished flatten whose leftover ledger ``owned`` has no live OKX position behind it (e.g. the
+        user closed it on OKX) must not re-run (and re-notify) every minute: only a new reason or a changed
+        owned book triggers another attempt."""
+        done = st.get("emergency_settled")
+        return isinstance(done, dict) and done.get("reason") == reason and done.get("owned") == self._owned_fingerprint(owned)
+
+    def _run_emergency(self, st: dict[str, Any], now: datetime, reason: str, *, engage: bool) -> str:
+        nxt = st.get("emergency_next_at")
+        if nxt:
+            try:
+                if now < datetime.strptime(nxt, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC):
+                    return f"emergency:{reason}:waiting"
+            except ValueError:
+                pass
+        st["emergency_next_at"] = _iso(now + timedelta(seconds=EMERGENCY_RETRY_S))
+        st["last_emergency_at"] = _iso(now)
+        self._save(st)
+        try:
+            res = self.emergency_flatten(reason, engage) if self.emergency_flatten is not None else {"ok": False}
+            ok = bool(res.get("ok"))
+            st = self.state()
+            prev = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else {}
+            st["last_emergency"] = {"ts": _iso(now), "reason": reason, "ok": ok, "halt_reason": res.get("halt_reason")}
+            if ok:
+                st["emergency_settled"] = {"reason": reason, "owned": self._owned_fingerprint(self._owned_positions())}
+            notify = ok or prev.get("ok") is not False or prev.get("reason") != reason
+            last_n = st.get("emergency_notified_at")
+            if not notify and last_n:
+                try:
+                    notify = now >= datetime.strptime(last_n, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC) + timedelta(
+                        seconds=EMERGENCY_RENOTIFY_S
+                    )
+                except ValueError:
+                    notify = True
+            if notify:
+                st["emergency_notified_at"] = _iso(now)
+            self._save(st)
+            if notify:
+                self._notify(
+                    "CatOS 模擬盤：緊急只減倉全平" + ("完成" if ok else "未完成"),
+                    f"原因：{reason}。{'本引擎部位已清空，禁止新開倉直到你解除。' if ok else '仍有部位未平，每分鐘重試（30 分鐘提醒一次）。'}",
+                )
+            return f"emergency:{reason}:{'ok' if ok else 'incomplete'}"
+        except Exception as exc:
+            LOG.warning("portfolio emergency flatten failed", exc_info=True)
+            st = self.state()
+            prev = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else {}
+            st["last_emergency"] = {"ts": _iso(now), "reason": reason, "ok": False, "error": (str(exc) or type(exc).__name__)[:300]}
+            # R1 observation 1 (2026-12-08): same 30-minute re-notify throttle as an unfinished result.
+            notify = prev.get("ok") is not False or prev.get("reason") != reason
+            last_n = st.get("emergency_notified_at")
+            if not notify:
+                try:
+                    notify = not last_n or now >= datetime.strptime(last_n, "%Y-%m-%dT%H:%M:%SZ").replace(
+                        tzinfo=UTC
+                    ) + timedelta(seconds=EMERGENCY_RENOTIFY_S)
+                except ValueError:
+                    notify = True
+            if notify:
+                st["emergency_notified_at"] = _iso(now)
+            self._save(st)
+            if notify:
+                self._notify(
+                    "CatOS 模擬盤：緊急全平失敗",
+                    f"原因：{reason}；{(str(exc) or type(exc).__name__)[:200]}（每分鐘重試，30 分鐘提醒一次）",
+                )
+            return f"emergency:{reason}:error"
+
     def tick(self, now_utc: datetime | None = None) -> str | None:
         """One scheduler step. Returns what it did (for tests)."""
         now = now_utc or _now_utc()
         instances = self.get_instances()
         st = self.state()
         did: str | None = None
+
+        # R1 B9 (2026-12-08): a hard latch reaches the shared Kill-Switch whatever the engine holds.
+        if self.ensure_hard_kill_switch is not None:
+            try:
+                store0 = self.get_store()
+                if bool(store0.kv_get("hard_latched", False)) and not bool(store0.kv_get("hard_ks_engaged", False)):
+                    self.ensure_hard_kill_switch()
+            except Exception:
+                LOG.warning("hard latch kill-switch retry failed", exc_info=True)
+        # P0-2 (2026-12-07): Kill-Switch / hard latch first, every tick. With engine positions on, flatten
+        # them reduce-only (retry every minute); while locked, no daily or pending rebalance is started.
+        lock_reason = self._lock_reason()
+        owned = self._owned_positions()
+        if (
+            lock_reason is not None
+            and owned
+            and self.emergency_flatten is not None
+            and not self._emergency_settled(st, lock_reason, owned)
+        ):
+            return self._run_emergency(st, now, lock_reason, engage=False)
+        if lock_reason is not None:
+            if st.get("trading_locked") != lock_reason:
+                st["trading_locked"] = lock_reason
+                self._save(st)
+        elif st.get("trading_locked") or st.get("emergency_settled"):
+            for k in ("trading_locked", "emergency_next_at", "emergency_settled", "emergency_notified_at"):
+                st.pop(k, None)
+            self._save(st)
 
         any_running = any(r.get("state") == "running" for r in instances.values())
         pending_run = any(r.get("pending_run") for r in instances.values())
@@ -1240,25 +1842,73 @@ class PortfolioScheduler:
 
         due_daily = (
             any_running
+            and lock_reason is None
             and st.get("last_auto_run_day") != today
             and now >= daily_run_at(today)
             and daily_retry_ok
             and daily_attempts < MAX_DAILY_ATTEMPTS
         )
-        due_pending = pending_run and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
-        if due_daily or due_pending:
-            trigger = "daily" if due_daily else "pending_retry"
+        due_pending = pending_run and lock_reason is None and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
+        # 2026-12-07 Phase B: a start/resume/stop queued by the web process (external mode) runs on the next
+        # tick, like the synchronous run the embedded endpoint used to do: it ignores the pending retry timer
+        # and attempt budget once per request, keeps its trigger label, and still never runs while locked.
+        request: dict[str, Any] | None = None
+        if self.get_run_request is not None and lock_reason is None:
+            try:
+                request = self.get_run_request()
+            except Exception:  # unreadable request queue: fall back to the ordinary pending retry
+                LOG.warning("portfolio run request unreadable", exc_info=True)
+                request = None
+        handled_seq = int(st.get("handled_request_seq") or 0)
+        req_seq = int((request or {}).get("seq") or 0)
+        entries = request_entries(request, handled_seq)
+        # R1 B3: entries that are already stale on the lock-free view are consumed without a run; the rest
+        # are checked again under the exec lock (``run_checked``) before anything is sent.
+        live_entries = [e for e in entries if request_still_valid(e, instances)]
+        if entries and not live_entries:
+            # Guard against cross-process read tear when {INSTANCE_KV, RUN_REQUEST_KV} committed after line 1772.
+            instances = self.get_instances()
+            any_running = any(r.get("state") == "running" for r in instances.values())
+            pending_run = any(r.get("pending_run") for r in instances.values())
+            any_active = any(is_active(r) for r in instances.values()) or pending_run
+            due_pending = pending_run and lock_reason is None and pending_retry_ok and pending_attempts < MAX_DAILY_ATTEMPTS
+            live_entries = [e for e in entries if request_still_valid(e, instances)]
+        consumed_seq = max([req_seq] + [int(e.get("seq") or 0) for e in entries]) if request is not None else handled_seq
+        due_request = bool(live_entries)
+        if request is not None and consumed_seq > handled_seq and not due_request and not (due_daily or due_pending):
+            st["handled_request_seq"] = consumed_seq
+            st["last_stale_request"] = {"ts": _iso(now), "seq": consumed_seq, "entries": entries[-5:]}
+            self._save(st)
+        if due_daily or due_request or due_pending:
+            if due_daily:
+                trigger = "daily"
+            elif due_request:
+                trigger = str(live_entries[-1].get("trigger") or "pending_retry")[:40]
+            else:
+                trigger = "pending_retry"
+            if request is not None and consumed_seq > handled_seq:
+                # Handled once whatever the outcome: a failure leaves pending_run set, so the ordinary
+                # pending retry (15 minutes, 4 attempts) takes over exactly as before.
+                st["handled_request_seq"] = consumed_seq
             if trigger == "daily":
                 daily_attempts += 1
                 st["daily_attempts"] = daily_attempts
-            else:
+            elif not due_request:
                 pending_attempts += 1
                 st["pending_attempts"] = pending_attempts
             st["attempts"] = max(daily_attempts, pending_attempts)
             st["last_attempt_at"] = _iso(now)
             self._save(st)
             try:
-                res = self.run_rebalance(trigger)
+                if trigger != "daily" and self.run_checked is not None:
+                    res = self.run_checked(trigger, live_entries, bool(due_pending))
+                else:
+                    res = self.run_rebalance(trigger)
+                if res.get("stale_request"):
+                    st = self.state()
+                    st["last_stale_request"] = {"ts": _iso(now), "trigger": trigger, "entries": live_entries[-5:]}
+                    self._save(st)
+                    return f"request:{trigger}:stale"
                 ok = bool(res.get("ok"))
                 st = self.state()
                 st["last_result"] = {
@@ -1330,60 +1980,107 @@ class PortfolioScheduler:
             self._save(st)
             return did
 
-        last_mon = st.get("last_monitor_at")
+        # R1 B10 (2026-12-08): the cadence follows the last ATTEMPT, but ``last_monitor_at`` /
+        # ``last_monitor_ok_at`` move only after a successful account read (the soak guard checks them).
+        last_mon = st.get("last_monitor_attempt_at") or st.get("last_monitor_at")
         mon_due = True
         if last_mon:
             try:
                 mon_due = (now - datetime.strptime(last_mon, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() >= MONITOR_SECONDS
             except ValueError:
                 mon_due = True
-        if any_active and mon_due:
-            st["last_monitor_at"] = _iso(now)
+        if (any_active or owned) and mon_due:
+            st["last_monitor_attempt_at"] = _iso(now)
             self._save(st)
+            view: dict[str, Any] | None = None
             try:
-                self.refresh_account()
+                view = self.refresh_account()
                 st = self.state()
                 st.pop("monitor_error", None)
+                st["last_monitor_at"] = _iso(now)
+                st["last_monitor_ok_at"] = _iso(now)
                 did = "monitor:ok"
             except Exception as exc:
                 LOG.warning("portfolio account monitor failed", exc_info=True)
                 st = self.state()
                 st["monitor_error"] = (str(exc) or type(exc).__name__)[:300]
+                st["monitor_error_at"] = _iso(now)
                 did = "monitor:error"
             self._save(st)
+            # P0-2: the monitor read the live equity and updated the Taipei-day risk state; a hard-line
+            # breach flattens this engine's positions now (not at the next 08:05) and engages the switch.
+            risk = (view or {}).get("risk") if isinstance(view, dict) else None
+            if (
+                isinstance(risk, dict)
+                and risk.get("hard_latched")
+                and self.emergency_flatten is not None
+                and (self._owned_positions() or risk.get("newly_hard_latched"))
+            ):
+                did = self._run_emergency(
+                    self.state(), now, "hard_daily_loss_latched", engage=bool(risk.get("newly_hard_latched"))
+                )
         return did
 
     def public_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:
-        now = now_utc or _now_utc()
-        st = self.state()
-        today = taipei_day(now)
-        same_day = st.get("attempts_day") == today
-        any_running = any(r.get("state") == "running" for r in instances.values())
-        any_pending = any(r.get("pending_run") for r in instances.values())
-        candidates: list[str] = []
-        if any_running:
-            daily_retry = st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None)
-            if same_day and daily_retry and st.get("last_auto_run_day") != today and int(st.get("daily_attempts", st.get("attempts", 0))) < MAX_DAILY_ATTEMPTS:
-                candidates.append(daily_retry)
-            else:
-                candidates.append(_iso(next_daily_run(now, last_run_day=st.get("last_auto_run_day"))))
-        if any_pending and same_day and st.get("pending_next_retry_at") and int(st.get("pending_attempts", 0)) < MAX_DAILY_ATTEMPTS:
-            candidates.append(st["pending_next_retry_at"])
-        nxt_s = min(candidates) if candidates else None
-        return {
-            "enabled": self.owner,
-            "thread_alive": bool(self._thread and self._thread.is_alive()),
-            "daily_run_time_taipei": f"{DAILY_RUN_HM[0]:02d}:{DAILY_RUN_HM[1]:02d}",
-            "next_run_at": nxt_s,
-            "last_auto_run_day": st.get("last_auto_run_day"),
-            "last_result": st.get("last_result"),
-            "error": st.get("error"),
-            "attempts_today": st.get("attempts", 0) if same_day else 0,
-            "max_attempts": MAX_DAILY_ATTEMPTS,
-            "last_monitor_at": st.get("last_monitor_at"),
-            "monitor_error": st.get("monitor_error"),
-            "tick_error": self.last_tick_error,
-        }
+        out = scheduler_public_status(
+            self.state(),
+            instances,
+            now_utc,
+            enabled=self.owner,
+            thread_alive=bool(self._thread and self._thread.is_alive()),
+            tick_error=self.last_tick_error,
+        )
+        out["mode"] = self.mode
+        return out
+
+
+def scheduler_public_status(
+    st: dict[str, Any],
+    instances: dict[str, dict[str, Any]],
+    now_utc: datetime | None = None,
+    *,
+    enabled: bool,
+    thread_alive: bool,
+    tick_error: str | None,
+) -> dict[str, Any]:
+    """Scheduler status from its persisted state (``portfolio_scheduler_v1``).
+
+    2026-12-07 Phase B: a module function so the web process can show the standalone daemon's schedule from
+    the shared SQLite without owning the scheduler; the embedded thread uses it too (same contract).
+    """
+    now = now_utc or _now_utc()
+    today = taipei_day(now)
+    same_day = st.get("attempts_day") == today
+    any_running = any(r.get("state") == "running" for r in instances.values())
+    any_pending = any(r.get("pending_run") for r in instances.values())
+    candidates: list[str] = []
+    if any_running:
+        daily_retry = st.get("daily_next_retry_at") or (st.get("next_retry_at") if "daily_attempts" not in st else None)
+        if same_day and daily_retry and st.get("last_auto_run_day") != today and int(st.get("daily_attempts", st.get("attempts", 0))) < MAX_DAILY_ATTEMPTS:
+            candidates.append(daily_retry)
+        else:
+            candidates.append(_iso(next_daily_run(now, last_run_day=st.get("last_auto_run_day"))))
+    if any_pending and same_day and st.get("pending_next_retry_at") and int(st.get("pending_attempts", 0)) < MAX_DAILY_ATTEMPTS:
+        candidates.append(st["pending_next_retry_at"])
+    nxt_s = min(candidates) if candidates else None
+    return {
+        "enabled": enabled,
+        "thread_alive": thread_alive,
+        "daily_run_time_taipei": f"{DAILY_RUN_HM[0]:02d}:{DAILY_RUN_HM[1]:02d}",
+        "next_run_at": nxt_s,
+        "last_auto_run_day": st.get("last_auto_run_day"),
+        "last_result": st.get("last_result"),
+        "error": st.get("error"),
+        "attempts_today": st.get("attempts", 0) if same_day else 0,
+        "max_attempts": MAX_DAILY_ATTEMPTS,
+        "last_monitor_at": st.get("last_monitor_at"),
+        "last_monitor_ok_at": st.get("last_monitor_ok_at") or st.get("last_monitor_at"),
+        "last_monitor_attempt_at": st.get("last_monitor_attempt_at"),
+        "monitor_error": st.get("monitor_error"),
+        "tick_error": tick_error,
+        "last_emergency": st.get("last_emergency"),
+        "trading_locked": st.get("trading_locked"),
+    }
 
 
 def sleep_ms(ms: int) -> None:  # pragma: no cover - small helper for manual scripts

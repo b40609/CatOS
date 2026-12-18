@@ -331,41 +331,23 @@ test('L3 渲染行為：day_baseline_known=false 時顯示「—」而非「已�
   assert.match(extractTestIdText(gainHtml, 'v2-equity-loss-usage'), /正收益 · 安全/);
 });
 
-test('L6 路由與渲染行為：/copy 命中 V2 延後占位頁（與 /news、/flows 一致）且不再掉回總覽', async () => {
+test('L6 路由清理回歸：已移除之幽靈與延後占位路由（/copy、/news、/flows、/account）安全落回總覽且零殘留預載器', async () => {
   const v2AppMod = await server.ssrLoadModule('/src/v2/V2App.tsx');
   const prefetchMod = await server.ssrLoadModule('/src/lib/route-prefetch.ts');
-  const { AppShellBypassProvider } = await server.ssrLoadModule('/src/lib/app-shell-bypass.tsx');
-  const copyMod = await server.ssrLoadModule('/src/pages/copy.tsx');
 
-  // 1) V2App 路由解析：/copy、/news、/flows 皆解析為 legacy 占位元件，不落回 dashboard
-  const copyTarget = v2AppMod.resolveV2RouteTarget('/copy');
-  const newsTarget = v2AppMod.resolveV2RouteTarget('/news');
-  const flowsTarget = v2AppMod.resolveV2RouteTarget('/flows');
-  const unknownTarget = v2AppMod.resolveV2RouteTarget('/non-existent-route');
-  assert.equal(copyTarget.kind, 'legacy', '/copy 必須命中延後占位頁而非掉回總覽');
-  assert.equal(newsTarget.kind, 'legacy');
-  assert.equal(flowsTarget.kind, 'legacy');
-  assert.notEqual(copyTarget.component, newsTarget.component);
-  assert.equal(unknownTarget.kind, 'dashboard');
-  assert.equal(prefetchMod.resolveRouteLoaderKey('/copy', 'v2'), 'copy');
-
-  // 2) 真實渲染 CopyPage：確認顯示鏈上鏡像占位與「目前僅存於瀏覽器本機」說明，且輸入框具防放大字級
-  const html = renderToStaticMarkup(
-    React.createElement(
-      AppShellBypassProvider,
-      null,
-      React.createElement(copyMod.Route.component),
-    ),
-  );
-  const text = stripTags(html);
-  assert.ok(text.includes('鏈上鏡像'), '應渲染鏈上鏡像頁面標題');
-  assert.ok(text.includes('二期接通執行引擎'), '應明確標示為二期延後占位頁');
-  assert.ok(text.includes('目前僅存於瀏覽器本機 · 不發送委託'), '草稿清單應誠實標示僅存於瀏覽器');
-  const inputs = html.match(/<input\b[^>]*>/g) ?? [];
-  assert.ok(inputs.length >= 4, '應包含鏡像規則表單輸入框');
-  for (const tag of inputs) {
-    assert.ok(tag.includes('text-base'), `行動端輸入框需具備 text-base (>=16px) 防放大：${tag}`);
+  for (const removedRoute of ['/copy', '/news', '/flows', '/account', '/non-existent-route']) {
+    const target = v2AppMod.resolveV2RouteTarget(removedRoute);
+    assert.equal(target.kind, 'dashboard', `${removedRoute} 清理後應安全落回 dashboard`);
+    assert.equal(prefetchMod.resolveRouteLoaderKey(removedRoute, 'v2'), undefined, `${removedRoute} 不應殘留 routeChunkLoader`);
   }
+
+  // 同時確認原被攔截的情報與績效路由依然精準直達 v2 原生頁
+  assert.equal(v2AppMod.resolveV2RouteTarget('/intel-hub').kind, 'intel');
+  assert.equal(v2AppMod.resolveV2RouteTarget('/derivatives').kind, 'intel');
+  assert.equal(v2AppMod.resolveV2RouteTarget('/macro').kind, 'intel');
+  assert.equal(v2AppMod.resolveV2RouteTarget('/us-stocks').kind, 'intel');
+  assert.equal(v2AppMod.resolveV2RouteTarget('/performance').kind, 'performance');
+  assert.equal(v2AppMod.resolveV2RouteTarget('/review').kind, 'performance');
 });
 
 test('L8 行為與渲染：Bot 外觀設定僅寫 localStorage（0 後端請求），卡片統一叫 Bot 且計數對齊真實後端實例', async () => {

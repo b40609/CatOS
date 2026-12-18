@@ -16,6 +16,7 @@ import unittest
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = REPO / "tools"
@@ -427,15 +428,28 @@ class PortfolioSoakGuardTests(unittest.TestCase):
                             os.kill(pid, signal.SIGTERM)
 
     def test_task_install_command_and_verify_chain_cli(self):
-        cmd_i = guard.build_task_install_command(repo=REPO, logon_type="interactive", interval_minutes=10)
+        fixed_utc = datetime(2026, 12, 10, 18, 30, tzinfo=UTC)  # 2026-12-11 02:30 Taipei
+        cmd_i = guard.build_task_install_command(
+            repo=REPO,
+            logon_type="interactive",
+            interval_minutes=10,
+            now_utc=fixed_utc,
+        )
         self.assertIn("LogonType Interactive", cmd_i)
         self.assertIn("AtLogOn -User $env:USERNAME", cmd_i)
         self.assertIn("pythonw.exe", cmd_i)
+        self.assertIn("--once --soak-start-day 2026-12-11'", cmd_i)
 
-        cmd_s = guard.build_task_install_command(repo=REPO, logon_type="s4u", interval_minutes=10)
+        cmd_s = guard.build_task_install_command(
+            repo=REPO,
+            logon_type="s4u",
+            interval_minutes=10,
+            soak_start_day="2026-12-20",
+        )
         self.assertIn("LogonType S4U", cmd_s)
         self.assertIn("AtStartup", cmd_s)
         self.assertIn("RunLevel Highest", cmd_s)
+        self.assertIn("--once --soak-start-day 2026-12-20'", cmd_s)
 
         with tempfile.TemporaryDirectory() as td:
             att = Path(td) / "soak.jsonl"
@@ -522,6 +536,60 @@ class PortfolioSoakGuardTests(unittest.TestCase):
                 orders_limit_only, {"BTC-USDT-SWAP": "60000"}, today_taipei="2026-12-06", now_utc=fill_dt + timedelta(minutes=5)
             )
             self.assertIsNone(sf["exec_slippage_bps"])
+
+    def test_install_task_soak_start_day_defaults_to_taipei_today_and_never_touches_real_scheduler(self):
+        recorded_cmds: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            recorded_cmds.append(list(cmd))
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=f"{guard.TASK_NAME}|Interactive|Ready\n",
+                stderr="",
+            )
+
+        # 1) install_scheduled_task 未傳 soak_start_day 時，寫入執行當下台北日期（跨 UTC 午夜亦準確換算）
+        fixed_utc = datetime(2026, 12, 14, 17, 0, tzinfo=UTC)  # 台北 2026-12-15 01:00
+        res_default = guard.install_scheduled_task(
+            repo=REPO,
+            logon_type="interactive",
+            interval_minutes=10,
+            now_utc=fixed_utc,
+            run_cmd=fake_run,
+        )
+        self.assertTrue(res_default["ok"])
+        self.assertEqual(res_default["soak_start_day"], "2026-12-15")
+        self.assertEqual(len(recorded_cmds), 1)
+        self.assertIn("--once --soak-start-day 2026-12-15'", recorded_cmds[0][-1])
+        self.assertIn("--once --soak-start-day 2026-12-15'", res_default["admin_s4u_upgrade_command"])
+
+        # 2) CLI --install-task --soak-start-day 明確指定日期（全程 mock subprocess.run，絕不註冊真實排程）
+        recorded_cmds.clear()
+        with mock.patch.object(guard.subprocess, "run", side_effect=fake_run):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = guard.main(["--install-task", "--soak-start-day", "2026-12-19"])
+        self.assertEqual(rc, 0)
+        cli_out = json.loads(buf.getvalue())
+        self.assertTrue(cli_out["ok"])
+        self.assertEqual(cli_out["soak_start_day"], "2026-12-19")
+        self.assertEqual(len(recorded_cmds), 1)
+        self.assertIn("--once --soak-start-day 2026-12-19'", recorded_cmds[0][-1])
+
+        # 3) 非法日期與注入字串一律拒絕，且不會呼叫 PowerShell
+        recorded_cmds.clear()
+        for bad in ("", "2026-2-3", "2026-13-01", "2026/12/10", "2026-12-10'; whoami"):
+            with self.assertRaises(ValueError):
+                guard.build_task_install_command(repo=REPO, soak_start_day=bad)
+            with (
+                mock.patch.object(guard.subprocess, "run", side_effect=fake_run),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                guard.main(["--install-task", "--soak-start-day", bad])
+            self.assertEqual(ctx.exception.code, 2)
+        self.assertEqual(recorded_cmds, [])
 
 
 if __name__ == "__main__":
