@@ -25,6 +25,42 @@ def _format_decimal(val: Decimal | int | str) -> str:
     return str(val)
 
 
+def max_observed_leverage(result: BacktestResult) -> Decimal | None:
+    """Peak |position * base_per_contract * close| / equity over positive-equity bars (Decimal).
+
+    Pure reporting diagnostic derived solely from ``BacktestResult`` without touching
+    core research arithmetic: ``position * base_per_contract * average_entry + unrealized_pnl``
+    equals ``position * base_per_contract * mark_price`` identically at each curve point.
+    """
+    if not result.equity_curve:
+        return None
+    zero = Decimal("0")
+    base = result.config.contract.base_per_contract
+    peak: Decimal | None = None
+    with localcontext(_CONTEXT):
+        for pt in result.equity_curve:
+            if pt.position == zero:
+                if peak is None:
+                    peak = zero
+                continue
+            if pt.equity <= zero:
+                continue
+            notional = abs(pt.position * base * pt.average_entry + pt.unrealized_pnl)
+            lev = notional / pt.equity
+            if peak is None or lev > peak:
+                peak = lev
+    return peak
+
+
+def _format_leverage(val: Decimal | None) -> str:
+    if val is None:
+        return "—"
+    with localcontext(_CONTEXT):
+        quantized = val.quantize(Decimal("0.0001"))
+    text = f"{quantized:f}".rstrip("0").rstrip(".") or "0"
+    return f"{text}x"
+
+
 def _render_svg(curve: tuple[AccountView, ...], indices=None) -> str:
     """Render an embedded SVG equity curve using only Decimal and integer arithmetic.
 
@@ -224,9 +260,10 @@ def render_report(result: BacktestResult, *, curve_indices=None, max_trade_rows=
     spec = cfg.contract
     perf = result.performance
 
-    # Final position and intent
+    # Final position, observed leverage diagnostic and pending intent
     final_pos = result.equity_curve[-1].position if result.equity_curve else "無資料"
     final_entry = result.equity_curve[-1].average_entry if result.equity_curve else "無資料"
+    peak_leverage_str = _format_leverage(max_observed_leverage(result))
     pending_intent_str = "無"
     if result.pending_intent is not None:
         pending_intent_str = (
@@ -498,6 +535,10 @@ footer {{
   <div class="card">
     <div class="card-label">模擬成交筆數 (trade_count)</div>
     <div class="card-value">{html.escape(str(perf.trade_count))}</div>
+  </div>
+  <div class="card">
+    <div class="card-label">最高觀測槓桿 (max_observed_leverage)</div>
+    <div class="card-value">{html.escape(peak_leverage_str)}</div>
   </div>
 </div>
 

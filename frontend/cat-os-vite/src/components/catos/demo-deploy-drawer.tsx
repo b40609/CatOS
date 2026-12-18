@@ -268,6 +268,10 @@ export function DemoDeployDrawer({
       preflight.plan.disaster_stop_pct === disasterStopPct &&
       JSON.stringify(preflight.plan.parameters) === JSON.stringify(profile.parameters),
   );
+  const holdingBranchUntested = Boolean(
+    preflight?.plan.holding_branch_untested ||
+      preflight?.checks.some((c) => c.code === "holding_branch_untested"),
+  );
   const canLaunch =
     !showcaseBlocked &&
     !preflightLoading &&
@@ -755,79 +759,107 @@ export function DemoDeployDrawer({
                   </div>
                 ) : preflight ? (
                   <div className="divide-y divide-white/[0.06] rounded-md border border-white/[0.08] bg-white/[0.015]">
-                    {preflight.checks.map((check) => (
-                      <div key={check.id} className="px-4 py-3 text-xs">
-                        <div className="flex items-start gap-2.5">
-                          {check.status === "pass" ? (
-                            <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-up" />
-                          ) : check.status === "warn" ? (
-                            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" />
-                          ) : (
-                            <XCircle className="mt-0.5 size-4 shrink-0 text-down" />
+                    {preflight.checks.map((check) => {
+                      const isHoldingUntested = check.code === "holding_branch_untested";
+                      return (
+                        <div
+                          key={check.id}
+                          data-testid={isHoldingUntested ? "preflight-holding-branch-untested" : undefined}
+                          className={cn(
+                            "px-4 py-3 text-xs",
+                            isHoldingUntested && "bg-[var(--bad-soft)]",
                           )}
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-foreground">{check.label}</span>
-                              <span
-                                className={cn(
-                                  "shrink-0 font-medium",
-                                  check.status === "pass"
-                                    ? "text-up"
-                                    : check.status === "warn"
-                                      ? "text-warn"
-                                      : "text-down",
-                                )}
-                              >
-                                {check.status === "pass" ? "通過" : check.status === "warn" ? "提醒" : "阻擋"}
-                              </span>
-                            </div>
-                            <p className="text-muted-foreground">{check.detail}</p>
-                            {check.hint && <p className="text-foreground/85">{check.hint}</p>}
-
-                            {/* In-place safe stop control when another Bot is occupying the account */}
-                            {check.code === "another_bot_running" && preflight.blocking_run_id && (
-                              <div className="pt-2">
-                                {confirmingStopId === preflight.blocking_run_id ? (
-                                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2">
-                                    <span className="text-warn">
-                                      發送正常停止請求給 run {shortId(preflight.blocking_run_id)}（保留部位、不強制平倉）？
-                                    </span>
-                                    <div className="flex gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={stoppingRun}
-                                        onClick={() => void handleStopBlockingRun(preflight.blocking_run_id!)}
-                                        className="min-h-[36px] rounded-lg border border-warn/60 bg-warn/20 px-3 text-xs font-semibold text-warn hover:bg-warn/30 cursor-pointer disabled:opacity-40"
-                                      >
-                                        {stoppingRun ? "停止中…" : "確認停止現有 Bot"}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={stoppingRun}
-                                        onClick={() => setConfirmingStopId(null)}
-                                        className="min-h-[36px] rounded-lg border border-white/[0.1] px-2.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-                                      >
-                                        取消
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmingStopId(preflight.blocking_run_id)}
-                                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-foreground hover:bg-white/[0.08] cursor-pointer"
-                                  >
-                                    <Square className="size-3" />
-                                    <span>先正常停止目前 Bot（不平倉）</span>
-                                  </button>
-                                )}
-                                {stopError && <p className="mt-1 text-down">{stopError}</p>}
-                              </div>
+                        >
+                          <div className="flex items-start gap-2.5">
+                            {check.status === "pass" ? (
+                              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-up" />
+                            ) : isHoldingUntested ? (
+                              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[var(--bad)]" />
+                            ) : check.status === "warn" ? (
+                              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" />
+                            ) : (
+                              <XCircle className="mt-0.5 size-4 shrink-0 text-down" />
                             )}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={cn("font-medium", isHoldingUntested ? "text-[var(--bad)]" : "text-foreground")}>
+                                  {check.label}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "shrink-0 font-medium",
+                                    check.status === "pass"
+                                      ? "text-up"
+                                      : isHoldingUntested
+                                        ? "text-[var(--bad)]"
+                                        : check.status === "warn"
+                                          ? "text-warn"
+                                          : "text-down",
+                                  )}
+                                >
+                                  {check.status === "pass"
+                                    ? "通過"
+                                    : isHoldingUntested
+                                      ? "持倉分支未實測"
+                                      : check.status === "warn"
+                                        ? "提醒"
+                                        : "阻擋"}
+                                </span>
+                              </div>
+                              <p className={cn(isHoldingUntested ? "text-[var(--bad)]" : "text-muted-foreground")}>
+                                {check.detail}
+                              </p>
+                              {check.hint && (
+                                <p className={cn(isHoldingUntested ? "text-[var(--bad)]/90" : "text-foreground/85")}>
+                                  {check.hint}
+                                </p>
+                              )}
+
+                              {/* In-place safe stop control when another Bot is occupying the account */}
+                              {check.code === "another_bot_running" && preflight.blocking_run_id && (
+                                <div className="pt-2">
+                                  {confirmingStopId === preflight.blocking_run_id ? (
+                                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2">
+                                      <span className="text-warn">
+                                        發送正常停止請求給 run {shortId(preflight.blocking_run_id)}（保留部位、不強制平倉）？
+                                      </span>
+                                      <div className="flex gap-2">
+                                        <button
+                                          type="button"
+                                          disabled={stoppingRun}
+                                          onClick={() => void handleStopBlockingRun(preflight.blocking_run_id!)}
+                                          className="min-h-[36px] rounded-lg border border-warn/60 bg-warn/20 px-3 text-xs font-semibold text-warn hover:bg-warn/30 cursor-pointer disabled:opacity-40"
+                                        >
+                                          {stoppingRun ? "停止中…" : "確認停止現有 Bot"}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={stoppingRun}
+                                          onClick={() => setConfirmingStopId(null)}
+                                          className="min-h-[36px] rounded-lg border border-white/[0.1] px-2.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                                        >
+                                          取消
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmingStopId(preflight.blocking_run_id)}
+                                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-foreground hover:bg-white/[0.08] cursor-pointer"
+                                    >
+                                      <Square className="size-3" />
+                                      <span>先正常停止目前 Bot（不平倉）</span>
+                                    </button>
+                                  )}
+                                  {stopError && <p className="mt-1 text-down">{stopError}</p>}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : null}
               </section>
@@ -911,6 +943,19 @@ export function DemoDeployDrawer({
             <div className="space-y-3">
               {preflight?.ready ? (
                 <div className="space-y-2">
+                  {holdingBranchUntested && (
+                    <div
+                      role="alert"
+                      data-testid="holding-branch-untested-banner"
+                      className="flex items-start gap-2 rounded-md border border-[var(--bad)]/45 bg-[var(--bad-soft)] px-3 py-2 text-xs text-[var(--bad)]"
+                    >
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                      <span>
+                        <strong>紅字警示（holding_branch_untested）：</strong>
+                        合成資料經多尺度價格／波動重試後仍 0 筆成交，持倉分支未經重啟一致性實測，請確認策略邏輯後再輸入確認字啟動。
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <ShieldCheck className="size-4 shrink-0 text-up" />
                     <span>

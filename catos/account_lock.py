@@ -1,4 +1,4 @@
-"""Windows single-user account lock, independent of the selected SQLite path."""
+"""Single-user account lock (Windows msvcrt / POSIX fcntl), independent of the selected SQLite path."""
 
 import hashlib
 import os
@@ -35,11 +35,8 @@ class AccountLock:
         self._file = None
 
     def acquire(self):
-        if sys.platform != "win32":
-            raise RuntimeError("Slice E account locking is currently Windows-only")
         if self._file is not None:
             raise AccountBusy("lock already held by this instance")
-        import msvcrt
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle = self.path.open("a+b")
         try:
@@ -48,7 +45,12 @@ class AccountLock:
                 handle.write(b"\0")
                 handle.flush()
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            if sys.platform == "win32":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             handle.close()
             raise AccountBusy("another Supervisor holds this local-sim account") from exc
@@ -90,7 +92,14 @@ class AccountLock:
 
     def close(self):
         if self._file is not None:
-            # Closing the handle also releases the OS lock after a crash.
-            self._file.close()
-            self._file = None
+            try:
+                if sys.platform != "win32":
+                    import fcntl
+                    fcntl.flock(self._file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            finally:
+                # Closing the handle also releases the OS lock after a crash.
+                self._file.close()
+                self._file = None
         # Never unlink: deleting a lock path can split ownership across files.

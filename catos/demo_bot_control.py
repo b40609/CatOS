@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -32,11 +32,11 @@ import threading
 import time
 import uuid
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from catos import kill_switch, research, research_catalog, risk, strategy_approvals
+from catos import kill_switch, research, research_catalog, research_trades, risk, strategy_approvals
 from catos.demo_bot import (
     APPROVALS_COVER_DEMO_SINCE,
     AUTHORIZED_INSTRUMENTS,
@@ -45,7 +45,6 @@ from catos.demo_bot import (
     _hint,
     _percent,
     accounts_directory,
-    last_disaster_stop,
 )
 from catos.demo_bot_liveness import claimed_running, judge, newest_run
 from catos.local_sim_r4 import atomic_json
@@ -633,9 +632,9 @@ class DemoBotControlService:
             "risk_defaults": {
                 "leverage_limit": str(limits.leverage),
                 "single_coin_share": str(limits.symbol_share),
-                "single_coin_leverage": str((limits.leverage * limits.symbol_share).normalize()),
-                "soft_loss_pct": str((limits.soft_loss * D("100")).normalize()),
-                "hard_loss_pct": str((limits.hard_loss * D("100")).normalize()),
+                "single_coin_leverage": str(research_trades._compact(limits.leverage * limits.symbol_share)),
+                "soft_loss_pct": str(research_trades._compact(limits.soft_loss * D("100"))),
+                "hard_loss_pct": str(research_trades._compact(limits.hard_loss * D("100"))),
                 "default_disaster_stop_pct": DEFAULT_DISASTER_STOP_PCT,
             },
             "autostart_profile_name": "core-tsmom-1d-btc-5k.json",
@@ -721,35 +720,46 @@ class DemoBotControlService:
                     code="approval_required",
                 )
 
-        # Folder strategy restart-consistency check (runs only when a new approval is needed).
+        # Folder strategy restart-consistency check: always run on preflight (even when reusing
+        # an existing approval) so holding_branch_untested warnings and deployment-timeframe checks
+        # are never silently masked by an earlier or CLI-created approval.
+        holding_branch_untested = False
         if spec.origin == "folder":
-            if existing_approval is not None:
-                add_check(
-                    "restart_consistency",
-                    "重啟一致性驗證",
-                    "pass",
-                    "此版本與設定已通過重啟一致性驗證並存在有效核准。",
-                    code="already_verified",
-                )
-            else:
-                try:
-                    report = strategy_approvals.folder_check(profile, artifact, manifest_sha)
+            try:
+                report = strategy_approvals.folder_check(profile, artifact, manifest_sha)
+                reuse_note = "（沿用既有核准）" if existing_approval is not None else ""
+                if report.get("holding_branch_untested"):
+                    holding_branch_untested = True
+                    add_check(
+                        "restart_consistency",
+                        "重啟一致性驗證",
+                        "warn",
+                        f"警告（holding_branch_untested）{reuse_note}：合成資料（{report['bars']} 根）經多尺度價格／波動重試後仍為 0 筆成交，僅驗證空倉分支（逐根比對 {report['decisions_checked']} 個重啟時點）。",
+                        "策略持倉分支未經重啟一致性實測；若持倉期間保存額外狀態，重啟後可能發生決策漂移。請先人工核對持倉邏輯或確認後再啟動。",
+                        code="holding_branch_untested",
+                    )
+                else:
+                    scale_note = (
+                        f"、尺度 {report['scale_used']}"
+                        if report.get("scale_used") and report.get("scale_used") != "default"
+                        else ""
+                    )
                     add_check(
                         "restart_consistency",
                         "重啟一致性驗證",
                         "pass",
-                        f"通過（合成資料 {report['bars']} 根、{report['trades']} 筆成交、逐根比對 {report['decisions_checked']} 個重啟時點完全一致）。",
-                        code="passed",
+                        f"通過{reuse_note}（合成資料 {report['bars']} 根{scale_note}、{report['trades']} 筆成交、逐根比對 {report['decisions_checked']} 個重啟時點完全一致）。",
+                        code="already_verified" if existing_approval is not None else "passed",
                     )
-                except strategy_approvals.ApprovalError as exc:
-                    add_check(
-                        "restart_consistency",
-                        "重啟一致性驗證",
-                        "block",
-                        f"資料夾策略未通過重啟一致性檢查（{exc}），依 P1 規則不可部署至模擬盤。",
-                        "策略決策必須只依賴最近 lookback 根已收盤 K 線；請修正策略後重新檢查。",
-                        code=str(exc),
-                    )
+            except strategy_approvals.ApprovalError as exc:
+                add_check(
+                    "restart_consistency",
+                    "重啟一致性驗證",
+                    "block",
+                    f"資料夾策略未通過重啟一致性檢查（{exc}），依 P1 規則不可部署至模擬盤。",
+                    "策略決策必須只依賴最近 lookback 根已收盤 K 線；請修正策略後重新檢查。",
+                    code=str(exc),
+                )
 
         # Disaster stop check.
         if disaster_stop_ratio == 0:
@@ -1052,6 +1062,7 @@ class DemoBotControlService:
                 "next_decision_at_ms": next_bar_close_ms(profile["timeframe_ms"], now_ms),
                 "approval_needed": existing_approval is None,
                 "existing_approval_id": existing_approval["record_id"] if existing_approval else None,
+                "holding_branch_untested": holding_branch_untested,
                 "start_mode": start_mode,
                 "resume_run_id": resume_run_id,
                 "source_sha256": source_sha,
