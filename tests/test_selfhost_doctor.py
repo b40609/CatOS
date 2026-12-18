@@ -163,7 +163,7 @@ class MarketData(_Base):
         self.assertIn(f"if len(pts) < {doctor.BARS_PER_DAY}:", ledger)
         self.assertIn('"funding_full.csv"', ledger)
         self.assertIn('if src == "synthetic_fallback"',
-                      (REPO / "catos_lite" / "okx_demo_broker.py").read_text(encoding="utf-8"))
+                      (REPO / "catos_lite" / "okx_demo_client.py").read_text(encoding="utf-8"))
 
     def test_complete_archive_passes_and_the_override_folder_is_honoured(self):
         self.ready_repo()
