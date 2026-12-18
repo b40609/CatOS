@@ -57,6 +57,8 @@ export interface StrategyInstance {
 export interface SchedulerStatus {
   enabled: boolean;
   thread_alive: boolean;
+  mode?: "embedded" | "external";
+  daemon_alive?: boolean;
   daily_run_time_taipei: string;
   next_run_at: string | null;
   last_auto_run_day?: string | null;
@@ -176,8 +178,33 @@ export interface InstancePreview {
 export interface InstanceActionResult {
   ok: boolean;
   error?: string;
+  queued_for_daemon?: boolean;
+  daemon_alive?: boolean;
+  note?: string;
+  warning?: string;
   instance?: StrategyInstance;
   rebalance?: { ok: boolean; planned_orders?: unknown[]; executed_orders?: Array<{ state: string; inst_id: string; reason?: string }>; halt_reason?: string | null };
+}
+
+export function instanceActionFeedback(
+  res: InstanceActionResult,
+  okText: string,
+  failText: string,
+): { kind: "success" | "warning" | "error"; text: string } {
+  if (res.ok && res.queued_for_daemon) {
+    if (res.daemon_alive === false) {
+      return {
+        kind: "warning",
+        text: res.warning?.trim() || "已排入佇列，但背景排程目前沒有心跳；排程啟動後會自動執行",
+      };
+    }
+    return {
+      kind: "success",
+      text: "已排入佇列；背景排程數秒內執行，結果請看執行紀錄",
+    };
+  }
+  if (res.ok) return { kind: "success", text: okText };
+  return { kind: "error", text: failText };
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {

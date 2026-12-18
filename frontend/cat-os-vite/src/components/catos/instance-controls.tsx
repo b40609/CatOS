@@ -7,8 +7,10 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 import { Loader2, Pause, Play, Square } from "lucide-react";
 import { toast } from "sonner";
 import {
+  instanceActionFeedback,
   instanceStatus,
   instancesApi,
+  type InstanceActionResult,
   type StrategyInstance,
 } from "@/adapters/strategy-instances-adapter";
 import { invalidateInstancesCache } from "@/state/instancesStore";
@@ -65,14 +67,16 @@ export function InstanceActions({
   const [busy, setBusy] = useState<string | null>(null);
   const [stopOpen, setStopOpen] = useState(false);
   const [enableOpen, setEnableOpen] = useState(false);
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; error?: string }>, okText: string) => {
+  const run = async (key: string, fn: () => Promise<InstanceActionResult>, okText: string) => {
     if (disabled) return;
     setBusy(key);
     try {
       const res = await fn();
       invalidateInstancesCache();
-      if (res.ok) toast.success(okText);
-      else toast.error(res.error ? `已改狀態，但這次調倉沒成功：${res.error}` : "已改狀態，但這次調倉沒成功");
+      const fb = instanceActionFeedback(res, okText, res.error ? `已改狀態，但這次調倉沒成功：${res.error}` : "已改狀態，但這次調倉沒成功");
+      if (fb.kind === "warning") toast.warning(fb.text);
+      else if (fb.kind === "success") toast.success(fb.text);
+      else toast.error(fb.text);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {

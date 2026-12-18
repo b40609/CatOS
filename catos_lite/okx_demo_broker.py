@@ -24,11 +24,12 @@ from __future__ import annotations
 import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, localcontext
 import hashlib
 import hmac
 import http.client
+import itertools
 import json
 import os
 import sys
@@ -124,13 +125,52 @@ _CRED_LINE_RE = re.compile(r"\s*([^:=：]+?)\s*[:=：]\s*(.+?)\s*$")
 
 
 PERMISSION_REJECT_CODE = "50124"
+ORDER_NOT_FOUND_CODE = "51603"
 # Fills fallback for UNKNOWN orders: /trade/fills keeps 3 days; wait for propagation before trusting "no fill".
 FILLS_PAGE_LIMIT = 100
 FILLS_CONFIRM_MIN_AGE_S = 600.0
 FILLS_CONFIRM_MAX_AGE_S = 2 * 86_400.0
+# RT-2: minimum propagation grace before a write-ahead SUBMITTING intent receiving HTTP 200 51603 is closed out.
+SUBMITTING_NOT_FOUND_MIN_AGE_S = 60.0
 # Right after an ambiguous submit, look for the fills a few times before declaring UNKNOWN.
 SUBMIT_FILLS_CHECKS = 3
 SUBMIT_FILLS_WAIT_S = 1.0
+
+# RT-3: paginated 1Dutc candle backfill & strict contiguous window before strategy signal evaluation.
+CANDLE_FIRST_PAGE_LIMIT = 100
+CANDLE_NEXT_PAGE_LIMIT = 300
+MAX_CANDLE_BACKFILL_PAGES = 6
+MIN_CONTIGUOUS_SIGNAL_DAYS = 367
+MAX_SIGNAL_LOOKBACK_DAYS = 500
+
+# 2026-12-07 Phase A (P1-1): follow the best quote for a few rounds before chasing with a market order.
+DEFAULT_POST_ONLY_ROUNDS = 3
+DEFAULT_POST_ONLY_WAIT_S = 15.0
+
+# 2026-12-07 Phase A (P1-3): OKX bill types that change a position without an order of ours.
+# 9 = ADL (auto-deleveraging). Its subType (e.g. 127 seen on 2026-12-05) is recorded for audit only:
+# the direction is taken from the engine's own position (ADL only ever reduces it) and the size must
+# reconcile the observed gap exactly, so an unverified subType or unit never moves the ledger.
+POSITION_ADJUSTMENT_BILL_TYPES: tuple[str, ...] = ("9",)
+# 2026-12-08 R1 B5: the bill's own direction must match the reduction of our position. OKX v5 "Get bills
+# details" subType: 125 ADL close long, 126 ADL close short, 127 ADL buy, 128 ADL sell (doc listing found on
+# 2026-12-08; not yet checked against a real ADL payload -> unknown subTypes stay unexplained, fail closed).
+ADL_SUBTYPE_SIDE: dict[str, str] = {"125": "sell", "126": "buy", "127": "buy", "128": "sell"}
+# 2026-12-08 R1 B1: monotonic revision of what this engine holds / last wrote about the account.
+ACCOUNT_REV_KV = "account_state_rev"
+SQLITE_BUSY_TIMEOUT_MS = 15000
+
+
+class BillList(list):
+    """List of bills plus completeness metadata (2026-12-08 R1 B11). ``truncated``: the page cap was hit
+    with full pages still coming; ``oldest_ts_ms``: oldest bill time read for a truncated type."""
+
+    truncated: bool = False
+    oldest_ts_ms: int | None = None
+# 2026-12-07 Phase B: the portfolio engine's own actor (Phase A borrowed "demo-bot"), so the shared audit
+# chain tells the single-coin Bot and the portfolio engine apart. Engage-only: catos.kill_switch.CLEAR_ACTORS
+# stays {"http", "cli"}.
+KILL_SWITCH_ACTOR = "catos-portfolio"
 
 
 class DemoBrokerError(Exception):
@@ -241,6 +281,13 @@ def _next_run_key(tag: str) -> str:
 def _taipei_today(now_utc: datetime | None = None) -> str:
     dt = now_utc or datetime.now(timezone.utc)
     return dt.astimezone(TAIPEI_TZ).strftime("%Y-%m-%d")
+
+
+def taipei_day_start_utc(now_utc: datetime | None = None) -> str:
+    """Obs-R2-1: Taipei 00:00 of the current Taipei day as a ``%Y-%m-%dT%H:%M:%SZ`` UTC string."""
+    local = (now_utc or datetime.now(UTC)).astimezone(TAIPEI_TZ)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def resolve_credentials_path() -> Path:
@@ -522,7 +569,8 @@ class OkxDemoBroker:
         clock_ms: Callable[[], int] | None = None,
         sleep: Callable[[float], None] | None = None,
         monotonic: Callable[[], float] | None = None,
-        post_only_wait_s: float = 2.0,
+        post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
+        post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
     ):
         assert_mode_authorized(self.mode)
         if td_mode not in ("cross", "isolated"):
@@ -535,6 +583,9 @@ class OkxDemoBroker:
         self._sleep = sleep or time.sleep
         self._monotonic = monotonic or time.monotonic
         self._post_only_wait_s = max(0.0, float(post_only_wait_s))
+        # Read by reconciler._execute_maker_chase (segmented BBO follow) and its ref_px plumbing.
+        self.post_only_rounds = max(1, int(post_only_rounds))
+        self.accepts_ref_px = True
         self._gate = threading.Lock()
         self._last_req: float | None = None
         self._specs: dict[str, InstrumentSpec] = {}
@@ -547,6 +598,15 @@ class OkxDemoBroker:
 
     def __repr__(self) -> str:
         return f"OkxDemoBroker(mode=demo, td_mode={self.td_mode})"
+
+    @property
+    def post_only_wait_s(self) -> float:
+        return self._post_only_wait_s
+
+    def wait_post_only(self) -> None:
+        """One resting period for a post-only order that is still the best quote (segmented BBO follow)."""
+        if self._post_only_wait_s > 0:
+            self._sleep(self._post_only_wait_s)
 
     def _request(
         self,
@@ -768,6 +828,73 @@ class OkxDemoBroker:
                 break
         return out
 
+    def get_position_adjustment_bills(
+        self, *, bill_types: tuple[str, ...] = POSITION_ADJUSTMENT_BILL_TYPES, limit: int = 100, max_pages: int = 3
+    ) -> BillList:
+        """Paginated ADL (type=9) bills for SWAP. Only rows whose own ``type`` echoes the request are kept.
+
+        2026-12-08 R1 B11: returns a ``BillList`` (a plain list for old callers) whose ``truncated`` is True
+        when a bill type still had a full page after ``max_pages`` (older bills may exist that were not
+        read) and whose ``oldest_ts_ms`` is the oldest bill time actually read for such a type, so the caller
+        can prove whether the read covers a position's whole lifetime."""
+        page_size = max(1, min(100, int(limit)))
+        out = BillList()
+        seen: set[str] = set()
+        for bill_type in bill_types:
+            after_id: str | None = None
+            pages = max(1, int(max_pages))
+            exhausted = False
+            oldest: int | None = None
+            for _ in range(pages):
+                params = {"instType": "SWAP", "type": bill_type, "limit": str(page_size)}
+                if after_id:
+                    params["after"] = after_id
+                rows = self._request("GET", "/api/v5/account/bills", params=params)
+                if not rows:
+                    exhausted = True
+                    break
+                added = 0
+                for r in rows:
+                    bid = str(r.get("billId", ""))
+                    if not bid or bid in seen or str(r.get("type", "")) != bill_type:
+                        continue
+                    seen.add(bid)
+                    added += 1
+                    out.append(
+                        {
+                            "bill_id": bid,
+                            "bill_type": bill_type,
+                            "sub_type": str(r.get("subType", "")),
+                            "ts_ms": int(r.get("ts", "0") or "0"),
+                            "inst_id": str(r.get("instId", "")),
+                            "sz": str(_dec(r.get("sz"), ZERO)),
+                            "px": str(_dec(r.get("px"), ZERO)),
+                            "bal_chg": str(_dec(r.get("balChg"), ZERO)),
+                            "pnl": str(_dec(r.get("pnl"), ZERO)),
+                            "fee": str(_dec(r.get("fee"), ZERO)),
+                        }
+                    )
+                for r in rows:
+                    try:
+                        ts_r = int(r.get("ts", "0") or "0")
+                    except (TypeError, ValueError):
+                        continue
+                    oldest = ts_r if oldest is None else min(oldest, ts_r)
+                if len(rows) < page_size or added == 0:
+                    exhausted = True
+                    break
+                after_id = str(rows[-1].get("billId", "")) or None
+                if not after_id:
+                    exhausted = True
+                    break
+            else:
+                exhausted = False
+            if not exhausted:
+                out.truncated = True
+                if oldest is not None:
+                    out.oldest_ts_ms = oldest if out.oldest_ts_ms is None else max(out.oldest_ts_ms, oldest)
+        return out
+
     def get_bbo(self, inst_id: str) -> BBO:
         if not _INST_RE.match(inst_id):
             raise DemoBrokerError(f"不合法商品代碼：{inst_id}")
@@ -926,6 +1053,7 @@ class OkxDemoBroker:
         price: Decimal,
         cl_ord_id: str,
         reduce_only: bool = False,
+        ref_px: Decimal | None = None,
     ) -> OrderResult:
         assert_mode_authorized(self.mode)
         if not _INST_RE.match(inst_id) or not _CL_ORD_RE.match(cl_ord_id):
@@ -953,7 +1081,9 @@ class OkxDemoBroker:
             payload["reduceOnly"] = True
 
         if self._bound_store is not None:
-            self._bound_store.register_order_intent(cl_ord_id, inst_id, side, "post_only", q.base_qty)
+            self._bound_store.register_order_intent(
+                cl_ord_id, inst_id, side, "post_only", q.base_qty, ref_px=ref_px if ref_px is not None else price
+            )
 
         try:
             self._request("POST", "/api/v5/trade/order", payload=payload)
@@ -996,7 +1126,24 @@ class OkxDemoBroker:
         try:
             res_ok = self._query_order_result(inst_id, cl_ord_id, side, "post_only", q.base_qty)
         except DemoBrokerError as exc:
-            res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
+            # RT-1 FIX: POST succeeded so the order may be resting on OKX; attempt immediate cancel before returning UNKNOWN.
+            c_res = self.cancel_order(inst_id=inst_id, cl_ord_id=cl_ord_id)
+            if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                res_ok = OrderResult(
+                    cl_ord_id=cl_ord_id,
+                    inst_id=inst_id,
+                    side=c_res.side or side,
+                    order_type="post_only",
+                    requested_qty=q.base_qty,
+                    filled_qty=c_res.filled_qty,
+                    avg_fill_px=c_res.avg_fill_px,
+                    fee_usdt=c_res.fee_usdt,
+                    state=c_res.state,
+                    tag=c_res.tag,
+                    reason=c_res.reason,
+                )
+            else:
+                res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
         if self._bound_store is not None:
             self._bound_store.record_order(res_ok)
         return res_ok
@@ -1009,6 +1156,7 @@ class OkxDemoBroker:
         qty: Decimal,
         cl_ord_id: str,
         reduce_only: bool = False,
+        ref_px: Decimal | None = None,
     ) -> OrderResult:
         assert_mode_authorized(self.mode)
         if not _INST_RE.match(inst_id) or not _CL_ORD_RE.match(cl_ord_id):
@@ -1037,7 +1185,10 @@ class OkxDemoBroker:
             payload["reduceOnly"] = True
 
         if self._bound_store is not None:
-            self._bound_store.register_order_intent(cl_ord_id, inst_id, side, "market", q.base_qty)
+            # ref_px = decision-time BBO mid (a chase keeps the mid seen when its maker leg was decided).
+            self._bound_store.register_order_intent(
+                cl_ord_id, inst_id, side, "market", q.base_qty, ref_px=ref_px if ref_px is not None else bbo.mid
+            )
 
         try:
             self._request("POST", "/api/v5/trade/order", payload=payload)
@@ -1155,6 +1306,8 @@ class OkxDemoBroker:
             except DemoBrokerError as exc:
                 return OrderResult(cl_ord_id, inst_id, "buy", "post_only", ZERO, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
             if res.state in ("FILLED", "CANCELED", "REJECTED"):
+                if self._bound_store is not None and self._bound_store.owns_order(cl_ord_id):
+                    self._bound_store.record_order(res)
                 return res
             if attempt < 2:
                 self._sleep(0.3)
@@ -1165,13 +1318,70 @@ class OkxDemoBroker:
         )
 
 
+def _trailing_contiguous_days(day_ms_iter: Any) -> list[int]:
+    """Return the longest strictly contiguous (step == DAY_MS) trailing suffix of UTC day open timestamps."""
+    s = sorted(set(day_ms_iter))
+    if not s:
+        return []
+    cut = len(s) - 1
+    while cut > 0 and s[cut] - s[cut - 1] == DAY_MS:
+        cut -= 1
+    return s[cut:]
+
+
+def _fmt_day_ms(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).strftime("%Y-%m-%d")
+
+
+def _backfill_closed_daily_bars(
+    broker: OkxDemoBroker,
+    inst_id: str,
+    dmap: dict[int, DailyBar],
+) -> None:
+    """Paginate backwards on /api/v5/market/candles (1Dutc) until closed bars join the local archive contiguously."""
+    archive_max = max(dmap) if dmap else None
+    archive_tail_len = len(_trailing_contiguous_days(dmap.keys()))
+    target_tail_len = max(MIN_CONTIGUOUS_SIGNAL_DAYS, min(archive_tail_len, MAX_SIGNAL_LOOKBACK_DAYS))
+    after_ms: int | None = None
+
+    for page in range(MAX_CANDLE_BACKFILL_PAGES):
+        limit = CANDLE_FIRST_PAGE_LIMIT if page == 0 else CANDLE_NEXT_PAGE_LIMIT
+        params: dict[str, str] = {"instId": inst_id, "bar": "1Dutc", "limit": str(limit)}
+        if after_ms is not None:
+            params["after"] = str(after_ms)
+        rows = broker._request("GET", "/api/v5/market/candles", params=params)
+        if not rows:
+            break
+        page_oldest_ms: int | None = None
+        for r in rows:
+            if not r:
+                continue
+            try:
+                raw_ts = int(r[0])
+            except (TypeError, ValueError):
+                continue
+            ms = (raw_ts // DAY_MS) * DAY_MS
+            if page_oldest_ms is None or ms < page_oldest_ms:
+                page_oldest_ms = ms
+            if len(r) < 9 or str(r[8]) != "1":  # strictly closed 1D UTC candles only!
+                continue
+            dmap[ms] = DailyBar(ms, _dec(r[1]), _dec(r[2]), _dec(r[3]), _dec(r[4]))
+        if page_oldest_ms is None or (after_ms is not None and page_oldest_ms >= after_ms):
+            break
+        tail = _trailing_contiguous_days(dmap.keys())
+        joined_archive = archive_max is not None and page_oldest_ms <= archive_max + DAY_MS and len(tail) >= target_tail_len
+        if joined_archive or len(tail) >= MAX_SIGNAL_LOOKBACK_DAYS:
+            break
+        after_ms = page_oldest_ms
+
+
 def check_market_signal_freshness(
     market_snap: dict[str, Any],
     *,
     now_utc: datetime | None = None,
     max_stale_days: int = 2,
 ) -> tuple[bool, str]:
-    """P1-4 hard gate: reject synthetic fallback or stale offline data for real Demo order execution."""
+    """P1-4 + RT-3 hard gate: reject synthetic fallback, stale offline data, or non-contiguous daily series."""
     src = str(market_snap.get("source", ""))
     as_of = str(market_snap.get("as_of_utc", ""))
     if src == "synthetic_fallback" or src not in ("okx_local_archive", "okx_live_refreshed"):
@@ -1182,16 +1392,33 @@ def check_market_signal_freshness(
     if not as_of:
         return False, "缺少行情日期（as_of_utc），無法確認訊號新鮮度。"
     try:
-        bar_date = datetime.strptime(as_of[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        bar_date = datetime.strptime(as_of[:10], "%Y-%m-%d").replace(tzinfo=UTC)
     except ValueError:
         return False, f"無效行情日期格式：{as_of}"
-    now = now_utc or datetime.now(timezone.utc)
+    now = now_utc or datetime.now(UTC)
     age_days = (now.date() - bar_date.date()).days
     if age_days > max_stale_days:
         return (
             False,
             f"行情訊號已過期（最後完整日線 {as_of} 距今已 {age_days} 天，上限 {max_stale_days} 天）；請先刷新 OKX 日線後再調倉。",
         )
+    daily_bars = market_snap.get("daily_bars")
+    if isinstance(daily_bars, dict) and daily_bars:
+        for sym in sorted(daily_bars):
+            bars = daily_bars[sym] or []
+            if len(bars) < 366:
+                return (
+                    False,
+                    f"行情完整日線長度不足（{sym} 僅 {len(bars)} 根，至少需 366 根）；請重新同步完整歷史 K 線。",
+                )
+            window = bars[-MAX_SIGNAL_LOOKBACK_DAYS:]
+            for prev_b, cur_b in itertools.pairwise(window):
+                if cur_b.open_time_ms - prev_b.open_time_ms != DAY_MS:
+                    msg = (
+                        f"行情日線序列存在缺口（{sym}：{_fmt_day_ms(prev_b.open_time_ms)} -> {_fmt_day_ms(cur_b.open_time_ms)}），"
+                        "為防趨勢訊號失真已拒絕交易；請重新同步完整歷史 K 線。"
+                    )
+                    return False, msg
     return True, "ok"
 
 
@@ -1218,13 +1445,8 @@ def refresh_market_snapshot_from_okx(
         }
 
         for sym in ALL_10_SWAPS:
-            rows = broker._request("GET", "/api/v5/market/candles", params={"instId": sym, "bar": "1Dutc", "limit": "30"})
             dmap = bars_by_sym.setdefault(sym, {})
-            for r in rows:
-                if len(r) < 9 or str(r[8]) != "1":  # strictly closed 1D UTC candles only!
-                    continue
-                ms = (int(r[0]) // DAY_MS) * DAY_MS
-                dmap[ms] = DailyBar(ms, _dec(r[1]), _dec(r[2]), _dec(r[3]), _dec(r[4]))
+            _backfill_closed_daily_bars(broker, sym, dmap)
 
         for coin in CARRY_3_COINS:
             sp = f"{coin}-USDT"
@@ -1237,7 +1459,7 @@ def refresh_market_snapshot_from_okx(
                 smap[ms] = _dec(r[4])
 
             frows = broker._request(
-                "GET", "/api/v5/public/funding-rate-history", params={"instId": f"{coin}-USDT-SWAP", "limit": "90"}
+                "GET", "/api/v5/public/funding-rate-history", params={"instId": f"{coin}-USDT-SWAP", "limit": "100"}
             )
             fmap = funding_by_coin.setdefault(coin, {})
             day_acc: dict[int, Decimal] = {}
@@ -1247,13 +1469,23 @@ def refresh_market_snapshot_from_okx(
                     day_acc[ms] = day_acc.get(ms, ZERO) + _dec(fr.get("realizedRate") or fr.get("fundingRate"), ZERO)
             fmap.update(day_acc)
 
-        common = set(bars_by_sym["BTC-USDT-SWAP"].keys())
+        common = set(bars_by_sym.get("BTC-USDT-SWAP", {}).keys())
         for sym in ALL_10_SWAPS:
-            if sym in bars_by_sym:
-                common &= set(bars_by_sym[sym].keys())
-        sorted_days = sorted(common)[-1600:]
-        if len(sorted_days) < 367:
-            return base_store.snapshot_at(len(base_store.common_days) - 1)
+            common &= set(bars_by_sym.get(sym, {}).keys())
+        all_sorted = sorted(common)
+        sorted_days = _trailing_contiguous_days(all_sorted)[-1600:]
+        if len(sorted_days) < MIN_CONTIGUOUS_SIGNAL_DAYS:
+            if len(all_sorted) > len(sorted_days) and sorted_days:
+                gap_idx = len(all_sorted) - len(sorted_days) - 1
+                d_before = _fmt_day_ms(all_sorted[gap_idx])
+                d_after = _fmt_day_ms(all_sorted[gap_idx + 1])
+                raise DemoBrokerError(
+                    f"OKX 日線序列存在無法回補的缺口（{d_before} -> {d_after}，最新連續完整日線僅 {len(sorted_days)} 根，"
+                    f"低於 {MIN_CONTIGUOUS_SIGNAL_DAYS} 根安全門檻），拒絕以失真行情產生訊號。"
+                )
+            raise DemoBrokerError(
+                f"OKX 共同連續完整日線不足（僅 {len(sorted_days)} 根，至少需 {MIN_CONTIGUOUS_SIGNAL_DAYS} 根），拒絕產生交易訊號。"
+            )
 
         latest_day_ms = sorted_days[-1]
         as_of_utc = datetime.fromtimestamp((latest_day_ms + DAY_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -1303,7 +1535,8 @@ def connect_okx_demo(
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),
     sender: HttpSender | None = None,
-    post_only_wait_s: float = 2.0,
+    post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
+    post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
     cred_sets, resolved_path = load_demo_credential_sets(path)
     if len(cred_sets) == 1:
@@ -1313,6 +1546,7 @@ def connect_okx_demo(
             contract_leverage=contract_leverage,
             sender=sender,
             post_only_wait_s=post_only_wait_s,
+            post_only_rounds=post_only_rounds,
         )
         acct_cfg = broker.get_account_config()
         return broker, {
@@ -1332,6 +1566,7 @@ def connect_okx_demo(
             contract_leverage=contract_leverage,
             sender=sender,
             post_only_wait_s=post_only_wait_s,
+            post_only_rounds=post_only_rounds,
         )
         try:
             acct_cfg = cand.get_account_config()
@@ -1363,8 +1598,12 @@ class DemoExecutionStore:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=15)
+        # 2026-12-07 Phase B: shared by the web process and the standalone scheduler process. WAL lets
+        # readers see the last commit while a writer is busy; every method is one short transaction (no
+        # network I/O inside), and busy_timeout bounds a writer-vs-writer wait.
+        conn = sqlite3.connect(str(self.db_path), timeout=SQLITE_BUSY_TIMEOUT_MS / 1000)
         conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         try:
@@ -1396,7 +1635,8 @@ class DemoExecutionStore:
                     fee_usdt TEXT NOT NULL,
                     state TEXT NOT NULL,
                     reason TEXT NOT NULL,
-                    tag TEXT NOT NULL
+                    tag TEXT NOT NULL,
+                    ref_px TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS demo_funding_bills (
                     bill_id TEXT PRIMARY KEY,
@@ -1414,8 +1654,26 @@ class DemoExecutionStore:
                     title TEXT NOT NULL,
                     detail_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS demo_external_adjustments (
+                    bill_id TEXT PRIMARY KEY,
+                    ts_ms INTEGER NOT NULL,
+                    bill_type TEXT NOT NULL,
+                    sub_type TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    base_qty TEXT NOT NULL,
+                    px TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    shares_applied INTEGER NOT NULL DEFAULT 0,
+                    recorded_at TEXT NOT NULL,
+                    raw_json TEXT NOT NULL
+                );
                 """
             )
+            # 2026-12-07 Phase A (P1-1): idempotent upgrade of ledgers created before ref_px existed.
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(demo_orders)").fetchall()}
+            if "ref_px" not in cols:
+                conn.execute("ALTER TABLE demo_orders ADD COLUMN ref_px TEXT NOT NULL DEFAULT ''")
 
     def kv_get(self, key: str, default: Any = None) -> Any:
         with self._connect() as conn:
@@ -1429,18 +1687,132 @@ class DemoExecutionStore:
                 (key, json.dumps(value, ensure_ascii=False)),
             )
 
+    def kv_set_many(self, values: dict[str, Any]) -> None:
+        """2026-12-07 Phase B: several kv writes in ONE transaction (readers see all or none of them)."""
+        with self._connect() as conn:
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+
+    # --- 2026-12-08 R1 B1: monotonic account-state revision ------------------------------------------
+    # Bumped in the same transaction as every write that changes what this engine holds (order intent,
+    # order result, ADL adjustment) and by every account write-back. ``refresh_account`` reads it before its
+    # lock-free GETs and writes only when it is unchanged, so an older snapshot can never overwrite the view
+    # (and the risk state) committed by a rebalance / flatten that ran in between.
+    @staticmethod
+    def _bump_rev(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT INTO demo_kv (k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET"
+            " v = CAST(CAST(demo_kv.v AS INTEGER) + 1 AS TEXT)",
+            (ACCOUNT_REV_KV,),
+        )
+
+    def account_rev(self) -> int:
+        try:
+            return int(self.kv_get(ACCOUNT_REV_KV, 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def bump_account_rev(self) -> int:
+        with self._connect() as conn:
+            self._bump_rev(conn)
+            row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
+            return int(json.loads(row["v"]))
+
+    def kv_set_if_rev(self, values: dict[str, Any], expected_rev: int) -> bool:
+        """Write ``values`` and bump the revision in ONE transaction, only if the revision is still
+        ``expected_rev`` (compare-and-set; False = a newer write landed first, nothing written)."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
+            cur = int(json.loads(row["v"])) if row is not None else 0
+            if cur != int(expected_rev):
+                return False
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+            self._bump_rev(conn)
+            return True
+
+    def kv_set_marking_adjustments(self, key: str, value: Any, bill_ids: list[str]) -> None:
+        """Write a kv value and mark ADL adjustments as applied to strategy shares in ONE transaction."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+            for bid in bill_ids:
+                conn.execute("UPDATE demo_external_adjustments SET shares_applied = 1 WHERE bill_id = ?", (bid,))
+
+    # --- 2026-12-07 Phase A (P1-3): exchange-side position changes (ADL) reconciled into the ledger
+    def known_adjustment_bill_ids(self) -> set[str]:
+        with self._connect() as conn:
+            return {str(r["bill_id"]) for r in conn.execute("SELECT bill_id FROM demo_external_adjustments").fetchall()}
+
+    def record_external_adjustments(self, rows: list[dict[str, Any]]) -> int:
+        """Insert verified adjustment bills keyed by OKX billId (idempotent: a known billId is never re-applied)."""
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        inserted = 0
+        with self._connect() as conn:
+            for r in rows:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO demo_external_adjustments
+                      (bill_id, ts_ms, bill_type, sub_type, inst_id, side, base_qty, px, status, shares_applied,
+                       recorded_at, raw_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        r["bill_id"],
+                        int(r.get("ts_ms") or 0),
+                        str(r.get("bill_type", "")),
+                        str(r.get("sub_type", "")),
+                        r["inst_id"],
+                        r["side"],
+                        str(r["base_qty"]),
+                        str(r.get("px", "0")),
+                        r["status"],
+                        0 if r["status"] == "applied" else 1,
+                        ts,
+                        json.dumps(r.get("raw") or {}, ensure_ascii=False),
+                    ),
+                )
+                inserted += max(0, cur.rowcount)
+            if inserted:
+                self._bump_rev(conn)
+        return inserted
+
+    def get_external_adjustments(self, *, pending_shares_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM demo_external_adjustments"
+        if pending_shares_only:
+            sql += " WHERE status = 'applied' AND shares_applied = 0"
+        sql += " ORDER BY ts_ms, bill_id"
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql).fetchall()]
+
     def get_or_update_risk_state(
         self,
         current_equity_usdt: Decimal,
         *,
         disaster_daily_loss_pct: Decimal,
         now_utc: datetime | None = None,
+        hard_daily_loss_pct: Decimal | None = None,
     ) -> dict[str, Any]:
-        """P1-1 FIX: Persist Taipei-day (UTC+8) baseline equity & disaster_latched across runs."""
+        """P1-1 FIX: Persist Taipei-day (UTC+8) baseline equity & disaster_latched across runs.
+
+        2026-12-07 Phase A (P0-2): also called by the 5-minute monitor, so the first observation after
+        Taipei 00:00 fixes the day baseline (never the 08:05 run). With ``hard_daily_loss_pct`` a breach of
+        the hard line persists ``hard_latched`` (and the soft latch); neither is ever reset by a new day.
+        """
         with localcontext(ACCOUNTING_CTX):
             today_tp = _taipei_today(now_utc)
             saved_day = self.kv_get("taipei_day")
             latched = bool(self.kv_get("disaster_latched", False))
+            hard_latched = bool(self.kv_get("hard_latched", False))
             baseline_raw = self.kv_get("day_baseline_equity")
 
             if saved_day != today_tp or baseline_raw is None:
@@ -1461,12 +1833,27 @@ class DemoExecutionStore:
                     f"OKX Demo 觸發極端日損防線（-{round(dd_pct, 2)}% >= -{disaster_daily_loss_pct}%），已落盤鎖定暫停新增部位（合法減倉照常）",
                     {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
                 )
+            newly_hard = False
+            if hard_daily_loss_pct is not None and dd_pct >= hard_daily_loss_pct and not hard_latched:
+                hard_latched = True
+                newly_hard = True
+                latched = True
+                self.kv_set("hard_latched", True)
+                self.kv_set("disaster_latched", True)
+                self.log_event(
+                    "error",
+                    f"OKX Demo 觸發硬日損全平線（-{round(dd_pct, 2)}% >= -{hard_daily_loss_pct}%），"
+                    "已鎖定：只減倉全平本引擎部位並拉起共用總開關，跨日不自動解除",
+                    {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
+                )
             return {
                 "taipei_day": today_tp,
                 "day_baseline_equity": baseline,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched,
                 "newly_latched": newly_latched,
+                "hard_latched": hard_latched,
+                "newly_hard_latched": newly_hard,
             }
 
     def peek_risk_state(
@@ -1475,12 +1862,18 @@ class DemoExecutionStore:
         *,
         disaster_daily_loss_pct: Decimal,
         now_utc: datetime | None = None,
+        hard_daily_loss_pct: Decimal | None = None,
     ) -> dict[str, Any]:
-        """Read-only snapshot of Taipei-day baseline & disaster_latched without mutating SQLite."""
+        """Read-only snapshot of Taipei-day baseline & disaster_latched without mutating SQLite.
+
+        2026-12-08 R2-B2: with ``hard_daily_loss_pct`` (dry runs) it is the pure projection of
+        ``get_or_update_risk_state``: the same keys (``hard_latched``, ``newly_latched``, ``newly_hard_latched``)
+        computed the same way, but nothing is persisted and no event is logged."""
         with localcontext(ACCOUNTING_CTX):
             today_tp = _taipei_today(now_utc)
             saved_day = self.kv_get("taipei_day")
             latched = bool(self.kv_get("disaster_latched", False))
+            hard_saved = bool(self.kv_get("hard_latched", False))
             baseline_raw = self.kv_get("day_baseline_equity")
             has_baseline = saved_day == today_tp and baseline_raw is not None
             if current_equity_usdt is None:
@@ -1490,13 +1883,14 @@ class DemoExecutionStore:
                     "baseline_known": has_baseline,
                     "dd_pct": None,
                     "disaster_latched": latched,
+                    "hard_latched": hard_saved,
                 }
             if not has_baseline:
                 baseline = current_equity_usdt
             else:
                 baseline = D(str(baseline_raw))
             dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
-            return {
+            out = {
                 "taipei_day": today_tp,
                 "day_baseline_equity": baseline,
                 # False when today's baseline was never persisted: the value above is then just the
@@ -1504,7 +1898,28 @@ class DemoExecutionStore:
                 "baseline_known": has_baseline,
                 "dd_pct": dd_pct,
                 "disaster_latched": latched or (dd_pct >= disaster_daily_loss_pct),
+                "hard_latched": hard_saved,
             }
+            if hard_daily_loss_pct is not None:
+                newly_hard = (not hard_saved) and dd_pct >= hard_daily_loss_pct
+                out["newly_latched"] = (not latched) and dd_pct >= disaster_daily_loss_pct
+                out["newly_hard_latched"] = newly_hard
+                out["hard_latched"] = hard_saved or newly_hard
+                out["disaster_latched"] = bool(out["disaster_latched"] or newly_hard)
+                out["projected_only"] = True
+            return out
+
+    @staticmethod
+    def _kv_read(conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
+        row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (key,)).fetchone()
+        return json.loads(row["v"]) if row is not None else default
+
+    @staticmethod
+    def _kv_put(conn: sqlite3.Connection, key: str, value: Any) -> None:
+        conn.execute(
+            "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (key, json.dumps(value, ensure_ascii=False)),
+        )
 
     def clear_disaster_latch(
         self,
@@ -1513,41 +1928,64 @@ class DemoExecutionStore:
         disaster_daily_loss_pct: Decimal = D("20.0"),
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
-        """Clear disaster latch WITHOUT resetting same-day baseline; refuse if same-day loss still >= threshold."""
+        """Clear disaster latch WITHOUT resetting same-day baseline; refuse if same-day loss still >= threshold.
+
+        2026-12-08 R2-B1: the check, every write (baseline, soft / hard latch, shared-switch flags), the audit
+        event and an ``account_state_rev`` bump are ONE transaction. An account snapshot read lock-free before
+        this re-arm is then stale by revision: ``refresh_account`` drops it and reads again, so an older low
+        equity can never roll the re-arm back, re-latch the hard line or re-engage the shared Kill-Switch."""
         with localcontext(ACCOUNTING_CTX):
             today_tp = _taipei_today(now_utc)
-            saved_day = self.kv_get("taipei_day")
-            baseline_raw = self.kv_get("day_baseline_equity")
-            if saved_day == today_tp and baseline_raw is not None:
-                baseline = D(str(baseline_raw))
-                dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
-                if dd_pct >= disaster_daily_loss_pct:
-                    raise DemoBrokerError(
-                        f"今日日損仍達 -{round(dd_pct, 2)}%（未低於 -{disaster_daily_loss_pct}% 門檻，當日基準 {round(baseline, 2)} U），"
-                        "依風控底線禁止覆蓋有效風險原因或重設同日虧損額度；請待台北時間 00:00（UTC 16:00）換日或權益回升至門檻內再解除。"
-                    )
-            else:
-                baseline = current_equity_usdt
-                dd_pct = ZERO
-                self.kv_set("taipei_day", today_tp)
-                self.kv_set("day_baseline_equity", str(round(baseline, 6)))
+            ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                saved_day = self._kv_read(conn, "taipei_day")
+                baseline_raw = self._kv_read(conn, "day_baseline_equity")
+                if saved_day == today_tp and baseline_raw is not None:
+                    baseline = D(str(baseline_raw))
+                    dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
+                    if dd_pct >= disaster_daily_loss_pct:
+                        raise DemoBrokerError(
+                            f"今日日損仍達 -{round(dd_pct, 2)}%（未低於 -{disaster_daily_loss_pct}% 門檻，當日基準 {round(baseline, 2)} U），"
+                            "依風控底線禁止覆蓋有效風險原因或重設同日虧損額度；請待台北時間 00:00（UTC 16:00）換日或權益回升至門檻內再解除。"
+                        )
+                else:
+                    baseline = current_equity_usdt
+                    dd_pct = ZERO
+                    self._kv_put(conn, "taipei_day", today_tp)
+                    self._kv_put(conn, "day_baseline_equity", str(round(baseline, 6)))
 
-            self.kv_set("disaster_latched", False)
-            self.log_event(
-                "warn",
-                "操作者已手動解除 Demo 極端日損停新增鎖定（同日基準維持不變）",
-                {
-                    "taipei_day": today_tp,
-                    "day_baseline_usdt": str(round(baseline, 2)),
-                    "equity_usdt": str(round(current_equity_usdt, 2)),
-                    "current_dd_pct": str(round(max(ZERO, dd_pct), 2)),
-                },
-            )
+                self._kv_put(conn, "disaster_latched", False)
+                # The hard latch is cleared only here, after the caller has confirmed the shared Kill-Switch is clear.
+                self._kv_put(conn, "hard_latched", False)
+                for key, value in (("hard_ks_engaged", False), ("hard_ks_pending", False), ("hard_ks_record_id", None)):
+                    self._kv_put(conn, key, value)
+                self._bump_rev(conn)
+                rev = int(json.loads(conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()["v"]))
+                conn.execute(
+                    "INSERT INTO demo_events (ts_utc, level, title, detail_json) VALUES (?, ?, ?, ?)",
+                    (
+                        ts,
+                        "warn",
+                        "操作者已手動解除 Demo 極端日損停新增鎖定（同日基準維持不變）",
+                        json.dumps(
+                            {
+                                "taipei_day": today_tp,
+                                "day_baseline_usdt": str(round(baseline, 2)),
+                                "equity_usdt": str(round(current_equity_usdt, 2)),
+                                "current_dd_pct": str(round(max(ZERO, dd_pct), 2)),
+                                "account_rev": rev,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                )
             return {
                 "taipei_day": today_tp,
                 "day_baseline_usdt": str(round(baseline, 2)),
                 "current_dd_pct": str(round(max(ZERO, dd_pct), 2)),
                 "disaster_latched": False,
+                "account_rev": rev,
             }
 
     def register_order_intent(
@@ -1557,21 +1995,30 @@ class DemoExecutionStore:
         side: str,
         order_type: str,
         requested_qty: Decimal,
+        *,
+        ref_px: Decimal | None = None,
     ) -> None:
-        """Write-ahead order ownership intent BEFORE network transmission."""
+        """Write-ahead order ownership intent BEFORE network transmission.
+
+        ``ref_px`` (2026-12-07 Phase A, P1-1) is the decision-time reference price (BBO mid) used by the
+        soak guard's implementation shortfall; empty when unknown.
+        """
         if not cl_ord_id:
             return
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ref_s = _fmt_dec(ref_px) if ref_px is not None and ref_px > ZERO else ""
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO demo_orders
-                  (cl_ord_id, ts_utc, inst_id, side, order_type, requested_qty, filled_qty, avg_px, fee_usdt, state, reason, tag)
-                VALUES (?, ?, ?, ?, ?, ?, '0', '0', '0', 'SUBMITTING', 'write_ahead_intent', ?)
+                  (cl_ord_id, ts_utc, inst_id, side, order_type, requested_qty, filled_qty, avg_px, fee_usdt, state, reason, tag,
+                   ref_px)
+                VALUES (?, ?, ?, ?, ?, ?, '0', '0', '0', 'SUBMITTING', 'write_ahead_intent', ?, ?)
                 ON CONFLICT(cl_ord_id) DO NOTHING
                 """,
-                (cl_ord_id, ts, inst_id, side, order_type, str(requested_qty), CATOS_ORDER_TAG),
+                (cl_ord_id, ts, inst_id, side, order_type, str(requested_qty), CATOS_ORDER_TAG, ref_s),
             )
+            self._bump_rev(conn)
 
     def owns_order(self, cl_ord_id: str) -> bool:
         if not cl_ord_id:
@@ -1585,6 +2032,9 @@ class DemoExecutionStore:
         with localcontext(ACCOUNTING_CTX):
             with self._connect() as conn:
                 rows = conn.execute("SELECT inst_id, side, filled_qty FROM demo_orders").fetchall()
+                adj = conn.execute(
+                    "SELECT inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
+                ).fetchall()
             net: dict[str, Decimal] = {}
             for r in rows:
                 fq = D(str(r["filled_qty"] or "0"))
@@ -1593,7 +2043,80 @@ class DemoExecutionStore:
                 iid = str(r["inst_id"])
                 signed = fq if str(r["side"]).lower() == "buy" else -fq
                 net[iid] = net.get(iid, ZERO) + signed
+            # Verified exchange-side reductions (ADL) without an order of ours.
+            for r in adj:
+                q = D(str(r["base_qty"] or "0"))
+                if q <= ZERO:
+                    continue
+                iid = str(r["inst_id"])
+                net[iid] = net.get(iid, ZERO) + (q if str(r["side"]).lower() == "buy" else -q)
             return {k: v for k, v in net.items() if abs(v) > D("1e-12")}
+
+    def position_starts_ms(self, projected_orders: list[OrderResult] | None = None) -> dict[str, int]:
+        """2026-12-08 R1 B5: per instrument, when the CURRENT continuous holding of this engine began (ms).
+
+        Replays our own fills (write-ahead time, always <= the fill) and applied ADL adjustments in time
+        order; the start resets whenever the net crosses or touches zero. Instruments held now only.
+
+        ``projected_orders`` (dry runs) overlays would-be ``record_order`` updates in memory (preserving each
+        existing row's original ``rowid`` and write-ahead ``ts_utc``, matching ``record_order``'s upsert) so
+        dry-run ADL pre-position filtering matches a real run after recording those fills."""
+        with localcontext(ACCOUNTING_CTX):
+            events: list[tuple[int, int, str, Decimal]] = []
+            now_ms = int(datetime.now(UTC).timestamp() * 1000)
+            with self._connect() as conn:
+                order_rows: dict[str, tuple[int, int, str, str, Decimal]] = {}
+                max_rowid = 0
+                for r in conn.execute(
+                    "SELECT cl_ord_id, rowid, ts_utc, inst_id, side, filled_qty FROM demo_orders"
+                ).fetchall():
+                    rid = int(r["rowid"])
+                    max_rowid = max(max_rowid, rid)
+                    try:
+                        ms = int(datetime.strptime(str(r["ts_utc"]), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() * 1000)
+                    except ValueError:
+                        ms = 0
+                    order_rows[str(r["cl_ord_id"])] = (
+                        ms,
+                        rid,
+                        str(r["inst_id"]),
+                        str(r["side"]),
+                        D(str(r["filled_qty"] or "0")),
+                    )
+                if projected_orders:
+                    for res in projected_orders:
+                        cid = res.cl_ord_id
+                        if cid in order_rows:
+                            ms, rid, iid, side, prev_fq = order_rows[cid]
+                            eff_fq = max(prev_fq, res.filled_qty)
+                            order_rows[cid] = (ms, rid, iid or res.inst_id, side or res.side, eff_fq)
+                        else:
+                            max_rowid += 1
+                            order_rows[cid] = (now_ms, max_rowid, res.inst_id, res.side, res.filled_qty)
+                for ms, rid, iid, side, fq in order_rows.values():
+                    if fq <= ZERO:
+                        continue
+                    events.append((ms, rid, iid, fq if side.lower() == "buy" else -fq))
+                for r in conn.execute(
+                    "SELECT ts_ms, inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
+                ).fetchall():
+                    q = D(str(r["base_qty"] or "0"))
+                    if q <= ZERO:
+                        continue
+                    events.append((int(r["ts_ms"] or 0), 1 << 62, str(r["inst_id"]), q if str(r["side"]).lower() == "buy" else -q))
+            events.sort(key=lambda e: (e[0], e[1]))
+            net: dict[str, Decimal] = {}
+            start: dict[str, int] = {}
+            eps = D("1e-12")
+            for ms, _rid, iid, signed in events:
+                before = net.get(iid, ZERO)
+                after = before + signed
+                net[iid] = after
+                if abs(after) <= eps:
+                    start.pop(iid, None)
+                elif abs(before) <= eps or (before > ZERO) != (after > ZERO):
+                    start[iid] = ms  # opened from flat, or flipped through zero
+            return {k: v for k, v in start.items() if abs(net.get(k, ZERO)) > eps}
 
     def has_managed_spot_orders(self, inst_id: str) -> bool:
         with self._connect() as conn:
@@ -1620,6 +2143,59 @@ class DemoExecutionStore:
                     "ts_utc": str(r["ts_utc"] or ""),
                 }
                 for r in rows
+            ]
+
+    def projected_fill_delta(self, results: list[OrderResult]) -> dict[str, Decimal]:
+        """2026-12-08 R2-B2: owned-quantity change ``record_order`` WOULD make for ``results`` (read only).
+
+        Mirrors ``record_order`` (a known fill never regresses) so a dry run can project resolved orders of
+        ours into its ownership view without writing ``demo_orders``."""
+        delta: dict[str, Decimal] = {}
+        prev_by_id: dict[str, tuple[Decimal, str, str]] = {}
+        with localcontext(ACCOUNTING_CTX), self._connect() as conn:
+            for res in results:
+                if res.cl_ord_id not in prev_by_id:
+                    row = conn.execute(
+                        "SELECT filled_qty, side, inst_id FROM demo_orders WHERE cl_ord_id = ?", (res.cl_ord_id,)
+                    ).fetchone()
+                    prev_by_id[res.cl_ord_id] = (
+                        (D(str(row["filled_qty"] or "0")), str(row["side"] or ""), str(row["inst_id"] or ""))
+                        if row is not None
+                        else (ZERO, "", "")
+                    )
+                prev, side, iid = prev_by_id[res.cl_ord_id]
+                eff = max(prev, res.filled_qty)
+                inc = eff - prev
+                side = (side or res.side or "").lower()
+                iid = iid or res.inst_id
+                prev_by_id[res.cl_ord_id] = (eff, side, iid)
+                if inc <= ZERO or side not in ("buy", "sell") or not iid:
+                    continue
+                delta[iid] = delta.get(iid, ZERO) + (inc if side == "buy" else -inc)
+        return {k: v for k, v in delta.items() if v != ZERO}
+
+    def count_new_funding_bills(self, bills: list[dict[str, Any]]) -> int:
+        """R2-B2: how many of ``bills`` ``sync_funding_bills`` would insert (read only, for dry runs)."""
+        ids = [str(b["bill_id"]) for b in bills if b.get("bill_id")]
+        if not ids:
+            return 0
+        with self._connect() as conn:
+            known = {
+                str(r["bill_id"])
+                for r in conn.execute("SELECT bill_id FROM demo_funding_bills").fetchall()
+            }
+        return len(set(ids) - known)
+
+    def get_orders_since(self, ts_utc: str, limit: int = 2000) -> list[dict[str, Any]]:
+        """2026-12-08 Obs-R2-1: every order row written at or after ``ts_utc`` (``%Y-%m-%dT%H:%M:%SZ``), newest
+        first, capped at ``limit`` so one Taipei day of segmented BBO chases is never cut at a display window."""
+        with self._connect() as conn:
+            return [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM demo_orders WHERE ts_utc >= ? ORDER BY ts_utc DESC LIMIT ?",
+                    (ts_utc, int(limit)),
+                ).fetchall()
             ]
 
     def record_order(self, order: OrderResult) -> None:
@@ -1665,6 +2241,7 @@ class DemoExecutionStore:
                     order.tag,
                 ),
             )
+            self._bump_rev(conn)
 
     def sync_funding_bills(self, bills: list[dict[str, Any]]) -> int:
         inserted = 0
@@ -1727,8 +2304,17 @@ class DemoExecutionStore:
                 }
                 for r in conn.execute("SELECT * FROM demo_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             ]
+            adjustments = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT bill_id, ts_ms, bill_type, sub_type, inst_id, side, base_qty, px, status, shares_applied,"
+                    " recorded_at FROM demo_external_adjustments ORDER BY ts_ms DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            ]
             return {
                 "orders": orders,
+                "external_adjustments": adjustments,
                 "funding_bills": bills,
                 "total_funding_bills_count": total_bills_count,
                 "total_funding_reconciled_usdt": str(round(total_funding, 6)),
@@ -1745,11 +2331,19 @@ def audit_demo_ownership(
     algo_orders: list[dict[str, Any]],
     specs: dict[str, InstrumentSpec],
     store: DemoExecutionStore | None,
+    owned_extra: dict[str, Decimal] | None = None,
 ) -> dict[str, Any]:
-    """Strictly verify every open order, algo order, SWAP position & carry SPOT balance belongs to this engine."""
+    """Strictly verify every open order, algo order, SWAP position & carry SPOT balance belongs to this engine.
+
+    ``owned_extra`` (2026-12-07 Phase A, P1-3) adds verified-but-not-yet-recorded ADL reductions so a
+    read-only preflight shows the same verdict a real run will reach after recording them.
+    """
     with localcontext(ACCOUNTING_CTX):
-        owned = store.get_owned_positions_qty() if store is not None else {}
+        owned = dict(store.get_owned_positions_qty()) if store is not None else {}
+        for k, v in (owned_extra or {}).items():
+            owned[k] = owned.get(k, ZERO) + v
         blockers: list[str] = []
+        swap_gap_blockers: list[str] = []
         foreign_orders: list[str] = []
         foreign_algos: list[str] = []
         foreign_swaps: list[str] = []
@@ -1786,10 +2380,12 @@ def audit_demo_ownership(
             tol = (spec.lot_sz * spec.ct_val * D("0.01")) if spec is not None else D("1e-8")
             if abs(act_q - own_q) > tol:
                 foreign_swaps.append(iid)
-                blockers.append(
+                msg = (
                     f"偵測到非本組合引擎歸屬或張數不符之永續部位 {iid}（帳戶實倉 {_fmt_dec(act_q)} vs 本引擎歸屬帳 {_fmt_dec(own_q)}）；"
                     "依 INVARIANTS 禁止自動歸因、接管或平掉外部倉位（請使用獨立模擬盤子帳戶或先停妥單幣 Bot）。"
                 )
+                blockers.append(msg)
+                swap_gap_blockers.append(msg)
 
         for coin in CARRY_3_COINS:
             sp_id = f"{coin}-USDT"
@@ -1819,16 +2415,300 @@ def audit_demo_ownership(
             "foreign_swaps": foreign_swaps,
             "foreign_spots": foreign_spots,
             "blockers": blockers,
+            "swap_gap_blockers": swap_gap_blockers,
         }
 
 
-def _record_from_fills(broker: OkxDemoBroker, store: DemoExecutionStore, item: dict[str, str]) -> bool:
-    """Resolve an UNKNOWN order from fills + pending list when the order query cannot answer; True if recorded."""
+def sync_position_adjustments(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore | None,
+    *,
+    snap: AccountSnapshot,
+    specs: dict[str, InstrumentSpec],
+    record: bool,
+    owned_base_extra: dict[str, Decimal] | None = None,
+    position_starts_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """P1-3 (2026-12-07): reconcile OKX ADL bills (type=9) into the engine ledger, idempotently by billId.
+
+    A new bill is accepted only when it explains the observed gap exactly: the engine holds the instrument,
+    the exchange position is smaller in size on the same side (ADL only reduces), and
+    ``owned + sum(new bills) == actual`` within 1% of a lot. Then each bill is recorded ``applied`` (it
+    enters ``get_owned_positions_qty`` and later reduces the strategies' shares). When the ledger already
+    equals the exchange (e.g. repaired by hand) the bills are recorded ``no_gap`` with no quantity effect.
+    Anything else stays unexplained: nothing is recorded and the instrument keeps blocking as foreign.
+    With ``record=False`` nothing is written; ``owned_extra`` previews what recording would add.
+
+    2026-12-08 R1 B5/B11: a bill may only explain the gap of the position it can have hit. Bills older than
+    the start of the current continuous holding (``position_starts_ms``) are ignored (never recorded), and
+    the bill's own direction (``ADL_SUBTYPE_SIDE``) must be the one that shrinks our position; an unknown
+    subType cannot be bound and explains nothing. When the bill read was truncated at its page cap and the
+    oldest bill read is not older than the position start, the read cannot be proven complete for that
+    instrument: nothing is applied and it stays isolated (``truncated`` entry, error event when recording).
+    ``applied_rows`` lists the would-be ledger rows so a dry run can project them without writing.
+
+    2026-12-08 R2-B2: ``owned_base_extra`` (dry runs) adds the projected fills of our unresolved orders that a
+    real run would have recorded first, so the gap is measured against the same ownership a real run sees.
+    """
+    out: dict[str, Any] = {
+        "applied": [], "no_gap": [], "unexplained": [], "owned_extra": {}, "error": None,
+        "applied_rows": [], "truncated": False, "ignored_pre_position": [],
+    }
+    if store is None:
+        return out
+    try:
+        bills = broker.get_position_adjustment_bills()
+    except DemoBrokerError as exc:
+        out["error"] = str(exc)[:300]
+        return out
+    truncated = bool(getattr(bills, "truncated", False))
+    oldest_read = getattr(bills, "oldest_ts_ms", None)
+    out["truncated"] = truncated
+    known = store.known_adjustment_bill_ids()
+    starts = position_starts_override if position_starts_override is not None else store.position_starts_ms()
+    fresh: list[dict[str, Any]] = []
+    for b in bills:
+        if b["bill_id"] in known or not b["inst_id"].endswith("-SWAP"):
+            continue
+        start = starts.get(b["inst_id"])
+        if start is not None and int(b.get("ts_ms") or 0) < start:
+            out["ignored_pre_position"].append(b["bill_id"])
+            continue
+        fresh.append(b)
+    with localcontext(ACCOUNTING_CTX):
+        owned = store.get_owned_positions_qty()
+        for k, v in (owned_base_extra or {}).items():
+            owned[k] = owned.get(k, ZERO) + v
+        if truncated:
+            # Instruments with a gap whose lifetime the truncated read does not reach back to stay isolated,
+            # even when no visible bill mentions them (the explaining bill may be on an unread page).
+            for inst, own_q in sorted(owned.items()):
+                if not inst.endswith("-SWAP"):
+                    continue
+                start = starts.get(inst)
+                covered = oldest_read is not None and start is not None and oldest_read < start
+                if covered:
+                    continue
+                act_q = snap.positions_qty.get(inst, ZERO)
+                if act_q != own_q and not any(b["inst_id"] == inst for b in fresh):
+                    out["unexplained"].append(
+                        {"inst_id": inst, "bill_ids": [], "gap_base": _fmt_dec(act_q - own_q), "why": "adl_bills_truncated"}
+                    )
+        if not fresh:
+            if record:
+                for u in out["unexplained"]:
+                    store.log_event(
+                        "error",
+                        f"OKX ADL 帳單讀取被截斷，無法證明已涵蓋 {u['inst_id']} 整段持倉，維持隔離該合約",
+                        {"kind": "adl_truncated", **u},
+                    )
+            return out
+        by_inst: dict[str, list[dict[str, Any]]] = {}
+        for b in fresh:
+            by_inst.setdefault(b["inst_id"], []).append(b)
+        rows: list[dict[str, Any]] = []
+        for inst, items in sorted(by_inst.items()):
+            items.sort(key=lambda b: (b["ts_ms"], b["bill_id"]))
+            spec = specs.get(inst)
+            if spec is None:
+                try:
+                    spec = broker.get_spec(inst)
+                except DemoBrokerError:
+                    out["unexplained"].append({"inst_id": inst, "bill_ids": [b["bill_id"] for b in items], "why": "no_spec"})
+                    continue
+            ct_val = spec.ct_val if spec.inst_type == "SWAP" else ONE
+            tol = spec.lot_sz * ct_val * D("0.01")
+            act = snap.positions_qty.get(inst, ZERO)
+            own = owned.get(inst, ZERO)
+            gap = act - own
+            base_each = [abs(_dec(b["sz"], ZERO)) * ct_val for b in items]
+            if abs(gap) <= tol:
+                for b, q in zip(items, base_each):
+                    rows.append({**b, "side": "", "base_qty": _fmt_dec(q), "status": "no_gap", "raw": b})
+                out["no_gap"].append({"inst_id": inst, "bill_ids": [b["bill_id"] for b in items]})
+                continue
+            reduces_only = own != ZERO and abs(act) < abs(own) and (act == ZERO or (act > ZERO) == (own > ZERO))
+            side = "buy" if own < ZERO else "sell"
+            total = sum(base_each, ZERO)
+            signed_total = total if side == "buy" else -total
+            start = starts.get(inst)
+            covered = (not truncated) or (oldest_read is not None and start is not None and oldest_read < start)
+            if not covered:
+                out["unexplained"].append(
+                    {
+                        "inst_id": inst,
+                        "bill_ids": [b["bill_id"] for b in items],
+                        "gap_base": _fmt_dec(gap),
+                        "bills_base": _fmt_dec(signed_total),
+                        "why": "adl_bills_truncated",
+                    }
+                )
+                continue
+            bill_sides = {ADL_SUBTYPE_SIDE.get(str(b.get("sub_type") or "")) for b in items}
+            if bill_sides != {side}:
+                out["unexplained"].append(
+                    {
+                        "inst_id": inst,
+                        "bill_ids": [b["bill_id"] for b in items],
+                        "gap_base": _fmt_dec(gap),
+                        "bills_base": _fmt_dec(signed_total),
+                        "why": "adl_bill_direction_unbound",
+                    }
+                )
+                continue
+            if not reduces_only or total <= ZERO or abs(gap - signed_total) > tol:
+                out["unexplained"].append(
+                    {
+                        "inst_id": inst,
+                        "bill_ids": [b["bill_id"] for b in items],
+                        "gap_base": _fmt_dec(gap),
+                        "bills_base": _fmt_dec(signed_total),
+                        "why": "gap_not_explained_by_adl_bills",
+                    }
+                )
+                continue
+            for b, q in zip(items, base_each):
+                row = {**b, "side": side, "base_qty": _fmt_dec(q), "status": "applied", "raw": b}
+                rows.append(row)
+                out["applied_rows"].append({k: v for k, v in row.items() if k != "raw"})
+            out["applied"].append(
+                {"inst_id": inst, "side": side, "base_qty": _fmt_dec(total), "bill_ids": [b["bill_id"] for b in items]}
+            )
+            out["owned_extra"][inst] = signed_total
+        if record and rows:
+            store.record_external_adjustments(rows)
+            for a in out["applied"]:
+                store.log_event(
+                    "error",
+                    f"OKX 自動減倉（ADL）已對帳入帳：{a['inst_id']} {a['side']} {a['base_qty']}（帳單 {', '.join(a['bill_ids'])}）",
+                    {"kind": "adl_reconciled", **a},
+                )
+            for g in out["no_gap"]:
+                store.log_event(
+                    "warn",
+                    f"OKX ADL 帳單 {', '.join(g['bill_ids'])} 已記錄（{g['inst_id']} 歸屬帳與實倉本來就一致，不調整數量）",
+                    {"kind": "adl_no_gap", **g},
+                )
+        if record:
+            for u in out["unexplained"]:
+                store.log_event(
+                    "error",
+                    (
+                        f"OKX ADL 帳單讀取被截斷，無法證明已涵蓋 {u['inst_id']} 整段持倉，維持隔離該合約"
+                        if u.get("why") == "adl_bills_truncated"
+                        else f"OKX ADL 帳單無法解釋 {u['inst_id']} 的倉差，維持隔離該合約（不新開倉、不自動歸因）"
+                    ),
+                    {"kind": "adl_truncated" if u.get("why") == "adl_bills_truncated" else "adl_unexplained", **u},
+                )
+        if record:
+            out["owned_extra"] = {}  # now part of store.get_owned_positions_qty()
+    return out
+
+
+def _is_order_not_found_error(exc: OkxDemoApiError) -> bool:
+    """True when OKX answers HTTP 200 with 51603 ('Order does not exist') on GET /api/v5/trade/order."""
+    return exc.http_status == 200 and ORDER_NOT_FOUND_CODE in (exc.code, exc.s_code, exc.outer_code)
+
+
+def _resolve_not_found_order(
+    broker: OkxDemoBroker,
+    item: dict[str, str],
+    *,
+    min_age_s: float,
+    not_found_reason: str,
+    cancel_resting: bool = False,
+    record: bool = True,
+    canceled_out: list[OrderResult] | None = None,
+) -> OrderResult | None:
+    """RT-2 / P2-1: deterministically close out a SUBMITTING/UNKNOWN/LIVE order after OKX reports not-found.
+
+    PARTIAL orders are intentionally excluded by callers so known partial fills on expired history are never
+    auto-closed without operator review. Double-checks /trade/orders-pending and /trade/fills so an
+    eventual-consistency lag on /trade/order can never drop a resting order or an already executed fill.
+    Requires ``age_s >= min_age_s`` before declaring zero-fill cancelation (in-flight wire / fill propagation
+    grace), without a 2-day upper ceiling because /trade/order itself answered HTTP 200 not-found rather than
+    50013 busy.
+    """
+    iid = item["inst_id"]
+    cid = item["cl_ord_id"]
+    side = item.get("side", "")
+    order_type = item.get("order_type", "")
+    requested_qty = _dec(item.get("requested_qty"), ZERO)
+    try:
+        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        age_s = (datetime.now(UTC) - submitted).total_seconds()
+        with localcontext(ACCOUNTING_CTX):
+            spec = broker.get_spec(iid)
+            inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
+            pending = broker._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": iid})
+            if any(str(p.get("clOrdId", "")) == cid for p in pending):
+                if cancel_resting and record:
+                    c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                    if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                        if canceled_out is not None:
+                            canceled_out.append(c_res)
+                        return c_res
+                return None
+            if len(pending) >= FILLS_PAGE_LIMIT:
+                return None
+            fills = broker._request(
+                "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": iid, "limit": str(FILLS_PAGE_LIMIT)}
+            )
+            mine = [f for f in fills if str(f.get("clOrdId", "")) == cid]
+            size = ZERO
+            notional = ZERO
+            fee_usdt = ZERO
+            for f in mine:
+                sz = _dec(f.get("fillSz"), ZERO)
+                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
+                px = _dec(f.get("fillPx"), ZERO)
+                fee = abs(_dec(f.get("fee"), ZERO))
+                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
+                size += sz_base
+                notional += sz_base * px
+            avg_px = notional / size if size > ZERO else ZERO
+            fill_side = str(mine[0].get("side", side)) if mine else side
+            if requested_qty > ZERO and size >= requested_qty:
+                return OrderResult(
+                    cid, iid, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
+                    reason="confirmed_by_fills",
+                )
+            if age_s < min_age_s:
+                return None
+            if len(fills) >= FILLS_PAGE_LIMIT and item.get("state") in ("UNKNOWN", "LIVE"):
+                return None
+            return OrderResult(
+                cid,
+                iid,
+                fill_side,
+                order_type,
+                requested_qty,
+                size,
+                avg_px,
+                round(fee_usdt, 6),
+                "CANCELED",
+                reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
+            )
+    except (DemoBrokerError, ValueError):
+        return None
+
+
+def _record_from_fills(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    item: dict[str, str],
+    *,
+    record: bool = True,
+    projected: list[OrderResult] | None = None,
+) -> bool:
+    """Resolve an UNKNOWN order from fills + pending list when the order query cannot answer; True if recorded.
+
+    ``record=False`` (R2-B2 dry runs): the result goes to ``projected`` instead of the ledger."""
     if item.get("state") != "UNKNOWN":
         return False
     try:
-        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        age_s = (datetime.now(timezone.utc) - submitted).total_seconds()
+        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        age_s = (datetime.now(UTC) - submitted).total_seconds()
         res = broker.confirm_order_from_fills(
             inst_id=item["inst_id"],
             cl_ord_id=item["cl_ord_id"],
@@ -1841,15 +2721,58 @@ def _record_from_fills(broker: OkxDemoBroker, store: DemoExecutionStore, item: d
         return False
     if res is None:
         return False
-    store.record_order(res)
+    if record:
+        store.record_order(res)
+    elif projected is not None:
+        projected.append(res)
     return True
 
 
-def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecutionStore | None) -> list[str]:
-    """Re-query any SUBMITTING/UNKNOWN/LIVE/PARTIAL own orders by clOrdId before ownership checks."""
+def reconcile_unresolved_demo_orders(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore | None,
+    *,
+    record: bool = True,
+    projected: list[OrderResult] | None = None,
+    cancel_resting: bool = False,
+) -> list[str]:
+    """Re-query any SUBMITTING/UNKNOWN/LIVE/PARTIAL own orders by clOrdId before ownership checks.
+
+    2026-12-08 R2-B2: ``record=False`` (dry runs) runs the same OKX GETs and returns the same unresolved
+    list, but writes nothing: every result a real run would record is appended to ``projected`` (project
+    its fills with ``DemoExecutionStore.projected_fill_delta``).
+    RT-1: ``cancel_resting=True`` (real rebalances) actively cancels any lingering LIVE/PARTIAL own order
+    orphaned by an aborted earlier run and confirms its terminal state before trading."""
     if store is None:
         return []
     still_unresolved: list[str] = []
+
+    def _rec(res: OrderResult) -> None:
+        if record:
+            store.record_order(res)
+        elif projected is not None:
+            projected.append(res)
+
+    def _log_orphan_canceled(iid: str, cid: str, c_res: OrderResult, floor_qty: Decimal = ZERO) -> None:
+        if not record:
+            return
+        eff_qty = max(floor_qty, c_res.filled_qty)
+        with store._connect() as conn:
+            row = conn.execute("SELECT filled_qty FROM demo_orders WHERE cl_ord_id = ?", (cid,)).fetchone()
+            if row is not None:
+                eff_qty = max(eff_qty, _dec(row["filled_qty"], ZERO))
+        store.log_event(
+            "warn",
+            f"預檢自動撤銷殘留掛單：{iid}:{cid} -> {c_res.state}",
+            {
+                "kind": "orphan_order_canceled",
+                "inst_id": iid,
+                "cl_ord_id": cid,
+                "terminal_state": c_res.state,
+                "filled_qty": _fmt_dec(eff_qty),
+            },
+        )
+
     for item in store.get_unresolved_orders():
         cid = item["cl_ord_id"]
         iid = item["inst_id"]
@@ -1859,43 +2782,109 @@ def reconcile_unresolved_demo_orders(broker: OkxDemoBroker, store: DemoExecution
         try:
             q_res = broker.get_order(inst_id=iid, cl_ord_id=cid)
         except OkxDemoApiError as exc:
-            if permission_rejected and exc.code == "51603":
+            if permission_rejected and _is_order_not_found_error(exc):
                 # OKX refused with 50124 and confirms the order does not exist (51603)
-                store.record_order(
+                _rec(
                     OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
                 )
                 continue
-            if _record_from_fills(broker, store, item):
+            if _is_order_not_found_error(exc) and item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
+                min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
+                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
+                canceled_out: list[OrderResult] = []
+                resolved = _resolve_not_found_order(
+                    broker,
+                    item,
+                    min_age_s=min_age,
+                    not_found_reason=nf_reason,
+                    cancel_resting=cancel_resting,
+                    record=record,
+                    canceled_out=canceled_out,
+                )
+                if resolved is not None:
+                    _rec(resolved)
+                    if canceled_out:
+                        _log_orphan_canceled(iid, cid, resolved)
+                    continue
+                still_unresolved.append(f"{iid}:{cid}")
+                continue
+            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
+                    continue
+            if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
         except DemoBrokerError:
-            if _record_from_fills(broker, store, item):
+            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
+                    continue
+            if _record_from_fills(broker, store, item, record=record, projected=projected):
                 continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
-        if q_res.reason == "order_not_found" and permission_rejected:
-            # OKX refused with 50124 (no permission for this market) and has no record of the order
-            store.record_order(
-                OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
-            )
-            continue
-        if q_res.reason == "order_not_found" and item["state"] == "UNKNOWN":
-            if _record_from_fills(broker, store, item):
+        if q_res.reason == "order_not_found":
+            if permission_rejected:
+                # OKX refused with 50124 (no permission for this market) and has no record of the order
+                _rec(
+                    OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
+                )
                 continue
-            # Keep the original submit error in the ledger; still unresolved
-            still_unresolved.append(f"{iid}:{cid}(UNKNOWN)")
+            if item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
+                # Keep 0s min_age for empty-list SUBMITTING (FakeOkxDemoSender / R2-B2 dry-run probe contract),
+                # while enforcing FILLS_CONFIRM_MIN_AGE_S for UNKNOWN and LIVE.
+                min_age = 0.0 if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
+                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
+                canceled_out_nf: list[OrderResult] = []
+                resolved_nf = _resolve_not_found_order(
+                    broker,
+                    item,
+                    min_age_s=min_age,
+                    not_found_reason=nf_reason,
+                    cancel_resting=cancel_resting,
+                    record=record,
+                    canceled_out=canceled_out_nf,
+                )
+                if resolved_nf is not None:
+                    _rec(resolved_nf)
+                    if canceled_out_nf:
+                        _log_orphan_canceled(iid, cid, resolved_nf)
+                    continue
+                still_unresolved.append(f"{iid}:{cid}({item['state']})")
+                continue
+            if cancel_resting and record and item["state"] == "PARTIAL":
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res)
+                    continue
+            still_unresolved.append(f"{iid}:{cid}({item['state']})")
             continue
-        if q_res.reason == "order_not_found" and item["state"] == "SUBMITTING":
-            # Definite confirmation that write-ahead intent never reached OKX matching engine
-            store.record_order(
-                OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "CANCELED", reason="intent_never_landed")
-            )
-            continue
-        store.record_order(q_res)
+        _rec(q_res)
         if q_res.state not in ("FILLED", "CANCELED", "REJECTED"):
+            if cancel_resting and record and q_res.state in ("LIVE", "PARTIAL"):
+                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                    _rec(c_res)
+                    _log_orphan_canceled(iid, cid, c_res, floor_qty=q_res.filled_qty)
+                    continue
             still_unresolved.append(f"{iid}:{cid}({q_res.state})")
     return still_unresolved
+
+
+def _sum_qty_maps(*maps: dict[str, Decimal]) -> dict[str, Decimal]:
+    out: dict[str, Decimal] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for m in maps:
+            for k, v in m.items():
+                out[k] = out.get(k, ZERO) + v
+    return {k: v for k, v in out.items() if v != ZERO}
 
 
 def preflight_demo_account(
@@ -1904,9 +2893,29 @@ def preflight_demo_account(
     *,
     store: DemoExecutionStore | None = None,
     main_bot_accounts_dir: Path | None = None,
+    sync_adjustments: bool = False,
+    dry_run: bool = False,
+    cancel_resting: bool = False,
 ) -> dict[str, Any]:
+    """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
+    the read-only status view only previews them (``owned_extra``) and writes nothing new.
+
+    2026-12-08 R2-B2: ``dry_run=True`` writes NOTHING (no ``demo_orders`` update, no revision bump, no ADL
+    row, no event): our unresolved orders are re-queried the same way, but their would-be ledger updates
+    are projected in memory (``projected_owned_delta``) and fed to the ADL gap check and the ownership
+    audit, so the dry verdict equals the one a real run reaches after recording them."""
     with localcontext(ACCOUNTING_CTX):
-        unresolved_own = reconcile_unresolved_demo_orders(broker, store)
+        projected_orders: list[OrderResult] = []
+        unresolved_own = reconcile_unresolved_demo_orders(
+            broker,
+            store,
+            record=not dry_run,
+            projected=projected_orders,
+            cancel_resting=cancel_resting and not dry_run,
+        )
+        order_extra: dict[str, Decimal] = (
+            store.projected_fill_delta(projected_orders) if dry_run and store is not None and projected_orders else {}
+        )
         acct_cfg = broker.get_account_config()
         snap = broker.get_snapshot()
         pending = broker.get_pending_orders()
@@ -1914,9 +2923,21 @@ def preflight_demo_account(
         raw_pos = broker.get_raw_positions()
         specs = broker.load_instruments(list(ALL_10_SWAPS) + [f"{c}-USDT" for c in CARRY_3_COINS])
         bills = broker.get_funding_bills(limit=100, max_pages=3)
+        projected_starts = (
+            store.position_starts_ms(projected_orders=projected_orders)
+            if dry_run and store is not None and projected_orders
+            else None
+        )
+        adl = sync_position_adjustments(
+            broker, store, snap=snap, specs=specs, record=sync_adjustments and not dry_run,
+            owned_base_extra=order_extra or None,
+            position_starts_override=projected_starts,
+        )
 
         blockers: list[str] = []
         warnings: list[str] = []
+        if adl.get("error"):
+            warnings.append(f"讀不到 OKX ADL 帳單（{adl['error']}），本次無法自動對帳交易所端減倉。")
 
         # Hard isolation check against main single-coin Demo Bot account uid!
         uid_digest = str(acct_cfg.get("uid_digest", ""))
@@ -1966,6 +2987,7 @@ def preflight_demo_account(
             algo_orders=algos,
             specs=specs,
             store=store,
+            owned_extra=_sum_qty_maps(order_extra, adl.get("owned_extra") or {}) or None,
         )
         blockers.extend(ownership["blockers"])
         foreign_spots = ownership["foreign_spots"]
@@ -2020,10 +3042,17 @@ def preflight_demo_account(
             if qty != ZERO
         ]
 
+        gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
         return {
             "ready_to_trade": len(blockers) == 0,
             "blockers": blockers,
             "warnings": warnings,
+            # P1-3: True when the only blockers are unexplained SWAP position gaps -> a real run isolates
+            # those instruments and runs reduce-only on the rest instead of freezing the whole book.
+            "isolatable_position_gap": gap_only,
+            "position_adjustments": {k: v for k, v in adl.items() if k != "owned_extra"},
+            # R2-B2: dry runs only: fills of our unresolved orders a real run would record first (not written).
+            "projected_owned_delta": {k: _fmt_dec(v) for k, v in order_extra.items()},
             "foreign_spots": foreign_spots,
             "foreign_swaps": foreign_swaps,
             "foreign_orders": ownership["foreign_orders"],
@@ -2043,7 +3072,7 @@ def preflight_demo_account(
             "carry_feasibility": feasibility,
             "recent_funding_bills": bills[:30],
             "all_fetched_funding_bills": bills,
-            "checked_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "checked_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
 
@@ -2060,7 +3089,12 @@ def run_demo_min_roundtrip_test(
         raise DemoBrokerError("偵測到外部共用總開關已觸發，拒絕執行 Demo 實機測試單。")
 
     broker.bind_store(store)
-    pf = preflight_demo_account(broker, LitePortfolioConfig(), store=store, main_bot_accounts_dir=main_bot_accounts_dir)
+    pf = preflight_demo_account(
+        broker, LitePortfolioConfig(), store=store, main_bot_accounts_dir=main_bot_accounts_dir,
+        # R2-B3: the connectivity test never records ADL (it cannot split the strategies' shares); the
+        # ADL stays a previewed ``owned_extra`` here and is recorded + split by the next real rebalance.
+        sync_adjustments=False,
+    )
     if not pf["ready_to_trade"]:
         raise DemoBrokerError("OKX Demo 帳戶預檢未過，拒絕送出測試單：" + "；".join(pf["blockers"]))
 
@@ -2166,6 +3200,54 @@ def _find_proportional_stress_scale(
         return best_scale, best_ev
 
 
+def engine_visible_positions(owned: dict[str, Decimal], actual: dict[str, Decimal]) -> dict[str, Decimal]:
+    """2026-12-08 R2-B4: this engine's own positions as the exchange shows them.
+
+    Per instrument the owned size, capped by the same-side size OKX reports (a foreign or missing size is
+    never counted as ours; an opposite or zero actual size counts as nothing)."""
+    out: dict[str, Decimal] = {}
+    for iid, own in owned.items():
+        act = actual.get(iid, ZERO)
+        if own == ZERO or act == ZERO or (own > ZERO) != (act > ZERO):
+            continue
+        out[iid] = min(own, act, key=abs)
+    return out
+
+
+def directional_short_book(
+    qty: dict[str, Decimal], marks: dict[str, Decimal]
+) -> tuple[Decimal, dict[str, Decimal]]:
+    """2026-12-08 R2-B4: merged directional short notional of HELD positions (same basis as the target cap).
+
+    Per USDT SWAP the held size plus the engine's spot holding of that coin: spot is only ever held by the
+    carry book as the 1:1 hedge of its SWAP short, so adding it back removes the hedged carry short from the
+    directional book. Returns (sum of |short| USDT over short-net SWAPs, signed directional notional per
+    SWAP). An instrument without a mark price cannot be valued and is left out."""
+    dir_n: dict[str, Decimal] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for iid, q in qty.items():
+            if not iid.endswith("-USDT-SWAP"):
+                continue
+            hedge = qty.get(iid[: -len("-SWAP")], ZERO)
+            d = q + max(ZERO, hedge)
+            px = marks.get(iid, ZERO)
+            if d == ZERO or px is None or px <= ZERO:
+                continue
+            dir_n[iid] = d * px
+        total = sum((-n for n in dir_n.values() if n < ZERO), ZERO)
+    return total, dir_n
+
+
+def project_planned_positions(held: dict[str, Decimal], planned: list[Any]) -> dict[str, Decimal]:
+    """R2-B4 dry runs: ``held`` after every planned order filled in full (buy adds, sell subtracts)."""
+    out = dict(held)
+    with localcontext(ACCOUNTING_CTX):
+        for p in planned:
+            q = abs(p.qty)
+            out[p.inst_id] = out.get(p.inst_id, ZERO) + (q if str(p.side).lower() == "buy" else -q)
+    return {k: v for k, v in out.items() if v != ZERO}
+
+
 def execute_demo_rebalance(
     broker: OkxDemoBroker,
     store: DemoExecutionStore,
@@ -2182,45 +3264,132 @@ def execute_demo_rebalance(
     ]
     | None = None,
     no_buffer_insts: set[str] | frozenset[str] | None = None,
+    adl_preview: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance.
+
+    2026-12-08 R1 B7: a dry run never records ADL bills (pure read projection); the would-be rows are handed
+    to the builder through ``adl_preview["rows"]`` and added to the projected ownership instead. R1 B8: the
+    builder may return a 4th element ``{"no_buffer_insts": ..., "short_cap": {...}}``: instruments a hard cap
+    shrank skip the ordinary rebalance buffer, and an unavoidable short-cap breach blocks new short risk.
 
     ``virtual_targets_builder(equity, marks)`` (2026-12-03, independent strategy instances) supplies the
     per-strategy virtual targets instead of the all-in-one config; everything after it (stress gate,
     proportional scaling, quantiser, reconciler, latches) is unchanged.
     """
     assert_mode_authorized(broker.mode)
-    if is_kill_switch_engaged(kill_switch_path):
-        raise DemoBrokerError("偵測到共用總開關已觸發，禁止任何 Demo 下單。")
-
     broker.bind_store(store)
+    if is_kill_switch_engaged(kill_switch_path):
+        # 2026-12-07 Phase A (P0-2): the Kill-Switch used to raise here, which made the reconciler's
+        # must_flatten dead code and left every position on. Now: reduce-only flatten of what this engine
+        # owns (never foreign positions), no new risk, and stay flat until the user clears the switch.
+        return _emergency_rebalance_result(
+            broker, store, reason="kill_switch_engaged", kill_switch_path=kill_switch_path,
+            engage_kill_switch=False, dry_run=dry_run,
+        )
+    if bool(store.kv_get("hard_latched", False)):
+        # 2026-12-08 Obs-R2-2: an already persisted hard latch flattens BEFORE the freshness gate and the
+        # preflight, like the Kill-Switch above: a stale offline signal (or a preflight blocker) can never
+        # keep the engine's own positions on while the hard line is latched. The flatten uses no target.
+        held = store.peek_risk_state(None, disaster_daily_loss_pct=config.disaster_daily_loss_pct, now_utc=now_utc)
+        return _emergency_rebalance_result(
+            broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
+            engage_kill_switch=False, dry_run=dry_run,
+            extra={
+                "taipei_day": held["taipei_day"],
+                "day_baseline_equity_usdt": str(round(held["day_baseline_equity"], 2)),
+                "hard_latched_before_freshness_gate": True,
+            },
+        )
 
     # P1-4 FIX: Refuse synthetic fallback or stale offline signals BEFORE touching Demo!
     fresh_ok, fresh_msg = check_market_signal_freshness(
         market_snap, now_utc=now_utc, max_stale_days=max_stale_days
     )
     if not fresh_ok:
-        store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
+        if not dry_run:  # R2-B2: a dry run writes nothing, not even the audit event
+            store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
         raise DemoBrokerError(fresh_msg)
 
-    pf = preflight_demo_account(broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir)
+    pf = preflight_demo_account(
+        broker,
+        config,
+        store=store,
+        main_bot_accounts_dir=main_bot_accounts_dir,
+        sync_adjustments=not dry_run,
+        dry_run=dry_run,
+        cancel_resting=not dry_run,
+    )
+    order_extra_preview: dict[str, Decimal] = (
+        {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}
+    )
+    adl_rows_preview: list[dict[str, Any]] = (
+        list((pf.get("position_adjustments") or {}).get("applied_rows") or []) if dry_run else []
+    )
+    if adl_preview is not None:
+        adl_preview["rows"] = adl_rows_preview
+    isolated: frozenset[str] = frozenset()
     if not pf["ready_to_trade"]:
-        raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
+        if not pf.get("isolatable_position_gap"):
+            raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
+        # P1-3: an unexplained gap on one SWAP no longer freezes the whole book. That instrument gets no
+        # order at all (no takeover, no new risk) and every other instrument runs reduce-only.
+        isolated = frozenset(pf["foreign_swaps"])
+        if not dry_run:
+            store.log_event(
+                "error",
+                f"偵測到無法解釋的永續倉差（{', '.join(sorted(isolated))}），已隔離該合約；其餘合約本次只減倉、不新增",
+                {"kind": "position_gap_isolated", "isolated": sorted(isolated), "blockers": pf["blockers"]},
+            )
 
     snap = broker.get_snapshot()
     bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
-    new_bills = store.sync_funding_bills(bills)
+    # R2-B2: a dry run only counts the bills a real run would insert.
+    new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
 
     # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & -20% disaster latch!
-    risk_persist = store.get_or_update_risk_state(
-        snap.equity_usdt,
-        disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-        now_utc=now_utc,
-    )
+    # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
+    # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
+    if dry_run:
+        risk_persist = store.peek_risk_state(
+            snap.equity_usdt,
+            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+            hard_daily_loss_pct=config.hard_daily_loss_pct,
+            now_utc=now_utc,
+        )
+    else:
+        risk_persist = store.get_or_update_risk_state(
+            snap.equity_usdt,
+            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+            hard_daily_loss_pct=config.hard_daily_loss_pct,
+            now_utc=now_utc,
+        )
+    if risk_persist["hard_latched"]:
+        # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
+        dry_owned = (
+            _project_dry_owned(store, adl_rows_preview, order_extra_preview)
+            if dry_run
+            else None
+        )
+        return _emergency_rebalance_result(
+            broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
+            engage_kill_switch=bool(risk_persist.get("newly_hard_latched")), dry_run=dry_run,
+            owned_override=dry_owned,
+            snap_positions=snap.positions_qty if dry_run else None,
+            extra={
+                "dd_pct": str(round(risk_persist["dd_pct"], 4)),
+                "taipei_day": risk_persist["taipei_day"],
+                "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
+            },
+        )
 
     builder_notes: list[str] = []
+    builder_extra: dict[str, Any] = {}
     if virtual_targets_builder is not None:
-        forced_v, forced_modes, builder_notes = virtual_targets_builder(snap.equity_usdt, dict(snap.mark_prices))
+        built = virtual_targets_builder(snap.equity_usdt, dict(snap.mark_prices))
+        forced_v, forced_modes, builder_notes = built[0], built[1], built[2]
+        if len(built) > 3 and isinstance(built[3], dict):
+            builder_extra = built[3]
         ev = evaluate_config_and_stress(
             config, market_snap, total_equity_usdt=snap.equity_usdt, forced_virtual_targets=forced_v
         )
@@ -2245,19 +3414,21 @@ def execute_demo_rebalance(
             ev = ev_scaled
             if virtual_targets_builder is not None:
                 ev.exec_modes.update({k: v for k, v in forced_modes.items() if k in ev.exec_modes})
-            store.log_event(
-                "warn",
-                f"Demo 目標已自動等比例縮放至 {round(scale_f * HUNDRED, 1)}% 以符合可用保證金與壓測（同時放行全部減倉）",
-                {"orig_rejects": stress_reject_reasons, "scale": str(scale_f)},
-            )
+            if not dry_run:
+                store.log_event(
+                    "warn",
+                    f"Demo 目標已自動等比例縮放至 {round(scale_f * HUNDRED, 1)}% 以符合可用保證金與壓測（同時放行全部減倉）",
+                    {"orig_rejects": stress_reject_reasons, "scale": str(scale_f)},
+                )
         else:
             # Even if scaling cannot pass, NEVER skip reconcile: proceed in strict reduce-only mode!
             stress_reduce_only = True
-            store.log_event(
-                "warn",
-                "Demo 壓測預檢未通過，已切為只減倉模式（放行合法減倉與平倉，攔截全部新增部位）",
-                {"reject_reasons": stress_reject_reasons},
-            )
+            if not dry_run:
+                store.log_event(
+                    "warn",
+                    "Demo 壓測預檢未通過，已切為只減倉模式（放行合法減倉與平倉，攔截全部新增部位）",
+                    {"reject_reasons": stress_reject_reasons},
+                )
 
     specs = broker.load_instruments(list(ALL_10_SWAPS) + [f"{c}-USDT" for c in CARRY_3_COINS])
     targets: list[TargetAllocation] = []
@@ -2319,17 +3490,65 @@ def execute_demo_rebalance(
             quant_notes.append(f"{iid} 方向跳過（{q.reason}）")
 
     run_key = _next_run_key("dm")
-    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only
+    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only or bool(isolated)
+    short_cap = dict(builder_extra.get("short_cap") or {})
+    cap_insts = frozenset(builder_extra.get("no_buffer_insts") or ())
+    owned_for_rec = (
+        _project_dry_owned(store, adl_rows_preview, order_extra_preview)
+        if dry_run
+        else store.get_owned_positions_qty()
+    )
+
+    # 2026-12-08 R2-B4: the 35% directional short cap is checked on what the engine HOLDS, not only on
+    # today's targets. When price drift already pushed the held directional short book over the cap, every
+    # instrument whose target is less short than its held short skips the ordinary rebalance buffer (the
+    # legal reduction must trade) and no short may be added this run while the book is over the cap.
+    short_cap_usdt = (
+        snap.equity_usdt * (config.max_total_short_pct / HUNDRED) if config.max_total_short_pct > ZERO else ZERO
+    )
+    held_vis = engine_visible_positions(owned_for_rec, snap.positions_qty)
+    held_short, held_dir = directional_short_book(held_vis, snap.mark_prices)
+    held_over_cap = short_cap_usdt > ZERO and held_short > short_cap_usdt
+    over_cap_insts: set[str] = set()
+    if held_over_cap:
+        with localcontext(ACCOUNTING_CTX):
+            tgt_dir: dict[str, Decimal] = {}
+            for t in targets:
+                if t.strategy_id == "directional_3core":
+                    tgt_dir[t.inst_id] = tgt_dir.get(t.inst_id, ZERO) + t.target_notional_usdt
+            for iid, cur_n in held_dir.items():
+                if cur_n < ZERO and iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
+                    over_cap_insts.add(iid)
+        short_cap.update(
+            {
+                "cap_usdt": str(round(short_cap_usdt, 2)),
+                "held_short_usdt_before": str(round(held_short, 2)),
+                "held_over_cap": True,
+                "over_cap_reduce_insts": sorted(over_cap_insts),
+            }
+        )
+        if not dry_run:
+            store.log_event(
+                "warn",
+                f"實倉方向性空頭 {round(held_short, 2)} U 已超過上限 {round(short_cap_usdt, 2)} U"
+                f"（{config.max_total_short_pct}%），本次強制減倉（略過一般調倉緩衝）並禁止新增空頭",
+                {"kind": "short_cap_held_over", "reduce_insts": sorted(over_cap_insts), "run_key": run_key},
+            )
     rec_cfg = ReconcileConfig(
         run_key=run_key,
         buffer_pct=config.rebalance_buffer_pct,
         carry_buffer_pct=D("0.10"),
         min_trade_usdt=config.min_trade_usdt,
         soft_daily_loss_pct=config.disaster_daily_loss_pct,
-        hard_daily_loss_pct=D("99.0"),
+        # 2026-12-07 Phase A (P0-2): the real hard line replaces the old 99% dummy; an emergency flatten
+        # inside the reconciler only closes what this engine owns and skips isolated instruments.
+        hard_daily_loss_pct=config.hard_daily_loss_pct,
         kill_switch_path=kill_switch_path,
         dry_run=dry_run,
-        no_buffer_insts=frozenset(no_buffer_insts or ()),
+        no_buffer_insts=frozenset(no_buffer_insts or ()) | cap_insts | frozenset(over_cap_insts),
+        owned_qty=owned_for_rec,
+        excluded_insts=isolated,
+        block_short_increase=bool(short_cap.get("breach_unavoidable")) or held_over_cap,
     )
     rstate = RiskState(
         taipei_day=risk_persist["taipei_day"],
@@ -2340,24 +3559,71 @@ def execute_demo_rebalance(
     outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate)
     for o in outcome.executed_orders:
         store.record_order(o)
+    if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
+        # Equity crossed the hard line between the risk read and the reconcile: persist and lock as well.
+        store.kv_set("hard_latched", True)
+        store.kv_set("disaster_latched", True)
+        ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
+        _note_hard_ks(store, ks_note, ks_rid)
+        store.log_event(
+            "error",
+            "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
+            {"kill_switch": ks_note, "run_key": run_key},
+        )
 
     snap_after = broker.get_snapshot() if not dry_run else snap
-    status_word = "中止" if outcome.halted else "完成"
-    store.log_event(
-        "error" if outcome.halted else "info",
-        f"OKX Demo {'試算演練' if dry_run else '實機調倉'}{status_word}（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
-        {
-            "run_key": run_key,
-            "signal_source": market_snap.get("source"),
-            "signal_as_of_utc": market_snap.get("as_of_utc"),
-            "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
-            "stress_reduce_only": stress_reduce_only,
-            "disaster_latched": risk_persist["disaster_latched"],
-            "halted": outcome.halted,
-            "halt_reason": outcome.halt_reason,
-            "equity_after": str(round(snap_after.equity_usdt, 2)),
-        },
-    )
+    # R2-B4: verify the result on the positions, not on the plan: a real run measures the engine's positions
+    # as OKX shows them after the trades, a dry run the projection of its planned orders; both against this
+    # run's cap. Whatever kept the book over it (frozen legs, isolation, min trade, rejects) is reported.
+    if dry_run:
+        after_vis = project_planned_positions(held_vis, outcome.planned_orders)
+        after_marks = dict(snap.mark_prices)
+    else:
+        after_vis = engine_visible_positions(store.get_owned_positions_qty(), snap_after.positions_qty)
+        after_marks = {**snap.mark_prices, **{k: v for k, v in snap_after.mark_prices.items() if v > ZERO}}
+    held_short_after, _ = directional_short_book(after_vis, after_marks)
+    over_cap_after = short_cap_usdt > ZERO and held_short_after > short_cap_usdt
+    if short_cap or over_cap_after:
+        # R1 B8: a capped instrument that still could not be traded down (min trade, no price, isolated)
+        # leaves the account over the hard short line: surface it, and the next runs keep blocking new shorts.
+        forced = cap_insts | frozenset(over_cap_insts)
+        cap_skips = [k for k in outcome.skipped if k.split(":", 1)[0] in forced and not k.endswith(":within_buffer")]
+        if cap_skips:
+            short_cap["reduce_skipped"] = cap_skips
+        short_cap.setdefault("cap_usdt", str(round(short_cap_usdt, 2)))
+        short_cap["held_short_usdt_after"] = str(round(held_short_after, 2))
+        short_cap["held_over_cap_after"] = over_cap_after
+        if short_cap.get("breach_unavoidable") or cap_skips or over_cap_after:
+            short_cap["short_cap_breach_unavoidable"] = True
+            why = list(cap_skips)
+            if short_cap.get("breach_unavoidable"):
+                why.append("frozen_legs_exceed_cap")
+            if over_cap_after:
+                why.append(f"held_short_after={round(held_short_after, 2)}>cap={round(short_cap_usdt, 2)}")
+            outcome.alerts.append("short_cap_breach_unavoidable:" + ",".join(why))
+            if not dry_run:
+                store.log_event(
+                    "error",
+                    f"總空頭上限 {config.max_total_short_pct}% 本次無法完全壓回（{', '.join(why)}），已禁止新增空頭",
+                    {"kind": "short_cap_breach_unavoidable", **{k: v for k, v in short_cap.items() if k != "short_cap_breach_unavoidable"}},
+                )
+    if not dry_run:  # R2-B2: a dry run leaves no event behind
+        status_word = "中止" if outcome.halted else "完成"
+        store.log_event(
+            "error" if outcome.halted else "info",
+            f"OKX Demo 實機調倉{status_word}（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
+            {
+                "run_key": run_key,
+                "signal_source": market_snap.get("source"),
+                "signal_as_of_utc": market_snap.get("as_of_utc"),
+                "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
+                "stress_reduce_only": stress_reduce_only,
+                "disaster_latched": risk_persist["disaster_latched"],
+                "halted": outcome.halted,
+                "halt_reason": outcome.halt_reason,
+                "equity_after": str(round(snap_after.equity_usdt, 2)),
+            },
+        )
     return {
         "ok": not outcome.halted,
         "dry_run": dry_run,
@@ -2412,7 +3678,226 @@ def execute_demo_rebalance(
         "alerts": outcome.alerts,
         "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
+        "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
+        "kill_switch_engaged": bool(outcome.kill_switch_active),
+        "isolated_insts": sorted(isolated),
+        "position_adjustments": pf.get("position_adjustments"),
+        "short_cap": short_cap or None,
+        "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
     }
+
+
+def _engage_shared_kill_switch_record(kill_switch_path: Path | None, reason: str) -> tuple[str, str | None]:
+    """Engage the shared CatOS Kill-Switch (user-only clear). Returns (note, engage record id); never raises."""
+    if kill_switch_path is None:
+        return "no_kill_switch_path", None
+    from catos.kill_switch import KillSwitchError
+    from catos.kill_switch import engage as ks_engage
+
+    try:
+        rec, appended = ks_engage(reason=f"catos-portfolio {reason}"[:200], actor=KILL_SWITCH_ACTOR, path=kill_switch_path)
+        return ("engaged" if appended else "already_engaged"), str(rec.get("record_id") or "") or None
+    except (KillSwitchError, OSError, ValueError) as exc:  # the flatten still runs; the failure is logged
+        return f"engage_failed:{type(exc).__name__}", None
+
+
+def _engage_shared_kill_switch(kill_switch_path: Path | None, reason: str) -> str:
+    """Engage the shared CatOS Kill-Switch (user-only clear). Returns a short note; never raises."""
+    return _engage_shared_kill_switch_record(kill_switch_path, reason)[0]
+
+
+HARD_KS_PENDING_KV = "hard_ks_pending"
+HARD_KS_RECORD_KV = "hard_ks_record_id"
+
+
+def _note_hard_ks(store: DemoExecutionStore, note: str, record_id: str | None) -> None:
+    if note in ("engaged", "already_engaged"):
+        store.kv_set_many({"hard_ks_engaged": True, HARD_KS_PENDING_KV: False, HARD_KS_RECORD_KV: record_id})
+    else:
+        store.kv_set(HARD_KS_PENDING_KV, True)
+
+
+def ensure_hard_kill_switch(store: DemoExecutionStore, kill_switch_path: Path | None, reason: str = "hard_daily_loss_latched") -> str:
+    """2026-12-08 R1 B9: a persisted hard latch must reach the shared Kill-Switch whatever the engine holds.
+
+    No-op unless ``hard_latched`` is set and the shared engage is not confirmed (``hard_ks_engaged``). A failed
+    write leaves ``hard_ks_pending`` so every scheduler tick / account write-back retries. Never raises."""
+    try:
+        if not bool(store.kv_get("hard_latched", False)) or bool(store.kv_get("hard_ks_engaged", False)):
+            return "not_needed"
+    except (OSError, sqlite3.Error, ValueError):
+        return "store_unreadable"
+    note, rid = _engage_shared_kill_switch_record(kill_switch_path, reason)
+    _note_hard_ks(store, note, rid)
+    try:
+        store.log_event(
+            "error" if note.startswith("engage_failed") or note == "no_kill_switch_path" else "warn",
+            f"硬日損鎖存補寫共用總開關：{note}",
+            {"kind": "hard_ks_ensure", "note": note, "record_id": rid},
+        )
+    except (OSError, sqlite3.Error):
+        pass
+    return note
+
+
+def hard_latch_rearm_block(store: DemoExecutionStore, kill_switch_path: Path | None) -> str | None:
+    """2026-12-08 R1 B9: why ``/demo/rearm`` must refuse a hard latch (None = allowed).
+
+    The hard latch may only be re-armed after the shared Kill-Switch was really engaged for it and then
+    cleared by the user (actor http/cli). A latch whose shared write never landed is written now and the
+    re-arm refused; a missing engage record (e.g. a reset switch file) is engaged anew and refused."""
+    if not bool(store.kv_get("hard_latched", False)):
+        return None
+    from catos.kill_switch import CLEAR_ACTORS, KillSwitchError, read_records
+
+    if not bool(store.kv_get("hard_ks_engaged", False)):
+        note = ensure_hard_kill_switch(store, kill_switch_path)
+        return f"hard_ks_pending:{note}"
+    if kill_switch_path is None:
+        return "no_kill_switch_path"
+    try:
+        records = read_records(kill_switch_path)
+    except (KillSwitchError, OSError):
+        return "kill_switch_unreadable"
+    if records and records[-1]["action"] == "engage":
+        return "kill_switch_engaged"
+    rid = store.kv_get(HARD_KS_RECORD_KV)
+    if rid:
+        idx = next((i for i, r in enumerate(records) if r.get("record_id") == rid), None)
+        cleared = idx is not None and any(
+            r["action"] == "clear" and r["actor"] in CLEAR_ACTORS for r in records[idx + 1 :]
+        )
+    else:  # latched before record ids were kept: the last record must be a user clear
+        cleared = bool(records) and records[-1]["action"] == "clear" and records[-1]["actor"] in CLEAR_ACTORS
+    if cleared:
+        return None
+    # No provable engage -> clear sequence for this latch: engage it now; the user clears it, then re-arms.
+    store.kv_set("hard_ks_engaged", False)
+    note = ensure_hard_kill_switch(store, kill_switch_path)
+    return f"hard_ks_unproven:{note}"
+
+
+def emergency_flatten_and_lock(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    *,
+    reason: str,
+    kill_switch_path: Path | None,
+    engage_kill_switch: bool,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """P0-2 (2026-12-07): reduce-only market flatten of this engine's own positions (+ own open orders).
+
+    Used for the Kill-Switch and the hard daily-loss line, from the daily run and from the 5-minute
+    monitor. Foreign positions and orders are never touched (``flatten_demo_account``). With
+    ``engage_kill_switch`` the shared switch is engaged first, so every other writer stops too.
+    """
+    assert_mode_authorized(broker.mode)
+    broker.bind_store(store)
+    # A hard-line latch engages the shared switch exactly once (also when the breach was first seen by a
+    # dry run or a monitor tick); after the user clears the switch it is not re-engaged until re-armed.
+    is_hard = reason.startswith("hard")
+    if engage_kill_switch or (is_hard and not bool(store.kv_get("hard_ks_engaged", False))):
+        ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, reason)
+        if is_hard:
+            _note_hard_ks(store, ks_note, ks_rid)
+    else:
+        ks_note = "not_requested"
+    store.log_event(
+        "error",
+        f"組合引擎緊急只減倉全平啟動（{reason}）：只平本引擎歸屬部位，鎖定禁止新開倉直到使用者解除",
+        {"kind": "emergency_flatten", "reason": reason, "kill_switch": ks_note, **(extra or {})},
+    )
+    res = flatten_demo_account(broker, store, reason=reason)
+    res["kill_switch"] = ks_note
+    res["reason"] = reason
+    return res
+
+
+def _project_dry_owned(
+    store: DemoExecutionStore,
+    adl_rows_preview: list[dict[str, Any]],
+    order_extra_preview: dict[str, Decimal],
+) -> dict[str, Decimal]:
+    """Read-only ownership projection for dry runs: persisted owned + previewed ADL + resolved order fills."""
+    owned = store.get_owned_positions_qty()
+    with localcontext(ACCOUNTING_CTX):
+        for row in adl_rows_preview:
+            q = _dec(row.get("base_qty"), ZERO)
+            iid = str(row.get("inst_id") or "")
+            if q > ZERO and iid:
+                owned[iid] = owned.get(iid, ZERO) + (q if str(row.get("side")) == "buy" else -q)
+        for iid, q in order_extra_preview.items():
+            owned[iid] = owned.get(iid, ZERO) + q
+        return {k: v for k, v in owned.items() if v != ZERO}
+
+
+def _emergency_rebalance_result(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    *,
+    reason: str,
+    kill_switch_path: Path | None,
+    engage_kill_switch: bool,
+    dry_run: bool,
+    owned_override: dict[str, Decimal] | None = None,
+    snap_positions: dict[str, Decimal] | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Rebalance-shaped result for a Kill-Switch / hard-line run (``ok`` False: no target was traded)."""
+    owned = owned_override if owned_override is not None else store.get_owned_positions_qty()
+    planned: list[dict[str, Any]] = []
+    for iid, own_q in sorted(owned.items()):
+        if snap_positions is not None:
+            cur_q = snap_positions.get(iid, ZERO)
+            same_sign = (cur_q > ZERO and own_q > ZERO) or (cur_q < ZERO and own_q < ZERO)
+            if cur_q == ZERO or not same_sign:
+                continue
+            close_qty = min(abs(cur_q), abs(own_q))
+            side = "sell" if cur_q > ZERO else "buy"
+        else:
+            close_qty = abs(own_q)
+            side = "sell" if own_q > ZERO else "buy"
+        if close_qty <= ZERO:
+            continue
+        planned.append(
+            {
+                "inst_id": iid,
+                "side": side,
+                "qty": _fmt_dec(close_qty),
+                "delta_usdt": "0",
+                "exec_mode": "TAKER",
+                "is_reduce": True,
+                "strategy_id": "emergency_flatten",
+                "note": reason,
+            }
+        )
+    base: dict[str, Any] = {
+        "ok": False,
+        "dry_run": dry_run,
+        "halted": True,
+        "halt_reason": reason,
+        "kill_switch_engaged": reason == "kill_switch_engaged",
+        "hard_latched": reason == "hard_daily_loss_latched",
+        "disaster_latched": reason == "hard_daily_loss_latched" or bool(store.kv_get("disaster_latched", False)),
+        "planned_orders": planned,
+        "executed_orders": [],
+        "skipped": [],
+        "strategy_virtual_targets": {},
+        "mark_prices": {},
+        "emergency_flatten": None,
+        **(extra or {}),
+    }
+    if dry_run:
+        return base
+    fl = emergency_flatten_and_lock(
+        broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch, extra=extra
+    )
+    base["emergency_flatten"] = fl
+    base["executed_orders"] = fl.get("executed_orders") or []
+    if fl.get("halt_reason"):
+        base["halt_reason"] = f"{reason}:{fl['halt_reason']}"
+    return base
 
 
 def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten") -> dict[str, Any]:
