@@ -13,7 +13,7 @@ adverse extreme. Formulas and their OKX sources are in docs/research-margin-mode
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import (
     ROUND_CEILING,
     ROUND_FLOOR,
@@ -179,12 +179,12 @@ class Strategy(ABC):
 
 
 def bind_contract_spec(strategy: Strategy, contract: ContractSpec) -> Strategy:
-    """Attach the read-only ContractSpec to a fresh Strategy instance without altering __init__."""
+    """Attach an isolated read-only ContractSpec copy so strategy code cannot mutate engine state."""
     if not isinstance(strategy, Strategy):
         raise TypeError("strategy must be a Strategy")
     if not isinstance(contract, ContractSpec):
         raise TypeError("contract must be a ContractSpec")
-    strategy._contract_spec = contract
+    strategy._contract_spec = replace(contract)
     return strategy
 
 

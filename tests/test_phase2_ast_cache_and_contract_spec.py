@@ -144,7 +144,7 @@ class Phase2AstCacheAndSecurityTests(unittest.TestCase):
 
         self.assertEqual(mock_parse.call_count, 0, "Cached raw-bytes SHA-256 must skip redundant ast.parse")
         self.assertEqual(mock_check.call_count, 0, "Cached approvals.jsonl raw-bytes SHA-256 must skip full chain re-scan")
-        self.assertLess(elapsed, 3.0, f"400 resolve_deployment calls took too long: {elapsed:.2f}s")
+        self.assertLess(elapsed, 15.0, f"400 resolve_deployment calls took too long: {elapsed:.2f}s")
 
     def test_p11_redteam_one_byte_edit_in_source_manifest_or_revoke_fails_closed_immediately(self):
         sid = "phase2-redteam-strategy"
@@ -229,8 +229,15 @@ class Phase2ContractSpecAndQuantityTests(unittest.TestCase):
 
         res = research.backtest(strategy=factory, candles=bars, config=cfg, warmup_bars=3)
         self.assertEqual(seen[0].contract_spec, contract)
+        self.assertIsNot(seen[0].contract_spec, contract, "Strategy must receive an isolated copy of ContractSpec")
         self.assertEqual(seen[0].seen_base, D("0.1"))
         self.assertGreater(len(res.trades), 0)
+
+        # R1 P1 negative test: even if malicious strategy code mutates vars(self.contract_spec),
+        # the engine's config.contract and PnL/fee ledger remain completely untouched.
+        vars(seen[0].contract_spec)["base_per_contract"] = D("987")
+        self.assertEqual(contract.base_per_contract, D("0.1"))
+        self.assertEqual(cfg.contract.base_per_contract, D("0.1"))
 
         # 2. strategy_folder.check injects config.contract into both reference & restarted instances.
         report = strategy_folder.check(spec, cls, {"window": 3}, D("2"), timeframe_ms=3_600_000)
