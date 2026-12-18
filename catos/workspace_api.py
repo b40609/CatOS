@@ -295,7 +295,6 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                portfolio_demo_sender=None, portfolio_kill_switch_path=None,
                portfolio_demo_credentials_path=None, portfolio_scheduler_mode=None,
                ops_soak_state_dir=None, ops_owner_alert_path=None, ops_intel_db_path=None):
-    import os
     from catos.local_sim_control_api import mount_simulation
     from catos.replay_api import mount_replay
     from catos.research_api import create_app as create_research_app

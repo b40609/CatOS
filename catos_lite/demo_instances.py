@@ -189,12 +189,17 @@ def _blank_instance(config: LitePortfolioConfig, sid: str) -> dict[str, Any]:
     }
 
 
-def default_instances(config: LitePortfolioConfig, owned_positions: dict[str, Decimal]) -> dict[str, dict[str, Any]]:
+def default_instances(
+    config: LitePortfolioConfig,
+    owned_positions: dict[str, Decimal],
+    *,
+    stamp_now: bool = True,
+) -> dict[str, dict[str, Any]]:
     """First load: directional strategies the old all-in-one config had enabled count as running when the
     engine already holds positions (the user had started the portfolio); carry stays off (no spot permission)."""
     started = any(v != ZERO for v in owned_positions.values())
     out: dict[str, dict[str, Any]] = {}
-    now = _iso(_now_utc())
+    now = _iso(_now_utc()) if stamp_now else None
     for sid in STRATEGY_IDS:
         rec = _blank_instance(config, sid)
         if started and sid in DIRECTIONAL_STRATEGY_IDS and config.strategy_enabled.get(sid, True):
@@ -223,7 +228,7 @@ def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
     (``GET /instances``, the scheduler's due check) cannot race a writer's read-modify-write."""
     raw = store.kv_get(INSTANCE_KV)
     if not isinstance(raw, dict) or not raw:
-        return default_instances(config, store.get_owned_positions_qty())
+        return default_instances(config, store.get_owned_positions_qty(), stamp_now=False)
     for sid in STRATEGY_IDS:
         if sid not in raw:
             raw[sid] = _blank_instance(config, sid)
