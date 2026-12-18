@@ -450,6 +450,7 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
     selected_first = None
     selected_scale = CHECK_SCALES[0][0]
     tried_scales = []
+    tried_runs: list[tuple[str, list, object]] = []
     try:
         stage("construct", factory)
         default_scale = CHECK_SCALES[0]
@@ -465,6 +466,7 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
             stages.append({"name": "deterministic", "ok": False,
                            "detail": "兩次執行結果不同：策略用了隨機數、時間或外部狀態"})
             return report
+        tried_runs.append((default_scale[0], selected_bars, selected_first))
         # If the default synthetic market produced 0 trades, retry alternate price/volatility
         # scales so holding branches (e.g. non-BTC contract sizes or higher thresholds) are exercised.
         if len(selected_first.trades) == 0:
@@ -488,6 +490,7 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
                     stages.append({"name": "deterministic", "ok": False,
                                    "detail": f"多尺度重試（{scale_name}）兩次執行結果不同：策略用了隨機數、時間或外部狀態"})
                     return report
+                tried_runs.append((scale_name, cand_bars, cand_first))
                 if len(cand_first.trades) > 0:
                     selected_bars = cand_bars
                     selected_first = cand_first
@@ -496,7 +499,6 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
         stages.append({"name": "deterministic", "ok": True, "detail": None})
     except Exception:
         return report
-    bars = selected_bars
     first = selected_first
     report["scale_used"] = selected_scale
     report["scales_tried"] = tried_scales
@@ -507,60 +509,80 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
     report["holding_branch_untested"] = report["trades"] == 0
     report["ok"] = True
 
-    evaluation = bars[lookback:]
-    views = first.equity_curve[1:]
-    reference = factory()
-    for step_count, bar in enumerate(bars[:lookback], start=1):
-        research._call(reference.update_indicators, bar)
-        ready = research._ready(reference)
-        if report["bot_reason"] is None and ready != (step_count >= lookback):
-            report["bot_reason"] = (f"餵到第 {step_count} 根時 ready 是 {ready}：Bot 要求 ready 在剛好餵滿 lookback"
-                                    f"（{spec.lookback} = {lookback}）根時才變成 True，之前都是 False。"
-                                    "基底類別預設的 ready 永遠是 True，要自己寫")
-    targets = []
-    decisions = []
-    for index, (bar, view) in enumerate(zip(evaluation, views)):
-        research._call(reference.update_indicators, bar)
-        target = research._call(reference.on_bar, bar, view)
-        targets.append(target)
-        if target is not None and target != view.position:
-            decisions.append(index)
-    total = len(evaluation)
-    report["restart_points"] = total
-    near = [index for decision in decisions for index in range(decision - 3, decision + 4) if 0 <= index < total]
-    stride = max(1, int(total ** 0.5))
-    spread = [index for offset in range(stride) for index in range(offset, total, stride)]
-    indices = list(dict.fromkeys([*decisions, *near, *spread]))  # every bar exactly once, priority order
-    if report["bot_reason"] is not None:
-        indices = []
+    # Verify ready semantics and restart consistency on EVERY tried scale (including the default
+    # 0-trade scale) so an alternate scale with trades can never mask a restart drift on an earlier scale.
+    total_points = sum(len(run_bars[lookback:]) for _, run_bars, _ in tried_runs)
+    report["restart_points"] = total_points
     deadline = time.monotonic() + CHECK_RESTART_SECONDS
     checked = 0
-    for index in indices:
-        if time.monotonic() > deadline:
-            report["bot_reason"] = (f"時間到（{CHECK_RESTART_SECONDS} 秒）只比對了 {checked}／{total} 個重啟時點："
-                                    "update 太慢（例如每根都重算整個視窗），改成增量計算或縮短 lookback。"
-                                    "研究可以繼續用，但核准要求每個時點都比對過")
+    failed = False
+    for scale_name, run_bars, run_first in tried_runs:
+        scale_tag = f"（尺度 {scale_name}）" if len(tried_runs) > 1 else ""
+        evaluation = run_bars[lookback:]
+        views = run_first.equity_curve[1:]
+        reference = factory()
+        for step_count, bar in enumerate(run_bars[:lookback], start=1):
+            research._call(reference.update_indicators, bar)
+            ready = research._ready(reference)
+            if report["bot_reason"] is None and ready != (step_count >= lookback):
+                report["bot_reason"] = (
+                    f"{scale_tag}餵到第 {step_count} 根時 ready 是 {ready}：Bot 要求 ready 在剛好餵滿 lookback"
+                    f"（{spec.lookback} = {lookback}）根時才變成 True，之前都是 False。"
+                    "基底類別預設的 ready 永遠是 True，要自己寫"
+                )
+        if report["bot_reason"] is not None:
+            failed = True
             break
-        checked += 1
-        restarted = factory()
-        start = lookback + index
-        for bar in bars[start - lookback:start]:
-            research._call(restarted.update_indicators, bar)
-        research._call(restarted.update_indicators, bars[start])
-        if not research._ready(restarted):
-            report["bot_reason"] = (f"只餵最近 {lookback} 根（{spec.lookback}）重建後，第 {start} 根時 ready 是 False："
-                                    f"策略需要的歷史比 lookback 長，lookback 要指向最長的視窗")
+        targets = []
+        decisions = []
+        for index, (bar, view) in enumerate(zip(evaluation, views)):
+            research._call(reference.update_indicators, bar)
+            target = research._call(reference.on_bar, bar, view)
+            targets.append(target)
+            if target is not None and target != view.position:
+                decisions.append(index)
+        total = len(evaluation)
+        near = [index for decision in decisions for index in range(decision - 3, decision + 4) if 0 <= index < total]
+        stride = max(1, int(total ** 0.5))
+        spread = [index for offset in range(stride) for index in range(offset, total, stride)]
+        indices = list(dict.fromkeys([*decisions, *near, *spread]))  # every bar exactly once, priority order
+        for index in indices:
+            if time.monotonic() > deadline:
+                report["bot_reason"] = (
+                    f"時間到（{CHECK_RESTART_SECONDS} 秒）只比對了 {checked}／{total_points} 個重啟時點："
+                    "update 太慢（例如每根都重算整個視窗），改成增量計算或縮短 lookback。"
+                    "研究可以繼續用，但核准要求每個時點都比對過"
+                )
+                failed = True
+                break
+            checked += 1
+            restarted = factory()
+            start = lookback + index
+            for bar in run_bars[start - lookback:start]:
+                research._call(restarted.update_indicators, bar)
+            research._call(restarted.update_indicators, run_bars[start])
+            if not research._ready(restarted):
+                report["bot_reason"] = (
+                    f"{scale_tag}只餵最近 {lookback} 根（{spec.lookback}）重建後，第 {start} 根時 ready 是 False："
+                    f"策略需要的歷史比 lookback 長，lookback 要指向最長的視窗"
+                )
+                failed = True
+                break
+            target = research._call(restarted.on_bar, run_bars[start], views[index])
+            if target != targets[index]:
+                report["bot_reason"] = (
+                    f"{scale_tag}第 {start} 根：看過全部歷史的實例回 {targets[index]}，只看最近 {lookback} 根重建的實例回 "
+                    f"{target}。策略狀態不只由最近 {spec.lookback} 根 K 線決定（例如記住進場價、"
+                    "移動停損或計數器），可以研究，但不能上 Bot"
+                )
+                failed = True
+                break
+        if failed:
             break
-        target = research._call(restarted.on_bar, bars[start], views[index])
-        if target != targets[index]:
-            report["bot_reason"] = (f"第 {start} 根：看過全部歷史的實例回 {targets[index]}，只看最近 {lookback} 根重建的實例回 "
-                                    f"{target}。策略狀態不只由最近 {spec.lookback} 根 K 線決定（例如記住進場價、"
-                                    "移動停損或計數器），可以研究，但不能上 Bot")
-            break
-    else:
+    if not failed:
         report["bot_eligible"] = report["bot_reason"] is None
     report["decisions_checked"] = checked
-    report["exhaustive"] = bool(indices) and checked == total
+    report["exhaustive"] = total_points > 0 and checked == total_points
     stages.append({"name": "restart_consistency", "ok": report["bot_eligible"], "detail": report["bot_reason"]})
     if report["holding_branch_untested"]:
         report["notice"] = ("合成資料經多尺度價格／波動重試後仍沒有任何成交（holding_branch_untested）："

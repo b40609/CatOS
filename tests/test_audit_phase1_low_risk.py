@@ -463,5 +463,106 @@ class Phase1P25AndReportingTests(unittest.TestCase):
         self.assertIn(">0.4545x<", reporting.render_report(res2))
 
 
+class AuditPhase1R1ReviewRegressions(unittest.TestCase):
+    """Regressions from R1 cross-model audit (Anne Astra 6.3 Low)."""
+
+    def test_p1_multiscale_retry_never_masks_restart_drift_on_default_scale(self):
+        """R1 P1-1: a strategy that trades cleanly on low_price but drifts on default 0-trade scale must fail."""
+        from types import SimpleNamespace
+        from catos import research
+
+        class _DefaultDriftAltClean(research.Strategy):
+            def __init__(self, **kw):
+                self.n = 0
+
+            def update_indicators(self, bar):
+                self.n += 1
+
+            @property
+            def ready(self):
+                return self.n >= 2
+
+            def on_bar(self, bar, view):
+                if bar.close < D("1000"):
+                    return D("1")
+                return (
+                    D("1")
+                    if self.n == 3 and bar.open_time_ms > strategy_folder.CHECK_START_MS + 2 * strategy_folder.CHECK_TIMEFRAME_MS
+                    else None
+                )
+
+        report = strategy_folder.check(SimpleNamespace(lookback="n"), _DefaultDriftAltClean, {"n": 2}, D("1"))
+        self.assertFalse(report["bot_eligible"])
+        self.assertIsNotNone(report["bot_reason"])
+        self.assertIn("default", report["bot_reason"])
+
+    def test_p1_preflight_keeps_holding_branch_untested_warn_when_reusing_approval(self):
+        """R1 P1-2: reusing an existing approval for a 0-trade folder strategy must still surface holding_branch_untested."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "strategies_home"
+            sid = "test-never-trades-reuse"
+            _write_folder_strategy(home, sid, "NeverTrades", "window", 10, NEVER_TRADES_STRATEGY)
+            approvals_path = root / "approvals.jsonl"
+            with (
+                patch.dict(os.environ, {strategy_folder.HOME_ENV: str(home)}),
+                mock.patch("catos.demo_bot_control._find_demo_approval", return_value={"record_id": "abcd1234" * 4}),
+            ):
+                app = FastAPI()
+                mount_demo_bot(
+                    app,
+                    root=root / "demo",
+                    loaded_build="test-build-r1",
+                    build_fn=lambda: "test-build-r1",
+                    approvals_path=approvals_path,
+                    kill_path=root / "kill.jsonl",
+                    accounts_dir=root / "accounts",
+                    client_factory=lambda: (_FakeDemoClient(), "fake"),
+                )
+                profile = {
+                    "schema": "catos.strategy-deployment",
+                    "schema_version": 1,
+                    "strategy_id": sid,
+                    "version": "v1",
+                    "parameters": {"window": 10},
+                    "quantity": "1",
+                    "inst_id": "BTC-USDT-SWAP",
+                    "timeframe_ms": 3_600_000,
+                    "warmup_bars": 10,
+                    "initial_balance": "5000",
+                    "fee_rate": "0.0005",
+                    "slippage_bps": "2",
+                }
+                res = TestClient(app, base_url="http://127.0.0.1:8770").post(
+                    "/api/workspace/demo-bot/preflight",
+                    json={"profile": profile, "disaster_stop_pct": "10"},
+                    headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:8770"},
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                body = res.json()
+                self.assertTrue(body["plan"]["holding_branch_untested"])
+                rc = next(c for c in body["checks"] if c["id"] == "restart_consistency")
+                self.assertEqual(rc["status"], "warn")
+                self.assertEqual(rc["code"], "holding_branch_untested")
+                self.assertIn("沿用既有核准", rc["detail"])
+
+    def test_p2_optuna_version_does_not_misreport_broken_dependency_as_not_installed(self):
+        """R1 P2: _optuna_version does not misreport transitive dependency errors as not_installed."""
+        from importlib import metadata
+        from unittest import mock
+        from catos import optimization
+
+        with (
+            mock.patch.object(optimization, "_import_optuna", side_effect=ModuleNotFoundError("No module named 'sqlalchemy'", name="sqlalchemy")),
+            mock.patch.object(metadata, "version", return_value="4.9.9"),
+        ):
+            self.assertEqual(optimization._optuna_version(), "4.9.9")
+
+        with mock.patch.object(optimization, "_import_optuna", side_effect=ModuleNotFoundError("No module named 'optuna'", name="optuna")):
+            self.assertEqual(optimization._optuna_version(), "not_installed")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,8 +35,14 @@ def __getattr__(name: str):
 def _optuna_version() -> str:
     try:
         return _import_optuna().__version__
-    except ModuleNotFoundError:
-        return "not_installed"
+    except ModuleNotFoundError as exc:
+        if exc.name == "optuna":
+            return "not_installed"
+        from importlib import metadata
+        try:
+            return metadata.version("optuna")
+        except metadata.PackageNotFoundError:
+            return "not_installed"
 
 
 @dataclass(frozen=True)
