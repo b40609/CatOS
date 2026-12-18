@@ -109,7 +109,7 @@ export function LiveGateContent() {
                 <h1 className="text-lg font-semibold text-foreground">
                   {isZh ? "OKX 實盤尚未開放" : "OKX Live Mode (Safety Gate Locked)"}
                 </h1>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/12 px-2.5 py-0.5 text-t1 font-semibold text-rose-400">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-bad/35 bg-bad/12 px-2.5 py-0.5 text-t1 font-semibold text-bad">
                   <Lock className="size-3" />
                   {isZh ? "未授權 · 嚴格唯讀" : "LOCKED · READ-ONLY"}
                 </span>
@@ -147,8 +147,8 @@ export function LiveGateContent() {
                 <span className="text-t3 font-semibold text-foreground">
                   {isZh ? "1. 本機模擬" : "1. Local Sim"}
                 </span>
-                <span className="inline-flex items-center gap-1 text-t1 font-medium text-emerald-400">
-                  <span className="size-1.5 rounded-full bg-emerald-400" />
+                <span className="inline-flex items-center gap-1 text-t1 font-medium text-ok">
+                  <span className="size-1.5 rounded-full bg-ok" />
                   {isZh ? "已啟用" : "Active"}
                 </span>
               </div>
@@ -164,8 +164,8 @@ export function LiveGateContent() {
                 <span className="text-t3 font-semibold text-foreground">
                   {isZh ? "2. OKX 模擬盤" : "2. OKX Demo"}
                 </span>
-                <span className="inline-flex items-center gap-1 text-t1 font-medium text-emerald-400">
-                  <span className="size-1.5 rounded-full bg-emerald-400" />
+                <span className="inline-flex items-center gap-1 text-t1 font-medium text-ok">
+                  <span className="size-1.5 rounded-full bg-ok" />
                   {isZh ? "已授權運行" : "Authorized"}
                 </span>
               </div>
@@ -176,12 +176,12 @@ export function LiveGateContent() {
               </p>
             </div>
 
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/[0.05] p-3.5">
+            <div className="rounded-xl border border-bad/30 bg-bad/[0.06] p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-t3 font-semibold text-foreground">
                   {isZh ? "3. OKX 實盤" : "3. OKX Live"}
                 </span>
-                <span className="inline-flex items-center gap-1 text-t1 font-semibold text-rose-400">
+                <span className="inline-flex items-center gap-1 text-t1 font-semibold text-bad">
                   <Lock className="size-3" />
                   {isZh ? "安全鎖定" : "Locked"}
                 </span>
@@ -211,7 +211,7 @@ export function LiveGateContent() {
             <div className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-t2 num">
               <ShieldAlert className="size-3.5 text-primary" />
               <span className="text-muted-foreground">Kill-Switch:</span>
-              <span className={cn("font-semibold", killSwitch?.engaged ? "text-rose-400" : "text-emerald-400")}>
+              <span className={cn("font-semibold", killSwitch?.engaged ? "text-bad" : "text-ok")}>
                 {killSwitch?.engaged ? (isZh ? "已觸發鎖定" : "ENGAGED") : (isZh ? "待命正常" : "READY")}
               </span>
             </div>
@@ -227,10 +227,10 @@ export function LiveGateContent() {
                   : Lock;
               const tone =
                 item.status === "ready"
-                  ? "text-emerald-400"
+                  ? "text-ok"
                   : item.status === "pending"
-                  ? "text-amber-400"
-                  : "text-rose-400";
+                  ? "text-warn"
+                  : "text-bad";
               return (
                 <div key={item.id} className="flex items-start justify-between gap-4 py-3.5">
                   <div className="flex items-start gap-3 min-w-0">
@@ -248,10 +248,10 @@ export function LiveGateContent() {
                     className={cn(
                       "shrink-0 rounded-full border px-2.5 py-0.5 text-t1 font-medium",
                       item.status === "ready"
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                        ? "border-ok/30 bg-ok/10 text-ok"
                         : item.status === "pending"
-                        ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
-                        : "border-rose-500/30 bg-rose-500/10 text-rose-400"
+                        ? "border-warn/30 bg-warn/10 text-warn"
+                        : "border-bad/30 bg-bad/10 text-bad"
                     )}
                   >
                     {isZh ? item.tagZh : item.tagEn}

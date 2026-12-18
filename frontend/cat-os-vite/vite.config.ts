@@ -17,7 +17,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, 'index.html'),
-        v2: path.resolve(__dirname, 'v2.html'),
       },
       output: {
         manualChunks(id) {

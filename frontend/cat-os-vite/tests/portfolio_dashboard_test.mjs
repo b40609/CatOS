@@ -1,6 +1,8 @@
 // 2026-12-04：總覽 8888 卡片改讀四大策略帳本。這裡鎖住「拿不到就顯示未取得、不造假」與預覽模式寫入防護。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
 
@@ -297,4 +299,12 @@ test('external 排程 queued_for_daemon 回應正確區分已排入與排程無�
   );
   assert.equal(fallbackWarn.kind, 'warning');
   assert.match(fallbackWarn.text, /背景排程目前沒有心跳/);
+});
+
+test('v2 唯一啟動入口 src/v2/main.tsx 於 mount 前呼叫 installShowcaseWriteGuard()', async () => {
+  const mainSrc = await fs.readFile(path.join(frontend, 'src/v2/main.tsx'), 'utf8');
+  assert.match(mainSrc, /import\s*\{[^}]*\binstallShowcaseWriteGuard\b[^}]*\}\s*from\s*["'][^"']*showcase-write-guard["']/);
+  const callIdx = mainSrc.indexOf('installShowcaseWriteGuard()');
+  const mountIdx = mainSrc.indexOf('ReactDOM.createRoot');
+  assert.ok(callIdx >= 0 && mountIdx > callIdx, 'installShowcaseWriteGuard() 必須在 ReactDOM.createRoot 前執行');
 });

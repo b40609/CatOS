@@ -1,12 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { init, dispose, type Chart, type KLineData } from "klinecharts";
 import { Layers, RotateCcw } from "lucide-react";
-import {
-  ACCENT_PALETTE,
-  COLOR_CONVENTIONS,
-  SURFACE_PALETTE,
-  usePersonalOs,
-} from "@/state/personalOsStore";
+import { resolveV2ChartPalette, useV2ThemeStore } from "@/v2/store/v2ThemeStore";
 import type { TradeItem } from "@/adapters/research-api-adapter";
 import { cn } from "@/lib/utils";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
@@ -20,7 +15,7 @@ export interface StrategyKlineChartProps {
 
 /**
  * 基於 Apache-2.0 開源 KLineChart v10 的互動式回測軌跡視圖：
- * - 所有顏色均由 PersonalOs 主題動態注入，零寫死色碼。
+ * - 所有顏色均由 v2ThemeStore 動態注入，零寫死色碼。
  * - 提供「基準參考線（價位上還在的）」與「成交標記（已經發生的）」雙層開關。
  * - 嚴格依真實回測 equityCurve 與 trades 繪製，不虛構未提供的 OHLC 盤中價。
  */
@@ -37,13 +32,8 @@ export function StrategyKlineChart({
   const [showReferenceLine, setShowReferenceLine] = useState(true);
   const [showTradeMarkers, setShowTradeMarkers] = useState(true);
 
-  const surfaceTone = usePersonalOs((s) => s.surfaceTone);
-  const accentColor = usePersonalOs((s) => s.accentColor);
-  const colorConvention = usePersonalOs((s) => s.colorConvention);
-
-  const surface = SURFACE_PALETTE[surfaceTone] || SURFACE_PALETTE.noir;
-  const accent = ACCENT_PALETTE[accentColor] || ACCENT_PALETTE.cyan;
-  const conv = COLOR_CONVENTIONS[colorConvention] || COLOR_CONVENTIONS["green-up"];
+  const themeConfig = useV2ThemeStore((s) => s.config);
+  const palette = useMemo(() => resolveV2ChartPalette(themeConfig), [themeConfig]);
 
   // 依真實權益曲線點轉換成 KLineChart v10 序列（相鄰點建構 open/close，誠實呈現權益變動）
   const bars = useMemo<KLineData[]>(() => {
@@ -125,30 +115,30 @@ export function StrategyKlineChart({
       candle: {
         type: chartType,
         bar: {
-          upColor: conv.upHex,
-          downColor: conv.downHex,
-          noChangeColor: "#94a3b8",
-          upBorderColor: conv.upHex,
-          downBorderColor: conv.downHex,
-          noChangeBorderColor: "#94a3b8",
-          upWickColor: conv.upHex,
-          downWickColor: conv.downHex,
-          noChangeWickColor: "#94a3b8",
+          upColor: palette.upHex,
+          downColor: palette.downHex,
+          noChangeColor: palette.mutedHex,
+          upBorderColor: palette.upHex,
+          downBorderColor: palette.downHex,
+          noChangeBorderColor: palette.mutedHex,
+          upWickColor: palette.upHex,
+          downWickColor: palette.downHex,
+          noChangeWickColor: palette.mutedHex,
         },
         area: {
           lineSize: 2,
-          lineColor: accent.hex,
+          lineColor: palette.accentHex,
           smooth: false,
           value: "close",
           backgroundColor: [
-            { offset: 0, color: `${accent.hex}05` },
-            { offset: 1, color: `${accent.hex}38` },
+            { offset: 0, color: `${palette.accentHex}05` },
+            { offset: 1, color: `${palette.accentHex}38` },
           ],
           point: {
             show: true,
-            color: accent.hex,
+            color: palette.accentHex,
             radius: 3,
-            rippleColor: `${accent.hex}44`,
+            rippleColor: `${palette.accentHex}44`,
             rippleRadius: 6,
             animation: false,
             animationDuration: 0,
@@ -156,13 +146,13 @@ export function StrategyKlineChart({
         },
         priceMark: {
           show: true,
-          high: { show: true, color: conv.upHex, textSize: 10 },
-          low: { show: true, color: conv.downHex, textSize: 10 },
+          high: { show: true, color: palette.upHex, textSize: 10 },
+          low: { show: true, color: palette.downHex, textSize: 10 },
           last: {
             show: true,
-            upColor: conv.upHex,
-            downColor: conv.downHex,
-            noChangeColor: accent.hex,
+            upColor: palette.upHex,
+            downColor: palette.downHex,
+            noChangeColor: palette.accentHex,
             line: { show: true, style: "dashed", dashedValue: [4, 4], size: 1 },
           },
         },
@@ -171,50 +161,50 @@ export function StrategyKlineChart({
           showType: "standard",
           title: {
             show: true,
-            color: "#e2e8f0",
+            color: palette.fgHex,
             size: 11,
           },
           legend: {
-            color: "#94a3b8",
+            color: palette.mutedHex,
             size: 11,
           },
         },
       },
       xAxis: {
         axisLine: { show: true, color: "rgba(255,255,255,0.12)", size: 1 },
-        tickText: { show: true, color: "#94a3b8", size: 10 },
+        tickText: { show: true, color: palette.mutedHex, size: 10 },
         tickLine: { show: true, color: "rgba(255,255,255,0.12)", size: 1, length: 3 },
       },
       yAxis: {
         axisLine: { show: true, color: "rgba(255,255,255,0.12)", size: 1 },
-        tickText: { show: true, color: "#94a3b8", size: 10 },
+        tickText: { show: true, color: palette.mutedHex, size: 10 },
         tickLine: { show: true, color: "rgba(255,255,255,0.12)", size: 1, length: 3 },
       },
       crosshair: {
         show: true,
         horizontal: {
           show: true,
-          line: { show: true, style: "dashed", color: accent.hex, size: 1 },
+          line: { show: true, style: "dashed", color: palette.accentHex, size: 1 },
           text: {
             show: true,
-            color: accent.foreground,
-            backgroundColor: accent.hex,
+            color: palette.accentInk,
+            backgroundColor: palette.accentHex,
             size: 10,
           },
         },
         vertical: {
           show: true,
-          line: { show: true, style: "dashed", color: accent.hex, size: 1 },
+          line: { show: true, style: "dashed", color: palette.accentHex, size: 1 },
           text: {
             show: true,
-            color: accent.foreground,
-            backgroundColor: accent.hex,
+            color: palette.accentInk,
+            backgroundColor: palette.accentHex,
             size: 10,
           },
         },
       },
     });
-  }, [chartType, surface, accent, conv]);
+  }, [chartType, palette]);
 
   // 餵入真實回測數據與更新雙組疊層（基準參考線 vs 成交標記）
   useEffect(() => {
@@ -243,14 +233,14 @@ export function StrategyKlineChart({
         points: [{ timestamp: bars[0].timestamp, value: parsedInitialEquity }],
         styles: {
           line: {
-            color: accent.hex,
+            color: palette.accentHex,
             size: 1,
             style: "dashed",
             dashedValue: [4, 4],
           },
           text: {
-            color: accent.foreground,
-            backgroundColor: accent.hex,
+            color: palette.accentInk,
+            backgroundColor: palette.accentHex,
             size: 10,
           },
         },
@@ -274,7 +264,7 @@ export function StrategyKlineChart({
           }
         }
         const isBuy = !String(tr.quantity).trim().startsWith("-");
-        const tagColor = isBuy ? conv.upHex : conv.downHex;
+        const tagColor = isBuy ? palette.upHex : palette.downHex;
         chart.createOverlay({
           name: "simpleAnnotation",
           lock: true,
@@ -297,7 +287,7 @@ export function StrategyKlineChart({
         });
       }
     }
-  }, [bars, trades, parsedInitialEquity, showReferenceLine, showTradeMarkers, symbol, accent, conv]);
+  }, [bars, trades, parsedInitialEquity, showReferenceLine, showTradeMarkers, symbol, palette]);
 
   const handleResetView = () => {
     chartRef.current?.scrollToRealTime(150);
@@ -378,11 +368,11 @@ export function StrategyKlineChart({
         </V2Tooltip>
       </div>
 
-      {/* KLineChart Canvas 容器（底色跟隨 OS 個人化） */}
+      {/* KLineChart Canvas 容器（底色跟隨 v2 主題） */}
       <div
         ref={containerRef}
         className="h-[260px] w-full rounded border border-border/70 overflow-hidden"
-        style={{ backgroundColor: surface.bg }}
+        style={{ backgroundColor: palette.bgHex }}
       />
 
       <p className="text-t1 font-mono text-muted-foreground">

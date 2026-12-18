@@ -2,7 +2,7 @@ import { cleanRoutePath } from "@/lib/route-prefetch";
 
 export type RouteEnvScope = "account" | "strategies" | "risk" | "research" | "market" | "system";
 
-const ACCOUNT_PATHS = new Set(["/", "/performance", "/review", "/account"]);
+const ACCOUNT_PATHS = new Set(["/", "/performance", "/review"]);
 const STRATEGY_PATHS = new Set(["/strategies", "/demo-bot", "/bots"]);
 const RISK_PATHS = new Set(["/risk", "/live", "/logs"]);
 const RESEARCH_PATHS = new Set([
@@ -22,8 +22,6 @@ const MARKET_PATHS = new Set([
   "/macro",
   "/derivatives",
   "/us-stocks",
-  "/flows",
-  "/news",
 ]);
 
 /**
