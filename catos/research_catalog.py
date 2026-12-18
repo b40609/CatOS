@@ -422,8 +422,8 @@ def validate_request(value):
     if warmup >= dataset.bars:
         raise ValueError(f"warmup_bars: must leave evaluation bars in the {dataset.bars}-bar dataset")
     quantity = decimal_string(params["quantity"], "quantity", positive=True)
-    if quantity > Decimal("1000") or quantity % Decimal("1"):
-        raise ValueError("quantity: whole contracts in [1, 1000] required")
+    if quantity > Decimal("1000000") or quantity % Decimal("1"):
+        raise ValueError("quantity: whole contracts in [1, 1000000] required")
     balance = decimal_string(value["initial_balance"], "initial_balance", positive=True)
     if balance > Decimal("1000000000"):
         raise ValueError("initial_balance: maximum 1000000000 USDT")
@@ -791,8 +791,8 @@ def validate_check_request(value):
     if params[spec.lookback] > MAX_CHECK_LOOKBACK:
         raise ValueError(f"{spec.lookback}: the check covers windows up to {MAX_CHECK_LOOKBACK} bars")
     quantity = decimal_string(value.get("quantity", "1"), "quantity", positive=True)
-    if quantity > Decimal("1000") or quantity % Decimal("1"):
-        raise ValueError("quantity: whole contracts in [1, 1000] required")
+    if quantity > Decimal("1000000") or quantity % Decimal("1"):
+        raise ValueError("quantity: whole contracts in [1, 1000000] required")
     timeframe_ms = value.get("timeframe_ms")
     if timeframe_ms is not None and (type(timeframe_ms) is not int or timeframe_ms not in strategy_folder.CHECK_TIMEFRAMES_MS):
         raise ValueError("timeframe_ms: unsupported check timeframe")

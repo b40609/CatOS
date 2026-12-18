@@ -271,18 +271,15 @@ def resolve_deployment(config, *, approvals_path=None):
     profile = record["profile"]
     if spec.origin == "folder":
         # The chain only checked this record's shape (strategy_approvals._recorded_profile).
-        # Once the files are the approved ones, the profile gets the full check against them.
-        try:
-            artifact = research_catalog.load_strategy_manifest(spec)  # re-read and re-hashed now
-        except ValueError as exc:
-            raise RegistryError(str(exc)) from None
-        if ((artifact["artifact_id"], artifact["version"]) != (config.strategy_id, config.strategy_artifact)
-                or artifact["sha256"] != record["source_sha256"] or artifact["entry"] != record["entry"]):
+        # `bot_strategy` just read and hashed the folder files from disk; verify they still
+        # match the approved record, then validate the profile reusing the same loaded `bot`.
+        if ((spec.strategy_id, spec.version) != (config.strategy_id, config.strategy_artifact)
+                or spec.sha256 != record["source_sha256"] or spec.entry != record["entry"]):
             raise RegistryError("deployment_manifest_mismatch")
         if spec.manifest_sha256 != record["manifest_sha256"]:
             raise RegistryError("deployment_manifest_changed")
         try:
-            strategy_approvals.validate_profile(profile)
+            strategy_approvals.validate_profile(profile, bot=bot)
         except (strategy_approvals.ApprovalError, ValueError) as exc:
             raise RegistryError(str(exc)) from None
     names = [name for name, _, _ in spec.parameters]

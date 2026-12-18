@@ -986,7 +986,7 @@ function BacktestPage() {
 
               <div className="space-y-1">
                 <Label className="text-t2 text-muted-foreground">
-                    {strategy?.sizing === "vol_target" ? "合約數量上限 (quantity: 1~1000，合約數量依權益與波動計算)" : "下單合約數量 (quantity: 1~1000)"}
+                    {strategy?.sizing === "vol_target" ? "合約數量上限 (quantity: 1~1000000，合約數量依權益與波動計算)" : "下單合約數量 (quantity: 1~1000000)"}
                   </Label>
                 <Input
                   type="text"

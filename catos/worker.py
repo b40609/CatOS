@@ -32,6 +32,8 @@ def run(reader, writer):
         # the same); re-checked before and after every bar below.
         registered = strategy_registry.resolve_deployment(config)
         strategy = registered.instantiate_deployment(config.deployment)
+        if isinstance(strategy, research.Strategy):
+            research.bind_contract_spec(strategy, config.contract)
         for bar in history:  # checkpoint v2: restore state by warm-up re-feed
             if research._call(strategy.update_indicators, bar) is not None:
                 raise ipc.ProtocolError("indicator update must not produce an intent")
