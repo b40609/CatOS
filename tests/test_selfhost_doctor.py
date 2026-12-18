@@ -21,6 +21,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
+import warnings
 
 from catos import intel_radar, okx_demo
 from catos_lite import okx_demo_broker, portfolio_daemon, portfolio_runtime
@@ -263,8 +264,10 @@ class Credentials(_Base):
                 environ = {name: str(value) for name, value in ((doctor.SINGLE_KEY_ENV, single_env),
                                                                 (doctor.PORTFOLIO_KEY_ENV, portfolio_env)) if value}
                 plan = doctor.credential_plan(self.probe(environ=environ))
-                with mock.patch.dict("os.environ", environ), mock.patch.object(Path, "home", lambda: self.home):
-                    for name in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV):
+                with mock.patch.dict("os.environ", environ), mock.patch.object(Path, "home", lambda: self.home), \
+                        warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    for name in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV, doctor.DISABLE_DESKTOP_KEY_FALLBACK_ENV):
                         if name not in environ:
                             os.environ.pop(name, None)
                     expected = {"single": okx_demo.credentials_path(),
@@ -272,6 +275,69 @@ class Credentials(_Base):
                 self.assertEqual({key: source.path for key, source in plan.items()}, expected, (present, environ))
                 compared += 1
         self.assertEqual(compared, 16 * 9)
+
+    def test_disable_desktop_key_fallback_matches_both_engines_on_every_layout_without_opening_files(self):
+        files = [self.home / ".catos" / "okx-demo-portfolio.json", self.home / ".catos" / "okx-demo-portfolio.txt",
+                 self.home / ".catos" / "okx-demo.json", self.home / "Desktop" / "OKX_API.txt"]
+        there, gone = _touch(self.tmp / "vault" / "there.json", SECRET.encode()), self.tmp / "vault" / "gone.json"
+        guarded = {str(p.resolve()).lower() for p in (*files, there, gone)}
+        opened = []
+        real_open, real_io_open = Path.open, io.open
+
+        def path_open(this, *args, **kwargs):
+            if str(Path(this).resolve()).lower() in guarded:
+                opened.append(str(this))
+            return real_open(this, *args, **kwargs)
+
+        def io_open(file, *args, **kwargs):
+            if isinstance(file, (str, Path)) and str(Path(file).resolve()).lower() in guarded:
+                opened.append(str(file))
+            return real_io_open(file, *args, **kwargs)
+
+        compared = 0
+        with mock.patch.object(Path, "open", path_open), mock.patch("builtins.open", io_open), \
+                mock.patch("io.open", io_open), warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            for disable_val in ("1", "true", "0"):
+                for present in itertools.product((False, True), repeat=len(files)):
+                    for path, wanted in zip(files, present, strict=True):
+                        if wanted:
+                            if not path.exists():
+                                path.parent.mkdir(parents=True, exist_ok=True)
+                                with real_io_open(path, "wb") as fh:
+                                    fh.write(SECRET.encode())
+                        else:
+                            path.unlink(missing_ok=True)
+                    for single_env, portfolio_env in itertools.product((None, there, gone), repeat=2):
+                        environ = {doctor.DISABLE_DESKTOP_KEY_FALLBACK_ENV: disable_val}
+                        for name, value in ((doctor.SINGLE_KEY_ENV, single_env),
+                                            (doctor.PORTFOLIO_KEY_ENV, portfolio_env)):
+                            if value:
+                                environ[name] = str(value)
+                        plan = doctor.credential_plan(self.probe(environ=environ))
+                        with mock.patch.dict("os.environ", environ), mock.patch.object(Path, "home", lambda: self.home):
+                            for name in (doctor.SINGLE_KEY_ENV, doctor.PORTFOLIO_KEY_ENV):
+                                if name not in environ:
+                                    os.environ.pop(name, None)
+                            expected = {"single": okx_demo.credentials_path(),
+                                        "portfolio": okx_demo_broker.resolve_credentials_path()}
+                        self.assertEqual({k: s.path for k, s in plan.items()}, expected, (disable_val, present, environ))
+                        compared += 1
+            # 當組合已有 ~/.catos/okx-demo-portfolio.json 且設了 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1 時，單幣不再讀桌面檔，自檢轉為 OK
+            for p in files:
+                p.unlink(missing_ok=True)
+            for p in (self.home / ".catos" / "okx-demo-portfolio.json", self.home / "Desktop" / "OKX_API.txt"):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with real_io_open(p, "wb") as fh:
+                    fh.write(SECRET.encode())
+            strict_check = doctor.check_credentials(
+                self.probe(environ={doctor.DISABLE_DESKTOP_KEY_FALLBACK_ENV: "1"})
+            )
+            self.assertEqual(strict_check.status, doctor.OK)
+            self.assertIn("單幣 Bot：沒有金鑰檔", strict_check.detail)
+            self.assertNotIn("桌面", strict_check.detail)
+        self.assertEqual(compared, 3 * 16 * 9)
+        self.assertEqual(opened, [])
 
     def test_credential_files_are_never_opened(self):
         self.ready_repo()

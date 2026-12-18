@@ -50,6 +50,7 @@ FETCH_COMMAND = (r".venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py
 # catos_lite/ledger.py: fewer than 380 common days (six 4H bars each) falls back to the built-in sample.
 MIN_DAYS, BARS_PER_DAY = 380, 6
 SINGLE_KEY_ENV, PORTFOLIO_KEY_ENV = "CATOS_OKX_DEMO_CREDENTIALS", "CATOS_PORTFOLIO_DEMO_CREDENTIALS"
+DISABLE_DESKTOP_KEY_FALLBACK_ENV = "CATOS_DISABLE_DESKTOP_KEY_FALLBACK"
 SCHEDULER_MODE_ENV, DAEMON_TASK = "CATOS_PORTFOLIO_SCHEDULER_MODE", "CatOS-Portfolio-Daemon"
 
 # Windows Scheduled Tasks CatOS can register, with the command that registers each one.
@@ -260,14 +261,19 @@ def credential_plan(probe):
     """
     by_label = {source.label: source for source in credential_sources(probe)}
     primary, desktop = by_label["~/.catos/okx-demo.json"], by_label["桌面的 OKX_API.txt"]
-    single = by_label.get(f"環境變數 {SINGLE_KEY_ENV} 指到的檔案")
+    desktop_disabled = probe.env(DISABLE_DESKTOP_KEY_FALLBACK_ENV).strip().lower() in ("1", "true")
+    single_env = by_label.get(f"環境變數 {SINGLE_KEY_ENV} 指到的檔案")
+    single = single_env
     if single is None:
-        single = desktop if not primary.exists() and desktop.exists() else primary
+        single = desktop if (not desktop_disabled and not primary.exists() and desktop.exists()) else primary
     dedicated = [by_label["~/.catos/okx-demo-portfolio.json"], by_label["~/.catos/okx-demo-portfolio.txt"]]
     portfolio = by_label.get(f"環境變數 {PORTFOLIO_KEY_ENV} 指到的檔案")
     if portfolio is None:
+        legacy_single = single_env if single_env is not None else (
+            desktop if not primary.exists() and desktop.exists() else primary
+        )
         portfolio = next((source for source in dedicated if source.exists()),
-                         single if single.exists() else dedicated[0])
+                         legacy_single if legacy_single.exists() else dedicated[0])
     return {"single": single, "portfolio": portfolio}
 
 

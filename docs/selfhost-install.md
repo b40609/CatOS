@@ -73,16 +73,16 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 找檔的順序（自檢會告訴你兩邊實際用到哪一個檔）：
 
 - 設了環境變數就只認它指的檔。檔案不在也不會改找別的位置，模擬盤會連不上。
-- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`。
-- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的那一個檔。
+- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`（設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1` 或 `true` 可停用單幣引擎的桌面明文回退，供對外發布與嚴格模式使用；預設回退時會發出單次警告提醒將檔案搬至 `.catos\okx-demo.json`，絕不讀取或輸出金鑰內容）。
+- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的預設路徑順序（組合引擎於 2026-12-18 觀察期凍結結束後再統一對齊停用開關）。
 
-桌面上的 `OKX_API.txt` 是原作者自己的習慣。桌面常被雲端硬碟同步，建議用 `.catos` 底下的位置。注意只放組合專用檔時，單幣 Bot 仍會去讀桌面那個檔；自檢看到任何一邊用到桌面檔都會提醒。
+桌面上的 `OKX_API.txt` 是原作者自己的習慣。桌面常被雲端硬碟同步，建議用 `.catos` 底下的位置。注意只放組合專用檔時，若未設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1`，單幣 Bot 仍會去讀桌面那個檔；自檢看到任何一邊用到桌面檔都會提醒。
 
 ## 告警
 
 出狀況時 CatOS 會跳這台電腦的 Windows 通知。要有人登入桌面才看得到；鎖定畫面或勿擾模式下不一定看得到。
 
-手機告警目前只有一條路：經 OmniKeep（原作者的另一個自架工具）轉發，設定檔是 `%USERPROFILE%\.catos\owner-alert.json`，格式見 README「OKX 模擬盤」。沒有 OmniKeep 的話就沒有手機告警，請自己定時看介面的系統事件。
+手機告警目前只有一條路：經 OmniKeep（原作者的另一個自架工具）轉發，設定檔是 `%USERPROFILE%\.catos\owner-alert.json`，格式見 README「OKX 模擬盤」。沒有 OmniKeep 的話就沒有手機告警，請自己定時看介面的系統事件（2026-12-10 定案：非 OmniKeep 的通用手機通知管道，如使用者自備 Telegram Bot，列為 2026-12-18 後擴充路線）。
 
 ## 排程（選用）
 
@@ -90,7 +90,7 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 
 | 排程 | 做什麼 | 註冊指令 |
 | --- | --- | --- |
-| `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task` |
+| `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task`（可加 `--soak-start-day YYYY-MM-DD`） |
 | `CatOS-IntelRadar-Scan-5m` | 每 5 分鐘掃描公開行情情報 | `.venv\Scripts\python.exe -m catos.intel_radar install-task` |
 | `CatOS-Portfolio-Daemon`（進階，先看下面的說明） | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
 | `CatOS-DemoBot-Guardian-5m`、`CatOS-DemoBot-Autostart-5m`、`CatOS-DemoBot-Run` | 單幣模擬盤 Bot 的監看與自動接續 | 目前沒有註冊指令，要照 README「OKX 模擬盤」的排程表在工作排程器手動建立 |
@@ -99,12 +99,14 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 - `--logon-type s4u` 可以不登入就跑、也不存密碼，但註冊時要用系統管理員身分開終端機。
 - 排程停用（Disabled）時不會執行，自檢會列出來。
 - **`CatOS-Portfolio-Daemon` 和 `start.bat` 預設模式不能並用。** `start.bat` 啟動的 8770 預設自己排程組合調倉（內嵌模式），並占住 `outputs\core-portfolio\scheduler.lock`；這時獨立排程行程一啟動就會因為拿不到鎖而結束（結束碼 3），等於沒裝。要用獨立排程行程，啟動 8770 之前先設環境變數 `CATOS_PORTFOLIO_SCHEDULER_MODE=external`（例如 `setx CATOS_PORTFOLIO_SCHEDULER_MODE external` 後重開終端機再執行 `start.bat`）。一般使用不需要它：用預設的內嵌模式就會每天調倉，差別只在關掉 8770 視窗後調倉也跟著停。
-- **看門狗的「第幾天」是照原作者的起算日（2026-12-04）算的，排程版目前改不了。** `--soak-start-day YYYY-MM-DD` 只對手動執行有效（`tools\portfolio_soak_guard.py --once --soak-start-day ...`）；`--install-task` 註冊的排程不會帶這個參數。受影響的是每日對帳紀錄裡的「第幾天」欄位與「14 天觀察期達標」通知；每 10 分鐘的檢查本身不受影響。
-- 單幣 Bot 的自動接續只認 repo 內建的那一份部署設定（`catos/deployment_profiles/core-tsmom-1d-btc-5k.json`），目前不能換成自己的。
+- **看門狗的起算日（`--soak-start-day`）在註冊排程時一併寫入。** 執行 `--install-task` 時若未指定 `--soak-start-day`，會自動把**註冊當日的台北日期（`YYYY-MM-DD`）**寫入排程動作參數（`-B tools\portfolio_soak_guard.py --once --soak-start-day <YYYY-MM-DD>`），不再落回原作者的 `2026-12-04`；需要指定特定起算日時可執行 `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task --soak-start-day 2026-12-10`。
+- 單幣 Bot 的自動接續（`tools/demo_bot_autostart.py`）只認 repo 內建的那一份核准部署設定（`catos/deployment_profiles/core-tsmom-1d-btc-5k.json`），不能換成自己的（2026-12-10 定案維持寫死核准檔，避免放寬自動接續授權範圍）。
 
-## 目前的限制
+## 目前的限制與已定案邊界（2026-12-10 定案）
 
-- **只能本機開。** 服務只聽 `127.0.0.1:8770`，沒有登入機制，從手機或別台電腦連不進來。請不要自己架反向代理把它開到區域網路或網際網路：介面上有啟動、停止與調倉的按鈕，任何連得到的人都能按。
-- **時間固定用台北時間（UTC+8）。** 日損的切日（00:00）與組合每日調倉（08:05）都是台北時間。在其他時區可以照常使用，介面與紀錄裡的「每日」請自己換算。
+- **只能本機開，Tailscale 等反向代理不收進 repo（盤點 #2，2026-12-10 定案）。** 服務只聽 `127.0.0.1:8770`，沒有登入機制，從手機或別台電腦連不進來。請不要自己架反向代理或將無驗證的控制 API 暴露到整個 tailnet、區域網路或網際網路：介面上有啟動、停止與調倉的按鈕，任何連得到的人都能按。
+- **非 OmniKeep 通用手機通知列為 2026-12-18 後擴充路線（盤點 #4，2026-12-10 定案）。** 現行版本僅提供本機 Windows 通知與選用的 OmniKeep 轉發；通用外部通知管道將於 2026-12-18 觀察期結束後另行規劃。
+- **單幣自動接續維持寫死核准部署設定檔（盤點 #6，2026-12-10 定案）。** `tools/demo_bot_autostart.py` 僅限接續內建核准檔，不開放外部參數化。
+- **切日與調倉維持固定台北時間 UTC+8（盤點 #11，2026-12-10 定案）。** 日損的切日（00:00）與組合每日調倉（08:05）固定用台北時間（改切日時區屬風控語意變更，維持不變）。在其他時區可以照常使用，介面與紀錄裡的「每日」請自己換算。
 - **一台電腦一個使用者、一組金鑰。** 帳本、核准紀錄與 Kill-Switch 都是單一份，沒有多帳號。
 - **介面偏好存在瀏覽器裡。** 主題、版面與追蹤清單換瀏覽器或清除網站資料後要重設。

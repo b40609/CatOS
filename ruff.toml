@@ -1,0 +1,33 @@
+# CatOS Ruff lint configuration (Python 3.11+, Windows-first, Decimal-string convention)
+target-version = "py311"
+line-length = 120
+
+exclude = [
+    ".git",
+    ".ruff_cache",
+    ".venv",
+    "data",
+    "dist",
+    "node_modules",
+    "outputs",
+]
+
+[lint]
+select = [
+    "E4",
+    "E7",
+    "E9",
+    "F",
+    "W",
+    "B",
+]
+ignore = [
+    "E402",  # tools/ and tests/ insert repo/tools into sys.path before project imports
+    "E731",  # short lambda helpers in test doubles
+    "E741",  # concise mathematical/loop variable names in strategy & analytics modules
+    "B008",  # FastAPI endpoints use Depends()/Query()/Body() in parameter defaults
+    "B009",  # cross-platform subprocess flag lookups via getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    "B017",  # existing unit tests using assertRaises(Exception)
+    "B023",  # existing loop-bound closures in test helpers
+    "B905",  # adjacent-pair zip(xs, xs[1:]) idioms across candle/series checks
+]
