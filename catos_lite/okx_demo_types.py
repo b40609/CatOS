@@ -268,11 +268,13 @@ def resolve_credentials_path() -> Path:
         return portfolio_txt
     # 與 catos/okx_demo.py credentials_path() 相同順序（保留組合引擎獨立尋址契約；底層解析與簽名共用 catos.okx_shared）
     main_raw = os.environ.get("CATOS_OKX_DEMO_CREDENTIALS")
-    candidates = (
-        [Path(main_raw)]
-        if main_raw
-        else [Path.home() / ".catos" / "okx-demo.json", Path.home() / "Desktop" / "OKX_API.txt"]
-    )
+    desktop_disabled = os.environ.get("CATOS_DISABLE_DESKTOP_KEY_FALLBACK", "").strip().lower() in ("1", "true")
+    if main_raw:
+        candidates = [Path(main_raw)]
+    elif desktop_disabled:
+        candidates = [Path.home() / ".catos" / "okx-demo.json"]
+    else:
+        candidates = [Path.home() / ".catos" / "okx-demo.json", Path.home() / "Desktop" / "OKX_API.txt"]
     for main_path in candidates:
         if main_path.exists():
             return main_path
@@ -341,7 +343,7 @@ def _parse_text_credentials(text: str, path: Path) -> list[DemoCredentials]:
         sets = parse_text_credential_dicts(text, path)
     except CredentialParseError as exc:
         _raise_broker_cred_error(exc, path)
-        raise AssertionError("unreachable")  # pragma: no cover
+        raise AssertionError("unreachable") from None  # pragma: no cover
     return [DemoCredentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 
@@ -359,7 +361,7 @@ def load_demo_credential_sets(path: Path | None = None) -> tuple[list[DemoCreden
         sets = parse_credential_bytes(raw, resolved)
     except CredentialParseError as exc:
         _raise_broker_cred_error(exc, resolved)
-        raise AssertionError("unreachable")  # pragma: no cover
+        raise AssertionError("unreachable") from None  # pragma: no cover
     return [DemoCredentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets], resolved
 
 

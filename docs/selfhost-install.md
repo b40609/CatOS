@@ -73,8 +73,8 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 找檔的順序（自檢會告訴你兩邊實際用到哪一個檔）：
 
 - 設了環境變數就只認它指的檔。檔案不在也不會改找別的位置，模擬盤會連不上。
-- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`（設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1` 或 `true` 可停用單幣引擎的桌面明文回退，供對外發布與嚴格模式使用；預設回退時會發出單次警告提醒將檔案搬至 `.catos\okx-demo.json`，絕不讀取或輸出金鑰內容）。
-- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的預設路徑順序（組合引擎於 2026-12-18 觀察期凍結結束後再統一對齊停用開關）。
+- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`（設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1` 或 `true` 可停用桌面明文回退，供對外發布與嚴格模式使用；預設回退時會發出單次警告提醒將檔案搬至 `.catos\okx-demo.json`，絕不讀取或輸出金鑰內容）。
+- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的預設路徑順序（已於 2026-12-18 統一對齊 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK` 停用開關）。
 
 桌面上的 `OKX_API.txt` 是原作者自己的習慣。桌面常被雲端硬碟同步，建議用 `.catos` 底下的位置。注意只放組合專用檔時，若未設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1`，單幣 Bot 仍會去讀桌面那個檔；自檢看到任何一邊用到桌面檔都會提醒。
 

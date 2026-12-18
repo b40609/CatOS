@@ -269,11 +269,8 @@ def credential_plan(probe):
     dedicated = [by_label["~/.catos/okx-demo-portfolio.json"], by_label["~/.catos/okx-demo-portfolio.txt"]]
     portfolio = by_label.get(f"環境變數 {PORTFOLIO_KEY_ENV} 指到的檔案")
     if portfolio is None:
-        legacy_single = single_env if single_env is not None else (
-            desktop if not primary.exists() and desktop.exists() else primary
-        )
         portfolio = next((source for source in dedicated if source.exists()),
-                         legacy_single if legacy_single.exists() else dedicated[0])
+                         single if single.exists() else dedicated[0])
     return {"single": single, "portfolio": portfolio}
 
 
