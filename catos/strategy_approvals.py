@@ -174,7 +174,7 @@ def _common_profile_fields(value):
         raise ApprovalError("profile_exact_fields_required")
     if value["schema"] != PROFILE_SCHEMA or type(value["schema_version"]) is not int or value["schema_version"] != 1:
         raise ApprovalError("profile_schema_mismatch")
-    _decimal(value["quantity"], "quantity", Decimal("1"), Decimal("1000"), whole=True)
+    _decimal(value["quantity"], "quantity", Decimal("1"), Decimal("1000000"), whole=True)
     if type(value["inst_id"]) is not str or _INST_ID.fullmatch(value["inst_id"]) is None:
         raise ApprovalError("profile_inst_id_invalid")
     if type(value["timeframe_ms"]) is not int or value["timeframe_ms"] not in TIMEFRAMES_MS:
@@ -211,10 +211,11 @@ def _recorded_profile(value):
         raise ApprovalError("profile_warmup_bars_invalid")
 
 
-def validate_profile(value):
+def validate_profile(value, *, bot=None):
     """The approval unit against its strategy as it is now; every field present and canonical (fail closed)."""
     _common_profile_fields(value)
-    bot = bot_strategy(value["strategy_id"], value["version"])
+    if bot is None:
+        bot = bot_strategy(value["strategy_id"], value["version"])
     try:
         spec = bot.research
     except ValueError as error:
@@ -304,8 +305,12 @@ def _check_record(record, prev):
         raise ApprovalError("approval_profile_identity_mismatch")
 
 
-def read_records(path=None):
-    """Every record in order; any doubt about the file raises (fail closed)."""
+_CHAIN_CACHE_MAX = 32
+_CHAIN_CACHE: dict[tuple[str, str], list[dict]] = {}
+
+
+def _read_records_cached(path=None):
+    """Internal cached reader; callers MUST NOT mutate returned records."""
     path = approvals_path() if path is None else Path(path)
     if path.is_symlink():
         raise ApprovalError("approval_file_symlink_rejected")
@@ -322,6 +327,10 @@ def read_records(path=None):
         return []
     if not raw.endswith(b"\n"):
         raise ApprovalError("approval_file_truncated")
+    cache_key = (os.path.abspath(str(path)), _sha256(raw))
+    cached = _CHAIN_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     records = []
     prev = GENESIS
     approved = set()
@@ -342,22 +351,34 @@ def read_records(path=None):
         if len(records) > MAX_RECORDS:
             raise ApprovalError("approval_record_limit")
         prev = _sha256(line + b"\n")
+    if len(_CHAIN_CACHE) >= _CHAIN_CACHE_MAX:
+        _CHAIN_CACHE.clear()
+    _CHAIN_CACHE[cache_key] = records
     return records
+
+
+def read_records(path=None):
+    """Every record in order; any doubt about the file raises (fail closed)."""
+    import copy
+
+    return copy.deepcopy(_read_records_cached(path))
 
 
 def active_approval(approval_id, path=None):
     """The approve record with this id, unless it was revoked; else ApprovalError."""
+    import copy
+
     if type(approval_id) is not str or _RECORD_ID.fullmatch(approval_id) is None:
         raise ApprovalError("approval_id_invalid")
     found = None
-    for record in read_records(path):
+    for record in _read_records_cached(path):
         if record["action"] == "approve" and record["record_id"] == approval_id:
             found = record
         elif record["action"] == "revoke" and record["approval_id"] == approval_id:
             raise ApprovalError("approval_revoked")
     if found is None:
         raise ApprovalError("approval_not_found")
-    return found
+    return copy.deepcopy(found)
 
 
 def active_approvals(path=None):

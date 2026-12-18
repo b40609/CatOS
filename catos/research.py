@@ -162,6 +162,13 @@ class Strategy(ABC):
     def update_indicators(self, bar: Candle) -> None:
         pass
 
+    _contract_spec: ContractSpec | None = None
+
+    @property
+    def contract_spec(self) -> ContractSpec | None:
+        """Read-only ContractSpec injected by the engine (backtest / check / worker)."""
+        return self._contract_spec
+
     @property
     def ready(self) -> bool:
         return True
@@ -169,6 +176,16 @@ class Strategy(ABC):
     @abstractmethod
     def on_bar(self, bar: Candle, account: AccountView) -> Decimal | None:
         pass
+
+
+def bind_contract_spec(strategy: Strategy, contract: ContractSpec) -> Strategy:
+    """Attach the read-only ContractSpec to a fresh Strategy instance without altering __init__."""
+    if not isinstance(strategy, Strategy):
+        raise TypeError("strategy must be a Strategy")
+    if not isinstance(contract, ContractSpec):
+        raise TypeError("contract must be a ContractSpec")
+    strategy._contract_spec = contract
+    return strategy
 
 
 @dataclass(frozen=True)
@@ -605,6 +622,7 @@ def backtest(
         instance = _call(strategy)
         if not isinstance(instance, Strategy):
             raise TypeError("strategy factory must return a Strategy")
+        bind_contract_spec(instance, config.contract)
         for bar in bars[:warmup_bars]:
             if _call(instance.update_indicators, bar) is not None:
                 raise ValueError("update_indicators must return None, never an intent")

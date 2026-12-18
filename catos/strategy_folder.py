@@ -239,21 +239,66 @@ def _source_problems(tree, entry):
     return problems
 
 
+_LOAD_CACHE_MAX = 64
+_LOAD_CACHE: dict[tuple[str, str, str, str], FolderStrategy] = {}
+
+
+def _clone_folder_strategy(spec: FolderStrategy) -> FolderStrategy:
+    """Return a fresh FolderStrategy copy so callers mutating dict fields cannot poison the cache."""
+    return FolderStrategy(
+        strategy_id=spec.strategy_id,
+        version=spec.version,
+        entry=spec.entry,
+        sha256=spec.sha256,
+        files=spec.files,
+        manifest=spec.manifest,
+        artifact_provenance=dict(spec.artifact_provenance),
+        name=spec.name,
+        parameters=spec.parameters,
+        lookback=spec.lookback,
+        preset={"parameters": dict(spec.preset["parameters"]), "quantity": spec.preset["quantity"],
+                "warmup_days": spec.preset["warmup_days"]},
+        constraints=spec.constraints,
+        base=spec.base,
+        description=spec.description,
+        entry_class=spec.entry_class,
+        manifest_sha256=spec.manifest_sha256,
+        defaults=dict(spec.defaults),
+    )
+
+
 def load(strategy_id):
     """The folder strategy as it is on disk now; StrategyFolderError explains what is wrong."""
     if type(strategy_id) is not str or not STRATEGY_ID.fullmatch(strategy_id):
         raise StrategyFolderError("folder name must be 2-48 lowercase letters, digits or -, starting with a letter")
+    base = home()
     directory = folder_root() / strategy_id
     manifest_path = directory / MANIFEST_NAME
     source_path = directory / SOURCE_NAME
     raw_manifest = _read(manifest_path, MAX_MANIFEST_BYTES, "strategy.json")
+    manifest_sha = _sha256(raw_manifest)
+    # Fast path (Phase 2 P1-1): if both files exist on disk with identical raw-byte SHA-256 to a
+    # previously validated FolderStrategy, skip redundant JSON + AST re-parsing while preserving
+    # 100% fail-closed detection on any 1-byte disk edit, symlink, or deletion.
+    try:
+        source = _read(source_path, MAX_SOURCE_BYTES, "strategy.py")
+    except StrategyFolderError:
+        source = None
+    if source is not None:
+        source_sha = _sha256(source)
+        cache_key = (str(base.resolve()), strategy_id, manifest_sha, source_sha)
+        cached = _LOAD_CACHE.get(cache_key)
+        if cached is not None:
+            return _clone_folder_strategy(cached)
     try:
         text = raw_manifest.decode("utf-8")
     except UnicodeDecodeError:
         raise StrategyFolderError("strategy.json: must be UTF-8") from None
     value = _strict_json(text)
     parameters, defaults, constraints = _manifest(value, strategy_id)
-    source = _read(source_path, MAX_SOURCE_BYTES, "strategy.py")
+    if source is None:
+        source = _read(source_path, MAX_SOURCE_BYTES, "strategy.py")
+        source_sha = _sha256(source)
     try:
         tree = ast.parse(source.decode("utf-8"), filename=f"{FOLDER}/{strategy_id}/{SOURCE_NAME}")
     except UnicodeDecodeError:
@@ -264,13 +309,18 @@ def load(strategy_id):
     if problems:
         raise StrategyFolderError("strategy.py: " + "; ".join(problems[:5]))
     relative = f"{FOLDER}/{strategy_id}/{SOURCE_NAME}"
-    return FolderStrategy(
+    loaded = FolderStrategy(
         strategy_id=strategy_id, version=value["version"], entry=f"{relative}:{value['entry']}",
-        sha256=source_hash([(relative, _sha256(source))]), files=(relative,), manifest=manifest_path,
+        sha256=source_hash([(relative, source_sha)]), files=(relative,), manifest=manifest_path,
         artifact_provenance=dict(PROVENANCE), name=value["name"], parameters=parameters,
         lookback=value["lookback"], preset={"parameters": dict(defaults), "quantity": "1", "warmup_days": 0},
-        constraints=constraints, base=home(), description=value["description"],
-        entry_class=value["entry"], manifest_sha256=_sha256(raw_manifest), defaults=defaults)
+        constraints=constraints, base=base, description=value["description"],
+        entry_class=value["entry"], manifest_sha256=manifest_sha, defaults=defaults)
+    cache_key = (str(base.resolve()), strategy_id, manifest_sha, source_sha)
+    if len(_LOAD_CACHE) >= _LOAD_CACHE_MAX:
+        _LOAD_CACHE.clear()
+    _LOAD_CACHE[cache_key] = _clone_folder_strategy(loaded)
+    return loaded
 
 
 def discover(reserved=()):
@@ -520,7 +570,7 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
         scale_tag = f"（尺度 {scale_name}）" if len(tried_runs) > 1 else ""
         evaluation = run_bars[lookback:]
         views = run_first.equity_curve[1:]
-        reference = factory()
+        reference = research.bind_contract_spec(factory(), config.contract)
         for step_count, bar in enumerate(run_bars[:lookback], start=1):
             research._call(reference.update_indicators, bar)
             ready = research._ready(reference)
@@ -556,7 +606,7 @@ def check(spec, strategy_class, parameters, quantity, *, timeframe_ms=CHECK_TIME
                 failed = True
                 break
             checked += 1
-            restarted = factory()
+            restarted = research.bind_contract_spec(factory(), config.contract)
             start = lookback + index
             for bar in run_bars[start - lookback:start]:
                 research._call(restarted.update_indicators, bar)

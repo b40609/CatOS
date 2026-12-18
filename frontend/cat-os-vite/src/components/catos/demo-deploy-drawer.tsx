@@ -322,7 +322,7 @@ export function DemoDeployDrawer({
     if (!profile) return;
     const cleaned = raw.replace(/[^0-9]/g, "");
     if (!cleaned) return;
-    const n = Math.min(1000, Math.max(1, Number.parseInt(cleaned, 10)));
+    const n = Math.min(1000000, Math.max(1, Number.parseInt(cleaned, 10)));
     setPreflight(null);
     setSelectedPresetId("custom");
     setProfile({ ...profile, quantity: String(n) });
@@ -640,7 +640,7 @@ export function DemoDeployDrawer({
                     <input
                       type="number"
                       min={1}
-                      max={1000}
+                      max={1000000}
                       step={1}
                       value={profile.quantity}
                       onChange={(e) => updateQuantity(e.target.value)}

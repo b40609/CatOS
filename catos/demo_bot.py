@@ -95,7 +95,11 @@ READ_RETRY_MS = 600_000    # ten minutes of backoff before an ordinary read stop
 FLATTEN_READ_MS = 120_000  # about two minutes while flattening
 HEARTBEAT_S = 60
 INTRABAR_CHECK_MS = 60_000
-AUTHORIZED_INSTRUMENTS = frozenset({"BTC-USDT-SWAP"})  # M1 agent decision: one contract only
+# 2026-12-02 authorized 10 USDT-SWAP universe (single-strategy sandbox allowlist; Phase 2 P1-3).
+AUTHORIZED_INSTRUMENTS = frozenset({
+    "BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP", "XRP-USDT-SWAP", "DOGE-USDT-SWAP",
+    "ADA-USDT-SWAP", "LINK-USDT-SWAP", "AVAX-USDT-SWAP", "BNB-USDT-SWAP", "TRX-USDT-SWAP",
+})
 RESUME_CANDLES = 299      # one OKX market/candles page: the longest gap a resume bridges
 RESUME_QUERY_ROUNDS = 10  # uncertain orders left by the stopped run are queried this many times
 ACCOUNT_SCHEMA = "catos.okx-demo-account"
