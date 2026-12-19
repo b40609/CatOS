@@ -1488,6 +1488,7 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
         return {
             "ts": _iso(_now_utc()),
             "equity_usdt": str(round(total_eq, 2)),
+            "equity_usdt_exact": str(total_eq),
             "avail_usdt": str(round(_d(usdt.get("availBal")) or _d(usdt.get("availEq")), 2)),
             "imr_usdt": str(round(imr, 2)),
             "mmr_usdt": str(round(_d(top.get("mmr")), 2)),

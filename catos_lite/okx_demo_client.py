@@ -224,7 +224,7 @@ class OkxDemoBroker:
                     lot_sz=_dec(r.get("lotSz"), D("0.0001")),
                     min_sz=_dec(r.get("minSz"), D("0.0001")),
                     tick_sz=_dec(r.get("tickSz"), D("0.0001")),
-                    state=str(r.get("state") or "live").strip().lower(),
+                    state=str(r.get("state") or "").strip().lower(),
                     exp_time=str(r.get("expTime") or "").strip(),
                 )
         return {k: self._specs[k] for k in sorted(want) if k in self._specs}

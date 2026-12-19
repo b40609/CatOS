@@ -17,6 +17,7 @@ from .tail_guard import (
     check_instrument_tail_restriction,
     is_alt_swap,
     is_valid_funding_info,
+    is_valid_instrument_spec,
 )
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
@@ -473,7 +474,12 @@ def execute_demo_rebalance(
             is_res, r_list = check_instrument_tail_restriction(
                 iid, spec, finfo, neg_funding_alert_pct=config.alt_short_neg_funding_alert_pct
             )
-            valid_clear = spec is not None and err_msg is None and is_valid_funding_info(finfo) and not is_res
+            valid_clear = (
+                is_valid_instrument_spec(spec)
+                and err_msg is None
+                and is_valid_funding_info(finfo)
+                and not is_res
+            )
             if is_res:
                 new_tg_reasons[iid] = r_list
                 blocked_short_insts.add(iid)
@@ -566,7 +572,36 @@ def execute_demo_rebalance(
         soft_latched=block_inc,
         hard_latched=False,
     )
-    outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate)
+    def _live_health_check(live_eq: Decimal) -> bool:
+        """F05: re-evaluate cumulative drawdown on the exact snapshot reconcile_targets trades against."""
+        nonlocal health_red_latched, hm_now
+        hm_live = compute_health_status(
+            store.kv_get("equity_curve_v1") or [],
+            current_equity=live_eq,
+            existing_state=hm_now,
+            multiplier=eff_mult,
+            red_mdd_factor=config.health_red_mdd_factor,
+            now_utc=now_utc,
+            daily_history=store.kv_get(DAILY_EQUITY_KV) or [],
+        )
+        latched = bool(hm_live.get("red_latched", False))
+        if latched and not health_red_latched and not dry_run:
+            store.kv_set_and_bump_rev(
+                {HEALTH_MONITOR_KV: hm_live},
+                event=(
+                    "error",
+                    f"送單前最新快照觸發分級監控紅燈煞車：{hm_live['reason']}",
+                    {"kind": "health_red_latched", "dd_pct": hm_live["current_dd_pct"], "red_line_pct": hm_live["red_line_pct"]},
+                ),
+            )
+        hm_now = hm_live
+        if latched:
+            health_red_latched = True
+        return health_red_latched
+
+    outcome = reconcile_targets(
+        broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check
+    )
     for o in outcome.executed_orders:
         store.record_order(o)
     if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
@@ -597,9 +632,11 @@ def execute_demo_rebalance(
         iid for iid, cur_n in held_dir_after.items()
         if alt_short_cap_usdt > ZERO and is_alt_swap(iid) and cur_n < -alt_short_cap_usdt
     )
-    # B12 (id=51 fix): verify actual fill totals & terminal states of every required cap reduction.
-    # A chase whose maker leg canceled but market chase filled counts as done; any rejected/partial/unknown
-    # reduction OR any post-trade breach (total OR single-coin altcoin) MUST stay at level='error'.
+    # B12 (id=51 fix, F10): verify actual fill totals & terminal states of every required cap reduction.
+    # A chase whose maker leg canceled but market chase filled to within 1% of a lot counts as done;
+    # any non-terminal order (UNKNOWN/PARTIAL/LIVE/SUBMITTING), any missing tradable size, OR any
+    # post-trade breach (total OR single-coin altcoin) MUST stay at level='error'.
+    terminal_states = frozenset({"FILLED", "CANCELED", "REJECTED"})
     forced = cap_insts | frozenset(over_cap_insts) | frozenset(alt_over_cap_insts)
     failed_reduces: list[str] = []
     if not dry_run:
@@ -609,16 +646,22 @@ def execute_demo_rebalance(
             eff_fq = max(prev_row[2], o.filled_qty) if prev_row is not None else o.filled_qty
             seen_exec[o.cl_ord_id] = (o.inst_id, o.side, eff_fq, o.state)
         filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
-        unknown_insts: set[str] = set()
+        non_terminal_insts: set[str] = set()
         for iid, side, fq, st in seen_exec.values():
             filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
-            if st == "UNKNOWN":
-                unknown_insts.add(iid)
+            if st not in terminal_states:
+                non_terminal_insts.add(iid)
         for po in outcome.planned_orders:
             if not po.is_reduce or po.inst_id not in forced:
                 continue
             filled = filled_by_inst_side.get((po.inst_id, po.side), ZERO)
-            if po.inst_id in unknown_insts or filled < po.qty * D("0.9999"):
+            spec = specs.get(po.inst_id)
+            if spec is not None:
+                step = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+                tol_qty = max(D("1e-12"), step * D("0.01"))
+            else:
+                tol_qty = D("1e-8")
+            if po.inst_id in non_terminal_insts or (filled + tol_qty) < po.qty:
                 failed_reduces.append(
                     f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(po.qty, 8)})"
                 )
@@ -688,12 +731,16 @@ def execute_demo_rebalance(
                     {"kind": "short_cap_breach_unavoidable", **{k: v for k, v in short_cap.items() if k != "short_cap_breach_unavoidable"}},
                 )
         elif short_cap_blocked_only and not dry_run:
-            store.log_event(
-                "info",
-                f"總空頭上限 {config.max_total_short_pct}% 已壓回（{round(held_short_after, 2)} U <= {round(short_cap_usdt, 2)} U），"
-                f"並擋下新增空頭（{', '.join(short_cap_blocked_only)}）",
-                {"kind": "short_cap_blocked_new", **short_cap},
-            )
+            if short_cap.get("held_over_cap") or held_over_cap:
+                msg = (
+                    f"總空頭上限 {config.max_total_short_pct}% 已壓回（{round(held_short_after, 2)} U <= {round(short_cap_usdt, 2)} U），"
+                    f"並擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
+                )
+            else:
+                msg = (
+                    f"山寨空頭尾部防線／上限已擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
+                )
+            store.log_event("info", msg, {"kind": "short_cap_blocked_new", **short_cap})
     if not dry_run:  # R2-B2: a dry run leaves no event behind
         store.log_event(
             "error" if outcome.halted else "info",

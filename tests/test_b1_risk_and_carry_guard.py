@@ -662,6 +662,147 @@ class AltShortTailGuardTests(unittest.TestCase):
             self.assertEqual(len(daily), 1)
             self.assertEqual(daily[0][1], "50000")
 
+    def test_r2_f01_to_f10_regressions(self):
+        cfg = LitePortfolioConfig()
+        s, w, a = "BTC-USDT", "BTC-USDT-SWAP", "SOL-USDT-SWAP"
+        sid = "xsmom_14d_stagger7"
+        carry = "carry_3_spot_swap"
+
+        # F01: overlap shrink where SWAP is buffered must NOT sell SPOT alone
+        b1 = _OverlapStubBroker(positions={s: D("0.04"), w: D("-0.14")}, marks={s: D("50000"), w: D("50000")}, spot_fill_ratio=D("1"))
+        ts1 = [
+            TargetAllocation(w, D("-5000"), "TAKER", "directional_3core"),
+            TargetAllocation(s, D("1500"), "MAKER_CHASE", carry),
+            TargetAllocation(w, D("-1500"), "MAKER_CHASE", carry),
+        ]
+        r1 = reconcile_targets(b1, ts1, config=ReconcileConfig(run_key="f01", buffer_pct=D("0.12"), min_trade_usdt=D("5")), risk_state=RiskState("2026-12-19", D("50000")))
+        self.assertEqual(b1.placed, [])
+        self.assertIn("BTC-USDT:hedge_spot_sell_blocked_would_add_short", r1.skipped)
+
+        # F02: pure paired carry close under red latch where SWAP buyback REJECTED must NOT sell SPOT
+        b2 = _OverlapStubBroker(positions={s: D("0.04"), w: D("-0.04")}, marks={s: D("50000"), w: D("50000")}, spot_fill_ratio=D("1"))
+        b2.place_post_only = lambda **k: OrderResult(k["cl_ord_id"], k["inst_id"], k["side"], "post_only", k["qty"], ZERO, D("50000"), ZERO, "REJECTED") if k["inst_id"] == w else _OverlapStubBroker.place_post_only(b2, **k)
+        b2.place_market = lambda **k: OrderResult(k["cl_ord_id"], k["inst_id"], k["side"], "market", k["qty"], ZERO, D("50000"), ZERO, "REJECTED") if k["inst_id"] == w else _OverlapStubBroker.place_market(b2, **k)
+        ts2 = [TargetAllocation(s, D("1000"), "MAKER_CHASE", carry), TargetAllocation(w, D("-1000"), "MAKER_CHASE", carry)]
+        r2 = reconcile_targets(b2, ts2, config=ReconcileConfig(run_key="f02", buffer_pct=D("0.12"), min_trade_usdt=D("5")), risk_state=RiskState("2026-12-19", D("50000"), soft_latched=True))
+        self.assertIn("BTC-USDT:carry_close_swap_unfilled_blocked_spot_sell", r2.skipped)
+        self.assertEqual([o for o in r2.executed_orders if o.inst_id == s], [])
+
+        # F03: green-light transfer after SWAP buyback fills must sell full 0.04 SPOT
+        b3 = _OverlapStubBroker(positions={s: D("0.04"), w: D("-0.04")}, marks={s: D("50000"), w: D("50000")}, spot_fill_ratio=D("1"))
+        r3 = reconcile_targets(b3, [TargetAllocation(w, D("-1000"), "TAKER", "directional_3core")], config=ReconcileConfig(run_key="f03", buffer_pct=D("0.12"), min_trade_usdt=D("5")), risk_state=RiskState("2026-12-19", D("50000")))
+        net3 = D("0.04") + D("-0.04") + sum(o.filled_qty * (1 if o.side == "buy" else -1) for o in r3.executed_orders)
+        self.assertEqual(net3, D("-0.02"))
+        self.assertEqual(r3.skipped, [])
+
+        # F04: refresh_account compares exact unrounded equity (8600.499 -> 13.99501% > 13.995% -> red)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rt = PortfolioRuntime(project_root=root, work_dir=root / "work", kill_switch_path=root / "ks.jsonl")
+            sender = FakeOkxDemoSender(equity_usdt="8600.499")
+            br = OkxDemoBroker(DemoCredentials("k", "s", "p"), sender=sender, post_only_wait_s=0.0)
+            rt.connect_demo = lambda: (br, None)
+            rt.demo_store.kv_set(HEALTH_MONITOR_KV, {"hwm_equity_exact": "10000", "baseline_mdd_pct": "9.33"})
+            v = rt.refresh_account()
+            self.assertEqual(v["equity_usdt"], "8600.50")
+            self.assertEqual(rt.demo_store.kv_get(HEALTH_MONITOR_KV)["tier"], "red")
+
+        # F05: late equity drop between pre-check and reconcile_targets MUST latch red and block new BTC short
+        snap = _fresh_real_snapshot(MarketSeriesStore(data_dir=Path("__nonexistent__")))
+        cfg_r = LitePortfolioConfig(carry_spot_pct=ZERO, max_total_short_pct=D("35"), single_coin_dir_cap_pct=D("50"))
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            sender = FakeOkxDemoSender(equity_usdt="61000")
+            br = OkxDemoBroker(DemoCredentials("k", "s", "p"), sender=sender, post_only_wait_s=0.0)
+            st = DemoExecutionStore(Path(td))
+            st.kv_set(HEALTH_MONITOR_KV, compute_health_status([], current_equity=D("61000"), existing_state={"hwm_equity": "70000"}, multiplier=D("1")))
+
+            def _builder(_eq, _marks):
+                sender.equity_usdt = "60000"
+                return ({"xsmom_14d_stagger7": {w: D("-5000")}}, {w: "TAKER"}, [], {"no_buffer_insts": {w}, "short_cap": {"cap_usdt": "21000"}})
+
+            res5 = execute_demo_rebalance(br, st, config=cfg_r, market_snap=snap, virtual_targets_builder=_builder)
+            self.assertTrue(res5["health_red_latched"])
+            self.assertTrue(st.kv_get(HEALTH_MONITOR_KV)["red_latched"])
+            self.assertEqual(sender.positions_contracts, {})
+
+        # F06/F07/F09: missing spec state keeps restriction; missing current 4H bar waits; full reconcile persists shares
+        now = datetime(2026, 12, 19, 0, 5, tzinfo=UTC)
+        bar = latest_closed_4h_boundary_ms(now)
+
+        def _rt(td: str):
+            root = Path(td)
+            rt = PortfolioRuntime(project_root=root, work_dir=root / "work", kill_switch_path=root / "ks.jsonl")
+            st = rt.demo_store
+            st.record_order(OrderResult("seed", a, "sell", "market", D("10"), D("10"), D("100"), ZERO, "FILLED"))
+            save_instances(st, _instances(cfg, **{sid: {"state": "running", "last_qty": {a: "-10"}}}))
+            st.kv_set(ALT_SHORT_ENTRIES_KV, {a: {"entry_px": "100", "source": "seeded_from_avg_px", "opened_at": "2026-12-18T12:00:00Z", "qty": "-10"}})
+            b = mock.Mock()
+            b.get_snapshot.return_value = mock.Mock(positions_qty={a: D("-10")}, mark_prices={a: D("100")})
+            b.get_raw_positions.return_value = [{"instId": a, "avgPx": "100"}]
+            b.load_instruments.return_value = {a: InstrumentSpec(a, "SWAP", D("1"), D("0.1"), D("0.1"), D("0.01"), state="live", exp_time="")}
+            b.get_funding_rate_info.return_value = {"interval_hours": "8", "funding_rate_pct": "0.01"}
+            b.get_closed_4h_bars.return_value = [{"open_time_ms": bar, "close": "120"}]
+            b.place_market.side_effect = lambda **kw: OrderResult(kw["cl_ord_id"], a, "buy", "market", kw["qty"], kw["qty"], D("120"), ZERO, "FILLED")
+            rt.connect_demo = lambda: (b, None)
+            rt._refresh_after_trade = lambda: None
+            return rt, st, b
+
+        with tempfile.TemporaryDirectory() as td:
+            rt, st, b = _rt(td)
+            st.kv_set(TAIL_GUARD_STATUS_KV, {"restricted_reasons": {a: ["instrument_state:suspend"]}, "restricted_insts": [a]})
+            b.get_closed_4h_bars.return_value = [{"open_time_ms": bar, "close": "100"}]
+            px_dummy = mock.Mock(_specs={}, _request=lambda *args, **kw: [{"instId": a, "ctVal": "1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01"}])
+            b.load_instruments.return_value = OkxDemoBroker.load_instruments(px_dummy, [a])
+            r6 = rt.check_tail_guard(now_utc=now)
+            self.assertEqual(r6["restricted_insts"], [a])
+            self.assertEqual(r6["stale_insts"], [a])
+
+        with tempfile.TemporaryDirectory() as td:
+            rt, st, b = _rt(td)
+            b.get_closed_4h_bars.return_value = [{"open_time_ms": bar - 14400000, "close": "120"}]
+            r7 = rt.check_tail_guard(now_utc=now)
+            self.assertEqual(r7["inst_states"][a], "waiting_data")
+            self.assertFalse(r7["all_boundary_ready"])
+            self.assertEqual(r7["actions"], [])
+
+        with tempfile.TemporaryDirectory() as td:
+            rt, st, b = _rt(td)
+            b.place_market.side_effect = lambda **kw: OrderResult(kw["cl_ord_id"], a, "buy", "market", D("10"), D("4"), D("120"), ZERO, "PARTIAL")
+            cid = rt.check_tail_guard(now_utc=now)["actions"][0]["cl_ord_id"]
+            b.get_order.return_value = OrderResult(cid, a, "buy", "market", D("10"), D("10"), D("120"), ZERO, "FILLED")
+            b.get_snapshot.return_value.positions_qty[a] = ZERO
+            r9 = rt.check_tail_guard(now_utc=now + timedelta(seconds=30))
+            self.assertTrue(r9["all_boundary_ready"])
+            self.assertEqual(st.get_owned_positions_qty(), {})
+            self.assertEqual(load_instances(st, cfg)[sid]["last_qty"], {})
+            self.assertFalse(bool(st.kv_get(ALT_SHORT_ENTRIES_KV).get(a, {}).get("pending_cl_ord_id")))
+
+        # F08: quantity add while avg_px missing marks provisional and upgrades on next valid avg_px
+        ent = sync_alt_short_entries(None, {a: D("-10")}, avg_prices={a: D("100")}, mark_prices={a: D("120")}, now_utc=now - timedelta(hours=3))
+        ent = sync_alt_short_entries(ent, {a: D("-20")}, avg_prices={}, mark_prices={a: D("120")}, now_utc=now - timedelta(hours=2))
+        self.assertTrue(ent[a]["degraded"])
+        ent = sync_alt_short_entries(ent, {a: D("-20")}, avg_prices={a: D("90")}, mark_prices={a: D("120")}, now_utc=now - timedelta(hours=1))
+        self.assertEqual(ent[a]["entry_px"], "90")
+        self.assertFalse(ent[a]["degraded"])
+        self.assertEqual(len(evaluate_alt_short_4h_stops({a: D("-20")}, ent, {a: [{"open_time_ms": bar, "close": "105"}]}, expected_boundary_ms=bar)), 1)
+
+        # F10: 999.9/1000 PARTIAL MUST stay error (no 99.99% false pass)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            sender = FakeOkxDemoSender(equity_usdt="500000")
+            br = OkxDemoBroker(DemoCredentials("k", "s", "p"), sender=sender, post_only_wait_s=0.0)
+            st = DemoExecutionStore(Path(td))
+            sender.positions_contracts[a] = D("-1000")
+            st.record_order(OrderResult("seed", a, "sell", "market", D("1000"), D("1000"), D("200"), ZERO, "FILLED"))
+            br.place_market = lambda **k: OrderResult(k["cl_ord_id"], a, "buy", "market", k["qty"], D("999.9"), D("200"), ZERO, "PARTIAL")
+            res10 = execute_demo_rebalance(
+                br, st, config=cfg_r, market_snap=snap,
+                virtual_targets_builder=lambda eq, _m: ({sid: {w: D("-5000")}}, {w: "TAKER"}, [], {"no_buffer_insts": {w}, "short_cap": {"cap_usdt": str(eq * D("0.35"))}}),
+            )
+            self.assertTrue(res10["short_cap_breach_unavoidable"])
+            events10 = st.get_history(limit=10)["events"]
+            self.assertTrue(any(e["level"] == "error" for e in events10))
+            self.assertFalse(any(e["level"] == "info" and "已壓回" in e["title"] for e in events10))
+
 
 class Id51ShortCapLogLevelTests(unittest.TestCase):
     def test_blocked_new_short_after_cap_restored_logs_info_not_error(self):

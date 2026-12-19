@@ -58,6 +58,13 @@ def _parse_iso_ms(ts: Any) -> int | None:
         return None
 
 
+def is_valid_instrument_spec(spec: Any | None) -> bool:
+    """True only when instrument spec exists and carries an explicit non-empty ``state`` (F06)."""
+    if spec is None:
+        return False
+    return bool(str(getattr(spec, "state", "") or "").strip())
+
+
 def is_valid_funding_info(funding_info: dict[str, Any] | None) -> bool:
     """True only when funding-rate response contains usable interval and rate fields."""
     if not isinstance(funding_info, dict):
@@ -227,13 +234,15 @@ def sync_alt_short_entries(
             rec = dict(cur)
             prev_src = str(cur.get("source") or "")
             prev_qty = _d(cur.get("qty"))
+            qty_changed = prev_qty != qty
             is_prov = bool(cur.get("is_provisional")) or prev_src == "seeded_from_mark_px"
-            if avg_px > ZERO and (is_prov or prev_qty != qty):
+            if avg_px > ZERO and (is_prov or qty_changed):
                 rec["entry_px"] = str(avg_px)
                 rec["source"] = "seeded_from_avg_px"
                 rec["is_provisional"] = False
                 rec["degraded"] = False
-            elif avg_px <= ZERO and is_prov:
+            elif avg_px <= ZERO and (is_prov or qty_changed):
+                # F08: quantity changed while avg_px is temporarily missing -> mark provisional until avg_px recovers.
                 rec["is_provisional"] = True
                 rec["degraded"] = True
             else:
@@ -296,7 +305,7 @@ def evaluate_alt_short_4h_stops(
                 close_px = _d(b.get("close"))
                 if bar_ms <= 0 or close_px <= ZERO:
                     continue
-                if expected_boundary_ms is not None and bar_ms > expected_boundary_ms:
+                if expected_boundary_ms is not None and bar_ms != expected_boundary_ms:
                     continue
                 if opened_ms is not None and (bar_ms + FOUR_HOURS_MS) <= opened_ms:
                     continue

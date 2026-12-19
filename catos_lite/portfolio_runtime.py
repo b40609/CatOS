@@ -78,6 +78,7 @@ from .tail_guard import (
     evaluate_alt_short_4h_stops,
     is_alt_swap,
     is_valid_funding_info,
+    is_valid_instrument_spec,
     latest_closed_4h_boundary_ms,
     sync_alt_short_entries,
 )
@@ -292,8 +293,9 @@ class PortfolioRuntime:
         """Caller holds the exec lock and has checked ``rev`` is current."""
         cfg = self.config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-        # so the day baseline is fixed within 5 minutes of 00:00 and a hard-line breach latches at once.
-        eq = D(str(view.get("equity_usdt") or "0"))
+        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
+        eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
+        eq = D(eq_exact_s)
         if eq > ZERO:
             risk = store.get_or_update_risk_state(
                 eq,
@@ -314,7 +316,7 @@ class PortfolioRuntime:
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
-        curve = _equity_curve_with(store, view["equity_usdt"])
+        curve = _equity_curve_with(store, eq_exact_s)
         kv_updates: dict[str, Any] = {ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}
         # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
         if eq > ZERO:
@@ -579,8 +581,9 @@ class PortfolioRuntime:
                         lq[inst_id] = str(new_q)
                     instances[sid]["last_qty"] = lq
 
-            # B11: reconcile any unresolved orders FIRST and sync incremental fills into strategy shares.
+            # B11 (F09): reconcile any unresolved orders FIRST and sync incremental fills into strategy shares.
             entries: dict[str, Any] = dict(store.kv_get(ALT_SHORT_ENTRIES_KV) or {})
+            reconciled_dirty = False
             unresolved_before = store.get_unresolved_orders()
             if unresolved_before:
                 reconcile_unresolved_demo_orders(broker, store, record=True, cancel_resting=False)
@@ -603,11 +606,13 @@ class PortfolioRuntime:
                         ent = dict(ent)
                         ent["pending_applied_qty"] = str(new_fq)
                         entries[iid] = ent
+                        reconciled_dirty = True
                     if str(row.get("state") or "") in ("FILLED", "CANCELED", "REJECTED"):
                         ent = dict(ent)
                         ent.pop("pending_cl_ord_id", None)
                         ent.pop("pending_applied_qty", None)
                         entries[iid] = ent
+                        reconciled_dirty = True
             pending_insts = {str(u.get("inst_id")) for u in store.get_unresolved_orders() if u.get("inst_id")}
 
             prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}
@@ -633,7 +638,21 @@ class PortfolioRuntime:
                     "last_actions": [],
                     "halted": False,
                 }
-                store.kv_set(TAIL_GUARD_STATUS_KV, status)
+                if reconciled_dirty or entries:
+                    # F09: always persist reconciled share reductions & cleared pending markers before returning.
+                    pruned_entries = {
+                        k: v for k, v in entries.items()
+                        if k in pending_insts and isinstance(v, dict) and v.get("pending_cl_ord_id")
+                    }
+                    store.kv_set_many(
+                        {
+                            INSTANCE_KV: instances,
+                            ALT_SHORT_ENTRIES_KV: pruned_entries,
+                            TAIL_GUARD_STATUS_KV: status,
+                        }
+                    )
+                else:
+                    store.kv_set(TAIL_GUARD_STATUS_KV, status)
                 return {"ok": True, "actions": [], **status}
 
             specs = broker.load_instruments(eval_insts) or {}
@@ -687,11 +706,16 @@ class PortfolioRuntime:
                     funding_info,
                     neg_funding_alert_pct=cfg.alt_short_neg_funding_alert_pct,
                 )
-                valid_clear = (not funding_err) and spec is not None and is_valid_funding_info(funding_info) and not is_res
+                valid_clear = (
+                    (not funding_err)
+                    and is_valid_instrument_spec(spec)
+                    and is_valid_funding_info(funding_info)
+                    and not is_res
+                )
                 if is_res:
                     restricted_reasons[inst_id] = r_list
                 elif not valid_clear and inst_id in prev_reasons:
-                    # B08: never drop an existing restriction on missing/failed live data.
+                    # B08/F06: never drop an existing restriction on missing/failed funding or missing spec state.
                     restricted_reasons[inst_id] = list(prev_reasons[inst_id])
                     stale_insts.append(inst_id)
 
@@ -712,11 +736,12 @@ class PortfolioRuntime:
                 except (DemoBrokerError, OSError):
                     bars = []
                     bars_err = True
-                closed_4h[inst_id] = bars
                 max_bar_ms = max((int(b.get("open_time_ms") or 0) for b in bars), default=0)
                 if bars_err or max_bar_ms < expected_boundary_ms:
+                    # F07: do NOT evaluate stale prior-window bars when current 4H close bar is missing.
                     inst_states[inst_id] = "waiting_data"
                 else:
+                    closed_4h[inst_id] = bars
                     inst_states[inst_id] = "evaluated"
 
             stops = evaluate_alt_short_4h_stops(
@@ -769,7 +794,9 @@ class PortfolioRuntime:
                 if res.state == "FILLED":
                     if inst_id in stop_by_inst and inst_id in entries:
                         entries[inst_id]["last_stopped_bar_ms"] = stop_by_inst[inst_id]["bar_ms"]
-                    inst_states[inst_id] = "completed"
+                    # F07: keep waiting_data if a TAIL_RESTRICTED close fired while the 4H bar was still missing.
+                    if inst_states.get(inst_id) != "waiting_data":
+                        inst_states[inst_id] = "completed"
                 elif res.state == "PARTIAL":
                     if inst_id in entries:
                         entries[inst_id]["pending_cl_ord_id"] = res.cl_ord_id

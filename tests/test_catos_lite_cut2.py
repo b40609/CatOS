@@ -119,22 +119,22 @@ class FakeOkxDemoSender:
         if path == "/api/v5/public/instruments":
             if "instType=SPOT" in target:
                 rows = [
-                    {"instId": "BTC-USDT", "lotSz": "0.00001", "minSz": "0.00001", "tickSz": "0.1"},
-                    {"instId": "DOGE-USDT", "lotSz": "1", "minSz": "1", "tickSz": "0.00001"},
-                    {"instId": "LINK-USDT", "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.001"},
+                    {"instId": "BTC-USDT", "lotSz": "0.00001", "minSz": "0.00001", "tickSz": "0.1", "state": "live"},
+                    {"instId": "DOGE-USDT", "lotSz": "1", "minSz": "1", "tickSz": "0.00001", "state": "live"},
+                    {"instId": "LINK-USDT", "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.001", "state": "live"},
                 ]
             else:
                 rows = [
-                    {"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.1"},
-                    {"instId": "ETH-USDT-SWAP", "ctVal": "0.1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01"},
-                    {"instId": "SOL-USDT-SWAP", "ctVal": "1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01"},
-                    {"instId": "XRP-USDT-SWAP", "ctVal": "100", "lotSz": "1", "minSz": "1", "tickSz": "0.0001"},
-                    {"instId": "DOGE-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001"},
-                    {"instId": "ADA-USDT-SWAP", "ctVal": "100", "lotSz": "1", "minSz": "1", "tickSz": "0.0001"},
-                    {"instId": "LINK-USDT-SWAP", "ctVal": "1", "lotSz": "1", "minSz": "1", "tickSz": "0.001"},
-                    {"instId": "AVAX-USDT-SWAP", "ctVal": "1", "lotSz": "1", "minSz": "1", "tickSz": "0.01"},
-                    {"instId": "TRX-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001"},
-                    {"instId": "BNB-USDT-SWAP", "ctVal": "0.01", "lotSz": "1", "minSz": "1", "tickSz": "0.1"},
+                    {"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.1", "state": "live"},
+                    {"instId": "ETH-USDT-SWAP", "ctVal": "0.1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01", "state": "live"},
+                    {"instId": "SOL-USDT-SWAP", "ctVal": "1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01", "state": "live"},
+                    {"instId": "XRP-USDT-SWAP", "ctVal": "100", "lotSz": "1", "minSz": "1", "tickSz": "0.0001", "state": "live"},
+                    {"instId": "DOGE-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001", "state": "live"},
+                    {"instId": "ADA-USDT-SWAP", "ctVal": "100", "lotSz": "1", "minSz": "1", "tickSz": "0.0001", "state": "live"},
+                    {"instId": "LINK-USDT-SWAP", "ctVal": "1", "lotSz": "1", "minSz": "1", "tickSz": "0.001", "state": "live"},
+                    {"instId": "AVAX-USDT-SWAP", "ctVal": "1", "lotSz": "1", "minSz": "1", "tickSz": "0.01", "state": "live"},
+                    {"instId": "TRX-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001", "state": "live"},
+                    {"instId": "BNB-USDT-SWAP", "ctVal": "0.01", "lotSz": "1", "minSz": "1", "tickSz": "0.1", "state": "live"},
                 ]
             return 200, json.dumps({"code": "0", "msg": "", "data": rows}).encode()
 
