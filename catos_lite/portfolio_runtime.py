@@ -25,6 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .config import DIRECTIONAL_STRATEGY_IDS
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -44,6 +45,13 @@ from .demo_instances import (
     save_instances,
     scheduler_public_status,
 )
+from .health_monitor import (
+    DAILY_EQUITY_KV,
+    HEALTH_MONITOR_KV,
+    compute_health_status,
+    update_daily_equity_history,
+)
+from .broker import make_cl_ord_id
 from .ledger import LitePaperEngine, MarketSeriesStore
 from .okx_demo_broker import (
     DEFAULT_POST_ONLY_ROUNDS,
@@ -51,13 +59,29 @@ from .okx_demo_broker import (
     DemoBrokerError,
     DemoExecutionStore,
     HttpSender,
+    _dec,
+    _next_run_key,
     connect_okx_demo,
+    engine_visible_positions,
     ensure_hard_kill_switch,
     refresh_market_snapshot_from_okx,
 )
+from .okx_demo_reconcile import reconcile_unresolved_demo_orders
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
 from .reconciler import is_kill_switch_engaged
 from .strategy_approval import StrategyApprovalLedger
+from .tail_guard import (
+    ALT_SHORT_ENTRIES_KV,
+    TAIL_GUARD_STATUS_KV,
+    check_instrument_tail_restriction,
+    directional_alt_short_qty,
+    evaluate_alt_short_4h_stops,
+    is_alt_swap,
+    is_valid_funding_info,
+    is_valid_instrument_spec,
+    latest_closed_4h_boundary_ms,
+    sync_alt_short_entries,
+)
 
 D = Decimal
 ZERO = D("0")
@@ -269,8 +293,9 @@ class PortfolioRuntime:
         """Caller holds the exec lock and has checked ``rev`` is current."""
         cfg = self.config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-        # so the day baseline is fixed within 5 minutes of 00:00 and a hard-line breach latches at once.
-        eq = D(str(view.get("equity_usdt") or "0"))
+        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
+        eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
+        eq = D(eq_exact_s)
         if eq > ZERO:
             risk = store.get_or_update_risk_state(
                 eq,
@@ -291,9 +316,58 @@ class PortfolioRuntime:
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
-        curve = _equity_curve_with(store, view["equity_usdt"])
-        # One transaction, conditional on the revision: view, equity curve and instance marks together.
-        if not store.kv_set_if_rev({ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}, rev):
+        curve = _equity_curve_with(store, eq_exact_s)
+        kv_updates: dict[str, Any] = {ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}
+        # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
+        if eq > ZERO:
+            daily_hist = update_daily_equity_history(
+                store.kv_get(DAILY_EQUITY_KV) or [],
+                eq,
+            )
+            kv_updates[DAILY_EQUITY_KV] = daily_hist
+            running_mults = [
+                D(str(instances[sid].get("multiplier") or "1"))
+                for sid in DIRECTIONAL_STRATEGY_IDS
+                if instances.get(sid, {}).get("state") == "running"
+            ]
+            eff_mult = max(running_mults) if running_mults else cfg.directional_multiplier
+            hm = compute_health_status(
+                curve,
+                current_equity=eq,
+                existing_state=store.kv_get(HEALTH_MONITOR_KV),
+                multiplier=eff_mult,
+                red_mdd_factor=cfg.health_red_mdd_factor,
+                daily_history=daily_hist,
+            )
+            kv_updates[HEALTH_MONITOR_KV] = hm
+            view["health_monitor"] = {
+                "tier": hm["tier"],
+                "red_latched": bool(hm["red_latched"]),
+                "current_dd_pct": hm["current_dd_pct"],
+                "red_line_pct": hm["red_line_pct"],
+            }
+            if hm.get("newly_red_latched"):
+                store.log_event(
+                    "error",
+                    f"分級策略監控觸發紅燈煞車：{hm['reason']}",
+                    {"kind": "health_red_latched", "dd_pct": hm["current_dd_pct"], "red_line_pct": hm["red_line_pct"]},
+                )
+        # B1 spec 2.2: keep altcoin directional short entry references aligned with live owned positions.
+        avg_prices = {
+            str(p.get("inst_id")): D(str(p.get("avg_px") or "0"))
+            for p in (view.get("positions") or [])
+            if p.get("inst_id") and D(str(p.get("avg_px") or "0")) > ZERO
+        }
+        mark_prices = {k: D(v) for k, v in (view.get("marks") or {}).items() if D(v) > ZERO}
+        dir_alt_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
+        kv_updates[ALT_SHORT_ENTRIES_KV] = sync_alt_short_entries(
+            store.kv_get(ALT_SHORT_ENTRIES_KV),
+            dir_alt_shorts,
+            avg_prices=avg_prices,
+            mark_prices=mark_prices,
+        )
+        # One transaction, conditional on the revision: view, equity curve, health monitor, entries & marks together.
+        if not store.kv_set_if_rev(kv_updates, rev):
             raise DemoBrokerError("account_state_rev_changed_inside_exec_lock")
 
     def _refresh_after_trade(self) -> None:
@@ -456,7 +530,334 @@ class PortfolioRuntime:
                 trigger, request_entries=list(entries), include_pending=include_pending
             ),
             ensure_hard_kill_switch=self.ensure_hard_kill_switch,
+            check_tail_guard=self.check_tail_guard,
         )
+
+    def check_tail_guard(self, *, wait: float = SCHEDULER_LOCK_WAIT_S, now_utc: datetime | None = None) -> dict[str, Any]:
+        """B1 spec 2.2: check altcoin directional shorts & previously restricted coins for TAIL_RESTRICTED & 4H stop-loss.
+
+        Enforces under ``exec_lock``:
+          - unresolved order reconciliation & per-instrument order-pending block (B11);
+          - per-instrument ownership / unexplained-gap isolation (B11);
+          - never clearing an existing ``TAIL_RESTRICTED`` without valid live evidence (B08);
+          - per-instrument readiness & boundary tracking so timeouts/partial fills retry (B09);
+          - provisional mark-price entry upgrades from trustworthy ``avg_px`` (B10).
+        """
+        with self.exec_section("tail_guard_4h", wait=wait):
+            now_dt = now_utc or datetime.now(UTC)
+            now_s = _iso(now_dt)
+            expected_boundary_ms = latest_closed_4h_boundary_ms(now_dt)
+            store = self.demo_store
+            cfg = self.config()
+            broker, _ = self.connect_demo()
+            broker.bind_store(store)
+            instances = load_instances(store, cfg)
+
+            def _apply_short_reduction(inst_id: str, fill_qty: Decimal) -> None:
+                if fill_qty <= ZERO:
+                    return
+                holders = {
+                    sid: D(str((instances[sid].get("last_qty") or {}).get(inst_id) or "0"))
+                    for sid in DIRECTIONAL_STRATEGY_IDS
+                    if D(str((instances[sid].get("last_qty") or {}).get(inst_id) or "0")) < ZERO
+                }
+                total_short = sum((abs(q) for q in holders.values()), ZERO)
+                if total_short <= ZERO:
+                    return
+                given = ZERO
+                order_sids = sorted(holders)
+                for idx, sid in enumerate(order_sids):
+                    cut = (
+                        min(abs(holders[sid]), fill_qty - given)
+                        if idx == len(order_sids) - 1
+                        else min(abs(holders[sid]), round(fill_qty * abs(holders[sid]) / total_short, 10))
+                    )
+                    given += cut
+                    new_q = holders[sid] + cut
+                    lq = dict(instances[sid].get("last_qty") or {})
+                    if new_q >= ZERO:
+                        lq.pop(inst_id, None)
+                    else:
+                        lq[inst_id] = str(new_q)
+                    instances[sid]["last_qty"] = lq
+
+            # B11 (F09/G01): reconcile any unresolved orders FIRST and IMMEDIATELY persist share reductions
+            # & cleared pending markers before broker.get_snapshot() so a snapshot timeout cannot drop them.
+            entries: dict[str, Any] = dict(store.kv_get(ALT_SHORT_ENTRIES_KV) or {})
+            reconciled_dirty = False
+            unresolved_before = store.get_unresolved_orders()
+            has_pending_marker = any(
+                isinstance(e, dict) and e.get("pending_cl_ord_id") for e in entries.values()
+            )
+            if unresolved_before:
+                reconcile_unresolved_demo_orders(broker, store, record=True, cancel_resting=False)
+            if unresolved_before or has_pending_marker:
+                after_orders_rows = {
+                    str(o.get("cl_ord_id")): o
+                    for o in (store.get_history(limit=200).get("orders") or [])
+                    if o.get("cl_ord_id")
+                }
+                for iid, ent in list(entries.items()):
+                    if not isinstance(ent, dict):
+                        continue
+                    pcid = str(ent.get("pending_cl_ord_id") or "")
+                    if not pcid or pcid not in after_orders_rows:
+                        continue
+                    row = after_orders_rows[pcid]
+                    new_fq = _dec(row.get("filled_qty"), ZERO)
+                    prev_applied = _dec(ent.get("pending_applied_qty"), ZERO)
+                    if new_fq > prev_applied:
+                        _apply_short_reduction(iid, new_fq - prev_applied)
+                        ent = dict(ent)
+                        ent["pending_applied_qty"] = str(new_fq)
+                        entries[iid] = ent
+                        reconciled_dirty = True
+                    if str(row.get("state") or "") in ("FILLED", "CANCELED", "REJECTED"):
+                        ent = dict(ent)
+                        ent.pop("pending_cl_ord_id", None)
+                        ent.pop("pending_applied_qty", None)
+                        entries[iid] = ent
+                        reconciled_dirty = True
+            if reconciled_dirty:
+                # Commit reconciled shares and entry markers atomically BEFORE the next network GET.
+                store.kv_set_many({INSTANCE_KV: instances, ALT_SHORT_ENTRIES_KV: entries})
+                reconciled_dirty = False
+            pending_insts = {str(u.get("inst_id")) for u in store.get_unresolved_orders() if u.get("inst_id")}
+
+            prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}
+            prev_reasons: dict[str, list[str]] = (
+                {str(k): list(v) for k, v in (prev_tg.get("restricted_reasons") or {}).items() if is_alt_swap(str(k)) and v}
+                if isinstance(prev_tg, dict)
+                else {}
+            )
+            snap = broker.get_snapshot()
+            owned = store.get_owned_positions_qty()
+            held_vis = engine_visible_positions(owned, snap.positions_qty)
+            dir_alt_shorts = directional_alt_short_qty(instances, held_vis)
+            eval_insts = sorted(set(dir_alt_shorts) | set(prev_reasons))
+            if not eval_insts:
+                status = {
+                    "restricted_insts": [],
+                    "restricted_reasons": {},
+                    "inst_states": {},
+                    "stale_insts": [],
+                    "isolated_insts": [],
+                    "all_boundary_ready": True,
+                    "last_checked_at": now_s,
+                    "last_actions": [],
+                    "halted": False,
+                }
+                if reconciled_dirty or entries:
+                    # F09: always persist reconciled share reductions & cleared pending markers before returning.
+                    pruned_entries = {
+                        k: v for k, v in entries.items()
+                        if k in pending_insts and isinstance(v, dict) and v.get("pending_cl_ord_id")
+                    }
+                    store.kv_set_many(
+                        {
+                            INSTANCE_KV: instances,
+                            ALT_SHORT_ENTRIES_KV: pruned_entries,
+                            TAIL_GUARD_STATUS_KV: status,
+                        }
+                    )
+                else:
+                    store.kv_set(TAIL_GUARD_STATUS_KV, status)
+                return {"ok": True, "actions": [], **status}
+
+            specs = broker.load_instruments(eval_insts) or {}
+            # B11: per-instrument ownership / unexplained-gap isolation (never touch mismatched instruments).
+            isolated_insts: set[str] = set()
+            for inst_id in eval_insts:
+                if inst_id not in dir_alt_shorts:
+                    continue
+                own_q = owned.get(inst_id, ZERO)
+                act_q = snap.positions_qty.get(inst_id, ZERO)
+                spec = specs.get(inst_id)
+                tol = (spec.lot_sz * spec.ct_val * D("0.01")) if spec is not None else D("1e-8")
+                if abs(act_q - own_q) > tol:
+                    isolated_insts.add(inst_id)
+                    store.log_event(
+                        "error",
+                        f"尾部防線偵測到 {inst_id} 不明倉差（實倉 {act_q} vs 歸屬帳 {own_q}），已隔離不予下單",
+                        {"kind": "tail_guard_isolated_gap", "inst_id": inst_id, "actual": str(act_q), "owned": str(own_q)},
+                    )
+
+            if dir_alt_shorts:
+                raw_pos = broker.get_raw_positions()
+                avg_prices = {
+                    str(r.get("instId")): _dec(r.get("avgPx"), ZERO)
+                    for r in raw_pos or []
+                    if r.get("instId")
+                }
+                entries = sync_alt_short_entries(
+                    entries,
+                    dir_alt_shorts,
+                    avg_prices=avg_prices,
+                    mark_prices=snap.mark_prices,
+                    now_utc=now_dt,
+                )
+            restricted_reasons: dict[str, list[str]] = {}
+            stale_insts: list[str] = []
+            inst_states: dict[str, str] = {}
+            closed_4h: dict[str, list[dict[str, Any]]] = {}
+            for inst_id in eval_insts:
+                funding_info: dict[str, Any] | None = None
+                funding_err = False
+                try:
+                    funding_info = broker.get_funding_rate_info(inst_id)
+                except (DemoBrokerError, OSError):
+                    funding_info = None
+                    funding_err = True
+                spec = specs.get(inst_id)
+                is_res, r_list = check_instrument_tail_restriction(
+                    inst_id,
+                    spec,
+                    funding_info,
+                    neg_funding_alert_pct=cfg.alt_short_neg_funding_alert_pct,
+                )
+                valid_clear = (
+                    (not funding_err)
+                    and is_valid_instrument_spec(spec)
+                    and is_valid_funding_info(funding_info)
+                    and not is_res
+                )
+                if is_res:
+                    restricted_reasons[inst_id] = r_list
+                elif not valid_clear and inst_id in prev_reasons:
+                    # B08/F06: never drop an existing restriction on missing/failed funding or missing spec state.
+                    restricted_reasons[inst_id] = list(prev_reasons[inst_id])
+                    stale_insts.append(inst_id)
+
+                if inst_id in isolated_insts:
+                    inst_states[inst_id] = "isolated"
+                    continue
+                if inst_id in pending_insts:
+                    inst_states[inst_id] = "order_pending"
+                    continue
+                if inst_id not in dir_alt_shorts:
+                    inst_states[inst_id] = "waiting_data" if inst_id in stale_insts else "evaluated"
+                    continue
+
+                bars: list[dict[str, Any]] = []
+                bars_err = False
+                try:
+                    bars = broker.get_closed_4h_bars(inst_id, limit=6) or []
+                except (DemoBrokerError, OSError):
+                    bars = []
+                    bars_err = True
+                max_bar_ms = max((int(b.get("open_time_ms") or 0) for b in bars), default=0)
+                if bars_err or max_bar_ms < expected_boundary_ms:
+                    # F07: do NOT evaluate stale prior-window bars when current 4H close bar is missing.
+                    inst_states[inst_id] = "waiting_data"
+                else:
+                    closed_4h[inst_id] = bars
+                    inst_states[inst_id] = "evaluated"
+
+            stops = evaluate_alt_short_4h_stops(
+                dir_alt_shorts,
+                entries,
+                closed_4h,
+                stop_pct=cfg.alt_short_4h_stop_pct,
+                expected_boundary_ms=expected_boundary_ms,
+            )
+            stop_by_inst = {s["inst_id"]: s for s in stops}
+            exit_insts = sorted((set(restricted_reasons) | set(stop_by_inst)) & set(dir_alt_shorts))
+            actions: list[dict[str, Any]] = []
+            run_key = _next_run_key("tg")
+            halted = False
+
+            for inst_id in exit_insts:
+                if inst_id in isolated_insts:
+                    inst_states[inst_id] = "isolated"
+                    continue
+                if inst_id in pending_insts:
+                    inst_states[inst_id] = "order_pending"
+                    halted = True
+                    continue
+                cur_dir_short = dir_alt_shorts.get(inst_id, ZERO)
+                close_qty = abs(cur_dir_short)
+                if close_qty <= ZERO:
+                    continue
+                why = (
+                    f"4h_stop:{stop_by_inst[inst_id]['adverse_pct']}%"
+                    if inst_id in stop_by_inst
+                    else "tail_restricted:" + ",".join(restricted_reasons.get(inst_id) or [])
+                )
+                cl = make_cl_ord_id("tgs", inst_id, run_key, "close")
+                res = broker.place_market(
+                    inst_id=inst_id, side="buy", qty=close_qty, cl_ord_id=cl, reduce_only=True
+                )
+                store.record_order(res)
+                actions.append(
+                    {
+                        "inst_id": inst_id,
+                        "reason": why,
+                        "requested_qty": str(close_qty),
+                        "filled_qty": str(res.filled_qty),
+                        "state": res.state,
+                        "cl_ord_id": res.cl_ord_id,
+                    }
+                )
+                if res.filled_qty > ZERO:
+                    _apply_short_reduction(inst_id, res.filled_qty)
+                if res.state == "FILLED":
+                    if inst_id in stop_by_inst and inst_id in entries:
+                        entries[inst_id]["last_stopped_bar_ms"] = stop_by_inst[inst_id]["bar_ms"]
+                    # F07: keep waiting_data if a TAIL_RESTRICTED close fired while the 4H bar was still missing.
+                    if inst_states.get(inst_id) != "waiting_data":
+                        inst_states[inst_id] = "completed"
+                elif res.state == "PARTIAL":
+                    if inst_id in entries:
+                        entries[inst_id]["pending_cl_ord_id"] = res.cl_ord_id
+                        entries[inst_id]["pending_applied_qty"] = str(res.filled_qty)
+                    inst_states[inst_id] = "order_pending"
+                    halted = True
+                elif res.state == "UNKNOWN":
+                    if inst_id in entries:
+                        entries[inst_id]["pending_cl_ord_id"] = res.cl_ord_id
+                        entries[inst_id]["pending_applied_qty"] = str(res.filled_qty)
+                    inst_states[inst_id] = "order_pending"
+                    halted = True
+                else:
+                    inst_states[inst_id] = "error"
+                store.log_event(
+                    "warn" if res.state == "FILLED" else "error",
+                    f"山寨空頭尾部防線觸發平空（{inst_id}）：{why} → 成交 {res.filled_qty}/{close_qty}（{res.state}）",
+                    {"kind": "alt_short_tail_guard_close", **actions[-1]},
+                )
+                if res.state == "UNKNOWN":
+                    break
+
+            all_boundary_ready = (not halted) and all(
+                s in ("evaluated", "completed", "isolated") for s in inst_states.values()
+            )
+            # Refresh entry tracking after any fills (keep entries with open shorts or unresolved tracking).
+            new_dir_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
+            entries = {
+                k: v for k, v in entries.items()
+                if k in new_dir_shorts or (isinstance(v, dict) and v.get("pending_cl_ord_id"))
+            }
+            status = {
+                "restricted_insts": sorted(restricted_reasons),
+                "restricted_reasons": restricted_reasons,
+                "stale_insts": sorted(stale_insts),
+                "isolated_insts": sorted(isolated_insts),
+                "inst_states": inst_states,
+                "all_boundary_ready": all_boundary_ready,
+                "last_checked_at": now_s,
+                "last_actions": actions,
+                "halted": halted,
+            }
+            store.kv_set_many(
+                {
+                    INSTANCE_KV: instances,
+                    ALT_SHORT_ENTRIES_KV: entries,
+                    TAIL_GUARD_STATUS_KV: status,
+                }
+            )
+        if actions:
+            self._refresh_after_trade()
+        return {"ok": not halted, "actions": actions, **status}
 
     def ensure_hard_kill_switch(self) -> str:
         """R1 B9: retry the shared Kill-Switch write of a hard latch (short exec-lock section)."""

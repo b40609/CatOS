@@ -52,6 +52,12 @@ from .risk import (
     compute_virtual_and_net_targets,
     directional_short_total,
 )
+from .tail_guard import (
+    apply_alt_short_cap,
+    directional_alt_short_qty,
+    is_alt_swap,
+    latest_closed_4h_boundary_ms,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -370,6 +376,7 @@ def single_strategy_targets(
                 directional_multiplier=multiplier,
                 single_coin_dir_cap_pct=D("100000"),  # account-level cap is applied after merging
                 max_total_short_pct=D("100000"),  # account-level short cap too
+                alt_short_single_coin_cap_pct=D("100000"),  # account-level alt short cap too
             )
             virtual, _, modes, new_tranches, _ = compute_virtual_and_net_targets(
                 cfg,
@@ -501,6 +508,7 @@ def build_instance_targets(
     xsmom_state: dict[str, Any] | None = None,
     xsmom_out: dict[str, Any] | None = None,
     cap_out: dict[str, Any] | None = None,
+    tail_restricted_insts: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict[str, Decimal]], dict[str, str], list[str]]:
     """Merged per-strategy virtual targets for the reconciler, honouring each instance's own state.
 
@@ -589,8 +597,38 @@ def build_instance_targets(
             notes.append(
                 f"全組合總空頭 {round(short_after, 2)} U 仍超過上限 {round(short_cap_usdt, 2)} U（凍結部位），本次禁止新增空頭"
             )
+        # B1 spec 2.2: single-coin altcoin directional short hard cap (8-10% NAV) & TAIL_RESTRICTED exits.
+        alt_cap_usdt = equity_usdt * (config.alt_short_single_coin_cap_pct / HUNDRED)
+        alt_capped, alt_breach = apply_alt_short_cap(virtual, alt_cap_usdt, scalable=frozenset(running))
+        if alt_capped:
+            capped.update(alt_capped)
+            notes.append(
+                f"山寨單幣空頭硬上限 {config.alt_short_single_coin_cap_pct}% 已壓帽：{', '.join(alt_capped)}"
+            )
+        if alt_breach:
+            notes.append(
+                f"山寨單幣空頭仍超上限 {config.alt_short_single_coin_cap_pct}%（凍結部位）：{', '.join(alt_breach)}"
+            )
+        tail_cleared: list[str] = []
+        for sym in sorted(tail_restricted_insts):
+            if not is_alt_swap(sym):
+                continue
+            for sid in DIRECTIONAL_STRATEGY_IDS:
+                if sid in running and virtual[sid].get(sym, ZERO) < ZERO:
+                    virtual[sid].pop(sym, None)
+                    tail_cleared.append(sym)
+                    capped.add(sym)
+        if tail_cleared:
+            notes.append(f"TAIL_RESTRICTED 山寨空頭強制退出：{', '.join(sorted(set(tail_cleared)))}")
         if cap_out is not None:
             cap_out["no_buffer_insts"] = set(capped)
+            cap_out["alt_short_cap"] = {
+                "cap_pct": str(config.alt_short_single_coin_cap_pct),
+                "cap_usdt": str(round(alt_cap_usdt, 2)),
+                "capped_insts": alt_capped,
+                "breach_insts": alt_breach,
+            }
+            cap_out["tail_restricted_insts"] = sorted(tail_restricted_insts)
             cap_out["short_cap"] = {
                 "cap_usdt": str(round(short_cap_usdt, 2)),
                 "target_short_usdt_before": str(round(short_before, 2)),
@@ -1267,9 +1305,14 @@ def rebalance_instances(
             # R1 B7: a dry run projects the would-be ADL rows in memory only (nothing was recorded).
             _apply_pending(list(adl_preview.get("rows") or []), track=False)
         cap_out: dict[str, Any] = {}
+        tail_state = store.kv_get("tail_guard_status_v1") or {}
+        tail_restricted = frozenset(
+            str(s) for s in (tail_state.get("restricted_insts") or []) if is_alt_swap(str(s))
+        )
         virtual, modes, notes = build_instance_targets(
             config, market_snap, equity_usdt=equity, marks=marks, instances=instances,
             xsmom_state=xsmom_state, xsmom_out=xsmom_out, cap_out=cap_out,
+            tail_restricted_insts=tail_restricted,
         )
         return virtual, modes, notes, cap_out
 
@@ -1445,6 +1488,7 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
         return {
             "ts": _iso(_now_utc()),
             "equity_usdt": str(round(total_eq, 2)),
+            "equity_usdt_exact": str(total_eq),
             "avail_usdt": str(round(_d(usdt.get("availBal")) or _d(usdt.get("availEq")), 2)),
             "imr_usdt": str(round(imr, 2)),
             "mmr_usdt": str(round(_d(top.get("mmr")), 2)),
@@ -1587,6 +1631,7 @@ class PortfolioScheduler:
         mode: str = "embedded",
         run_checked: Callable[[str, list[dict[str, Any]], bool], dict[str, Any]] | None = None,
         ensure_hard_kill_switch: Callable[[], str] | None = None,
+        check_tail_guard: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self.work_dir = work_dir
         self.get_store = get_store
@@ -1606,6 +1651,8 @@ class PortfolioScheduler:
         self.run_checked = run_checked
         # 2026-12-08 R1 B9: a hard latch whose shared Kill-Switch write is not confirmed is retried every tick.
         self.ensure_hard_kill_switch = ensure_hard_kill_switch
+        # 2026-12-19 B1 (spec 2.2): 4H closed-bar altcoin-short stop & delist/funding interval check.
+        self.check_tail_guard = check_tail_guard
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._instance_lock = SingleInstanceLock(work_dir / SCHEDULER_LOCK_NAME)
@@ -2019,6 +2066,42 @@ class PortfolioScheduler:
                 did = self._run_emergency(
                     self.state(), now, "hard_daily_loss_latched", engage=bool(risk.get("newly_hard_latched"))
                 )
+        # B1 spec 2.2: run 4H closed-bar altcoin-short stop & delisting/funding-interval scan once per 4H close.
+        if self.check_tail_guard is not None and lock_reason is None:
+            alt_shorts = directional_alt_short_qty(instances, owned) if owned else {}
+            prev_tg = self.get_store().kv_get("tail_guard_status_v1") or {}
+            has_stale_restricted = bool(prev_tg.get("restricted_insts")) if isinstance(prev_tg, dict) else False
+            if alt_shorts or has_stale_restricted:
+                boundary_ms = latest_closed_4h_boundary_ms(now)
+                last_b = st.get("last_tail_guard_4h_ms")
+                if last_b is None or int(last_b) < boundary_ms:
+                    try:
+                        tg_res = self.check_tail_guard()
+                        st = self.state()
+                        res_d = tg_res if isinstance(tg_res, dict) else {}
+                        ready = bool(res_d.get("all_boundary_ready", True)) and not bool(res_d.get("halted"))
+                        if ready:
+                            st["last_tail_guard_4h_ms"] = boundary_ms
+                            st.pop("tail_guard_error", None)
+                        else:
+                            st["tail_guard_error"] = (
+                                f"retry_pending: halted={bool(res_d.get('halted'))}"
+                                f" states={res_d.get('inst_states') or {}}"
+                            )[:300]
+                        st["last_tail_guard_at"] = _iso(now)
+                        self._save(st)
+                        actions = list(res_d.get("actions") or [])
+                        if actions:
+                            self._notify(
+                                "CatOS 模擬盤：山寨空頭尾部防線觸發",
+                                f"已處理 {len(actions)} 筆（{', '.join(str(a.get('inst_id')) for a in actions[:4])}）。",
+                            )
+                        did = did or (f"tail_guard:{len(actions)}" if ready else "tail_guard:retry")
+                    except Exception as exc:
+                        LOG.warning("portfolio tail guard check failed", exc_info=True)
+                        st = self.state()
+                        st["tail_guard_error"] = (str(exc) or type(exc).__name__)[:300]
+                        self._save(st)
         return did
 
     def public_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:

@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from .broker import assert_mode_authorized
-from .config import LitePortfolioConfig
+from .config import DIRECTIONAL_STRATEGY_IDS, LitePortfolioConfig
+from .health_monitor import DAILY_EQUITY_KV, HEALTH_MONITOR_KV, compute_health_status
+from .tail_guard import (
+    TAIL_GUARD_STATUS_KV,
+    check_instrument_tail_restriction,
+    is_alt_swap,
+    is_valid_funding_info,
+    is_valid_instrument_spec,
+)
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
 from .okx_demo_store import DemoExecutionStore
@@ -365,8 +373,50 @@ def execute_demo_rebalance(
             quant_notes.append(f"{iid} 方向跳過（{q.reason}）")
 
     run_key = _next_run_key("dm")
-    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only or bool(isolated)
+    # B1 spec 2.1 (B05): evaluate cumulative drawdown against immutable baseline MDD using THIS run's live equity
+    # BEFORE planning any new risk (never rely solely on the stale post-trade monitor snapshot).
+    prev_health = store.kv_get(HEALTH_MONITOR_KV) or {}
+    inst_snapshot = store.kv_get("strategy_instances_v1") or {}
+    running_mults = [
+        _dec((inst_snapshot.get(sid) or {}).get("multiplier"), D("1"))
+        for sid in DIRECTIONAL_STRATEGY_IDS
+        if isinstance(inst_snapshot, dict) and isinstance(inst_snapshot.get(sid), dict)
+        and inst_snapshot[sid].get("state") == "running"
+    ]
+    eff_mult = max(running_mults) if running_mults else config.directional_multiplier
+    hm_now = compute_health_status(
+        store.kv_get("equity_curve_v1") or [],
+        current_equity=snap.equity_usdt,
+        existing_state=prev_health if isinstance(prev_health, dict) else None,
+        multiplier=eff_mult,
+        red_mdd_factor=config.health_red_mdd_factor,
+        now_utc=now_utc,
+        daily_history=store.kv_get(DAILY_EQUITY_KV) or [],
+    )
+    health_red_latched = bool(hm_now.get("red_latched", False))
+    if not dry_run:
+        ev_tuple = (
+            (
+                "error",
+                f"調倉前即時檢測觸發分級監控紅燈煞車：{hm_now['reason']}",
+                {"kind": "health_red_latched", "dd_pct": hm_now["current_dd_pct"], "red_line_pct": hm_now["red_line_pct"]},
+            )
+            if hm_now.get("newly_red_latched")
+            else None
+        )
+        store.kv_set_and_bump_rev({HEALTH_MONITOR_KV: hm_now}, event=ev_tuple)
+    block_inc = (
+        config.pause_new_entries
+        or risk_persist["disaster_latched"]
+        or health_red_latched
+        or stress_reduce_only
+        or bool(isolated)
+    )
     short_cap = dict(builder_extra.get("short_cap") or {})
+    alt_short_cap_info = dict(builder_extra.get("alt_short_cap") or {})
+    tail_restricted_insts = frozenset(
+        str(s) for s in (builder_extra.get("tail_restricted_insts") or ()) if is_alt_swap(str(s))
+    )
     cap_insts = frozenset(builder_extra.get("no_buffer_insts") or ())
     owned_for_rec = (
         _project_dry_owned(store, adl_rows_preview, order_extra_preview)
@@ -381,19 +431,109 @@ def execute_demo_rebalance(
     short_cap_usdt = (
         snap.equity_usdt * (config.max_total_short_pct / HUNDRED) if config.max_total_short_pct > ZERO else ZERO
     )
+    alt_short_cap_usdt = (
+        snap.equity_usdt * (config.alt_short_single_coin_cap_pct / HUNDRED)
+        if config.alt_short_single_coin_cap_pct > ZERO
+        else ZERO
+    )
     held_vis = engine_visible_positions(owned_for_rec, snap.positions_qty)
     held_short, held_dir = directional_short_book(held_vis, snap.mark_prices)
     held_over_cap = short_cap_usdt > ZERO and held_short > short_cap_usdt
     over_cap_insts: set[str] = set()
-    if held_over_cap:
+    alt_over_cap_insts: set[str] = set()
+    blocked_short_insts: set[str] = set(tail_restricted_insts) | set(alt_short_cap_info.get("breach_insts") or ())
+    tgt_dir: dict[str, Decimal] = {}
+    for t in targets:
+        if t.strategy_id == "directional_3core":
+            tgt_dir[t.inst_id] = tgt_dir.get(t.inst_id, ZERO) + t.target_notional_usdt
+    # B1 spec 2.2 (B08): live-check TAIL_RESTRICTED on every altcoin candidate about to open/add a directional short
+    # AND re-check previously restricted altcoins (never clear without valid live evidence).
+    prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}
+    prev_tg_reasons: dict[str, list[str]] = (
+        {str(k): list(v) for k, v in (prev_tg.get("restricted_reasons") or {}).items() if is_alt_swap(str(k)) and v}
+        if isinstance(prev_tg, dict)
+        else {}
+    )
+    alt_short_candidates = {
+        iid for iid, tgt_n in tgt_dir.items()
+        if is_alt_swap(iid) and tgt_n < ZERO and tgt_n < held_dir.get(iid, ZERO)
+    }
+    live_check_insts = sorted(alt_short_candidates | set(prev_tg_reasons))
+    if live_check_insts and callable(getattr(broker, "get_funding_rate_info", None)):
+        new_tg_reasons: dict[str, list[str]] = {}
+        stale_tg_insts: list[str] = []
+        tg_check_errors: dict[str, str] = {}
+        for iid in live_check_insts:
+            spec = specs.get(iid)
+            finfo: dict[str, Any] | None = None
+            err_msg: str | None = None
+            try:
+                finfo = broker.get_funding_rate_info(iid)
+            except (DemoBrokerError, OSError) as exc:
+                err_msg = str(exc) or type(exc).__name__
+            is_res, r_list = check_instrument_tail_restriction(
+                iid, spec, finfo, neg_funding_alert_pct=config.alt_short_neg_funding_alert_pct
+            )
+            valid_clear = (
+                is_valid_instrument_spec(spec)
+                and err_msg is None
+                and is_valid_funding_info(finfo)
+                and not is_res
+            )
+            if is_res:
+                new_tg_reasons[iid] = r_list
+                blocked_short_insts.add(iid)
+            elif valid_clear:
+                blocked_short_insts.discard(iid)
+            else:
+                if iid in prev_tg_reasons:
+                    new_tg_reasons[iid] = list(prev_tg_reasons[iid])
+                    stale_tg_insts.append(iid)
+                    blocked_short_insts.add(iid)
+                if iid in alt_short_candidates:
+                    tg_check_errors[iid] = err_msg or "missing_spec_or_funding_fields"
+                    blocked_short_insts.add(iid)
+        # Ensure any altcoin breach stays blocked even if funding cleared.
+        blocked_short_insts.update(alt_short_cap_info.get("breach_insts") or ())
+        if new_tg_reasons:
+            alt_short_cap_info["tail_restricted_live"] = new_tg_reasons
+        if tg_check_errors:
+            alt_short_cap_info["tail_check_errors"] = tg_check_errors
+        if stale_tg_insts:
+            alt_short_cap_info["tail_stale_restricted"] = stale_tg_insts
+        if not dry_run and (new_tg_reasons != prev_tg_reasons or stale_tg_insts or tg_check_errors):
+            merged_tg = dict(prev_tg) if isinstance(prev_tg, dict) else {}
+            merged_tg["restricted_insts"] = sorted(new_tg_reasons)
+            merged_tg["restricted_reasons"] = new_tg_reasons
+            if stale_tg_insts:
+                merged_tg["stale_insts"] = stale_tg_insts
+            else:
+                merged_tg.pop("stale_insts", None)
+            if tg_check_errors:
+                merged_tg["check_errors"] = tg_check_errors
+            else:
+                merged_tg.pop("check_errors", None)
+            store.kv_set(TAIL_GUARD_STATUS_KV, merged_tg)
+    if held_over_cap or (alt_short_cap_usdt > ZERO):
         with localcontext(ACCOUNTING_CTX):
-            tgt_dir: dict[str, Decimal] = {}
-            for t in targets:
-                if t.strategy_id == "directional_3core":
-                    tgt_dir[t.inst_id] = tgt_dir.get(t.inst_id, ZERO) + t.target_notional_usdt
             for iid, cur_n in held_dir.items():
-                if cur_n < ZERO and iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
+                if held_over_cap and cur_n < ZERO and iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
                     over_cap_insts.add(iid)
+                if alt_short_cap_usdt > ZERO and is_alt_swap(iid) and cur_n < -alt_short_cap_usdt:
+                    blocked_short_insts.add(iid)
+                    if iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
+                        alt_over_cap_insts.add(iid)
+                        over_cap_insts.add(iid)
+    if alt_over_cap_insts:
+        alt_short_cap_info["held_over_cap_insts"] = sorted(alt_over_cap_insts)
+        if not dry_run:
+            store.log_event(
+                "warn",
+                f"實倉山寨單幣方向空頭超過上限 {config.alt_short_single_coin_cap_pct}%（{', '.join(sorted(alt_over_cap_insts))}），"
+                "本次強制減倉（略過緩衝）並禁止新增空頭",
+                {"kind": "alt_short_cap_held_over", "reduce_insts": sorted(alt_over_cap_insts), "run_key": run_key},
+            )
+    if held_over_cap:
         short_cap.update(
             {
                 "cap_usdt": str(round(short_cap_usdt, 2)),
@@ -424,6 +564,7 @@ def execute_demo_rebalance(
         owned_qty=owned_for_rec,
         excluded_insts=isolated,
         block_short_increase=bool(short_cap.get("breach_unavoidable")) or held_over_cap,
+        blocked_short_insts=frozenset(blocked_short_insts),
     )
     rstate = RiskState(
         taipei_day=risk_persist["taipei_day"],
@@ -431,7 +572,36 @@ def execute_demo_rebalance(
         soft_latched=block_inc,
         hard_latched=False,
     )
-    outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate)
+    def _live_health_check(live_eq: Decimal) -> bool:
+        """F05: re-evaluate cumulative drawdown on the exact snapshot reconcile_targets trades against."""
+        nonlocal health_red_latched, hm_now
+        hm_live = compute_health_status(
+            store.kv_get("equity_curve_v1") or [],
+            current_equity=live_eq,
+            existing_state=hm_now,
+            multiplier=eff_mult,
+            red_mdd_factor=config.health_red_mdd_factor,
+            now_utc=now_utc,
+            daily_history=store.kv_get(DAILY_EQUITY_KV) or [],
+        )
+        latched = bool(hm_live.get("red_latched", False))
+        if latched and not health_red_latched and not dry_run:
+            store.kv_set_and_bump_rev(
+                {HEALTH_MONITOR_KV: hm_live},
+                event=(
+                    "error",
+                    f"送單前最新快照觸發分級監控紅燈煞車：{hm_live['reason']}",
+                    {"kind": "health_red_latched", "dd_pct": hm_live["current_dd_pct"], "red_line_pct": hm_live["red_line_pct"]},
+                ),
+            )
+        hm_now = hm_live
+        if latched:
+            health_red_latched = True
+        return health_red_latched
+
+    outcome = reconcile_targets(
+        broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check
+    )
     for o in outcome.executed_orders:
         store.record_order(o)
     if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
@@ -456,32 +626,127 @@ def execute_demo_rebalance(
     else:
         after_vis = engine_visible_positions(store.get_owned_positions_qty(), snap_after.positions_qty)
         after_marks = {**snap.mark_prices, **{k: v for k, v in snap_after.mark_prices.items() if v > ZERO}}
-    held_short_after, _ = directional_short_book(after_vis, after_marks)
+    held_short_after, held_dir_after = directional_short_book(after_vis, after_marks)
     over_cap_after = short_cap_usdt > ZERO and held_short_after > short_cap_usdt
-    if short_cap or over_cap_after:
-        # R1 B8: a capped instrument that still could not be traded down (min trade, no price, isolated)
-        # leaves the account over the hard short line: surface it, and the next runs keep blocking new shorts.
-        forced = cap_insts | frozenset(over_cap_insts)
+    alt_over_cap_after_insts = sorted(
+        iid for iid, cur_n in held_dir_after.items()
+        if alt_short_cap_usdt > ZERO and is_alt_swap(iid) and cur_n < -alt_short_cap_usdt
+    )
+    # B12 (id=51 fix, F10): verify actual fill totals & terminal states of every required cap reduction.
+    # A chase whose maker leg canceled but market chase filled to within 1% of a lot counts as done;
+    # any non-terminal order (UNKNOWN/PARTIAL/LIVE/SUBMITTING), any missing tradable size, OR any
+    # post-trade breach (total OR single-coin altcoin) MUST stay at level='error'.
+    terminal_states = frozenset({"FILLED", "CANCELED", "REJECTED"})
+    forced = cap_insts | frozenset(over_cap_insts) | frozenset(alt_over_cap_insts)
+    failed_reduces: list[str] = []
+    if not dry_run:
+        seen_exec: dict[str, tuple[str, str, Decimal, str]] = {}
+        for o in outcome.executed_orders:
+            prev_row = seen_exec.get(o.cl_ord_id)
+            eff_fq = max(prev_row[2], o.filled_qty) if prev_row is not None else o.filled_qty
+            seen_exec[o.cl_ord_id] = (o.inst_id, o.side, eff_fq, o.state)
+        filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
+        non_terminal_insts: set[str] = set()
+        for iid, side, fq, st in seen_exec.values():
+            filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
+            if st not in terminal_states:
+                non_terminal_insts.add(iid)
+        for po in outcome.planned_orders:
+            if not po.is_reduce or po.inst_id not in forced:
+                continue
+            filled = filled_by_inst_side.get((po.inst_id, po.side), ZERO)
+            spec = specs.get(po.inst_id)
+            if spec is not None:
+                # G03: compare against the exact tradable base quantity produced by order quantization
+                # (so sub-lot price drift between snapshots never flags a full legal fill as incomplete).
+                px_ref = after_marks.get(po.inst_id) or snap.mark_prices.get(po.inst_id) or D("1")
+                q_exp = quantize_single_order(spec, po.qty, px_ref)
+                expected_qty = q_exp.base_qty if q_exp.feasible else ZERO
+                step = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+                tol_qty = max(D("1e-12"), step * D("0.01"))
+            else:
+                expected_qty = po.qty
+                tol_qty = D("1e-8")
+            if po.inst_id in non_terminal_insts or (filled + tol_qty) < expected_qty:
+                failed_reduces.append(
+                    f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(expected_qty, 8)})"
+                )
+    if alt_over_cap_after_insts:
+        alt_short_cap_info["held_over_cap_after_insts"] = alt_over_cap_after_insts
+        alt_short_cap_info["alt_short_cap_breach_unavoidable"] = True
+        if not dry_run:
+            store.log_event(
+                "error",
+                f"山寨單幣方向空頭上限 {config.alt_short_single_coin_cap_pct}% 交易後仍超限"
+                f"（{', '.join(alt_over_cap_after_insts)}），已禁止新增空頭",
+                {
+                    "kind": "alt_short_cap_breach_unavoidable",
+                    "cap_usdt": str(round(alt_short_cap_usdt, 2)),
+                    "held_over_cap_after_insts": alt_over_cap_after_insts,
+                    "failed_reduces": failed_reduces,
+                },
+            )
+    if short_cap or over_cap_after or alt_over_cap_after_insts or failed_reduces:
+        # R1 B8 & B12: never downgrade a real failed reduction or any post-trade breach to info.
         cap_skips = [k for k in outcome.skipped if k.split(":", 1)[0] in forced and not k.endswith(":within_buffer")]
-        if cap_skips:
-            short_cap["reduce_skipped"] = cap_skips
+        blocked_new_skips = [
+            k for k in cap_skips
+            if k.endswith((
+                ":short_cap_blocked_increase",
+                ":short_cap_blocked_reversal_open",
+                ":soft_latched_blocked_increase",
+                ":soft_latched_blocked_reversal_open",
+            ))
+        ]
+        short_cap_blocked_only = [
+            k for k in blocked_new_skips
+            if k.endswith((":short_cap_blocked_increase", ":short_cap_blocked_reversal_open"))
+        ]
+        real_reduce_skips = [k for k in cap_skips if k not in blocked_new_skips]
+        if short_cap_blocked_only:
+            short_cap["blocked_new_shorts"] = short_cap_blocked_only
+        if real_reduce_skips:
+            short_cap["reduce_skipped"] = real_reduce_skips
+        if failed_reduces:
+            short_cap["failed_reduces"] = failed_reduces
+        if alt_over_cap_after_insts:
+            short_cap["alt_over_cap_after_insts"] = alt_over_cap_after_insts
         short_cap.setdefault("cap_usdt", str(round(short_cap_usdt, 2)))
         short_cap["held_short_usdt_after"] = str(round(held_short_after, 2))
         short_cap["held_over_cap_after"] = over_cap_after
-        if short_cap.get("breach_unavoidable") or cap_skips or over_cap_after:
+        if (
+            short_cap.get("breach_unavoidable")
+            or real_reduce_skips
+            or failed_reduces
+            or over_cap_after
+            or alt_over_cap_after_insts
+        ):
             short_cap["short_cap_breach_unavoidable"] = True
-            why = list(cap_skips)
+            why = list(real_reduce_skips) + list(failed_reduces)
             if short_cap.get("breach_unavoidable"):
                 why.append("frozen_legs_exceed_cap")
             if over_cap_after:
                 why.append(f"held_short_after={round(held_short_after, 2)}>cap={round(short_cap_usdt, 2)}")
+            if alt_over_cap_after_insts:
+                why.append(f"alt_over_cap_after={','.join(alt_over_cap_after_insts)}")
             outcome.alerts.append("short_cap_breach_unavoidable:" + ",".join(why))
             if not dry_run:
                 store.log_event(
                     "error",
-                    f"總空頭上限 {config.max_total_short_pct}% 本次無法完全壓回（{', '.join(why)}），已禁止新增空頭",
+                    f"空頭硬上限本次無法完全壓回（{', '.join(why)}），已禁止新增空頭",
                     {"kind": "short_cap_breach_unavoidable", **{k: v for k, v in short_cap.items() if k != "short_cap_breach_unavoidable"}},
                 )
+        elif short_cap_blocked_only and not dry_run:
+            if short_cap.get("held_over_cap") or held_over_cap:
+                msg = (
+                    f"總空頭上限 {config.max_total_short_pct}% 已壓回（{round(held_short_after, 2)} U <= {round(short_cap_usdt, 2)} U），"
+                    f"並擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
+                )
+            else:
+                msg = (
+                    f"山寨空頭尾部防線／上限已擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
+                )
+            store.log_event("info", msg, {"kind": "short_cap_blocked_new", **short_cap})
     if not dry_run:  # R2-B2: a dry run leaves no event behind
         store.log_event(
             "error" if outcome.halted else "info",
@@ -557,6 +822,8 @@ def execute_demo_rebalance(
         "isolated_insts": sorted(isolated),
         "position_adjustments": pf.get("position_adjustments"),
         "short_cap": short_cap or None,
+        "alt_short_cap": alt_short_cap_info or None,
+        "health_red_latched": health_red_latched,
         "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
     }
 

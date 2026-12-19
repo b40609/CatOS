@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 import json
@@ -41,6 +42,8 @@ class ReconcileConfig:
     # 2026-12-08 R1 B8: the merged directional short book cannot be brought back under its hard cap (frozen
     # legs, min trade): reductions still run, but no directional order may add short exposure.
     block_short_increase: bool = False
+    # 2026-12-19 B1 (spec 2.2): per-instrument directional short block (altcoin short cap / TAIL_RESTRICTED).
+    blocked_short_insts: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -250,6 +253,7 @@ def reconcile_targets(
     *,
     config: ReconcileConfig,
     risk_state: RiskState,
+    health_check: Callable[[Decimal], bool] | None = None,
 ) -> ReconcileOutcome:
     """Reconcile broker actual positions to target allocations under CatOS safety invariants."""
     assert_mode_authorized(broker.mode)
@@ -258,7 +262,7 @@ def reconcile_targets(
     with localcontext(ACCOUNTING_CTX):
         snap = broker.get_snapshot()
 
-        # 1. Check shared Kill-Switch and Taipei daily loss latches
+        # 1. Check shared Kill-Switch, Taipei daily loss latches, and live cumulative health brake (F05)
         kill_active = is_kill_switch_engaged(config.kill_switch_path)
         outcome.kill_switch_active = kill_active
 
@@ -269,6 +273,9 @@ def reconcile_targets(
                 risk_state.soft_latched = True
             elif dd_pct >= config.soft_daily_loss_pct:
                 risk_state.soft_latched = True
+
+        if health_check is not None and health_check(snap.equity_usdt):
+            risk_state.soft_latched = True
 
         outcome.soft_latched = risk_state.soft_latched
         outcome.hard_latched = risk_state.hard_latched
@@ -397,7 +404,8 @@ def reconcile_targets(
                 reduces.append(
                     PlannedOrder(sym, close_side, abs(cur_qty), abs(cur_notional), exec_mode, True, strat_id, "reversal_close")
                 )
-                if config.block_short_increase and tgt_notional < ZERO:
+                short_blocked = config.block_short_increase or sym in config.blocked_short_insts
+                if short_blocked and tgt_notional < ZERO:
                     outcome.skipped.append(f"{sym}:short_cap_blocked_reversal_open")
                 elif not block_increase:
                     open_side = "buy" if tgt_notional > ZERO else "sell"
@@ -415,28 +423,152 @@ def reconcile_targets(
                     reduces.append(po)
                 elif block_increase:
                     outcome.skipped.append(f"{sym}:soft_latched_blocked_increase")
-                elif config.block_short_increase and side == "sell":
+                elif (config.block_short_increase or sym in config.blocked_short_insts) and side == "sell":
                     outcome.skipped.append(f"{sym}:short_cap_blocked_increase")
                 else:
                     increases.append(po)
 
-        # Execute non-carry orders: ALWAYS reduces/closes FIRST, then increases!
-        for po in reduces + increases:
-            outcome.planned_orders.append(po)
+        # Execute non-carry orders: ALWAYS reduces/closes FIRST (SWAP before SPOT so a paired hedge is
+        # unwound without exposing a naked directional short), then overlap carry SPOT buys before SWAP increases.
+        # For coins where carry overlaps directional exposure (spot leg + swap leg both on the net path),
+        # track ACTUAL confirmed spot base qty (held + fills) and derive the maximum hedged carry SWAP short
+        # in base units so skipped/under-filled/basis-diverged spot legs never produce a naked short.
+        overlap_carry_spots: set[str] = {
+            s for s in all_non_carry_syms
+            if not s.endswith("-SWAP") and "carry" in (target_map.get(s).strategy_id if s in target_map else "")
+            and f"{s}-SWAP" in all_non_carry_syms
+            and "carry" in (target_map.get(f"{s}-SWAP").strategy_id if f"{s}-SWAP" in target_map else "")
+        }
+        carry_sw_target_qty: dict[str, Decimal] = {}
+        dir_sw_target_qty: dict[str, Decimal] = {}
+        for sp_sym in overlap_carry_spots:
+            sw_sym = f"{sp_sym}-SWAP"
+            sw_px = snap.mark_prices.get(sw_sym, ZERO)
+            if sw_px <= ZERO:
+                continue
+            c_qty = ZERO
+            d_qty = ZERO
+            for t in targets:
+                if t.inst_id != sw_sym:
+                    continue
+                if "carry" in t.strategy_id:
+                    c_qty += t.target_notional_usdt / sw_px
+                else:
+                    d_qty += t.target_notional_usdt / sw_px
+            carry_sw_target_qty[sp_sym] = c_qty
+            dir_sw_target_qty[sp_sym] = d_qty
+
+        ordered_reduces = sorted(
+            reduces,
+            key=lambda po: (0 if po.inst_id.endswith("-SWAP") else 1, po.inst_id),
+        )
+        ordered_increases = sorted(
+            increases,
+            key=lambda po: (0 if po.inst_id in overlap_carry_spots and po.side == "buy" else 1, po.inst_id),
+        )
+        spot_filled_delta: dict[str, Decimal] = {}
+        swap_filled_delta: dict[str, Decimal] = {}
+        for po in ordered_reduces + ordered_increases:
+            eff_po = po
+            # F01/F03 (B01/B02): selling hedge SPOT may NEVER push directional net short past the
+            # permitted short target — whether due to a latch, a skipped/buffered SWAP reduce, or a
+            # partial/rejected SWAP buyback — while allowing full normal transfer once SWAP fills.
+            if not po.inst_id.endswith("-SWAP") and po.side == "sell":
+                sw_sym = f"{po.inst_id}-SWAP"
+                if sw_sym in snap.positions_qty or sw_sym in target_map:
+                    cur_sp0 = snap.positions_qty.get(po.inst_id, ZERO)
+                    cur_sw0 = snap.positions_qty.get(sw_sym, ZERO)
+                    eff_sp = cur_sp0 + spot_filled_delta.get(po.inst_id, ZERO)
+                    eff_sw = cur_sw0 + swap_filled_delta.get(sw_sym, ZERO)
+                    if eff_sw < ZERO:
+                        cur_dir_q = cur_sw0 + max(ZERO, cur_sp0)
+                        if block_increase or config.block_short_increase or sw_sym in config.blocked_short_insts:
+                            allowed_dir_q = min(ZERO, cur_dir_q)
+                        elif po.inst_id in dir_sw_target_qty:
+                            allowed_dir_q = min(ZERO, cur_dir_q, dir_sw_target_qty[po.inst_id])
+                        else:
+                            sw_px = snap.mark_prices.get(sw_sym, ZERO)
+                            tgt_sw_qty = (
+                                target_map[sw_sym].target_notional_usdt / sw_px
+                                if (sw_sym in target_map and sw_px > ZERO)
+                                else ZERO
+                            )
+                            allowed_dir_q = min(ZERO, cur_dir_q, tgt_sw_qty)
+                        max_safe_sell_sp = max(ZERO, eff_sp + eff_sw - allowed_dir_q)
+                        if eff_po.qty > max_safe_sell_sp:
+                            sp_px = snap.mark_prices.get(po.inst_id, ZERO)
+                            outcome.alerts.append(
+                                f"HEDGE_SPOT_SELL_BLOCKED:{po.inst_id}:safe_qty={round(max_safe_sell_sp, 8)}"
+                            )
+                            if max_safe_sell_sp <= ZERO or (sp_px > ZERO and max_safe_sell_sp * sp_px < config.min_trade_usdt):
+                                outcome.skipped.append(f"{po.inst_id}:hedge_spot_sell_blocked_would_add_short")
+                                continue
+                            eff_po = PlannedOrder(
+                                po.inst_id, po.side, max_safe_sell_sp,
+                                max_safe_sell_sp * sp_px if sp_px > ZERO else po.delta_usdt,
+                                po.exec_mode, po.is_reduce, po.strategy_id,
+                                (po.note + "; hedge_spot_capped").strip("; "),
+                            )
+            # B01: overlap carry SWAP short increase is capped strictly in base qty by confirmed SPOT coverage
+            # (held spot + confirmed net spot fills this round), eliminating buffer/basis naked-short leaks.
+            if (
+                not eff_po.is_reduce
+                and eff_po.side == "sell"
+                and eff_po.inst_id.endswith("-SWAP")
+            ):
+                base_spot = eff_po.inst_id[: -len("-SWAP")]
+                sw_px = snap.mark_prices.get(eff_po.inst_id, ZERO)
+                if base_spot in carry_sw_target_qty and sw_px > ZERO:
+                    avail_sp_qty = max(
+                        ZERO, snap.positions_qty.get(base_spot, ZERO) + spot_filled_delta.get(base_spot, ZERO)
+                    )
+                    allowed_carry_sw = min(abs(min(ZERO, carry_sw_target_qty[base_spot])), avail_sp_qty)
+                    eff_tgt_sw_qty = dir_sw_target_qty[base_spot] - allowed_carry_sw
+                    eff_cur_sw = snap.positions_qty.get(eff_po.inst_id, ZERO) + swap_filled_delta.get(eff_po.inst_id, ZERO)
+                    max_sell_qty = max(ZERO, eff_cur_sw - eff_tgt_sw_qty)
+                    if eff_po.qty > max_sell_qty:
+                        cut_qty = eff_po.qty - max_sell_qty
+                        rem_qty = max_sell_qty
+                        rem_notional = rem_qty * sw_px
+                        outcome.alerts.append(
+                            f"CARRY_OVERLAP_SPOT_UNFILLED:{eff_po.inst_id}:cut_usdt={round(cut_qty * sw_px, 2)}"
+                        )
+                        if rem_qty <= ZERO or rem_notional < config.min_trade_usdt:
+                            outcome.skipped.append(f"{eff_po.inst_id}:carry_spot_unfilled_reduced_short")
+                            continue
+                        eff_po = PlannedOrder(
+                            eff_po.inst_id, eff_po.side, rem_qty, rem_notional, eff_po.exec_mode, eff_po.is_reduce,
+                            eff_po.strategy_id, (eff_po.note + "; spot_unfilled_hedge_cut").strip("; "),
+                        )
+            outcome.planned_orders.append(eff_po)
             if config.dry_run:
+                signed_dry = eff_po.qty if eff_po.side == "buy" else -eff_po.qty
+                if eff_po.inst_id.endswith("-SWAP"):
+                    swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_dry
+                else:
+                    spot_filled_delta[eff_po.inst_id] = spot_filled_delta.get(eff_po.inst_id, ZERO) + signed_dry
                 continue
             ords, halted, h_reason = _execute_maker_chase(
                 broker,
-                inst_id=po.inst_id,
-                side=po.side,
-                qty=po.qty,
-                exec_mode=po.exec_mode,
-                reduce_only=po.is_reduce and po.inst_id.endswith("-SWAP"),
+                inst_id=eff_po.inst_id,
+                side=eff_po.side,
+                qty=eff_po.qty,
+                exec_mode=eff_po.exec_mode,
+                reduce_only=eff_po.is_reduce and eff_po.inst_id.endswith("-SWAP"),
                 run_key=config.run_key,
-                leg_tag="red" if po.is_reduce else "inc",
-                fallback_ref_px=snap.mark_prices.get(po.inst_id),
+                leg_tag="red" if eff_po.is_reduce else "inc",
+                fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
             )
             outcome.executed_orders.extend(ords)
+            seen_fill: dict[str, Decimal] = {}
+            for o in ords:
+                seen_fill[o.cl_ord_id] = max(seen_fill.get(o.cl_ord_id, ZERO), o.filled_qty)
+            net_filled = sum(seen_fill.values(), ZERO)
+            signed_filled = net_filled if eff_po.side == "buy" else -net_filled
+            if eff_po.inst_id.endswith("-SWAP"):
+                swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
+            else:
+                spot_filled_delta[eff_po.inst_id] = spot_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
             if halted:
                 outcome.halted = True
                 outcome.halt_reason = h_reason
@@ -483,34 +615,55 @@ def reconcile_targets(
                 continue
 
             if is_closing:
-                # Close SWAP short FIRST, then sell SPOT
+                # Close SWAP short FIRST, then sell SPOT capped by ACTUAL confirmed SWAP buyback (F02)
                 sw_qty = abs(diff_sw) / sw_px
                 sp_qty = min(cur_sp, abs(diff_sp) / sp_px)
                 p_sw = PlannedOrder(swap_sym, "buy", sw_qty, abs(diff_sw), "MAKER_CHASE", True, "carry_3_spot_swap", "close_swap_first")
-                p_sp = PlannedOrder(spot_sym, "sell", sp_qty, sp_qty * sp_px, "MAKER_CHASE", True, "carry_3_spot_swap", "close_spot_second")
-                outcome.planned_orders.extend([p_sw, p_sp])
                 if config.dry_run:
+                    p_sp = PlannedOrder(spot_sym, "sell", sp_qty, sp_qty * sp_px, "MAKER_CHASE", True, "carry_3_spot_swap", "close_spot_second")
+                    outcome.planned_orders.extend([p_sw, p_sp])
                     continue
+                outcome.planned_orders.append(p_sw)
+                actual_sw_closed = ZERO
                 if sw_qty * sw_px >= config.min_trade_usdt:
                     ords, halted, hr = _execute_maker_chase(
                         broker, inst_id=swap_sym, side="buy", qty=sw_qty, exec_mode="MAKER_CHASE",
                         reduce_only=True, run_key=config.run_key, leg_tag=f"c_{coin}_sw",
                     )
                     outcome.executed_orders.extend(ords)
+                    seen_close_sw: dict[str, Decimal] = {}
+                    for o in ords:
+                        seen_close_sw[o.cl_ord_id] = max(seen_close_sw.get(o.cl_ord_id, ZERO), o.filled_qty)
+                    actual_sw_closed = sum(seen_close_sw.values(), ZERO)
                     if halted:
                         outcome.halted, outcome.halt_reason = True, hr
                         outcome.alerts.append(f"HALTED:{hr}")
                         return outcome
-                if sp_qty * sp_px >= config.min_trade_usdt:
-                    ords, halted, hr = _execute_maker_chase(
-                        broker, inst_id=spot_sym, side="sell", qty=sp_qty, exec_mode="MAKER_CHASE",
-                        reduce_only=False, run_key=config.run_key, leg_tag=f"c_{coin}_sp",
+                # Never sell spot beyond what keeps directional short exposure non-increasing.
+                max_safe_sp = max(ZERO, cur_sp + cur_sw + actual_sw_closed)
+                eff_sp_qty = min(sp_qty, max_safe_sp)
+                if eff_sp_qty < sp_qty:
+                    outcome.alerts.append(
+                        f"HEDGE_SPOT_SELL_BLOCKED:{spot_sym}:safe_qty={round(eff_sp_qty, 8)}"
                     )
-                    outcome.executed_orders.extend(ords)
-                    if halted:
-                        outcome.halted, outcome.halt_reason = True, hr
-                        outcome.alerts.append(f"HALTED:{hr}")
-                        return outcome
+                if eff_sp_qty <= ZERO or eff_sp_qty * sp_px < config.min_trade_usdt:
+                    if sp_qty * sp_px >= config.min_trade_usdt:
+                        outcome.skipped.append(f"{spot_sym}:carry_close_swap_unfilled_blocked_spot_sell")
+                    continue
+                p_sp = PlannedOrder(
+                    spot_sym, "sell", eff_sp_qty, eff_sp_qty * sp_px, "MAKER_CHASE", True, "carry_3_spot_swap",
+                    "close_spot_second" if eff_sp_qty == sp_qty else "close_spot_second; hedge_spot_capped",
+                )
+                outcome.planned_orders.append(p_sp)
+                ords, halted, hr = _execute_maker_chase(
+                    broker, inst_id=spot_sym, side="sell", qty=eff_sp_qty, exec_mode="MAKER_CHASE",
+                    reduce_only=False, run_key=config.run_key, leg_tag=f"c_{coin}_sp",
+                )
+                outcome.executed_orders.extend(ords)
+                if halted:
+                    outcome.halted, outcome.halt_reason = True, hr
+                    outcome.alerts.append(f"HALTED:{hr}")
+                    return outcome
             else:
                 # Open/increase: buy SPOT first, then short equal filled base qty on SWAP; rollback if SWAP fails!
                 sp_qty = abs(diff_sp) / sp_px

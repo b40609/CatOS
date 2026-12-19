@@ -158,6 +158,34 @@ class DemoExecutionStore:
             row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
             return int(json.loads(row["v"]))
 
+    def kv_set_and_bump_rev(
+        self,
+        values: dict[str, Any],
+        *,
+        event: tuple[str, str, dict[str, Any]] | None = None,
+    ) -> int:
+        """Write ``values``, optional audit event, and bump account revision in ONE SQLite transaction.
+
+        If any step fails, the entire transaction rolls back so state and revision can never diverge.
+        """
+        ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for key, value in values.items():
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (key, json.dumps(value, ensure_ascii=False)),
+                )
+            self._bump_rev(conn)
+            if event is not None:
+                level, title, detail = event
+                conn.execute(
+                    "INSERT INTO demo_events (ts_utc, level, title, detail_json) VALUES (?, ?, ?, ?)",
+                    (ts, level, title, json.dumps(detail, ensure_ascii=False)),
+                )
+            row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
+            return int(json.loads(row["v"]))
+
     def kv_set_if_rev(self, values: dict[str, Any], expected_rev: int) -> bool:
         """Write ``values`` and bump the revision in ONE transaction, only if the revision is still
         ``expected_rev`` (compare-and-set; False = a newer write landed first, nothing written)."""
