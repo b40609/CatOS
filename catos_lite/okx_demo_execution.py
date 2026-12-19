@@ -13,11 +13,9 @@ from .broker import assert_mode_authorized
 from .config import DIRECTIONAL_STRATEGY_IDS, LitePortfolioConfig
 from .health_monitor import DAILY_EQUITY_KV, HEALTH_MONITOR_KV, compute_health_status
 from .tail_guard import (
-    TAIL_GUARD_STATUS_KV,
-    check_instrument_tail_restriction,
+    collect_incomplete_cap_reduces,
     is_alt_swap,
-    is_valid_funding_info,
-    is_valid_instrument_spec,
+    live_check_tail_restrictions,
 )
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
@@ -446,74 +444,21 @@ def execute_demo_rebalance(
     for t in targets:
         if t.strategy_id == "directional_3core":
             tgt_dir[t.inst_id] = tgt_dir.get(t.inst_id, ZERO) + t.target_notional_usdt
-    # B1 spec 2.2 (B08): live-check TAIL_RESTRICTED on every altcoin candidate about to open/add a directional short
-    # AND re-check previously restricted altcoins (never clear without valid live evidence).
-    prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}
-    prev_tg_reasons: dict[str, list[str]] = (
-        {str(k): list(v) for k, v in (prev_tg.get("restricted_reasons") or {}).items() if is_alt_swap(str(k)) and v}
-        if isinstance(prev_tg, dict)
-        else {}
-    )
     alt_short_candidates = {
         iid for iid, tgt_n in tgt_dir.items()
         if is_alt_swap(iid) and tgt_n < ZERO and tgt_n < held_dir.get(iid, ZERO)
     }
-    live_check_insts = sorted(alt_short_candidates | set(prev_tg_reasons))
-    if live_check_insts and callable(getattr(broker, "get_funding_rate_info", None)):
-        new_tg_reasons: dict[str, list[str]] = {}
-        stale_tg_insts: list[str] = []
-        tg_check_errors: dict[str, str] = {}
-        for iid in live_check_insts:
-            spec = specs.get(iid)
-            finfo: dict[str, Any] | None = None
-            err_msg: str | None = None
-            try:
-                finfo = broker.get_funding_rate_info(iid)
-            except (DemoBrokerError, OSError) as exc:
-                err_msg = str(exc) or type(exc).__name__
-            is_res, r_list = check_instrument_tail_restriction(
-                iid, spec, finfo, neg_funding_alert_pct=config.alt_short_neg_funding_alert_pct
-            )
-            valid_clear = (
-                is_valid_instrument_spec(spec)
-                and err_msg is None
-                and is_valid_funding_info(finfo)
-                and not is_res
-            )
-            if is_res:
-                new_tg_reasons[iid] = r_list
-                blocked_short_insts.add(iid)
-            elif valid_clear:
-                blocked_short_insts.discard(iid)
-            else:
-                if iid in prev_tg_reasons:
-                    new_tg_reasons[iid] = list(prev_tg_reasons[iid])
-                    stale_tg_insts.append(iid)
-                    blocked_short_insts.add(iid)
-                if iid in alt_short_candidates:
-                    tg_check_errors[iid] = err_msg or "missing_spec_or_funding_fields"
-                    blocked_short_insts.add(iid)
-        # Ensure any altcoin breach stays blocked even if funding cleared.
-        blocked_short_insts.update(alt_short_cap_info.get("breach_insts") or ())
-        if new_tg_reasons:
-            alt_short_cap_info["tail_restricted_live"] = new_tg_reasons
-        if tg_check_errors:
-            alt_short_cap_info["tail_check_errors"] = tg_check_errors
-        if stale_tg_insts:
-            alt_short_cap_info["tail_stale_restricted"] = stale_tg_insts
-        if not dry_run and (new_tg_reasons != prev_tg_reasons or stale_tg_insts or tg_check_errors):
-            merged_tg = dict(prev_tg) if isinstance(prev_tg, dict) else {}
-            merged_tg["restricted_insts"] = sorted(new_tg_reasons)
-            merged_tg["restricted_reasons"] = new_tg_reasons
-            if stale_tg_insts:
-                merged_tg["stale_insts"] = stale_tg_insts
-            else:
-                merged_tg.pop("stale_insts", None)
-            if tg_check_errors:
-                merged_tg["check_errors"] = tg_check_errors
-            else:
-                merged_tg.pop("check_errors", None)
-            store.kv_set(TAIL_GUARD_STATUS_KV, merged_tg)
+    live_check_tail_restrictions(
+        broker,
+        store,
+        specs=specs,
+        alt_short_candidates=alt_short_candidates,
+        blocked_short_insts=blocked_short_insts,
+        alt_short_cap_info=alt_short_cap_info,
+        neg_funding_alert_pct=config.alt_short_neg_funding_alert_pct,
+        dry_run=dry_run,
+        err_types=(DemoBrokerError, OSError),
+    )
     if held_over_cap or (alt_short_cap_usdt > ZERO):
         with localcontext(ACCOUNTING_CTX):
             for iid, cur_n in held_dir.items():
@@ -632,45 +577,20 @@ def execute_demo_rebalance(
         iid for iid, cur_n in held_dir_after.items()
         if alt_short_cap_usdt > ZERO and is_alt_swap(iid) and cur_n < -alt_short_cap_usdt
     )
-    # B12 (id=51 fix, F10): verify actual fill totals & terminal states of every required cap reduction.
-    # A chase whose maker leg canceled but market chase filled to within 1% of a lot counts as done;
-    # any non-terminal order (UNKNOWN/PARTIAL/LIVE/SUBMITTING), any missing tradable size, OR any
-    # post-trade breach (total OR single-coin altcoin) MUST stay at level='error'.
-    terminal_states = frozenset({"FILLED", "CANCELED", "REJECTED"})
     forced = cap_insts | frozenset(over_cap_insts) | frozenset(alt_over_cap_insts)
-    failed_reduces: list[str] = []
-    if not dry_run:
-        seen_exec: dict[str, tuple[str, str, Decimal, str]] = {}
-        for o in outcome.executed_orders:
-            prev_row = seen_exec.get(o.cl_ord_id)
-            eff_fq = max(prev_row[2], o.filled_qty) if prev_row is not None else o.filled_qty
-            seen_exec[o.cl_ord_id] = (o.inst_id, o.side, eff_fq, o.state)
-        filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
-        non_terminal_insts: set[str] = set()
-        for iid, side, fq, st in seen_exec.values():
-            filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
-            if st not in terminal_states:
-                non_terminal_insts.add(iid)
-        for po in outcome.planned_orders:
-            if not po.is_reduce or po.inst_id not in forced:
-                continue
-            filled = filled_by_inst_side.get((po.inst_id, po.side), ZERO)
-            spec = specs.get(po.inst_id)
-            if spec is not None:
-                # G03: compare against the exact tradable base quantity produced by order quantization
-                # (so sub-lot price drift between snapshots never flags a full legal fill as incomplete).
-                px_ref = after_marks.get(po.inst_id) or snap.mark_prices.get(po.inst_id) or D("1")
-                q_exp = quantize_single_order(spec, po.qty, px_ref)
-                expected_qty = q_exp.base_qty if q_exp.feasible else ZERO
-                step = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
-                tol_qty = max(D("1e-12"), step * D("0.01"))
-            else:
-                expected_qty = po.qty
-                tol_qty = D("1e-8")
-            if po.inst_id in non_terminal_insts or (filled + tol_qty) < expected_qty:
-                failed_reduces.append(
-                    f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(expected_qty, 8)})"
-                )
+    failed_reduces = (
+        []
+        if dry_run
+        else collect_incomplete_cap_reduces(
+            outcome.planned_orders,
+            outcome.executed_orders,
+            forced=forced,
+            specs=specs,
+            after_marks=after_marks,
+            fallback_marks=snap.mark_prices,
+            quantize_fn=quantize_single_order,
+        )
+    )
     if alt_over_cap_after_insts:
         alt_short_cap_info["held_over_cap_after_insts"] = alt_over_cap_after_insts
         alt_short_cap_info["alt_short_cap_breach_unavoidable"] = True

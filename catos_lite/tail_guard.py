@@ -337,3 +337,167 @@ def latest_closed_4h_boundary_ms(now_utc: datetime) -> int:
     """UTC epoch ms of the most recently closed 4H bar open timestamp."""
     now_ms = int(now_utc.timestamp() * 1000)
     return ((now_ms // FOUR_HOURS_MS) - 1) * FOUR_HOURS_MS
+
+
+def parse_funding_rate_info(inst_id: str, rows: list[dict[str, Any]] | None, *, dec_fn: Any = _d) -> dict[str, Any]:
+    """Parse OKX GET /api/v5/public/funding-rate payload into rate % and settlement interval hours."""
+    if not rows:
+        return {"inst_id": inst_id, "funding_rate_pct": None, "interval_hours": None}
+    r = rows[0]
+    raw_rate = dec_fn(r.get("fundingRate"), ZERO) if r.get("fundingRate") not in (None, "") else None
+    ft = int(r.get("fundingTime") or 0)
+    nft = int(r.get("nextFundingTime") or 0)
+    interval_h: Decimal | None = None
+    if ft > 0 and nft > ft:
+        with localcontext(ACCOUNTING_CTX):
+            interval_h = round(D(nft - ft) / D("3600000"), 2)
+    with localcontext(ACCOUNTING_CTX):
+        rate_pct = round(raw_rate * HUNDRED, 6) if raw_rate is not None else None
+    return {
+        "inst_id": inst_id,
+        "funding_rate_pct": str(rate_pct) if rate_pct is not None else None,
+        "funding_time_ms": ft or None,
+        "next_funding_time_ms": nft or None,
+        "interval_hours": str(interval_h) if interval_h is not None else None,
+    }
+
+
+def parse_closed_4h_bars(rows: list[Any] | None, *, dec_fn: Any = _d) -> list[dict[str, Any]]:
+    """Parse OKX GET /api/v5/market/candles (4H) keeping strictly confirmed closed bars (confirm == '1')."""
+    out: list[dict[str, Any]] = []
+    for r in rows or []:
+        if not r or len(r) < 9 or str(r[8]) != "1":
+            continue
+        out.append(
+            {
+                "open_time_ms": int(r[0]),
+                "open": str(dec_fn(r[1])),
+                "high": str(dec_fn(r[2])),
+                "low": str(dec_fn(r[3])),
+                "close": str(dec_fn(r[4])),
+            }
+        )
+    out.sort(key=lambda b: b["open_time_ms"])
+    return out
+
+
+TERMINAL_ORDER_STATES: frozenset[str] = frozenset({"FILLED", "CANCELED", "REJECTED"})
+
+
+def live_check_tail_restrictions(
+    broker: Any,
+    store: Any,
+    *,
+    specs: dict[str, Any],
+    alt_short_candidates: set[str],
+    blocked_short_insts: set[str],
+    alt_short_cap_info: dict[str, Any],
+    neg_funding_alert_pct: Decimal,
+    dry_run: bool,
+    err_types: tuple[type[BaseException], ...],
+) -> None:
+    """Live-check TAIL_RESTRICTED on candidate new altcoin shorts and previously restricted altcoins."""
+    prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}
+    prev_tg_reasons: dict[str, list[str]] = (
+        {str(k): list(v) for k, v in (prev_tg.get("restricted_reasons") or {}).items() if is_alt_swap(str(k)) and v}
+        if isinstance(prev_tg, dict)
+        else {}
+    )
+    live_check_insts = sorted(alt_short_candidates | set(prev_tg_reasons))
+    if not live_check_insts or not callable(getattr(broker, "get_funding_rate_info", None)):
+        return
+    new_tg_reasons: dict[str, list[str]] = {}
+    stale_tg_insts: list[str] = []
+    tg_check_errors: dict[str, str] = {}
+    for iid in live_check_insts:
+        spec = specs.get(iid)
+        finfo: dict[str, Any] | None = None
+        err_msg: str | None = None
+        try:
+            finfo = broker.get_funding_rate_info(iid)
+        except err_types as exc:
+            err_msg = str(exc) or type(exc).__name__
+        is_res, r_list = check_instrument_tail_restriction(
+            iid, spec, finfo, neg_funding_alert_pct=neg_funding_alert_pct
+        )
+        valid_clear = (
+            is_valid_instrument_spec(spec)
+            and err_msg is None
+            and is_valid_funding_info(finfo)
+            and not is_res
+        )
+        if is_res:
+            new_tg_reasons[iid] = r_list
+            blocked_short_insts.add(iid)
+        elif valid_clear:
+            blocked_short_insts.discard(iid)
+        else:
+            if iid in prev_tg_reasons:
+                new_tg_reasons[iid] = list(prev_tg_reasons[iid])
+                stale_tg_insts.append(iid)
+                blocked_short_insts.add(iid)
+            if iid in alt_short_candidates:
+                tg_check_errors[iid] = err_msg or "missing_spec_or_funding_fields"
+                blocked_short_insts.add(iid)
+    blocked_short_insts.update(alt_short_cap_info.get("breach_insts") or ())
+    if new_tg_reasons:
+        alt_short_cap_info["tail_restricted_live"] = new_tg_reasons
+    if tg_check_errors:
+        alt_short_cap_info["tail_check_errors"] = tg_check_errors
+    if stale_tg_insts:
+        alt_short_cap_info["tail_stale_restricted"] = stale_tg_insts
+    if not dry_run and (new_tg_reasons != prev_tg_reasons or stale_tg_insts or tg_check_errors):
+        merged_tg = dict(prev_tg) if isinstance(prev_tg, dict) else {}
+        merged_tg["restricted_insts"] = sorted(new_tg_reasons)
+        merged_tg["restricted_reasons"] = new_tg_reasons
+        if stale_tg_insts:
+            merged_tg["stale_insts"] = stale_tg_insts
+        else:
+            merged_tg.pop("stale_insts", None)
+        if tg_check_errors:
+            merged_tg["check_errors"] = tg_check_errors
+        else:
+            merged_tg.pop("check_errors", None)
+        store.kv_set(TAIL_GUARD_STATUS_KV, merged_tg)
+
+
+def collect_incomplete_cap_reduces(
+    planned_orders: list[Any],
+    executed_orders: list[Any],
+    *,
+    forced: frozenset[str],
+    specs: dict[str, Any],
+    after_marks: dict[str, Decimal],
+    fallback_marks: dict[str, Decimal],
+    quantize_fn: Any,
+) -> list[str]:
+    """Verify every required cap reduction reached a terminal state and filled its quantized tradable qty."""
+    seen_exec: dict[str, tuple[str, str, Decimal, str]] = {}
+    for o in executed_orders:
+        prev_row = seen_exec.get(o.cl_ord_id)
+        eff_fq = max(prev_row[2], o.filled_qty) if prev_row is not None else o.filled_qty
+        seen_exec[o.cl_ord_id] = (o.inst_id, o.side, eff_fq, o.state)
+    filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
+    non_terminal_insts: set[str] = set()
+    for iid, side, fq, st in seen_exec.values():
+        filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
+        if st not in TERMINAL_ORDER_STATES:
+            non_terminal_insts.add(iid)
+    failed: list[str] = []
+    for po in planned_orders:
+        if not po.is_reduce or po.inst_id not in forced:
+            continue
+        filled = filled_by_inst_side.get((po.inst_id, po.side), ZERO)
+        spec = specs.get(po.inst_id)
+        if spec is not None:
+            px_ref = after_marks.get(po.inst_id) or fallback_marks.get(po.inst_id) or ONE
+            q_exp = quantize_fn(spec, po.qty, px_ref)
+            expected_qty = q_exp.base_qty if q_exp.feasible else ZERO
+            step = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+            tol_qty = max(D("1e-12"), step * D("0.01"))
+        else:
+            expected_qty = po.qty
+            tol_qty = D("1e-8")
+        if po.inst_id in non_terminal_insts or (filled + tol_qty) < expected_qty:
+            failed.append(f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(expected_qty, 8)})")
+    return failed
