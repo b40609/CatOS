@@ -543,6 +543,9 @@ def reconcile_unresolved_demo_orders(
                 continue
             still_unresolved.append(f"{iid}:{cid}")
             continue
+        if not isinstance(q_res, OrderResult) or not isinstance(q_res.state, str):
+            still_unresolved.append(f"{iid}:{cid}({item['state']})")
+            continue
         if q_res.reason == "order_not_found":
             if permission_rejected:
                 # OKX refused with 50124 (no permission for this market) and has no record of the order

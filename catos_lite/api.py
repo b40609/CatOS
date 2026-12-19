@@ -1248,12 +1248,13 @@ def mount_portfolio_routes(
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            store.kv_set(HEALTH_MONITOR_KV, updated)
-            store.bump_account_rev()
-            store.log_event(
-                "warn",
-                f"操作者已手動解除分級策略監控紅燈煞車（{reason}）",
-                {"kind": "health_red_cleared", "equity_usdt": str(round(cur_eq, 2))},
+            store.kv_set_and_bump_rev(
+                {HEALTH_MONITOR_KV: updated},
+                event=(
+                    "warn",
+                    f"操作者已手動解除分級策略監控紅燈煞車（{reason}）",
+                    {"kind": "health_red_cleared", "equity_usdt": str(round(cur_eq, 2))},
+                ),
             )
             return {"ok": True, "health_monitor": updated}
 

@@ -376,6 +376,7 @@ def single_strategy_targets(
                 directional_multiplier=multiplier,
                 single_coin_dir_cap_pct=D("100000"),  # account-level cap is applied after merging
                 max_total_short_pct=D("100000"),  # account-level short cap too
+                alt_short_single_coin_cap_pct=D("100000"),  # account-level alt short cap too
             )
             virtual, _, modes, new_tranches, _ = compute_virtual_and_net_targets(
                 cfg,
@@ -2076,17 +2077,25 @@ class PortfolioScheduler:
                     try:
                         tg_res = self.check_tail_guard()
                         st = self.state()
-                        st["last_tail_guard_4h_ms"] = boundary_ms
+                        res_d = tg_res if isinstance(tg_res, dict) else {}
+                        ready = bool(res_d.get("all_boundary_ready", True)) and not bool(res_d.get("halted"))
+                        if ready:
+                            st["last_tail_guard_4h_ms"] = boundary_ms
+                            st.pop("tail_guard_error", None)
+                        else:
+                            st["tail_guard_error"] = (
+                                f"retry_pending: halted={bool(res_d.get('halted'))}"
+                                f" states={res_d.get('inst_states') or {}}"
+                            )[:300]
                         st["last_tail_guard_at"] = _iso(now)
-                        st.pop("tail_guard_error", None)
                         self._save(st)
-                        actions = list((tg_res or {}).get("actions") or [])
+                        actions = list(res_d.get("actions") or [])
                         if actions:
                             self._notify(
                                 "CatOS 模擬盤：山寨空頭尾部防線觸發",
                                 f"已處理 {len(actions)} 筆（{', '.join(str(a.get('inst_id')) for a in actions[:4])}）。",
                             )
-                        did = did or f"tail_guard:{len(actions)}"
+                        did = did or (f"tail_guard:{len(actions)}" if ready else "tail_guard:retry")
                     except Exception as exc:
                         LOG.warning("portfolio tail guard check failed", exc_info=True)
                         st = self.state()

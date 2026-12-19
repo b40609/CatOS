@@ -26,6 +26,8 @@ ONE = D("1")
 HUNDRED = D("100")
 
 HEALTH_MONITOR_KV = "health_monitor_v1"
+DAILY_EQUITY_KV = "daily_equity_history_v1"
+DAILY_EQUITY_MAX_DAYS = 450
 ROLLING_6M_DAYS = 180
 ROLLING_12M_DAYS = 365
 DEFAULT_RED_MDD_FACTOR = D("1.5")
@@ -84,6 +86,37 @@ def estimate_baseline_mdd_pct(multiplier: Decimal) -> Decimal:
         return min(D("95.00"), round(last_mdd + (m - last_m) * slope, 2))
 
 
+def update_daily_equity_history(
+    existing: list[Any] | None,
+    equity_usdt: Decimal | str,
+    *,
+    now_utc: datetime | None = None,
+    max_days: int = DAILY_EQUITY_MAX_DAYS,
+) -> list[list[str]]:
+    """Maintain one UTC-day equity anchor per day (at least 366+ days) for 6M/12M rolling returns."""
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    eq = _d(equity_usdt, ZERO)
+    by_day: dict[str, tuple[datetime, str]] = {}
+    for item in existing or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        dt = _parse_iso(item[0])
+        val = _d(item[1], ZERO)
+        if dt is None or val <= ZERO:
+            continue
+        day = dt.astimezone(UTC).strftime("%Y-%m-%d")
+        prev = by_day.get(day)
+        if prev is None or dt >= prev[0]:
+            by_day[day] = (dt.astimezone(UTC), str(val))
+    if eq > ZERO:
+        day_now = now.strftime("%Y-%m-%d")
+        by_day[day_now] = (now, str(eq))
+    ordered = sorted(by_day.values(), key=lambda pair: pair[0])
+    if max_days > 0:
+        ordered = ordered[-max_days:]
+    return [[_iso(dt), val_s] for dt, val_s in ordered]
+
+
 def _rolling_return_pct(
     parsed_curve: list[tuple[datetime, Decimal]],
     *,
@@ -91,7 +124,7 @@ def _rolling_return_pct(
     now: datetime,
     days: int,
 ) -> Decimal | None:
-    """Return % return over the trailing ``days`` window, or None when history does not reach back that far."""
+    """Return exact % return over the trailing ``days`` window, or None when history does not reach back that far."""
     if not parsed_curve or current_equity <= ZERO:
         return None
     target_dt = now - timedelta(days=days)
@@ -107,7 +140,20 @@ def _rolling_return_pct(
     if ref_eq is None or ref_eq <= ZERO:
         return None
     with localcontext(ACCOUNTING_CTX):
-        return round((current_equity - ref_eq) / ref_eq * HUNDRED, 2)
+        return (current_equity - ref_eq) / ref_eq * HUNDRED
+
+
+def _parse_curve(items: list[Any] | None) -> list[tuple[datetime, Decimal]]:
+    parsed: list[tuple[datetime, Decimal]] = []
+    for item in items or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        dt = _parse_iso(item[0])
+        eq = _d(item[1], ZERO)
+        if dt is not None and eq > ZERO:
+            parsed.append((dt, eq))
+    parsed.sort(key=lambda pair: pair[0])
+    return parsed
 
 
 def compute_health_status(
@@ -118,8 +164,9 @@ def compute_health_status(
     multiplier: Decimal = D("1.5"),  # noqa: B008
     red_mdd_factor: Decimal = DEFAULT_RED_MDD_FACTOR,  # noqa: B008
     now_utc: datetime | None = None,
+    daily_history: list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate portfolio health state cleanly (pure function, zero side effects)."""
+    """Evaluate portfolio health state cleanly (pure function, zero side effects; exact Decimal comparisons)."""
     now = now_utc or datetime.now(UTC)
     prev = dict(existing_state) if isinstance(existing_state, dict) else {}
 
@@ -136,36 +183,41 @@ def compute_health_status(
             baseline_mult = str(multiplier)
 
         factor = _d(red_mdd_factor, DEFAULT_RED_MDD_FACTOR)
-        red_line_pct = round(baseline_mdd * factor, 2)
+        red_line_raw = baseline_mdd * factor
+        red_line_disp = round(red_line_raw, 2)
 
-        parsed: list[tuple[datetime, Decimal]] = []
-        for item in equity_curve or []:
-            if not isinstance(item, (list, tuple)) or len(item) < 2:
-                continue
-            dt = _parse_iso(item[0])
-            eq = _d(item[1], ZERO)
-            if dt is not None and eq > ZERO:
-                parsed.append((dt, eq))
-        parsed.sort(key=lambda pair: pair[0])
+        parsed = _parse_curve(equity_curve)
+        parsed_daily = _parse_curve(daily_history)
+        if parsed_daily:
+            # Merge daily history (long horizon) + high-frequency curve (latest) deduplicated by timestamp.
+            merged_by_ts: dict[datetime, Decimal] = {ts: eq for ts, eq in parsed_daily}
+            for ts, eq in parsed:
+                merged_by_ts[ts] = eq
+            parsed_for_rolling = sorted(merged_by_ts.items(), key=lambda pair: pair[0])
+        else:
+            parsed_for_rolling = parsed
 
-        # High-water mark is tracked from persisted HWM (never lowered without explicit manual clear)
+        # High-water mark is tracked from persisted exact HWM (never lowered without explicit manual clear)
         # and also respects post-clear epoch so a cleared post-drawdown anchor isn't immediately re-tripped
         # by pre-clear points.
         clear_epoch = _parse_iso(prev.get("hwm_epoch_at"))
         curve_for_hwm = [eq for ts, eq in parsed if clear_epoch is None or ts >= clear_epoch]
-        prev_hwm = _d(prev.get("hwm_equity"), ZERO)
+        prev_hwm = _d(prev.get("hwm_equity_exact") or prev.get("hwm_equity"), ZERO)
         hwm_candidates = [prev_hwm, cur_eq, *curve_for_hwm]
         hwm = max((v for v in hwm_candidates if v > ZERO), default=ZERO)
-        dd_pct = round(((hwm - cur_eq) / hwm) * HUNDRED, 2) if (hwm > ZERO and cur_eq > ZERO) else ZERO
-        if dd_pct < ZERO:
-            dd_pct = ZERO
+        dd_raw = ((hwm - cur_eq) / hwm) * HUNDRED if (hwm > ZERO and cur_eq > ZERO) else ZERO
+        if dd_raw < ZERO:
+            dd_raw = ZERO
+        dd_disp = round(dd_raw, 2)
 
-        ret_6m = _rolling_return_pct(parsed, current_equity=cur_eq, now=now, days=ROLLING_6M_DAYS)
-        ret_12m = _rolling_return_pct(parsed, current_equity=cur_eq, now=now, days=ROLLING_12M_DAYS)
+        ret_6m_raw = _rolling_return_pct(parsed_for_rolling, current_equity=cur_eq, now=now, days=ROLLING_6M_DAYS)
+        ret_12m_raw = _rolling_return_pct(parsed_for_rolling, current_equity=cur_eq, now=now, days=ROLLING_12M_DAYS)
+        ret_6m_disp = round(ret_6m_raw, 2) if ret_6m_raw is not None else None
+        ret_12m_disp = round(ret_12m_raw, 2) if ret_12m_raw is not None else None
 
         prev_red_latched = bool(prev.get("red_latched", False))
         newly_red_latched = False
-        if cur_eq > ZERO and hwm > ZERO and dd_pct > red_line_pct:
+        if cur_eq > ZERO and hwm > ZERO and dd_raw > red_line_raw:
             red_latched = True
             if not prev_red_latched:
                 newly_red_latched = True
@@ -176,19 +228,19 @@ def compute_health_status(
             tier = "red"
             action = "block_new_risk"
             reason = (
-                f"累積回撤 {dd_pct}% 已超過紅燈煞車線 {red_line_pct}%"
+                f"累積回撤 {dd_disp}% 已超過紅燈煞車線 {red_line_disp}%"
                 f"（基線 MDD {baseline_mdd}% x {factor}），已鎖定停開新倉（減倉照常），須人工解除。"
-                if cur_eq > ZERO and dd_pct > red_line_pct
-                else f"紅燈煞車已鎖存（紅燈線 {red_line_pct}%，目前回撤 {dd_pct}%），須人工覆核解除。"
+                if cur_eq > ZERO and dd_raw > red_line_raw
+                else f"紅燈煞車已鎖存（紅燈線 {red_line_disp}%，目前回撤 {dd_disp}%），須人工覆核解除。"
             )
-        elif ret_12m is not None and ret_12m < ZERO:
+        elif ret_12m_raw is not None and ret_12m_raw < ZERO:
             tier = "review_12m"
             action = "human_review_keep_running"
-            reason = f"連續 12 個月滾動報酬 {ret_12m}% 為負，進入人工檢討期（維持執行，不自動停策略）。"
-        elif ret_6m is not None and ret_6m < ZERO:
+            reason = f"連續 12 個月滾動報酬 {ret_12m_disp}% 為負，進入人工檢討期（維持執行，不自動停策略）。"
+        elif ret_6m_raw is not None and ret_6m_raw < ZERO:
             tier = "yellow"
             action = "watch_only_keep_running"
-            reason = f"6 個月滾動報酬 {ret_6m}% 為負，亮黃燈觀察（嚴禁自動停策略或縮倉）。"
+            reason = f"6 個月滾動報酬 {ret_6m_disp}% 為負，亮黃燈觀察（嚴禁自動停策略或縮倉）。"
         else:
             tier = "green"
             action = "normal"
@@ -211,15 +263,16 @@ def compute_health_status(
             "baseline_multiplier": baseline_mult,
             "baseline_set_at": baseline_set_at,
             "red_mdd_factor": str(factor),
-            "red_line_pct": str(red_line_pct),
+            "red_line_pct": str(red_line_disp),
             "hwm_equity": str(round(hwm, 2)),
+            "hwm_equity_exact": str(hwm),
             "hwm_epoch_at": prev.get("hwm_epoch_at"),
             "current_equity": str(round(cur_eq, 2)),
-            "current_dd_pct": str(dd_pct),
-            "rolling_6m_return_pct": str(ret_6m) if ret_6m is not None else None,
-            "rolling_6m_known": ret_6m is not None,
-            "rolling_12m_return_pct": str(ret_12m) if ret_12m is not None else None,
-            "rolling_12m_known": ret_12m is not None,
+            "current_dd_pct": str(dd_disp),
+            "rolling_6m_return_pct": str(ret_6m_disp) if ret_6m_disp is not None else None,
+            "rolling_6m_known": ret_6m_raw is not None,
+            "rolling_12m_return_pct": str(ret_12m_disp) if ret_12m_disp is not None else None,
+            "rolling_12m_known": ret_12m_raw is not None,
             "updated_at": _iso(now),
             "cleared_at": prev.get("cleared_at"),
             "cleared_reason": prev.get("cleared_reason"),
@@ -258,11 +311,13 @@ def clear_health_red_latch(
         else estimate_baseline_mdd_pct(multiplier)
     )
     factor = _d(red_mdd_factor, DEFAULT_RED_MDD_FACTOR)
-    red_line = round(baseline_mdd * factor, 2)
-    old_hwm = _d(prev.get("hwm_equity"), cur_eq)
     with localcontext(ACCOUNTING_CTX):
-        old_dd = round(((old_hwm - cur_eq) / old_hwm) * HUNDRED, 2) if old_hwm > ZERO else ZERO
-    reanchored = old_dd > red_line
+        red_line_raw = baseline_mdd * factor
+        red_line_disp = round(red_line_raw, 2)
+        old_hwm = _d(prev.get("hwm_equity_exact") or prev.get("hwm_equity"), cur_eq)
+        old_dd_raw = ((old_hwm - cur_eq) / old_hwm) * HUNDRED if old_hwm > ZERO else ZERO
+        old_dd_disp = round(old_dd_raw, 2)
+        reanchored = old_dd_raw > red_line_raw
 
     history = list(prev.get("clear_history") or [])
     history.append(
@@ -271,7 +326,7 @@ def clear_health_red_latch(
             "reason": clean_reason,
             "equity_usdt": str(round(cur_eq, 2)),
             "prev_hwm_usdt": str(round(old_hwm, 2)),
-            "prev_dd_pct": str(max(ZERO, old_dd)),
+            "prev_dd_pct": str(max(ZERO, old_dd_disp)),
             "reanchored_hwm": reanchored,
         }
     )
@@ -286,9 +341,10 @@ def clear_health_red_latch(
     updated["reason"] = f"已由人工解除紅燈煞車（{clean_reason}）。"
     updated["baseline_mdd_pct"] = str(baseline_mdd)
     updated["red_mdd_factor"] = str(factor)
-    updated["red_line_pct"] = str(red_line)
+    updated["red_line_pct"] = str(red_line_disp)
     if reanchored:
         updated["hwm_equity"] = str(round(cur_eq, 2))
+        updated["hwm_equity_exact"] = str(cur_eq)
         updated["hwm_epoch_at"] = _iso(now)
     updated["cleared_at"] = _iso(now)
     updated["cleared_reason"] = clean_reason

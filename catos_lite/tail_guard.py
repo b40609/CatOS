@@ -43,6 +43,32 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _parse_iso_ms(ts: Any) -> int | None:
+    if not ts:
+        return None
+    try:
+        s = str(ts).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return int(dt.timestamp() * 1000)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_valid_funding_info(funding_info: dict[str, Any] | None) -> bool:
+    """True only when funding-rate response contains usable interval and rate fields."""
+    if not isinstance(funding_info, dict):
+        return False
+    iv_raw = funding_info.get("interval_hours")
+    rp_raw = funding_info.get("funding_rate_pct")
+    if iv_raw in (None, "") or rp_raw in (None, ""):
+        return False
+    return _d(iv_raw, ZERO) > ZERO
+
+
 def is_alt_swap(inst_id: str) -> bool:
     """True for non-BTC/ETH USDT perpetual swaps."""
     return isinstance(inst_id, str) and inst_id.endswith("-USDT-SWAP") and inst_id not in MAJOR_SWAP_INSTS
@@ -182,7 +208,12 @@ def sync_alt_short_entries(
     mark_prices: dict[str, Decimal],
     now_utc: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Maintain persisted entry reference prices for held directional altcoin shorts."""
+    """Maintain persisted entry reference prices for held directional altcoin shorts.
+
+    Provisional mark-price seeds are ALWAYS upgraded once a trustworthy exchange ``avg_px`` arrives
+    (preserving ``opened_at`` when position size is unchanged), and size changes refresh ``entry_px``
+    from ``avg_px``. Missing ``avg_px`` is explicitly marked ``is_provisional=True`` / ``degraded=True``.
+    """
     now_s = _iso(now_utc or datetime.now(UTC))
     prev = existing if isinstance(existing, dict) else {}
     out: dict[str, dict[str, Any]] = {}
@@ -190,23 +221,39 @@ def sync_alt_short_entries(
         if qty >= ZERO:
             continue
         cur = prev.get(inst_id)
+        avg_px = _d(avg_prices.get(inst_id))
+        mark_px = _d(mark_prices.get(inst_id))
         if isinstance(cur, dict) and _d(cur.get("entry_px")) > ZERO:
             rec = dict(cur)
+            prev_src = str(cur.get("source") or "")
+            prev_qty = _d(cur.get("qty"))
+            is_prov = bool(cur.get("is_provisional")) or prev_src == "seeded_from_mark_px"
+            if avg_px > ZERO and (is_prov or prev_qty != qty):
+                rec["entry_px"] = str(avg_px)
+                rec["source"] = "seeded_from_avg_px"
+                rec["is_provisional"] = False
+                rec["degraded"] = False
+            elif avg_px <= ZERO and is_prov:
+                rec["is_provisional"] = True
+                rec["degraded"] = True
+            else:
+                rec.setdefault("is_provisional", False)
+                rec.setdefault("degraded", False)
             rec["qty"] = str(qty)
             rec["updated_at"] = now_s
             out[inst_id] = rec
             continue
-        avg_px = _d(avg_prices.get(inst_id))
-        mark_px = _d(mark_prices.get(inst_id))
         if avg_px > ZERO:
-            ref_px, source = avg_px, "seeded_from_avg_px"
+            ref_px, source, is_prov = avg_px, "seeded_from_avg_px", False
         elif mark_px > ZERO:
-            ref_px, source = mark_px, "seeded_from_mark_px"
+            ref_px, source, is_prov = mark_px, "seeded_from_mark_px", True
         else:
             continue
         out[inst_id] = {
             "entry_px": str(ref_px),
             "source": source,
+            "is_provisional": is_prov,
+            "degraded": is_prov,
             "qty": str(qty),
             "opened_at": now_s,
             "updated_at": now_s,
@@ -222,8 +269,13 @@ def evaluate_alt_short_4h_stops(
     closed_4h_bars: dict[str, list[dict[str, Any]]],
     *,
     stop_pct: Decimal = D("15.0"),  # noqa: B008
+    expected_boundary_ms: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Check latest closed 4H bar for each held directional altcoin short against ``stop_pct``."""
+    """Check latest eligible closed 4H bar for each held directional altcoin short against ``stop_pct``.
+
+    A bar whose close timestamp (``open_time_ms + 4H``) is at or before the position's ``opened_at``
+    is ignored so a newly opened short is never stopped out by a candle that closed prior to entry.
+    """
     entries = entry_state if isinstance(entry_state, dict) else {}
     triggers: list[dict[str, Any]] = []
     with localcontext(ACCOUNTING_CTX):
@@ -234,15 +286,26 @@ def evaluate_alt_short_4h_stops(
             entry_px = _d(ent.get("entry_px"))
             if entry_px <= ZERO:
                 continue
+            opened_ms = _parse_iso_ms(ent.get("opened_at"))
             bars = closed_4h_bars.get(inst_id) or []
             if not bars:
                 continue
-            # Use the newest confirmed closed 4H bar.
-            latest = max(bars, key=lambda b: int(b.get("open_time_ms") or 0))
+            eligible: list[dict[str, Any]] = []
+            for b in bars:
+                bar_ms = int(b.get("open_time_ms") or 0)
+                close_px = _d(b.get("close"))
+                if bar_ms <= 0 or close_px <= ZERO:
+                    continue
+                if expected_boundary_ms is not None and bar_ms > expected_boundary_ms:
+                    continue
+                if opened_ms is not None and (bar_ms + FOUR_HOURS_MS) <= opened_ms:
+                    continue
+                eligible.append(b)
+            if not eligible:
+                continue
+            latest = max(eligible, key=lambda b: int(b.get("open_time_ms") or 0))
             bar_ms = int(latest.get("open_time_ms") or 0)
             close_px = _d(latest.get("close"))
-            if bar_ms <= 0 or close_px <= ZERO:
-                continue
             if ent.get("last_stopped_bar_ms") is not None and int(ent["last_stopped_bar_ms"]) >= bar_ms:
                 continue
             adverse_pct = ((close_px - entry_px) / entry_px) * HUNDRED

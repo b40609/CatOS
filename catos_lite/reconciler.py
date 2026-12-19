@@ -423,46 +423,119 @@ def reconcile_targets(
                 else:
                     increases.append(po)
 
-        # Execute non-carry orders: ALWAYS reduces/closes FIRST, then SPOT increases before SWAP increases.
+        # Execute non-carry orders: ALWAYS reduces/closes FIRST (SWAP before SPOT so a paired hedge is
+        # unwound without exposing a naked directional short), then overlap carry SPOT buys before SWAP increases.
         # For coins where carry overlaps directional exposure (spot leg + swap leg both on the net path),
-        # track any unfilled SPOT buy notional so the matching carry SWAP short is withheld instead of
-        # opening a naked short (e.g. on OKX 50124 missing spot permission or partial fill).
+        # track ACTUAL confirmed spot base qty (held + fills) and derive the maximum hedged carry SWAP short
+        # in base units so skipped/under-filled/basis-diverged spot legs never produce a naked short.
         overlap_carry_spots: set[str] = {
             s for s in all_non_carry_syms
             if not s.endswith("-SWAP") and "carry" in (target_map.get(s).strategy_id if s in target_map else "")
             and f"{s}-SWAP" in all_non_carry_syms
             and "carry" in (target_map.get(f"{s}-SWAP").strategy_id if f"{s}-SWAP" in target_map else "")
         }
+        carry_sw_target_qty: dict[str, Decimal] = {}
+        dir_sw_target_qty: dict[str, Decimal] = {}
+        for sp_sym in overlap_carry_spots:
+            sw_sym = f"{sp_sym}-SWAP"
+            sw_px = snap.mark_prices.get(sw_sym, ZERO)
+            if sw_px <= ZERO:
+                continue
+            c_qty = ZERO
+            d_qty = ZERO
+            for t in targets:
+                if t.inst_id != sw_sym:
+                    continue
+                if "carry" in t.strategy_id:
+                    c_qty += t.target_notional_usdt / sw_px
+                else:
+                    d_qty += t.target_notional_usdt / sw_px
+            carry_sw_target_qty[sp_sym] = c_qty
+            dir_sw_target_qty[sp_sym] = d_qty
+
+        ordered_reduces = sorted(
+            reduces,
+            key=lambda po: (0 if po.inst_id.endswith("-SWAP") else 1, po.inst_id),
+        )
         ordered_increases = sorted(
             increases,
-            key=lambda po: (0 if po.inst_id in overlap_carry_spots and po.side == "buy" else 1),
+            key=lambda po: (0 if po.inst_id in overlap_carry_spots and po.side == "buy" else 1, po.inst_id),
         )
-        unfilled_overlap_spot_usdt: dict[str, Decimal] = {}
-        for po in reduces + ordered_increases:
+        reduce_swap_syms = {po.inst_id for po in ordered_reduces if po.inst_id.endswith("-SWAP") and po.side == "buy"}
+        spot_filled_delta: dict[str, Decimal] = {}
+        swap_filled_delta: dict[str, Decimal] = {}
+        for po in ordered_reduces + ordered_increases:
             eff_po = po
-            if (
-                not po.is_reduce
-                and po.side == "sell"
-                and po.inst_id.endswith("-SWAP")
-            ):
-                base_spot = po.inst_id[: -len("-SWAP")]
-                shortfall = unfilled_overlap_spot_usdt.get(base_spot, ZERO)
-                px = snap.mark_prices.get(po.inst_id, ZERO)
-                if shortfall > ZERO and px > ZERO:
-                    cut_qty = min(po.qty, shortfall / px)
-                    rem_qty = po.qty - cut_qty
-                    rem_notional = rem_qty * px
-                    unfilled_overlap_spot_usdt[base_spot] = max(ZERO, shortfall - cut_qty * px)
-                    outcome.alerts.append(f"CARRY_OVERLAP_SPOT_UNFILLED:{po.inst_id}:cut_usdt={round(cut_qty * px, 2)}")
-                    if rem_qty <= ZERO or rem_notional < config.min_trade_usdt:
-                        outcome.skipped.append(f"{po.inst_id}:carry_spot_unfilled_reduced_short")
-                        continue
-                    eff_po = PlannedOrder(
-                        po.inst_id, po.side, rem_qty, rem_notional, po.exec_mode, po.is_reduce, po.strategy_id,
-                        (po.note + "; spot_unfilled_hedge_cut").strip("; "),
+            # B02: selling hedge SPOT must not release a SWAP short into new directional short exposure
+            # under soft/red/short-block latches (or before a planned SWAP reduce has actually filled).
+            if not po.inst_id.endswith("-SWAP") and po.side == "sell":
+                sw_sym = f"{po.inst_id}-SWAP"
+                if sw_sym in snap.positions_qty or sw_sym in target_map:
+                    enforce_hedge = (
+                        block_increase
+                        or config.block_short_increase
+                        or sw_sym in config.blocked_short_insts
+                        or sw_sym in reduce_swap_syms
                     )
+                    cur_sp0 = snap.positions_qty.get(po.inst_id, ZERO)
+                    cur_sw0 = snap.positions_qty.get(sw_sym, ZERO)
+                    eff_sp = cur_sp0 + spot_filled_delta.get(po.inst_id, ZERO)
+                    eff_sw = cur_sw0 + swap_filled_delta.get(sw_sym, ZERO)
+                    if enforce_hedge and eff_sw < ZERO:
+                        cur_dir_q = cur_sw0 + max(ZERO, cur_sp0)
+                        max_safe_sell_sp = max(ZERO, eff_sp + eff_sw - min(ZERO, cur_dir_q))
+                        if eff_po.qty > max_safe_sell_sp:
+                            sp_px = snap.mark_prices.get(po.inst_id, ZERO)
+                            outcome.alerts.append(
+                                f"HEDGE_SPOT_SELL_BLOCKED:{po.inst_id}:safe_qty={round(max_safe_sell_sp, 8)}"
+                            )
+                            if max_safe_sell_sp <= ZERO or (sp_px > ZERO and max_safe_sell_sp * sp_px < config.min_trade_usdt):
+                                outcome.skipped.append(f"{po.inst_id}:hedge_spot_sell_blocked_would_add_short")
+                                continue
+                            eff_po = PlannedOrder(
+                                po.inst_id, po.side, max_safe_sell_sp,
+                                max_safe_sell_sp * sp_px if sp_px > ZERO else po.delta_usdt,
+                                po.exec_mode, po.is_reduce, po.strategy_id,
+                                (po.note + "; hedge_spot_capped").strip("; "),
+                            )
+            # B01: overlap carry SWAP short increase is capped strictly in base qty by confirmed SPOT coverage
+            # (held spot + confirmed net spot fills this round), eliminating buffer/basis naked-short leaks.
+            if (
+                not eff_po.is_reduce
+                and eff_po.side == "sell"
+                and eff_po.inst_id.endswith("-SWAP")
+            ):
+                base_spot = eff_po.inst_id[: -len("-SWAP")]
+                sw_px = snap.mark_prices.get(eff_po.inst_id, ZERO)
+                if base_spot in carry_sw_target_qty and sw_px > ZERO:
+                    avail_sp_qty = max(
+                        ZERO, snap.positions_qty.get(base_spot, ZERO) + spot_filled_delta.get(base_spot, ZERO)
+                    )
+                    allowed_carry_sw = min(abs(min(ZERO, carry_sw_target_qty[base_spot])), avail_sp_qty)
+                    eff_tgt_sw_qty = dir_sw_target_qty[base_spot] - allowed_carry_sw
+                    eff_cur_sw = snap.positions_qty.get(eff_po.inst_id, ZERO) + swap_filled_delta.get(eff_po.inst_id, ZERO)
+                    max_sell_qty = max(ZERO, eff_cur_sw - eff_tgt_sw_qty)
+                    if eff_po.qty > max_sell_qty:
+                        cut_qty = eff_po.qty - max_sell_qty
+                        rem_qty = max_sell_qty
+                        rem_notional = rem_qty * sw_px
+                        outcome.alerts.append(
+                            f"CARRY_OVERLAP_SPOT_UNFILLED:{eff_po.inst_id}:cut_usdt={round(cut_qty * sw_px, 2)}"
+                        )
+                        if rem_qty <= ZERO or rem_notional < config.min_trade_usdt:
+                            outcome.skipped.append(f"{eff_po.inst_id}:carry_spot_unfilled_reduced_short")
+                            continue
+                        eff_po = PlannedOrder(
+                            eff_po.inst_id, eff_po.side, rem_qty, rem_notional, eff_po.exec_mode, eff_po.is_reduce,
+                            eff_po.strategy_id, (eff_po.note + "; spot_unfilled_hedge_cut").strip("; "),
+                        )
             outcome.planned_orders.append(eff_po)
             if config.dry_run:
+                signed_dry = eff_po.qty if eff_po.side == "buy" else -eff_po.qty
+                if eff_po.inst_id.endswith("-SWAP"):
+                    swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_dry
+                else:
+                    spot_filled_delta[eff_po.inst_id] = spot_filled_delta.get(eff_po.inst_id, ZERO) + signed_dry
                 continue
             ords, halted, h_reason = _execute_maker_chase(
                 broker,
@@ -476,17 +549,15 @@ def reconcile_targets(
                 fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
             )
             outcome.executed_orders.extend(ords)
-            if eff_po.inst_id in overlap_carry_spots and eff_po.side == "buy" and not eff_po.is_reduce:
-                seen_sp: dict[str, Decimal] = {}
-                for o in ords:
-                    seen_sp[o.cl_ord_id] = max(seen_sp.get(o.cl_ord_id, ZERO), o.filled_qty)
-                sp_filled = sum(seen_sp.values(), ZERO)
-                sp_px = snap.mark_prices.get(eff_po.inst_id, ZERO)
-                unfilled_qty = max(ZERO, eff_po.qty - sp_filled)
-                if unfilled_qty > ZERO and sp_px > ZERO:
-                    unfilled_overlap_spot_usdt[eff_po.inst_id] = (
-                        unfilled_overlap_spot_usdt.get(eff_po.inst_id, ZERO) + unfilled_qty * sp_px
-                    )
+            seen_fill: dict[str, Decimal] = {}
+            for o in ords:
+                seen_fill[o.cl_ord_id] = max(seen_fill.get(o.cl_ord_id, ZERO), o.filled_qty)
+            net_filled = sum(seen_fill.values(), ZERO)
+            signed_filled = net_filled if eff_po.side == "buy" else -net_filled
+            if eff_po.inst_id.endswith("-SWAP"):
+                swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
+            else:
+                spot_filled_delta[eff_po.inst_id] = spot_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
             if halted:
                 outcome.halted = True
                 outcome.halt_reason = h_reason

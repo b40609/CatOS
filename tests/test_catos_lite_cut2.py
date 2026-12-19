@@ -103,6 +103,19 @@ class FakeOkxDemoSender:
                 }
             ).encode()
 
+        if path == "/api/v5/public/funding-rate":
+            iid = target.split("instId=")[1].split("&")[0] if "instId=" in target else "BTC-USDT-SWAP"
+            return 200, json.dumps({
+                "code": "0",
+                "msg": "",
+                "data": [{
+                    "instId": iid,
+                    "fundingRate": "0.0001",
+                    "fundingTime": "1797600000000",
+                    "nextFundingTime": "1797628800000",
+                }],
+            }).encode()
+
         if path == "/api/v5/public/instruments":
             if "instType=SPOT" in target:
                 rows = [
