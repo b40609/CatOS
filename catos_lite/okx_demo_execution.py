@@ -657,13 +657,19 @@ def execute_demo_rebalance(
             filled = filled_by_inst_side.get((po.inst_id, po.side), ZERO)
             spec = specs.get(po.inst_id)
             if spec is not None:
+                # G03: compare against the exact tradable base quantity produced by order quantization
+                # (so sub-lot price drift between snapshots never flags a full legal fill as incomplete).
+                px_ref = after_marks.get(po.inst_id) or snap.mark_prices.get(po.inst_id) or D("1")
+                q_exp = quantize_single_order(spec, po.qty, px_ref)
+                expected_qty = q_exp.base_qty if q_exp.feasible else ZERO
                 step = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
                 tol_qty = max(D("1e-12"), step * D("0.01"))
             else:
+                expected_qty = po.qty
                 tol_qty = D("1e-8")
-            if po.inst_id in non_terminal_insts or (filled + tol_qty) < po.qty:
+            if po.inst_id in non_terminal_insts or (filled + tol_qty) < expected_qty:
                 failed_reduces.append(
-                    f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(po.qty, 8)})"
+                    f"{po.inst_id}:reduce_incomplete({round(filled, 8)}/{round(expected_qty, 8)})"
                 )
     if alt_over_cap_after_insts:
         alt_short_cap_info["held_over_cap_after_insts"] = alt_over_cap_after_insts

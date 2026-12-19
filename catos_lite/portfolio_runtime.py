@@ -581,12 +581,17 @@ class PortfolioRuntime:
                         lq[inst_id] = str(new_q)
                     instances[sid]["last_qty"] = lq
 
-            # B11 (F09): reconcile any unresolved orders FIRST and sync incremental fills into strategy shares.
+            # B11 (F09/G01): reconcile any unresolved orders FIRST and IMMEDIATELY persist share reductions
+            # & cleared pending markers before broker.get_snapshot() so a snapshot timeout cannot drop them.
             entries: dict[str, Any] = dict(store.kv_get(ALT_SHORT_ENTRIES_KV) or {})
             reconciled_dirty = False
             unresolved_before = store.get_unresolved_orders()
+            has_pending_marker = any(
+                isinstance(e, dict) and e.get("pending_cl_ord_id") for e in entries.values()
+            )
             if unresolved_before:
                 reconcile_unresolved_demo_orders(broker, store, record=True, cancel_resting=False)
+            if unresolved_before or has_pending_marker:
                 after_orders_rows = {
                     str(o.get("cl_ord_id")): o
                     for o in (store.get_history(limit=200).get("orders") or [])
@@ -613,6 +618,10 @@ class PortfolioRuntime:
                         ent.pop("pending_applied_qty", None)
                         entries[iid] = ent
                         reconciled_dirty = True
+            if reconciled_dirty:
+                # Commit reconciled shares and entry markers atomically BEFORE the next network GET.
+                store.kv_set_many({INSTANCE_KV: instances, ALT_SHORT_ENTRIES_KV: entries})
+                reconciled_dirty = False
             pending_insts = {str(u.get("inst_id")) for u in store.get_unresolved_orders() if u.get("inst_id")}
 
             prev_tg = store.kv_get(TAIL_GUARD_STATUS_KV) or {}

@@ -803,6 +803,97 @@ class AltShortTailGuardTests(unittest.TestCase):
             self.assertTrue(any(e["level"] == "error" for e in events10))
             self.assertFalse(any(e["level"] == "info" and "已壓回" in e["title"] for e in events10))
 
+    def test_r3_g01_g02_g03_regressions(self):
+        cfg = LitePortfolioConfig()
+        w, a = "BTC-USDT-SWAP", "SOL-USDT-SWAP"
+        sid = "xsmom_14d_stagger7"
+        now = datetime(2026, 12, 19, 0, 5, tzinfo=UTC)
+        bar = latest_closed_4h_boundary_ms(now)
+
+        # G01: snapshot timeout right after reconcile_unresolved_demo_orders fills MUST persist shares
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rt = PortfolioRuntime(project_root=root, work_dir=root / "work", kill_switch_path=root / "ks.jsonl")
+            st = rt.demo_store
+            st.record_order(OrderResult("seed", a, "sell", "market", D("10"), D("10"), D("100"), ZERO, "FILLED"))
+            save_instances(st, _instances(cfg, **{sid: {"state": "running", "last_qty": {a: "-10"}}}))
+            st.kv_set(ALT_SHORT_ENTRIES_KV, {a: {"entry_px": "100", "source": "seeded_from_avg_px", "opened_at": "2026-12-18T12:00:00Z", "qty": "-10"}})
+            b = mock.Mock()
+            b.get_snapshot.return_value = mock.Mock(positions_qty={a: D("-10")}, mark_prices={a: D("100")})
+            b.get_raw_positions.return_value = [{"instId": a, "avgPx": "100"}]
+            b.load_instruments.return_value = {a: InstrumentSpec(a, "SWAP", D("1"), D("0.1"), D("0.1"), D("0.01"), state="live", exp_time="")}
+            b.get_funding_rate_info.return_value = {"interval_hours": "8", "funding_rate_pct": "0.01"}
+            b.get_closed_4h_bars.return_value = [{"open_time_ms": bar, "close": "120"}]
+            b.place_market.side_effect = lambda **kw: OrderResult(kw["cl_ord_id"], a, "buy", "market", D("10"), D("4"), D("120"), ZERO, "PARTIAL")
+            rt.connect_demo = lambda: (b, None)
+            rt._refresh_after_trade = lambda: None
+            cid = rt.check_tail_guard(now_utc=now)["actions"][0]["cl_ord_id"]
+            b.get_order.return_value = OrderResult(cid, a, "buy", "market", D("10"), D("10"), D("120"), ZERO, "FILLED")
+            b.get_snapshot.return_value.positions_qty[a] = ZERO
+            b.get_snapshot.side_effect = TimeoutError("snapshot")
+            with self.assertRaises(TimeoutError):
+                rt.check_tail_guard(now_utc=now + timedelta(seconds=30))
+            b.get_snapshot.side_effect = None
+            r = rt.check_tail_guard(now_utc=now + timedelta(seconds=60))
+            self.assertTrue(r["all_boundary_ready"])
+            self.assertEqual(st.get_owned_positions_qty(), {})
+            self.assertEqual(load_instances(st, cfg)[sid]["last_qty"], {})
+            self.assertEqual(st.kv_get(ALT_SHORT_ENTRIES_KV), {})
+
+        # G02: health-clear API reads equity_usdt_exact (8600.499) so HWM re-anchors and next refresh stays green
+        with tempfile.TemporaryDirectory() as td:
+            app = create_lite_app(
+                work_dir=Path(td) / "work",
+                dist_dir=Path(td) / "dist",
+                external_kill_switch_path=Path(td) / "ks",
+                demo_sender=FakeOkxDemoSender(equity_usdt="8600.499"),
+            )
+            rt = app.state.portfolio_runtime
+            br = OkxDemoBroker(DemoCredentials("k", "s", "p"), sender=FakeOkxDemoSender(equity_usdt="8600.499"), post_only_wait_s=0.0)
+            rt.connect_demo = lambda: (br, None)
+            st = app.state.demo_store
+            st.kv_set(HEALTH_MONITOR_KV, {"hwm_equity_exact": "10000", "baseline_mdd_pct": "9.33"})
+            v1 = rt.refresh_account()
+            self.assertEqual(v1["equity_usdt"], "8600.50")
+            self.assertEqual(v1["health_monitor"]["tier"], "red")
+            resp = TestClient(app).post("/api/portfolio/demo/health-clear", json={"confirm_text": CLEAR_CONFIRM_TEXT, "reason": "test"})
+            self.assertEqual(resp.status_code, 200)
+            hm = st.kv_get(HEALTH_MONITOR_KV)
+            self.assertTrue(hm["clear_history"][-1]["reanchored_hwm"])
+            self.assertEqual(hm["hwm_equity_exact"], "8600.499")
+            self.assertEqual(rt.refresh_account()["health_monitor"]["tier"], "green")
+
+        # G03: sub-lot price drift (200 -> 200.10) with full legal quantized fill (120 vs 120.00249875) MUST pass as info
+        snap = _fresh_real_snapshot(MarketSeriesStore(data_dir=Path("__nonexistent__")))
+        cfg_r = LitePortfolioConfig(carry_spot_pct=ZERO, max_total_short_pct=D("35"), single_coin_dir_cap_pct=D("50"))
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
+            sender = FakeOkxDemoSender(equity_usdt="60000")
+            br = OkxDemoBroker(DemoCredentials("k", "s", "p"), sender=sender, post_only_wait_s=0.0)
+            st = DemoExecutionStore(Path(td))
+            sender.positions_contracts[a] = D("-125")
+            st.record_order(OrderResult("seed", a, "sell", "market", D("125"), D("125"), D("200"), ZERO, "FILLED"))
+            br.place_post_only = lambda **k: OrderResult(k["cl_ord_id"], a, "buy", "post_only", k["qty"], ZERO, ZERO, ZERO, "CANCELED")
+            orig_snap = br.get_snapshot
+            moved: list[bool] = []
+
+            def _drifted_snap():
+                vw = orig_snap()
+                if moved:
+                    vw.mark_prices[a] = D("200.10")
+                return vw
+
+            br.get_snapshot = _drifted_snap
+
+            def _b(eq, _m):
+                moved.append(True)
+                return ({sid: {w: D("-5000"), a: D("-1000")}}, {w: "TAKER", a: "MAKER_CHASE"}, [], {"no_buffer_insts": {w}, "short_cap": {"cap_usdt": str(eq * D("0.35"))}})
+
+            res_g3 = execute_demo_rebalance(br, st, config=cfg_r, market_snap=snap, virtual_targets_builder=_b)
+            self.assertFalse(res_g3["short_cap_breach_unavoidable"])
+            events_g3 = st.get_history(limit=10)["events"]
+            self.assertFalse(any(e["level"] == "error" for e in events_g3))
+            self.assertTrue(any(e["level"] == "info" and "已壓回" in e["title"] for e in events_g3))
+
 
 class Id51ShortCapLogLevelTests(unittest.TestCase):
     def test_blocked_new_short_after_cap_restored_logs_info_not_error(self):

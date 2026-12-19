@@ -1231,7 +1231,7 @@ def mount_portfolio_routes(
             store = c["demo_store"]
             cfg = c["engine"].get_config()
             account = store.kv_get(ACCOUNT_KV) or {}
-            cur_eq = D(str(account.get("equity_usdt") or "0"))
+            cur_eq = D(str(account.get("equity_usdt_exact") or account.get("equity_usdt") or "0"))
             if cur_eq <= ZERO:
                 try:
                     broker, _ = _connect_demo_from_config()
