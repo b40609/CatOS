@@ -11,6 +11,8 @@ from typing import Any
 
 from .broker import assert_mode_authorized
 from .config import LitePortfolioConfig
+from .health_monitor import HEALTH_MONITOR_KV
+from .tail_guard import is_alt_swap
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
 from .okx_demo_store import DemoExecutionStore
@@ -365,8 +367,21 @@ def execute_demo_rebalance(
             quant_notes.append(f"{iid} 方向跳過（{q.reason}）")
 
     run_key = _next_run_key("dm")
-    block_inc = config.pause_new_entries or risk_persist["disaster_latched"] or stress_reduce_only or bool(isolated)
+    # B1 spec 2.1: a latched red health brake blocks new risk just like Soft/pause (reductions stay open).
+    health_state = store.kv_get(HEALTH_MONITOR_KV) or {}
+    health_red_latched = bool(health_state.get("red_latched", False)) if isinstance(health_state, dict) else False
+    block_inc = (
+        config.pause_new_entries
+        or risk_persist["disaster_latched"]
+        or health_red_latched
+        or stress_reduce_only
+        or bool(isolated)
+    )
     short_cap = dict(builder_extra.get("short_cap") or {})
+    alt_short_cap_info = dict(builder_extra.get("alt_short_cap") or {})
+    tail_restricted_insts = frozenset(
+        str(s) for s in (builder_extra.get("tail_restricted_insts") or ()) if is_alt_swap(str(s))
+    )
     cap_insts = frozenset(builder_extra.get("no_buffer_insts") or ())
     owned_for_rec = (
         _project_dry_owned(store, adl_rows_preview, order_extra_preview)
@@ -381,19 +396,41 @@ def execute_demo_rebalance(
     short_cap_usdt = (
         snap.equity_usdt * (config.max_total_short_pct / HUNDRED) if config.max_total_short_pct > ZERO else ZERO
     )
+    alt_short_cap_usdt = (
+        snap.equity_usdt * (config.alt_short_single_coin_cap_pct / HUNDRED)
+        if config.alt_short_single_coin_cap_pct > ZERO
+        else ZERO
+    )
     held_vis = engine_visible_positions(owned_for_rec, snap.positions_qty)
     held_short, held_dir = directional_short_book(held_vis, snap.mark_prices)
     held_over_cap = short_cap_usdt > ZERO and held_short > short_cap_usdt
     over_cap_insts: set[str] = set()
-    if held_over_cap:
+    alt_over_cap_insts: set[str] = set()
+    blocked_short_insts: set[str] = set(tail_restricted_insts) | set(alt_short_cap_info.get("breach_insts") or ())
+    if held_over_cap or (alt_short_cap_usdt > ZERO):
         with localcontext(ACCOUNTING_CTX):
             tgt_dir: dict[str, Decimal] = {}
             for t in targets:
                 if t.strategy_id == "directional_3core":
                     tgt_dir[t.inst_id] = tgt_dir.get(t.inst_id, ZERO) + t.target_notional_usdt
             for iid, cur_n in held_dir.items():
-                if cur_n < ZERO and iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
+                if held_over_cap and cur_n < ZERO and iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
                     over_cap_insts.add(iid)
+                if alt_short_cap_usdt > ZERO and is_alt_swap(iid) and cur_n < -alt_short_cap_usdt:
+                    blocked_short_insts.add(iid)
+                    if iid not in isolated and tgt_dir.get(iid, ZERO) > cur_n:
+                        alt_over_cap_insts.add(iid)
+                        over_cap_insts.add(iid)
+    if alt_over_cap_insts:
+        alt_short_cap_info["held_over_cap_insts"] = sorted(alt_over_cap_insts)
+        if not dry_run:
+            store.log_event(
+                "warn",
+                f"實倉山寨單幣方向空頭超過上限 {config.alt_short_single_coin_cap_pct}%（{', '.join(sorted(alt_over_cap_insts))}），"
+                "本次強制減倉（略過緩衝）並禁止新增空頭",
+                {"kind": "alt_short_cap_held_over", "reduce_insts": sorted(alt_over_cap_insts), "run_key": run_key},
+            )
+    if held_over_cap:
         short_cap.update(
             {
                 "cap_usdt": str(round(short_cap_usdt, 2)),
@@ -424,6 +461,7 @@ def execute_demo_rebalance(
         owned_qty=owned_for_rec,
         excluded_insts=isolated,
         block_short_increase=bool(short_cap.get("breach_unavoidable")) or held_over_cap,
+        blocked_short_insts=frozenset(blocked_short_insts),
     )
     rstate = RiskState(
         taipei_day=risk_persist["taipei_day"],
@@ -461,16 +499,24 @@ def execute_demo_rebalance(
     if short_cap or over_cap_after:
         # R1 B8: a capped instrument that still could not be traded down (min trade, no price, isolated)
         # leaves the account over the hard short line: surface it, and the next runs keep blocking new shorts.
+        # 2026-12-19 id=51 fix: distinguish blocked NEW shorts (expected guard win) from genuine failed reductions.
         forced = cap_insts | frozenset(over_cap_insts)
         cap_skips = [k for k in outcome.skipped if k.split(":", 1)[0] in forced and not k.endswith(":within_buffer")]
-        if cap_skips:
-            short_cap["reduce_skipped"] = cap_skips
+        blocked_new_skips = [
+            k for k in cap_skips
+            if k.endswith((":short_cap_blocked_increase", ":short_cap_blocked_reversal_open"))
+        ]
+        real_reduce_skips = [k for k in cap_skips if k not in blocked_new_skips]
+        if blocked_new_skips:
+            short_cap["blocked_new_shorts"] = blocked_new_skips
+        if real_reduce_skips:
+            short_cap["reduce_skipped"] = real_reduce_skips
         short_cap.setdefault("cap_usdt", str(round(short_cap_usdt, 2)))
         short_cap["held_short_usdt_after"] = str(round(held_short_after, 2))
         short_cap["held_over_cap_after"] = over_cap_after
-        if short_cap.get("breach_unavoidable") or cap_skips or over_cap_after:
+        if short_cap.get("breach_unavoidable") or real_reduce_skips or over_cap_after:
             short_cap["short_cap_breach_unavoidable"] = True
-            why = list(cap_skips)
+            why = list(real_reduce_skips)
             if short_cap.get("breach_unavoidable"):
                 why.append("frozen_legs_exceed_cap")
             if over_cap_after:
@@ -482,6 +528,13 @@ def execute_demo_rebalance(
                     f"總空頭上限 {config.max_total_short_pct}% 本次無法完全壓回（{', '.join(why)}），已禁止新增空頭",
                     {"kind": "short_cap_breach_unavoidable", **{k: v for k, v in short_cap.items() if k != "short_cap_breach_unavoidable"}},
                 )
+        elif blocked_new_skips and not dry_run:
+            store.log_event(
+                "info",
+                f"總空頭上限 {config.max_total_short_pct}% 已壓回（{round(held_short_after, 2)} U <= {round(short_cap_usdt, 2)} U），"
+                f"並擋下新增空頭（{', '.join(blocked_new_skips)}）",
+                {"kind": "short_cap_blocked_new", **short_cap},
+            )
     if not dry_run:  # R2-B2: a dry run leaves no event behind
         store.log_event(
             "error" if outcome.halted else "info",
@@ -557,6 +610,8 @@ def execute_demo_rebalance(
         "isolated_insts": sorted(isolated),
         "position_adjustments": pf.get("position_adjustments"),
         "short_cap": short_cap or None,
+        "alt_short_cap": alt_short_cap_info or None,
+        "health_red_latched": health_red_latched,
         "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
     }
 

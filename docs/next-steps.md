@@ -1,8 +1,21 @@
 # 下一步
 
-更新：2026-12-10。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-19。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
-- **Phase 1 低風險稽核收斂（隔離 Draft PR `fix/audit-phase1-low-risk-20261210`，2026-12-10，12-18 凍結期內不併 `main`、不碰 `:8770`，零碰獨立驗收金流核心，未經獨立驗收）**：
+- **2026-12-18 收口與 2026-12-19 滿 14 天達標（`main` `@ f7fac056`）**：
+  - **12-16 桌機 1A 補驗 3/3 完賽結案**：補驗 1（擁擠度純空頭腿）**WEAK**（59 試）、補驗 2（下架公告做空）**FAIL 永久結案**（30 試）、補驗 3（VB＋24h 大跌買籃子＋四核合體）**3A/3B FAIL、四核合體不併入**（58 試）；總試驗數 `2,708 -> 2,855`（詳見狀態板 `NOW.md`）。
+  - **12-18 合併進 `main`（PR #3～#12 全併）**：含 `feat/catos-prelive-1218-candidate`（Phase A/B 實盤前底座）、`#4`、`#6`、`#3`、`#8`、`#10`、`#5`、`#7`、`#11`、`#9`（Phase 1 稽核收斂，Anne Astra R2 PASS）、`#12`（Phase 2：P1-1 AST/雜湊鏈快取＋P1-3 `ContractSpec` 暴露與放寬 `quantity` 上限至 `1,000,000`，Anne Astra R2 PASS）及組合引擎對齊 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK`（`376e6dab`）。
+  - **獨立排程與 14 天連勝達標**：`:8770` 已以 `external` 模式運行獨立排程 `CatOS-Portfolio-Daemon`（PID `15992`、`S4U／Running`）；`outputs/core-portfolio/soak_attestations.jsonl` 於 **2026-12-19** 達成 `soak_day=16`、`clean_streak_days=14`（6/6 硬不變式全過、三方對帳 0 差）。
+  - **A1 升檔（2026-12-19 已執行於 `:8770`）**：依使用者同意，三個方向策略（`core_tsmom_1d` 31%、`donchian_ens_9` 30%、`xsmom_14d_stagger7` 30%）倍率皆由 `1.5x` 調升至 `2.0x`（下次台北時間 `2026-12-20 08:05` 自動調倉生效）。
+- **A2 防裸空修補＋B1 規格 2.1/2.2＋`id=51` 日誌修正（隔離工作樹分支 `feat/b1-risk-tiers-alt-short-guard`，**待跨家獨立驗收後合併進 `main` 與重啟 `:8770`**）**：
+  - **A2 重疊防裸空修補（`catos_lite/reconciler.py`）**：當 `carry_3_spot_swap` 與方向策略重疊同一永續（如 `BTC`/`LINK`）走單一寫入者淨額路徑時，先買重疊 `SPOT`，依實際成交扣減 `SWAP` 新增空單量（遇 `50124` 零成交則 100% 擋下對應收租空單、遇 `UNKNOWN` 立刻停機）；並驗證 `carry` 可設 `9%`（方向三核已佔 `91%`）。**重開 `carry_3_spot_swap` 須先由使用者確認 OKX 模擬盤子帳戶 `CatOS_Test` 現貨交易權限。**
+  - **B1 規格 2.1 三段分級策略監控（`catos_lite/health_monitor.py`）**：純 `Decimal` 四狀態機（`green`／`yellow` 6M 負報酬只警示／`review_12m` 12M 負報酬維持執行／`red` 累積回撤 `> 1.5x` 不可變基線 MDD 鎖存停開新倉且減倉照常）；接入 `PortfolioRuntime._write_account`（與帳戶快照同 `account_state_rev` 交易）、`execute_demo_rebalance` 與 `POST /api/portfolio/demo/health-clear`（確認字「解除紅燈煞車」＋`bump_account_rev`）。
+  - **B1 規格 2.2 山寨空頭尾部三防線（`catos_lite/tail_guard.py`）**：① 單幣山寨方向空頭硬上限鎖死 `10.0%` NAV（排除 BTC/ETH 與 carry 1:1 對沖腿，實倉漂移超限強制減倉略過緩衝）；② 公開唯讀 `/api/v5/public/funding-rate`＋`InstrumentSpec.{state,exp_time}` 偵測停盤／下架／結算縮短 `< 8h`／負資金費 `<= -0.30%` 標記 `TAIL_RESTRICTED`；③ `PortfolioScheduler` 每 4H UTC 收盤窗檢查已收盤 4H K 線停損（預設 `15.0%`），觸發即 `reduce_only` 市價平空並同步縮減方向策略份額。
+  - **`id=51` 日誌修正（`catos_lite/okx_demo_execution.py`）**：實倉總空頭超 35% 但調倉後已壓回上限內且僅擋下新增空頭（`short_cap_blocked_increase`／`short_cap_blocked_reversal_open`）改記 `info`（`short_cap_blocked_new`），僅真正未壓回或減倉失敗維持 `error`（`short_cap_breach_unavoidable`）。
+  - **已驗（本輪隔離工作樹自測，未經跨家獨立驗收）**：`tests.test_b1_risk_and_carry_guard` **12/12 OK**（14.3s）；既有 5 套件（`test_catos_lite_instances`、`test_catos_lite_cut2`、`test_catos_lite`、`test_catos_lite_v2`、`test_portfolio_soak_guard`）**108/108 OK（skipped=1，缺本機研究資料集）**；`ruff check` 0 錯誤、`py_compile` 12 檔全過。未跑全倉慢測與前端測試（零改動前端）。
+  - **待辦（合併前）**：跨家獨立驗收（Codex `Anne` `gpt-6.3-astra`）、確認 OKX 現貨權限後再啟用 `carry_3_spot_swap` `9%`；**B1 規格 2.3**（連虧降倉／利潤隔離參數）與 **B2**（實盤帳務分類／`OkxLiveBroker`）尚未開工。
+
+- **Phase 1 低風險稽核收斂（已於 2026-12-18 PR #9 合併進 `main` `@ 25d8d7d2`，Anne Astra 6.3 Low R2 PASS）**：
   - **P0-1**：`strategy_folder.check()` 與 `strategy_approvals.folder_check()` 支援傳入部署檔 `timeframe_ms` 與多尺度價格／波動重試（`default 60000` → `low_price 100` → `high_vol 100`）；若重試後仍 `trades == 0` 不一刀切封殺，改為強制標示 `holding_branch_untested = True`，並於 CLI 核准摘要與本機核准抽屜（`DemoDeployDrawer`）以固定 `--bad` 系統紅字警示。
   - **P2-1 / P2-2 / P2-4 / P2-5**：`account_lock.py` 補齊 POSIX `fcntl.flock`（相容第 1 byte 後 DB 路徑綁定）；`optimization.py` 改為延遲匯入 `optuna`；修正 `README.md:15` 與平台需求過時文案；`demo_bot_control.py` 複用 `research_trades._compact()` 消除 `hard_loss_pct` 科學記號 `"1E+1"`。
   - **P0-2 / P2-3 文件與診斷**：於 `strategies/README.md` 補寫 `0.50x` 單幣上限下的 ATR 定倉防截斷鐵律與次根開盤市價模型邊界；於純報表層 `catos/reporting.py` 補印純 Decimal `最高觀測槓桿 (max_observed_leverage)` 卡片（零碰 `research.py`／`research_costs.py`／`research_trades.py`）。

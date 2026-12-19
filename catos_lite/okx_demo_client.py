@@ -224,8 +224,56 @@ class OkxDemoBroker:
                     lot_sz=_dec(r.get("lotSz"), D("0.0001")),
                     min_sz=_dec(r.get("minSz"), D("0.0001")),
                     tick_sz=_dec(r.get("tickSz"), D("0.0001")),
+                    state=str(r.get("state") or "live").strip().lower(),
+                    exp_time=str(r.get("expTime") or "").strip(),
                 )
         return {k: self._specs[k] for k in sorted(want) if k in self._specs}
+
+    def get_funding_rate_info(self, inst_id: str) -> dict[str, Any]:
+        """Public GET /api/v5/public/funding-rate: returns current rate % and settlement interval hours."""
+        rows = self._request("GET", "/api/v5/public/funding-rate", params={"instId": inst_id})
+        if not rows:
+            return {"inst_id": inst_id, "funding_rate_pct": None, "interval_hours": None}
+        r = rows[0]
+        raw_rate = _dec(r.get("fundingRate"), ZERO) if r.get("fundingRate") not in (None, "") else None
+        ft = int(r.get("fundingTime") or 0)
+        nft = int(r.get("nextFundingTime") or 0)
+        interval_h: Decimal | None = None
+        if ft > 0 and nft > ft:
+            with localcontext(ACCOUNTING_CTX):
+                interval_h = round(D(nft - ft) / D("3600000"), 2)
+        with localcontext(ACCOUNTING_CTX):
+            rate_pct = round(raw_rate * HUNDRED, 6) if raw_rate is not None else None
+        return {
+            "inst_id": inst_id,
+            "funding_rate_pct": str(rate_pct) if rate_pct is not None else None,
+            "funding_time_ms": ft or None,
+            "next_funding_time_ms": nft or None,
+            "interval_hours": str(interval_h) if interval_h is not None else None,
+        }
+
+    def get_closed_4h_bars(self, inst_id: str, limit: int = 6) -> list[dict[str, Any]]:
+        """Public GET /api/v5/market/candles (4H): strictly confirmed closed bars only (confirm == '1')."""
+        rows = self._request(
+            "GET",
+            "/api/v5/market/candles",
+            params={"instId": inst_id, "bar": "4H", "limit": str(max(1, min(100, int(limit))))},
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows or []:
+            if not r or len(r) < 9 or str(r[8]) != "1":
+                continue
+            out.append(
+                {
+                    "open_time_ms": int(r[0]),
+                    "open": str(_dec(r[1])),
+                    "high": str(_dec(r[2])),
+                    "low": str(_dec(r[3])),
+                    "close": str(_dec(r[4])),
+                }
+            )
+        out.sort(key=lambda b: b["open_time_ms"])
+        return out
 
     def get_spec(self, inst_id: str) -> InstrumentSpec:
         if inst_id not in self._specs:

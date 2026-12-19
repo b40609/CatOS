@@ -25,6 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .config import DIRECTIONAL_STRATEGY_IDS
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -44,6 +45,11 @@ from .demo_instances import (
     save_instances,
     scheduler_public_status,
 )
+from .health_monitor import (
+    HEALTH_MONITOR_KV,
+    compute_health_status,
+)
+from .broker import make_cl_ord_id
 from .ledger import LitePaperEngine, MarketSeriesStore
 from .okx_demo_broker import (
     DEFAULT_POST_ONLY_ROUNDS,
@@ -51,13 +57,24 @@ from .okx_demo_broker import (
     DemoBrokerError,
     DemoExecutionStore,
     HttpSender,
+    _dec,
+    _next_run_key,
     connect_okx_demo,
+    engine_visible_positions,
     ensure_hard_kill_switch,
     refresh_market_snapshot_from_okx,
 )
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
 from .reconciler import is_kill_switch_engaged
 from .strategy_approval import StrategyApprovalLedger
+from .tail_guard import (
+    ALT_SHORT_ENTRIES_KV,
+    TAIL_GUARD_STATUS_KV,
+    check_instrument_tail_restriction,
+    directional_alt_short_qty,
+    evaluate_alt_short_4h_stops,
+    sync_alt_short_entries,
+)
 
 D = Decimal
 ZERO = D("0")
@@ -292,8 +309,51 @@ class PortfolioRuntime:
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
         curve = _equity_curve_with(store, view["equity_usdt"])
-        # One transaction, conditional on the revision: view, equity curve and instance marks together.
-        if not store.kv_set_if_rev({ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}, rev):
+        kv_updates: dict[str, Any] = {ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}
+        # B1 spec 2.1: update 3-tier health monitor atomically with the equity curve (immutable baseline MDD).
+        if eq > ZERO:
+            running_mults = [
+                D(str(instances[sid].get("multiplier") or "1"))
+                for sid in DIRECTIONAL_STRATEGY_IDS
+                if instances.get(sid, {}).get("state") == "running"
+            ]
+            eff_mult = max(running_mults) if running_mults else cfg.directional_multiplier
+            hm = compute_health_status(
+                curve,
+                current_equity=eq,
+                existing_state=store.kv_get(HEALTH_MONITOR_KV),
+                multiplier=eff_mult,
+                red_mdd_factor=cfg.health_red_mdd_factor,
+            )
+            kv_updates[HEALTH_MONITOR_KV] = hm
+            view["health_monitor"] = {
+                "tier": hm["tier"],
+                "red_latched": bool(hm["red_latched"]),
+                "current_dd_pct": hm["current_dd_pct"],
+                "red_line_pct": hm["red_line_pct"],
+            }
+            if hm.get("newly_red_latched"):
+                store.log_event(
+                    "error",
+                    f"分級策略監控觸發紅燈煞車：{hm['reason']}",
+                    {"kind": "health_red_latched", "dd_pct": hm["current_dd_pct"], "red_line_pct": hm["red_line_pct"]},
+                )
+        # B1 spec 2.2: keep altcoin directional short entry references aligned with live owned positions.
+        avg_prices = {
+            str(p.get("inst_id")): D(str(p.get("avg_px") or "0"))
+            for p in (view.get("positions") or [])
+            if p.get("inst_id") and D(str(p.get("avg_px") or "0")) > ZERO
+        }
+        mark_prices = {k: D(v) for k, v in (view.get("marks") or {}).items() if D(v) > ZERO}
+        dir_alt_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
+        kv_updates[ALT_SHORT_ENTRIES_KV] = sync_alt_short_entries(
+            store.kv_get(ALT_SHORT_ENTRIES_KV),
+            dir_alt_shorts,
+            avg_prices=avg_prices,
+            mark_prices=mark_prices,
+        )
+        # One transaction, conditional on the revision: view, equity curve, health monitor, entries & marks together.
+        if not store.kv_set_if_rev(kv_updates, rev):
             raise DemoBrokerError("account_state_rev_changed_inside_exec_lock")
 
     def _refresh_after_trade(self) -> None:
@@ -456,7 +516,164 @@ class PortfolioRuntime:
                 trigger, request_entries=list(entries), include_pending=include_pending
             ),
             ensure_hard_kill_switch=self.ensure_hard_kill_switch,
+            check_tail_guard=self.check_tail_guard,
         )
+
+    def check_tail_guard(self, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
+        """B1 spec 2.2: check held altcoin directional shorts for TAIL_RESTRICTED & 4H closed-bar stop-loss.
+
+        Never touches BTC/ETH, carry hedged shorts, or foreign exchange positions. Any triggered close
+        executes strictly as ``reduce_only`` market buy and updates directional shares proportionally.
+        """
+        with self.exec_section("tail_guard_4h", wait=wait):
+            store = self.demo_store
+            cfg = self.config()
+            broker, _ = self.connect_demo()
+            broker.bind_store(store)
+            instances = load_instances(store, cfg)
+            snap = broker.get_snapshot()
+            owned = store.get_owned_positions_qty()
+            held_vis = engine_visible_positions(owned, snap.positions_qty)
+            dir_alt_shorts = directional_alt_short_qty(instances, held_vis)
+            now_s = _iso(datetime.now(UTC))
+            if not dir_alt_shorts:
+                status = {
+                    "restricted_insts": [],
+                    "restricted_reasons": {},
+                    "last_checked_at": now_s,
+                    "last_actions": [],
+                }
+                store.kv_set(TAIL_GUARD_STATUS_KV, status)
+                return {"ok": True, "actions": [], **status}
+
+            raw_pos = broker.get_raw_positions()
+            avg_prices = {
+                str(r.get("instId")): _dec(r.get("avgPx"), ZERO)
+                for r in raw_pos or []
+                if r.get("instId")
+            }
+            entries = sync_alt_short_entries(
+                store.kv_get(ALT_SHORT_ENTRIES_KV),
+                dir_alt_shorts,
+                avg_prices=avg_prices,
+                mark_prices=snap.mark_prices,
+            )
+            specs = broker.load_instruments(list(dir_alt_shorts.keys()))
+            restricted_reasons: dict[str, list[str]] = {}
+            closed_4h: dict[str, list[dict[str, Any]]] = {}
+            for inst_id in sorted(dir_alt_shorts):
+                funding_info: dict[str, Any] | None = None
+                try:
+                    funding_info = broker.get_funding_rate_info(inst_id)
+                except (DemoBrokerError, OSError):
+                    funding_info = None
+                is_res, r_list = check_instrument_tail_restriction(
+                    inst_id,
+                    specs.get(inst_id),
+                    funding_info,
+                    neg_funding_alert_pct=cfg.alt_short_neg_funding_alert_pct,
+                )
+                if is_res:
+                    restricted_reasons[inst_id] = r_list
+                try:
+                    closed_4h[inst_id] = broker.get_closed_4h_bars(inst_id, limit=6)
+                except (DemoBrokerError, OSError):
+                    closed_4h[inst_id] = []
+
+            stops = evaluate_alt_short_4h_stops(
+                dir_alt_shorts,
+                entries,
+                closed_4h,
+                stop_pct=cfg.alt_short_4h_stop_pct,
+            )
+            stop_by_inst = {s["inst_id"]: s for s in stops}
+            exit_insts = sorted(set(restricted_reasons) | set(stop_by_inst))
+            actions: list[dict[str, Any]] = []
+            run_key = _next_run_key("tg")
+            halted = False
+
+            for inst_id in exit_insts:
+                cur_dir_short = dir_alt_shorts.get(inst_id, ZERO)
+                close_qty = abs(cur_dir_short)
+                if close_qty <= ZERO:
+                    continue
+                why = (
+                    f"4h_stop:{stop_by_inst[inst_id]['adverse_pct']}%"
+                    if inst_id in stop_by_inst
+                    else "tail_restricted:" + ",".join(restricted_reasons.get(inst_id) or [])
+                )
+                cl = make_cl_ord_id("tgs", inst_id, run_key, "close")
+                res = broker.place_market(
+                    inst_id=inst_id, side="buy", qty=close_qty, cl_ord_id=cl, reduce_only=True
+                )
+                store.record_order(res)
+                actions.append(
+                    {
+                        "inst_id": inst_id,
+                        "reason": why,
+                        "requested_qty": str(close_qty),
+                        "filled_qty": str(res.filled_qty),
+                        "state": res.state,
+                        "cl_ord_id": res.cl_ord_id,
+                    }
+                )
+                if res.filled_qty > ZERO:
+                    # Reduce directional strategies' short shares proportionally to match filled buy-back.
+                    holders = {
+                        sid: D(str((instances[sid].get("last_qty") or {}).get(inst_id) or "0"))
+                        for sid in DIRECTIONAL_STRATEGY_IDS
+                        if D(str((instances[sid].get("last_qty") or {}).get(inst_id) or "0")) < ZERO
+                    }
+                    total_short = sum((abs(q) for q in holders.values()), ZERO)
+                    if total_short > ZERO:
+                        given = ZERO
+                        order_sids = sorted(holders)
+                        for idx, sid in enumerate(order_sids):
+                            cut = (
+                                min(abs(holders[sid]), res.filled_qty - given)
+                                if idx == len(order_sids) - 1
+                                else min(abs(holders[sid]), round(res.filled_qty * abs(holders[sid]) / total_short, 10))
+                            )
+                            given += cut
+                            new_q = holders[sid] + cut
+                            lq = dict(instances[sid].get("last_qty") or {})
+                            if new_q >= ZERO:
+                                lq.pop(inst_id, None)
+                            else:
+                                lq[inst_id] = str(new_q)
+                            instances[sid]["last_qty"] = lq
+                if inst_id in stop_by_inst and res.state in ("FILLED", "PARTIAL"):
+                    if inst_id in entries:
+                        entries[inst_id]["last_stopped_bar_ms"] = stop_by_inst[inst_id]["bar_ms"]
+                store.log_event(
+                    "warn" if res.state == "FILLED" else "error",
+                    f"山寨空頭尾部防線觸發平空（{inst_id}）：{why} → 成交 {res.filled_qty}/{close_qty}（{res.state}）",
+                    {"kind": "alt_short_tail_guard_close", **actions[-1]},
+                )
+                if res.state == "UNKNOWN":
+                    halted = True
+                    break
+
+            # Refresh entry tracking after any fills.
+            new_dir_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
+            entries = {k: v for k, v in entries.items() if k in new_dir_shorts}
+            status = {
+                "restricted_insts": sorted(restricted_reasons),
+                "restricted_reasons": restricted_reasons,
+                "last_checked_at": now_s,
+                "last_actions": actions,
+                "halted": halted,
+            }
+            store.kv_set_many(
+                {
+                    INSTANCE_KV: instances,
+                    ALT_SHORT_ENTRIES_KV: entries,
+                    TAIL_GUARD_STATUS_KV: status,
+                }
+            )
+        if actions:
+            self._refresh_after_trade()
+        return {"ok": not halted, "actions": actions, **status}
 
     def ensure_hard_kill_switch(self) -> str:
         """R1 B9: retry the shared Kill-Switch write of a hard latch (short exec-lock section)."""

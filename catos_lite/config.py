@@ -179,6 +179,12 @@ class LitePortfolioConfig:
     # 2026-12-07 Phase A (P0-3): merged directional short book cap (sum of |net short| per coin, % of equity).
     # Carry SWAP shorts are excluded (hedged 1:1 by spot). Shorts are scaled pro rata; longs untouched.
     max_total_short_pct: Decimal = D("35.0")  # noqa: RUF009
+    # 2026-12-19 B1 (spec 2.2): altcoin-short tail-risk three-layer hard defenses (BTC/ETH & carry excluded).
+    alt_short_single_coin_cap_pct: Decimal = D("10.0")  # noqa: RUF009 - locked 8-10% NAV ceiling
+    alt_short_4h_stop_pct: Decimal = D("15.0")  # noqa: RUF009 - 4H closed-bar stop-loss for altcoin dir shorts
+    alt_short_neg_funding_alert_pct: Decimal = D("-0.30")  # noqa: RUF009 - single-period funding % threshold
+    # 2026-12-19 B1 (spec 2.1): three-tier health monitor red-light drawdown factor (> factor * baseline MDD).
+    health_red_mdd_factor: Decimal = D("1.5")  # noqa: RUF009
     min_stress_mgn_ratio: Decimal = D("3.0")      # Post-stress (30% market / 40% coin, spot-illiquid) USDT mgnRatio >= 3x
     rebalance_buffer_pct: Decimal = D("0.12")
     min_trade_usdt: Decimal = D("5")
@@ -244,6 +250,14 @@ class LitePortfolioConfig:
                 )
             if self.max_total_short_pct < D("5") or self.max_total_short_pct > D("200"):
                 errors.append("全組合總空頭名目上限須介於 5% 至 200%（預設 35%）。")
+            if self.alt_short_single_coin_cap_pct < D("1") or self.alt_short_single_coin_cap_pct > D("10"):
+                errors.append("山寨單幣空頭硬上限須介於 1% 至 10% NAV（規格 2.2 鎖死 8%–10%，預設 10%）。")
+            if self.alt_short_4h_stop_pct < D("3") or self.alt_short_4h_stop_pct > D("50"):
+                errors.append("山寨空頭 4H 收盤停損比例須介於 3% 至 50%（預設 15%）。")
+            if self.alt_short_neg_funding_alert_pct < D("-5") or self.alt_short_neg_funding_alert_pct > ZERO:
+                errors.append("山寨空頭負資金費警戒門檻須介於 -5% 至 0%（預設 -0.30%）。")
+            if self.health_red_mdd_factor < D("1.1") or self.health_red_mdd_factor > D("3.0"):
+                errors.append("分級監控紅燈回撤倍數須介於 1.1x 至 3.0x（預設 1.5x）。")
         return errors
 
     def to_dict(self) -> dict[str, Any]:
@@ -272,6 +286,10 @@ class LitePortfolioConfig:
             "disaster_daily_loss_pct": str(self.disaster_daily_loss_pct),
             "hard_daily_loss_pct": str(self.hard_daily_loss_pct),
             "max_total_short_pct": str(self.max_total_short_pct),
+            "alt_short_single_coin_cap_pct": str(self.alt_short_single_coin_cap_pct),
+            "alt_short_4h_stop_pct": str(self.alt_short_4h_stop_pct),
+            "alt_short_neg_funding_alert_pct": str(self.alt_short_neg_funding_alert_pct),
+            "health_red_mdd_factor": str(self.health_red_mdd_factor),
             "min_stress_mgn_ratio": str(self.min_stress_mgn_ratio),
             "rebalance_buffer_pct": str(self.rebalance_buffer_pct),
             "min_trade_usdt": str(self.min_trade_usdt),
@@ -341,6 +359,10 @@ class LitePortfolioConfig:
             disaster_daily_loss_pct=soft,
             hard_daily_loss_pct=hard,
             max_total_short_pct=_d(merged.get("max_total_short_pct", ref.max_total_short_pct)),
+            alt_short_single_coin_cap_pct=_d(merged.get("alt_short_single_coin_cap_pct", ref.alt_short_single_coin_cap_pct)),
+            alt_short_4h_stop_pct=_d(merged.get("alt_short_4h_stop_pct", ref.alt_short_4h_stop_pct)),
+            alt_short_neg_funding_alert_pct=_d(merged.get("alt_short_neg_funding_alert_pct", ref.alt_short_neg_funding_alert_pct)),
+            health_red_mdd_factor=_d(merged.get("health_red_mdd_factor", ref.health_red_mdd_factor)),
             min_stress_mgn_ratio=ref.min_stress_mgn_ratio,
             rebalance_buffer_pct=_d(merged.get("rebalance_buffer_pct", ref.rebalance_buffer_pct)),
             min_trade_usdt=_d(merged.get("min_trade_usdt", ref.min_trade_usdt)),

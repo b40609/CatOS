@@ -18,6 +18,7 @@ from decimal import ROUND_DOWN, Context, Decimal, FloatOperation, ROUND_HALF_EVE
 from typing import Any
 
 from .config import DIRECTIONAL_STRATEGY_IDS, STRATEGY_IDS, LitePortfolioConfig
+from .tail_guard import apply_alt_short_cap
 from .strategies import (
     ALL_10_SWAPS,
     TREND_9_SWAPS,
@@ -222,6 +223,12 @@ def compute_virtual_and_net_targets(
 
             # P0-3: merged directional short book cap (after the single-coin cap, before the carry leg).
             apply_total_short_cap(virtual, active_eq * (config.max_total_short_pct / HUNDRED))
+            # B1 spec 2.2: single-coin altcoin directional short hard cap (8-10% NAV, never bypassed by multiplier).
+            alt_capped, _ = apply_alt_short_cap(virtual, active_eq * (config.alt_short_single_coin_cap_pct / HUNDRED))
+            for ac in alt_capped:
+                coin = ac.replace("-USDT-SWAP", "")
+                if coin not in capped_coins:
+                    capped_coins.append(coin)
 
         # 3. Single-writer net targets per instrument
         net_targets: dict[str, Decimal] = {}
@@ -537,6 +544,8 @@ def evaluate_config_and_stress(
             "stress_40_pass": stress_40_pass,
             "directional_short_total_usdt": str(round(directional_short_total(virtual), 2)),
             "max_total_short_usdt": str(round(active_eq * (config.max_total_short_pct / HUNDRED), 2)),
+            "alt_short_single_coin_cap_pct": str(config.alt_short_single_coin_cap_pct),
+            "alt_short_single_coin_cap_usdt": str(round(active_eq * (config.alt_short_single_coin_cap_pct / HUNDRED), 2)),
             "cash_floor_20_pass": usdt_free_after_im >= ZERO,
             "gross_cap_2x_pass": stress_30_pass and stress_40_pass,
         }

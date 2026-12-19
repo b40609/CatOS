@@ -63,6 +63,7 @@ _GET_PATHS = frozenset(
         "/api/v5/public/time",
         "/api/v5/public/instruments",
         "/api/v5/public/mark-price",
+        "/api/v5/public/funding-rate",
         "/api/v5/public/funding-rate-history",
         "/api/v5/market/ticker",
         "/api/v5/market/tickers",
@@ -191,6 +192,8 @@ class InstrumentSpec:
     lot_sz: Decimal
     min_sz: Decimal
     tick_sz: Decimal
+    state: str = "live"
+    exp_time: str = ""
 
 
 @dataclass(frozen=True)

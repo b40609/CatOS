@@ -47,6 +47,12 @@ from .demo_instances import (
     stale_signal_reason,
     validate_params,
 )
+from .health_monitor import (
+    CLEAR_CONFIRM_TEXT as HEALTH_CLEAR_CONFIRM_TEXT,
+    HEALTH_MONITOR_KV,
+    clear_health_red_latch,
+)
+from .tail_guard import ALT_SHORT_ENTRIES_KV, TAIL_GUARD_STATUS_KV
 from .ledger import MarketSeriesStore
 from .okx_demo_broker import (
     DemoBrokerError,
@@ -186,6 +192,11 @@ class DemoFlattenRequest(BaseModel):
 class DemoRearmRequest(BaseModel):
     confirm_text: str = Field(default="")
     reason: str = Field(default="operator_demo_rearm")
+
+
+class HealthClearRequest(BaseModel):
+    confirm_text: str = Field(default="")
+    reason: str = Field(default="")
 
 
 class InstanceStartRequest(BaseModel):
@@ -936,6 +947,11 @@ def mount_portfolio_routes(
             "orders_total_count": hist["total_orders_count"],
             "contract_leverage": str(cfg.contract_leverage),
             "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+            "alt_short_single_coin_cap_pct": str(cfg.alt_short_single_coin_cap_pct),
+            "alt_short_4h_stop_pct": str(cfg.alt_short_4h_stop_pct),
+            "health_monitor": store.kv_get(HEALTH_MONITOR_KV),
+            "tail_guard": store.kv_get(TAIL_GUARD_STATUS_KV),
+            "alt_short_entries": store.kv_get(ALT_SHORT_ENTRIES_KV),
             "scheduler_mode": mode,
             "exec_lock": runtime.exec_lock.probe(),
             "live_locked": True,
@@ -1192,11 +1208,54 @@ def mount_portfolio_routes(
             "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
             "disaster_latched": bool(risk.get("disaster_latched")),
             "hard_latched": bool(risk.get("hard_latched")),
+            "health_monitor": store.kv_get(HEALTH_MONITOR_KV),
+            "tail_guard": store.kv_get(TAIL_GUARD_STATUS_KV),
             "running": [sid for sid in STRATEGY_IDS if instances[sid].get("state") == "running"],
             "pending_run": [sid for sid in STRATEGY_IDS if instances[sid].get("pending_run")],
             "account_ts": (account or {}).get("ts"),
             "live_locked": True,
         }
+
+    @router.post("/demo/health-clear")
+    def portfolio_demo_health_clear(req: HealthClearRequest) -> dict[str, Any]:
+        if req.confirm_text.strip() != HEALTH_CLEAR_CONFIRM_TEXT:
+            raise HTTPException(
+                status_code=400,
+                detail=f"請正確輸入「{HEALTH_CLEAR_CONFIRM_TEXT}」六字確認解除分級監控紅燈煞車。",
+            )
+        reason = req.reason.strip()
+        if not reason:
+            raise HTTPException(status_code=400, detail="請填寫解除紅燈煞車的原因。")
+        with _http_exec("demo_health_clear"):
+            c = _ctx()
+            store = c["demo_store"]
+            cfg = c["engine"].get_config()
+            account = store.kv_get(ACCOUNT_KV) or {}
+            cur_eq = D(str(account.get("equity_usdt") or "0"))
+            if cur_eq <= ZERO:
+                try:
+                    broker, _ = _connect_demo_from_config()
+                    cur_eq = broker.get_snapshot().equity_usdt
+                except DemoBrokerError as exc:
+                    raise HTTPException(status_code=400, detail=f"讀取權益失敗，無法解除紅燈煞車：{exc}") from exc
+            try:
+                updated = clear_health_red_latch(
+                    store.kv_get(HEALTH_MONITOR_KV),
+                    current_equity=cur_eq,
+                    multiplier=cfg.directional_multiplier,
+                    reason=reason,
+                    red_mdd_factor=cfg.health_red_mdd_factor,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            store.kv_set(HEALTH_MONITOR_KV, updated)
+            store.bump_account_rev()
+            store.log_event(
+                "warn",
+                f"操作者已手動解除分級策略監控紅燈煞車（{reason}）",
+                {"kind": "health_red_cleared", "equity_usdt": str(round(cur_eq, 2))},
+            )
+            return {"ok": True, "health_monitor": updated}
 
     @router.get("/extensions")
     def portfolio_extensions() -> dict[str, Any]:
