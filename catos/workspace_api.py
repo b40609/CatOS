@@ -400,6 +400,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         intel_db_path=resolved_intel_db,
         use_default_owner_alert=not is_isolated,
     )
+    # CatOS V2 Declarative Backtest Engine & Unified Multi-Strategy Portfolio Workbench (read-only).
+    from catos.backtest_os_api import mount_backtest_os
+    mount_backtest_os(app, data_dir=portfolio_data_dir)
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 

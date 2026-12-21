@@ -27,6 +27,7 @@ from catos.intel_radar import (
 )
 from catos.live_intel import FetcherFn, default_http_fetch, fetch_hyperliquid_live
 from catos.options_lab import (
+    build_future_map,
     delta_hedge,
     fetch_depth_table,
     fetch_options_lab,
@@ -168,6 +169,33 @@ def mount_intel_v2(app, *, db_path: Path | str | None = None, fetcher: FetcherFn
         return {"spot": round(spot, 2), "greek": greek,
                 "shifts": [greeks_surface(chain, spot, greek=greek, iv_shift_pts=s, day_offsets=[0]) | {"iv_shift_pts": s}
                            for s in (-2.0, -1.0, 0.0, 1.0, 2.0)]}
+
+    @app.get("/api/intel-v2/options/{currency}/future-map")
+    def future_map(
+        currency: str,
+        live: bool = Query(False),
+        touch_tol_pct: float = Query(0.35, gt=0.01, le=5.0),
+    ):
+        cur = _cur(currency)
+        if live:
+            hit = cache.get(f"opt:{cur}", 90.0)
+            if hit is None:
+                hit, rows = fetch_options_lab(cur, fetcher=fetcher)
+                cache.set(f"opt:{cur}", hit)
+                cache.set(f"chain:{cur}", rows)
+            if abs(touch_tol_pct - 0.35) < 1e-9 and isinstance(hit.get("future_map"), dict):
+                return {"currency": cur, **hit["future_map"]}
+        snap = store().latest_ext(f"options_{cur}") if not live else None
+        if snap and abs(touch_tol_pct - 0.35) < 1e-9 and isinstance(snap.get("future_map"), dict):
+            return {"currency": cur, **snap["future_map"]}
+        chain, spot = _chain(cur)
+        obs_rows = store().read(
+            "SELECT price FROM universe_obs WHERE symbol=? AND price>0 ORDER BY bucket_ms DESC LIMIT 672",
+            (cur,),
+        )
+        price_hist = [float(r["price"]) for r in reversed(obs_rows)] if obs_rows else [spot]
+        fmap = build_future_map(chain, spot, price_history=price_hist, touch_tol_pct=touch_tol_pct)
+        return {"currency": cur, **fmap}
 
     @app.get("/api/intel-v2/options/{currency}/payoff")
     def payoff(currency: str, legs: str = Query(..., max_length=400), iv: float = Query(55.0, gt=1, lt=400),
