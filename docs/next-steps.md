@@ -1,6 +1,12 @@
 # 下一步
 
-更新：2026-12-19。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-21。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+
+- **2026-12-21 V2 四核救援＋Phase 3 資料夾策略 Adapter＋WEAK 模擬盤跟跑閘門落地（`feat/v2-rescue-follow-gate` 併入 `main`；未經跨家獨立驗收，不中斷現行三策略與 `:8770`／`CatOS-Portfolio-Daemon`）**：
+  - **A. V2 四核救援**：定位隔離分支 `origin/feat/catos-v2-alpha-and-backtest-os`（`3136bbc0`，距 `main` base `98a84376` 領先 11 檔 `+5,165/-1`，已含 PR #1 措辭修訂、零衝突），重跑 5 年 OKX 實證（`tools/v2_alpha_empirical_study.py --perms 1000 --seed 42`，逐位復現 `portfolio_v2_4core_carver_idm` CAGR `+20.08%`、Sharpe `1.434`、MDD `11.61%`、MCPT `0.0130/0.0050`、`DSR30=0.9275`）與 15 支 V2 單元測試全綠後併入 `main`，並透過 `catos/v2_shadow_bridge.py` 接入獨立影子跟跑帳戶（`v2_4core_carver_idm`）與 `/api/backtest-os/*`。
+  - **B. Phase 3 資料夾策略 Adapter（`catos_lite/folder_adapter.py`）**：提供 `1h`/`4h`/`1d` 頻率契約（已收盤過濾、無缺口連續性、`lookback <= 512`）、raw-bytes SHA-256＋AST＋核准帳本 fail-closed（異常回 `should_trade=False` 絕不傳空清單給 reconciler 誤平倉）、虛擬子帳本 `opened_at_ms` 透傳鐵律（嚴禁靠均價反推）、與組合風控邊界（單幣 `25%`、總空頭 `35%`、山寨空頭 `10%`、`TAIL_RESTRICTED` 退空），零靜態耦合 `catos.*`；實測載入 `strategies/example-sma-cross/`（4H）與 `strategies/example-dual-thrust/`（1H）並於 `:8770` 掛載 `/api/portfolio/folder-slots` 與影子槽 `folder:example-sma-cross@4h`。
+  - **C. WEAK 模擬盤跟跑閘門制度化（`docs/research/weak-follow-gate-policy.md` ＋ `catos_lite/shadow_follow.py`）**：獨立 SQLite WAL（`outputs/core-portfolio/shadow_follow.sqlite3`），程式層硬鎖 FAIL 黑名單（LIQ/IBS、`top3-s2`、VB、大跌買籃子、下架／上新幣做空、KOL 蒸餾）、WEAK 單槽 `<= 5%`／合計 `<= 15%` NAV、山寨空頭 `<= 8%` NAV、目標函數納入換手率與看點且扣費後期望值下限不可破、事前登記 K1–K5 淘汰條件；首批名單啟動 `v2_funding_panic_long`（WEAK #1）與 `crowding_short_only`（WEAK #2），檢視日 `2027-01-20`（30d）／`2027-02-19`（60d），Owner `KAI / CatOS Mainline`。
+  - **驗證**：`ruff check` 0 錯、`run_fast_tests.py` **86 檔 1,157 支測試 0 失敗**（含新增 10 支 Phase 3/WEAK 測試、15 支 V2 測試與零耦合檢查）；未重跑慢測試組與前端（零改動前端），未經跨家獨立驗收（`catos_lite/` 新增獨立影子與 Adapter 模組，既有 OKX Demo 實倉執行路徑零改動）。
 
 - **2026-12-18 收口與 2026-12-19 滿 14 天達標（`main` `@ f7fac056`）**：
   - **12-16 桌機 1A 補驗 3/3 完賽結案**：補驗 1（擁擠度純空頭腿）**WEAK**（59 試）、補驗 2（下架公告做空）**FAIL 永久結案**（30 試）、補驗 3（VB＋24h 大跌買籃子＋四核合體）**3A/3B FAIL、四核合體不併入**（58 試）；總試驗數 `2,708 -> 2,855`（詳見狀態板 `NOW.md`）。

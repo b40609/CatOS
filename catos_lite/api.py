@@ -75,6 +75,8 @@ from .portfolio_runtime import (
     normalize_scheduler_mode,
 )
 from .process_lock import ExecLockBusy
+from .shadow_follow import ShadowFollowEngine, WEAK_GATE_POLICY
+from .folder_adapter import AUTHORIZED_10_SWAPS, MAX_LOOKBACK_BARS, TIMEFRAME_MS
 from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
@@ -215,6 +217,16 @@ class InstanceParamsRequest(BaseModel):
 
 class InstancesRebalanceRequest(BaseModel):
     dry_run: bool = Field(default=True)
+
+
+class ShadowBootstrapRequest(BaseModel):
+    base_nav_usdt: str = Field(default="64750")
+
+
+class ShadowTickRequest(BaseModel):
+    slot_id: str | None = Field(default=None)
+    source: str = Field(default="local_archive")
+    trigger: str = Field(default="api")
 
 
 def _get_cached_market_store(data_dir: Path) -> MarketSeriesStore:
@@ -1322,6 +1334,74 @@ def mount_portfolio_routes(
                 ),
             },
         }
+
+    shadow_lock = threading.RLock()
+    shadow_engine_box: list[ShadowFollowEngine] = []
+
+    def _shadow_engine() -> ShadowFollowEngine:
+        with shadow_lock:
+            if not shadow_engine_box:
+                shadow_engine_box.append(
+                    ShadowFollowEngine(
+                        project_root=root,
+                        work_dir=runtime.work_dir,
+                        data_dir=runtime.data_dir,
+                    )
+                )
+            return shadow_engine_box[0]
+
+    @router.get("/shadow-follow/status")
+    def portfolio_shadow_follow_status() -> dict[str, Any]:
+        with shadow_lock:
+            return _shadow_engine().public_status()
+
+    @router.post("/shadow-follow/bootstrap")
+    def portfolio_shadow_follow_bootstrap(req: ShadowBootstrapRequest) -> dict[str, Any]:
+        with shadow_lock:
+            eng = _shadow_engine()
+            try:
+                nav = D(req.base_nav_usdt)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="無效的 base_nav_usdt 數值。") from exc
+            eng.bootstrap_default_roster(base_nav_usdt=nav)
+            return eng.public_status()
+
+    @router.post("/shadow-follow/tick")
+    def portfolio_shadow_follow_tick(req: ShadowTickRequest) -> dict[str, Any]:
+        if req.source not in ("local_archive", "live_okx"):
+            raise HTTPException(status_code=400, detail="source 僅支援 local_archive 或 live_okx。")
+        with shadow_lock:
+            eng = _shadow_engine()
+            try:
+                if req.slot_id:
+                    res = eng.tick_slot(req.slot_id, trigger=req.trigger, source=req.source)
+                else:
+                    res = eng.tick_all(trigger=req.trigger, source=req.source)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            return {"ok": True, "results": res, "status": eng.public_status()}
+
+    @router.get("/folder-slots")
+    def portfolio_folder_slots() -> dict[str, Any]:
+        with shadow_lock:
+            eng = _shadow_engine()
+            st = eng.public_status()
+            folder_slots = [s for s in st["slots"] if s["strategy_kind"] == "folder_adapter"]
+            return {
+                "status": "ok",
+                "phase": "phase3_folder_adapter",
+                "live_locked": True,
+                "contract": {
+                    "supported_timeframes": dict(TIMEFRAME_MS),
+                    "max_lookback_bars": MAX_LOOKBACK_BARS,
+                    "authorized_swaps": sorted(AUTHORIZED_10_SWAPS),
+                    "opened_at_ms_subledger_tracked": True,
+                    "fail_closed_no_empty_reconcile": True,
+                },
+                "weak_gate_policy_version": WEAK_GATE_POLICY["policy_version"],
+                "available_folders": scan_folder_strategies(root, _ctx()["approval_ledger"]),
+                "mounted_slots": folder_slots,
+            }
 
     for idx, prefix in enumerate(prefixes):
         app.include_router(router, prefix=prefix, include_in_schema=(idx == 0))
