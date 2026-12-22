@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -53,8 +55,33 @@ def log_trial(cand: str, params: dict, phase: str, metrics: dict) -> None:
     TRIALS.parent.mkdir(parents=True, exist_ok=True)
     rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "commit": head_commit(), "cand": cand, "phase": phase,
            "params": params, "metrics": metrics}
-    with TRIALS.open("a", encoding="utf-8", newline="\n") as f:
+    with _lock(), TRIALS.open("a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+@contextmanager
+def _lock():
+    """Windows 的附加寫入不是原子的，多個候選同時跑會互相蓋掉，所以寫入前先鎖檔。"""
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / "trials.lock").open("a+b") as f:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def metrics(eq: pd.Series, idle: pd.Series | None = None, per_year: float = 365.0) -> dict:
@@ -127,7 +154,13 @@ def okx_funding(inst: str) -> pd.Series:
     return s[~s.index.duplicated()]
 
 
+FLAT_IDLE: float | None = None  # 情境：閒錢固定年息（例如 USDG 3.5%）；None＝用 OKX 活期歷史
+
+
 def lending(ccy: str) -> pd.DataFrame:
+    if ccy == "USDT" and FLAT_IDLE is not None:
+        d = _idx(pd.read_csv(DATA / "okx" / "lending_USDT.csv"))
+        return d.assign(lend_rate=FLAT_IDLE)
     return _idx(pd.read_csv(DATA / "okx" / f"lending_{ccy}.csv"))
 
 
