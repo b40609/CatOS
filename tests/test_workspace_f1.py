@@ -202,6 +202,13 @@ class WorkspaceAPITests(unittest.TestCase):
                 self.assertEqual(client.get(path).status_code, 404, path)
             self.assertEqual(client.post("/", json={}).status_code, 405)
 
+    def test_generated_docs_pages_are_off(self):
+        write_dist(self.root)
+        with TestClient(self.app(), base_url="http://127.0.0.1") as client:
+            for path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"):
+                self.assertEqual(client.get(path).status_code, 404, path)
+            self.assertEqual(client.get("/api/research/version").status_code, 200)
+
     def test_missing_build_explains_itself_and_keeps_apis(self):
         with TestClient(self.app(), base_url="http://127.0.0.1") as client:
             page = client.get("/")

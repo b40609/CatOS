@@ -73,10 +73,16 @@ try {
         }
         Push-Location -LiteralPath $ui
         try {
-            if (-not (Test-Path -LiteralPath 'node_modules')) {
+            # Reinstall when package-lock.json changed, so updated packages reach existing installs.
+            # npm ci empties node_modules first, so a failed install leaves no stamp behind.
+            $uiStamp = Join-Path $ui 'node_modules\.catos-package-lock'
+            $uiWanted = (Get-FileHash -LiteralPath (Join-Path $ui 'package-lock.json')).Hash
+            if (-not (Test-Path -LiteralPath $uiStamp) -or
+                ([string](Get-Content -LiteralPath $uiStamp -Raw)).Trim() -ne $uiWanted) {
                 Write-Host 'Installing UI packages (npm ci) ...'
                 & npm.cmd ci
                 if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                Set-Content -LiteralPath $uiStamp -Value $uiWanted -Encoding ascii
             }
             Write-Host 'Building the UI ...'
             & npm.cmd run build

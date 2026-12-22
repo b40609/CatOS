@@ -2,4 +2,4 @@
 optuna==4.9.0
 # Asia/Taipei zoneinfo on Windows (no system tz database).
 tzdata==2026.6
-mcp==1.29.1
+mcp==1.30.0

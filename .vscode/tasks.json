@@ -12,9 +12,6 @@
         "kind": "build",
         "isDefault": true
       },
-      "runOptions": {
-        "runOn": "folderOpen"
-      },
       "presentation": {
         "reveal": "silent",
         "panel": "shared",

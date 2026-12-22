@@ -41,7 +41,8 @@ def build_files():
 
 def create_app(*, output_dir=None):
     service = ResearchService(output_dir or ROOT / "outputs" / "research-web")
-    app = FastAPI(title="CatOS", version="1")
+    # Built-in docs pages load scripts from a public CDN and list every route; keep them off.
+    app = FastAPI(title="CatOS", version="1", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.research = service
     loaded_build = files_hash(build_files())
     instance = {"instance_id": uuid.uuid4().hex, "pid": os.getpid(),
