@@ -15,6 +15,9 @@ node_modules/
 .vite/
 *.egg-info/
 
+# Personal agent rules (standing consent lives here, never in the repo)
+CLAUDE.local.md
+
 # Local secrets and credentials (never commit real values)
 .env
 .env.*
