@@ -2092,6 +2092,10 @@ class PortfolioScheduler:
                         tg_res = self.check_tail_guard()
                         st = self.state()
                         res_d = tg_res if isinstance(tg_res, dict) else {}
+                        if res_d.get("preempted"):
+                            # Kill-Switch engaged mid-scan: start the tick over so the flatten runs now, not
+                            # after another tick interval (30 s embedded, 5 s daemon).
+                            return self.tick(now_utc)
                         ready = bool(res_d.get("all_boundary_ready", True)) and not bool(res_d.get("halted"))
                         if ready:
                             st["last_tail_guard_4h_ms"] = boundary_ms

@@ -166,6 +166,10 @@ def _parse_iso(ts: Any) -> datetime | None:
         return None
 
 
+class KillSwitchPreempted(Exception):
+    """Kill-Switch engaged during a read-only scan. Not a ``DemoBrokerError``: per-coin handlers must not eat it."""
+
+
 class PortfolioRuntime:
     """Engine, stores and the money paths of one portfolio work dir, for one process."""
 
@@ -533,7 +537,27 @@ class PortfolioRuntime:
             check_tail_guard=self.check_tail_guard,
         )
 
+    def _raise_if_kill_switch(self) -> None:
+        try:
+            engaged = is_kill_switch_engaged(self.resolve_ks())
+        except Exception as exc:  # unreadable switch reads as engaged (fail-closed, same as the scheduler)
+            raise KillSwitchPreempted from exc
+        if engaged:
+            raise KillSwitchPreempted
+
     def check_tail_guard(self, *, wait: float = SCHEDULER_LOCK_WAIT_S, now_utc: datetime | None = None) -> dict[str, Any]:
+        """Tail guard that yields to the Kill-Switch.
+
+        2026-12-22: the scan is a dozen paced GETs (3 s and up, more per altcoin short) and repeats every tick
+        while a 4H bar is missing. An engage during the scan used to wait for all of it; now the scan is
+        abandoned at the next GET, before anything is ordered or saved, and the scheduler flattens at once.
+        """
+        try:
+            return self._check_tail_guard(wait=wait, now_utc=now_utc)
+        except KillSwitchPreempted:
+            return {"ok": False, "actions": [], "all_boundary_ready": False, "halted": False, "preempted": True}
+
+    def _check_tail_guard(self, *, wait: float, now_utc: datetime | None) -> dict[str, Any]:
         """B1 spec 2.2: check altcoin directional shorts & previously restricted coins for TAIL_RESTRICTED & 4H stop-loss.
 
         Enforces under ``exec_lock``:
@@ -630,6 +654,8 @@ class PortfolioRuntime:
                 if isinstance(prev_tg, dict)
                 else {}
             )
+            # Only GETs (and gap log events) from here to the end of the scan loop: safe to abandon at any GET.
+            broker.read_preempt = self._raise_if_kill_switch
             snap = broker.get_snapshot()
             owned = store.get_owned_positions_qty()
             held_vis = engine_visible_positions(owned, snap.positions_qty)
@@ -752,6 +778,10 @@ class PortfolioRuntime:
                 else:
                     closed_4h[inst_id] = bars
                     inst_states[inst_id] = "evaluated"
+
+            # Last look before orders; past this point the run finishes and saves what it sent.
+            self._raise_if_kill_switch()
+            broker.read_preempt = None
 
             stops = evaluate_alt_short_4h_stops(
                 dir_alt_shorts,
