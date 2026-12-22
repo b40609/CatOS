@@ -34,6 +34,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .risk import apply_total_short_cap
+from .shadow_data import check_bar_freshness
 from .strategies import ALL_10_SWAPS, TargetAllocation
 from .strategy_approval import StrategyApprovalLedger, _ast_static_audit
 from .tail_guard import apply_alt_short_cap, is_alt_swap
@@ -495,7 +496,7 @@ def validate_closed_candles(
     lookback: int,
     now_ms: int | None = None,
 ) -> tuple[bool, str, list[Candle]]:
-    """Enforce closed-bar filtering, monotonic no-gap continuity, and lookback depth."""
+    """Enforce closed-bar filtering, freshness, monotonic no-gap continuity, and lookback depth."""
     if timeframe not in TIMEFRAME_MS:
         return False, f"unsupported_timeframe:{timeframe}", []
     tf_ms = TIMEFRAME_MS[timeframe]
@@ -525,6 +526,10 @@ def validate_closed_candles(
     need = max(1, int(lookback))
     if len(dedup) < need:
         return False, f"insufficient_bars:{len(dedup)}<{need}", []
+
+    stale = check_bar_freshness(dedup[-1].open_time_ms + tf_ms, tf_ms, cutoff)
+    if stale is not None:
+        return False, stale, []
 
     # Trim to bounded window (at most MAX_LOOKBACK_BARS)
     window = dedup[-min(len(dedup), max(need, min(MAX_LOOKBACK_BARS, need + 24))):]

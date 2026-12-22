@@ -7,8 +7,10 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from fastapi.testclient import TestClient
+from shadow_archive_fixture import END_MS, write_archive
 
 from catos.research import Candle
 from catos_lite.api import create_lite_app
@@ -310,15 +312,16 @@ class WeakGateAndShadowFollowTests(unittest.TestCase):
         self.assertTrue(any(k.startswith("K2_NET_EV_BREACH") for k in kr2))
 
     def test_api_bootstrap_and_tick_runs_v2_weak_and_folder_slot(self) -> None:
-        archive = REPO / "data" / "okx" / "btcdom-research"
-        if not (archive / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
-            archive = Path(r"C:\dev\CatOS\data\okx\btcdom-research")
-        if not (archive / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
-            self.skipTest("local OKX archive unavailable")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            app = create_lite_app(project_root=REPO, data_dir=archive, work_dir=Path(tmp))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch("catos_lite.shadow_follow._now_ms", return_value=END_MS + 60_000),
+        ):
+            archive = write_archive(Path(tmp) / "archive")
+            app = create_lite_app(project_root=REPO, data_dir=archive, work_dir=Path(tmp) / "work")
             client = TestClient(app)
+
+            r_bad = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "NaN"})
+            self.assertEqual(r_bad.status_code, 400)
 
             r_boot = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "64750"})
             self.assertEqual(r_boot.status_code, 200)

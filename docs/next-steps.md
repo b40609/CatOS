@@ -1,7 +1,11 @@
 # 下一步
 
-更新：2026-12-21。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-22。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **2026-12-22 影子跟跑 6 項高嚴重度修正（分支 `t3/shadow-weak-high-fixes`，草稿 PR，待 Gemini 獨立驗收；未合併、未部署、線上影子帳本未動）**：K2 改成 60 天且 30 筆獨立交易；過期行情、缺資金費、即時報價中斷一律 `blocked`；登記閘門補上層級、配額、黑名單正規化與淘汰後不得復活；真實資金費入帳；K3 用實測價差、K4 涵蓋全部完整性失敗、K5 只標記。
+  - **待 KAI 定案**：4 題在 `docs/research/weak-follow-gate-policy.md` 第 7 節。
+  - **合併後要做**：備份並重設影子帳本（同文件第 8 節），60 天重新起算。前提是每天先更新歸檔再 tick，目前沒有排程，歸檔停在 2026-12-01。
+  - **這輪沒修**：同次複查的第 7～12 項（影子四核規格與報告不符、策略碼在伺服器行程內執行、進場均價、tick 沒有鎖、異常權益放行、單槽錯誤中斷整批）。
 - **2026-12-21 V2 四核救援＋Phase 3 資料夾策略 Adapter＋WEAK 模擬盤跟跑閘門落地（`feat/v2-rescue-follow-gate` 併入 `main`；未經跨家獨立驗收，不中斷現行三策略與 `:8770`／`CatOS-Portfolio-Daemon`）**：
   - **A. V2 四核救援**：定位隔離分支 `origin/feat/catos-v2-alpha-and-backtest-os`（`3136bbc0`，距 `main` base `98a84376` 領先 11 檔 `+5,165/-1`，已含 PR #1 措辭修訂、零衝突），重跑 5 年 OKX 實證（`tools/v2_alpha_empirical_study.py --perms 1000 --seed 42`，逐位復現 `portfolio_v2_4core_carver_idm` CAGR `+20.08%`、Sharpe `1.434`、MDD `11.61%`、MCPT `0.0130/0.0050`、`DSR30=0.9275`）與 15 支 V2 單元測試全綠後併入 `main`，並透過 `catos/v2_shadow_bridge.py` 接入獨立影子跟跑帳戶（`v2_4core_carver_idm`）與 `/api/backtest-os/*`。
   - **B. Phase 3 資料夾策略 Adapter（`catos_lite/folder_adapter.py`）**：提供 `1h`/`4h`/`1d` 頻率契約（已收盤過濾、無缺口連續性、`lookback <= 512`）、raw-bytes SHA-256＋AST＋核准帳本 fail-closed（異常回 `should_trade=False` 絕不傳空清單給 reconciler 誤平倉）、虛擬子帳本 `opened_at_ms` 透傳鐵律（嚴禁靠均價反推）、與組合風控邊界（單幣 `25%`、總空頭 `35%`、山寨空頭 `10%`、`TAIL_RESTRICTED` 退空），零靜態耦合 `catos.*`；實測載入 `strategies/example-sma-cross/`（4H）與 `strategies/example-dual-thrust/`（1H）並於 `:8770` 掛載 `/api/portfolio/folder-slots` 與影子槽 `folder:example-sma-cross@4h`。
