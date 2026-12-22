@@ -61,6 +61,7 @@ WRITE_WAIT_S = 0.25
 
 STATE_DIR = REPO / "outputs" / "shadow-archive-update"
 TASK_NAME = "CatOS-Shadow-ArchiveUpdate"
+TASK_COMMAND = r"tools\shadow_archive_update.py --daily"
 TASK_INTERVAL_MINUTES = 30
 TITLE = "CatOS 影子跟跑歷史行情"
 
@@ -92,6 +93,10 @@ class Series:
 def _hour(ts_ms: int) -> int:
     """Archived settlements can carry some seconds of jitter."""
     return (ts_ms + HOUR_MS // 2) // HOUR_MS * HOUR_MS
+
+
+def default_archive_dir() -> Path:
+    return Path(os.environ.get("CATOS_LITE_DATA_DIR") or REPO / "data" / "okx" / "btcdom-research")
 
 
 def read_instrument(root: Path, inst_id: str) -> Series:
@@ -259,7 +264,7 @@ def problem(out: dict, now_ms: int) -> tuple[str, str] | None:
     return None
 
 
-def _silent(title: str, body: str) -> dict:
+def silent(title: str, body: str) -> dict:
     return {"ok": False, "final": True, "detail": "no_notify"}
 
 
@@ -270,8 +275,8 @@ def run_once(
     now_ms: int | None = None,
     daily: bool = False,
     client: okx.PacedClient | None = None,
-    local=_silent,
-    remote=_silent,
+    local=silent,
+    remote=silent,
 ) -> dict:
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     client = okx.PacedClient() if client is None else client
@@ -295,7 +300,9 @@ def run_once(
         lock.release()
 
 
-def build_install_task_ps(repo: Path = REPO, *, task_name: str = TASK_NAME, logon_type: str = "interactive") -> str:
+def build_install_task_ps(
+    repo: Path = REPO, *, task_name: str = TASK_NAME, command: str = TASK_COMMAND, logon_type: str = "interactive"
+) -> str:
     """One-line PowerShell registering the windowless task (same pattern as the soak guard and the daemon)."""
     if logon_type not in ("interactive", "s4u"):
         raise ValueError(f"unsupported logon_type: {logon_type}")
@@ -307,7 +314,7 @@ def build_install_task_ps(repo: Path = REPO, *, task_name: str = TASK_NAME, logo
     return (
         "$ErrorActionPreference = 'Stop'; "
         f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
-        f"-Argument '-B tools\\shadow_archive_update.py --daily' -WorkingDirectory '{repo_s}'; "
+        f"-Argument '-B {command}' -WorkingDirectory '{repo_s}'; "
         f"$t1 = New-ScheduledTaskTrigger {first}; "
         "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
         f"-RepetitionInterval (New-TimeSpan -Minutes {TASK_INTERVAL_MINUTES}) "
@@ -323,13 +330,14 @@ def build_install_task_ps(repo: Path = REPO, *, task_name: str = TASK_NAME, logo
     )
 
 
-def install_task(logon_type: str) -> int:
+def install_task(logon_type: str, *, task_name: str = TASK_NAME, command: str = TASK_COMMAND) -> int:
+    script = build_install_task_ps(task_name=task_name, command=command, logon_type=logon_type)
     done = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", build_install_task_ps(logon_type=logon_type)],
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True, text=True, errors="replace", timeout=60, check=False,
     )
     answer = (done.stdout or "").strip()
-    if done.returncode == 0 and answer.lower().startswith(f"{TASK_NAME}|{logon_type}|".lower()):
+    if done.returncode == 0 and answer.lower().startswith(f"{task_name}|{logon_type}|".lower()):
         print(answer)
         return 0
     print((done.stderr or answer or "no_output").strip()[-1500:])
@@ -338,13 +346,17 @@ def install_task(logon_type: str) -> int:
     return 2
 
 
-def _own_failure(state_dir: Path, local, remote) -> int:
-    kind = (sys.exc_info()[0] or Exception).__name__
+def log_error(state_dir: Path) -> None:
     state_dir.mkdir(parents=True, exist_ok=True)
     with (state_dir / "errors.log").open("a", encoding="utf-8") as handle:
         handle.write(datetime.now(UTC).isoformat() + "\n" + traceback.format_exc() + "\n")
+
+
+def own_failure(state_dir: Path, local, remote, *, title: str = TITLE) -> int:
+    kind = (sys.exc_info()[0] or Exception).__name__
+    log_error(state_dir)
     notifier.deliver(
-        state_dir, "archive_update:failed", TITLE, f"更新工具自己出錯（{kind}），內容在 {state_dir / 'errors.log'}。",
+        state_dir, "tool_failed", title, f"排程工具自己出錯（{kind}），內容在 {state_dir / 'errors.log'}。",
         int(time.time() * 1000), local=local, remote=remote,
     )
     return 1
@@ -367,13 +379,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return install_task(args.logon_type)
 
-    root = args.data_dir or Path(os.environ.get("CATOS_LITE_DATA_DIR") or REPO / "data" / "okx" / "btcdom-research")
+    root = args.data_dir or default_archive_dir()
     speak = args.daily and not args.no_notify
-    local, remote = (notifier.toast, notifier.external) if speak else (_silent, _silent)
+    local, remote = (notifier.toast, notifier.external) if speak else (silent, silent)
     try:
         out = run_once(root=root, state_dir=args.state_dir, daily=args.daily, local=local, remote=remote)
     except Exception:  # noqa: BLE001 - a windowless task has nowhere else to show this
-        return _own_failure(args.state_dir, local, remote)
+        return own_failure(args.state_dir, local, remote)
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0 if out["status"] in ("current", "updated", "busy") else 2
 

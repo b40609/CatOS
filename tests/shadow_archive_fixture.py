@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 from pathlib import Path
 
 from catos_lite.strategies import ALL_10_SWAPS
@@ -69,3 +70,14 @@ def drop_rows(root: Path, sym: str, name: str, drop) -> None:
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     kept = "".join(x for x in lines[1:] if not drop(int(x.split(",")[0])))
     path.write_text(lines[0] + kept, encoding="utf-8", newline="\n")
+
+
+def write_manifest(folder: Path) -> None:
+    """The parts of ``fetch_okx_multi_research``'s manifest that ``shadow_archive_update`` reads."""
+    names = [n for n in ("candles_4h.csv", "funding_full.csv") if (folder / n).is_file()]
+    first = int((folder / "candles_4h.csv").read_text("utf-8").splitlines()[1].split(",")[0])
+    manifest = {
+        "inst_id": folder.name, "bar": "4H", "actual_start_ms": first, "end_ms": 0,
+        "files": {n: hashlib.sha256((folder / n).read_bytes()).hexdigest() for n in names},
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest), "utf-8")

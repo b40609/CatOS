@@ -96,6 +96,7 @@ CatOS 不會去讀桌面上的金鑰檔（2026-12-22 起；之前會回退讀桌
 | `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task`（可加 `--soak-start-day YYYY-MM-DD`） |
 | `CatOS-IntelRadar-Scan-5m` | 每 5 分鐘掃描公開行情情報 | `.venv\Scripts\python.exe -m catos.intel_radar install-task` |
 | `CatOS-Shadow-ArchiveUpdate` | 每天 00:00 UTC（台北 08:00）收盤後，把 `data\okx\btcdom-research` 補到最新（只用 OKX 公開行情）。有用影子跟跑才需要 | `.venv\Scripts\python.exe -B tools\shadow_archive_update.py --install-task`（加 `--print-only` 只看指令、不註冊） |
+| `CatOS-Shadow-DailyTick` | 歷史行情補到當天 00:00 UTC 後，替影子跟跑每個槽位記一次帳（純模擬，不下單）。要和上一個排程一起裝 | `.venv\Scripts\python.exe -B tools\shadow_daily_tick.py --install-task`（加 `--print-only` 只看指令、不註冊） |
 | `CatOS-Portfolio-Daemon`（進階，先看下面的說明） | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
 | `CatOS-DemoBot-Guardian-5m`、`CatOS-DemoBot-Autostart-5m`、`CatOS-DemoBot-Run` | 單幣模擬盤 Bot 的監看與自動接續 | 目前沒有註冊指令，要照 README「OKX 模擬盤」的排程表在工作排程器手動建立 |
 

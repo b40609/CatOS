@@ -208,6 +208,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 | `CatOS-DemoBot-Run` | 沒有觸發器，由閘門（或你手動 `schtasks /Run /TN CatOS-DemoBot-Run`）啟動。再判一次，然後執行 `demo bot --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json --disaster-stop 10%`（設定檔與 10% 寫死在工具裡），輸出逐行寫進 `outputs/demo-bot-guardian/bot-output.log` |
 | `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘以 `pythonw.exe` 執行 `tools/portfolio_soak_guard.py --once`，只讀檢查 `127.0.0.1:8770` 四大策略組合模擬盤的 6 項硬不變式（含三方對帳 0 差、手續費 bps 與成交時間窗監測）、寫入雜湊鏈日結憑證 `outputs/core-portfolio/soak_attestations.jsonl`，在 `:8770` 異常中斷且埠未遭不明進程占用時自動拉起（24h 上限 3 次、冷卻 10 分鐘），並在連穩達標時推播通知由使用者拍板升級倍率（不自動升倍率） |
 | `CatOS-Shadow-ArchiveUpdate` | 每 30 分鐘以 `pythonw.exe` 執行 `tools/shadow_archive_update.py --daily`，把影子跟跑用的歷史行情 `data/okx/btcdom-research` 補到最新：10 檔永續的 4H K 線與資金費，加上已存在的現貨 K 線。只用 OKX 兩個公開端點，不用金鑰、不下單、不碰影子帳本。當天已補齊就不發請求；資料不完整就整批不寫，下一輪重試；超過 2 小時仍補不上，或既有檔案對不上時告警。紀錄在 `outputs/shadow-archive-update/` |
+| `CatOS-Shadow-DailyTick` | 每 30 分鐘以 `pythonw.exe` 執行 `tools/shadow_daily_tick.py --daily`。歷史行情補到當天 00:00 UTC 後，每個影子槽位記一次帳，之後當天不再動作。只寫影子帳本 `outputs/core-portfolio/shadow_follow.sqlite3`，價格用 OKX 公開報價，不用金鑰、不下單。超過 3 小時還沒記到帳就告警。紀錄在 `outputs/shadow-daily-tick/` |
 
 - **組合模擬盤看門狗常用指令**：
   - 開發或重啟 `:8770` 前先上維護暫停鎖（避免與看門狗撞埠），重啟完成後解除：
@@ -217,9 +218,9 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
     ```
   - 校驗日結憑證雜湊鏈完整性：`tools/portfolio_soak_guard.py --verify-chain`
   - 註冊或升級排程（一般權限 `interactive`，或於系統管理員 PowerShell 升級免登入 `s4u`）：`tools/portfolio_soak_guard.py --install-task --logon-type interactive|s4u`
-- **影子跟跑歷史行情**：
-  - 立刻補到最新已收盤的 4H K 線：`tools/shadow_archive_update.py`
-  - 註冊排程：`tools/shadow_archive_update.py --install-task --logon-type interactive|s4u`（`s4u` 要在系統管理員 PowerShell 執行；加 `--print-only` 只印指令）
+- **影子跟跑歷史行情與每日記帳**：
+  - 立刻補到最新已收盤的 4H K 線：`tools/shadow_archive_update.py`；今天還沒記帳的槽位立刻記一次：`tools/shadow_daily_tick.py`
+  - 註冊排程：兩支工具各執行一次 `--install-task --logon-type interactive|s4u`（`s4u` 要在系統管理員 PowerShell 執行；加 `--print-only` 只印指令）
 - **隔離雙模擬盤端對端驗收與離線穩健性大考**（零干擾 `:8770`、零改金流核心）：
   - 10 步雙模擬盤同步端對端驗收（研究→回測→優化→隔離 OKX Demo 啟用對帳→虛擬模擬盤 Paper 14 天步進→雙模式硬殺冷重啟接續＋全平重置→收租疊加回歸→告警→真實 `:8770` 唯讀三方對帳）：`.venv/Scripts/python.exe -B tools/catos_e2e_accept.py`（加 `--notify-live` 實發一則測試告警、`--skip-live-demo-check` 供純離線環境）
   - 三大方向策略離線穩健性大考（MCPT 1,000 次置換、DSR、4H/1D 延遲執行壓測、Donchian 2D 參數高原與 CSCV PBO）：`.venv/Scripts/python.exe -B tools/strategy_robustness_audit.py --perms 1000 --seed 42`

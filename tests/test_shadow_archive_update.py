@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
-from shadow_archive_fixture import DAY, END_MS, H4, H8, drop_rows, rows, write_archive
+from shadow_archive_fixture import DAY, END_MS, H4, H8, drop_rows, rows, write_archive, write_manifest
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "tools") not in sys.path:
@@ -87,16 +87,6 @@ class FakeOKX:
         else:
             raise AssertionError(f"unexpected endpoint {parts.path}")
         return 200, json.dumps({"code": "0", "data": data[: int(q["limit"])]}).encode()
-
-
-def write_manifest(folder: Path) -> None:
-    names = [n for n in (tool.CANDLES, tool.FUNDING) if (folder / n).is_file()]
-    first = int((folder / tool.CANDLES).read_text("utf-8").splitlines()[1].split(",")[0])
-    manifest = {
-        "inst_id": folder.name, "bar": "4H", "actual_start_ms": first, "end_ms": 0,
-        "files": {n: okx.sha256_file(folder / n) for n in names},
-    }
-    (folder / "manifest.json").write_text(json.dumps(manifest), "utf-8")
 
 
 class ArchiveUpdateCase(unittest.TestCase):

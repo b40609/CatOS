@@ -11,10 +11,12 @@
 - **2026-12-22 影子跟跑 6 項高嚴重度修正（分支 `t3/shadow-weak-high-fixes`，草稿 PR，待 Gemini 獨立驗收；未合併、未部署、線上影子帳本未動）**：K2 改成 60 天且 30 筆獨立交易；過期行情、缺資金費、即時報價中斷一律 `blocked`；登記閘門補上層級、配額、黑名單正規化與淘汰後不得復活；真實資金費入帳；K3 用實測價差、K4 涵蓋全部完整性失敗、K5 只標記並保留到檢視日。
   - **KAI 已定案（12-22 21:24）**：60 天且 30 筆；一次完整進出場算 1 筆；不足者最多延到登記日 +120 天，再標 `manual_review` 交人工裁決；K5 不自動判死。全文在 `docs/research/weak-follow-gate-policy.md` 第 7 節。裁決結果目前沒有寫回槽位的功能。
   - **合併後要做**：備份並重設影子帳本（同文件第 8 節），60 天重新起算。
-  - **每日更新歸檔（12-22 補上，未註冊）**：`tools/shadow_archive_update.py` 只在檔尾追加公開行情，排程 `CatOS-Shadow-ArchiveUpdate` 由 KAI 合併後自己註冊（同文件第 8 節第 7 步）。正式歸檔仍停在 2026-12-01；在暫存複本上用真實端點補過一次，四個槽位從 `blocked:stale_bar` 變成 `ok`。**每日 tick 仍沒有排程**。
+  - **每日更新歸檔（12-22 補上，未註冊）**：`tools/shadow_archive_update.py` 只在檔尾追加公開行情，排程 `CatOS-Shadow-ArchiveUpdate` 由 KAI 合併後自己註冊（同文件第 8 節第 7 步）。正式歸檔仍停在 2026-12-01；在暫存複本上用真實端點補過一次，四個槽位從 `blocked:stale_bar` 變成 `ok`。
+  - **每日 tick 排程（12-22 22:24 KAI 同意，已寫好、未註冊）**：`tools/shadow_daily_tick.py`，排程 `CatOS-Shadow-DailyTick`。歸檔補到當天 00:00 UTC 後，每個槽位用 `live_okx` 記一次帳；實測只寫影子帳本與 `outputs/shadow-daily-tick/`。引擎同時加了兩個程序撞在一起時後者作廢的保護。
+  - **Gemini 複核的兩個 K4 缺口已修（等再次複核）**：登記的雜湊改在解析前先比，`lookback` 超出範圍也算；`approvals.jsonl` 損毀判為淘汰，不再拋例外。
   - **已知限制**：Paper 帳本的 `bar_index` 是位置索引，共同日數超過 1,600 天會位移；歸檔每天追加後，約在 2027-05 中碰到，另案處理。
-  - **這輪沒修**：同次複查的第 7～12 項（影子四核規格與報告不符、策略碼在伺服器行程內執行、進場均價、tick 沒有鎖、異常權益放行、單槽錯誤中斷整批）。
-  - **驗證（合入 `ccadd594` 後，開發者自測）**：快組 90 檔 1,245 支全過；慢組 16 檔 366 支，1 支失敗；前端型別檢查、133 支測試、建置、19 項整合測試全過。失敗的是 `test_catos_lite_phase_b` 的 `test_web_and_daemon_in_separate_processes`：尾部防線重試佔住排程約 3 秒，Kill-Switch 清倉在 2.5–2.9 秒後才開始（門檻 2 秒）。`main` 單獨跑也失敗，另案處理。
+  - **這輪沒修**：同次複查的第 7～12 項（影子四核規格與報告不符、策略碼在伺服器行程內執行、進場均價、異常權益放行；單槽錯誤中斷整批只在每日排程工具避開，介面與 CLI 的整批 tick 仍會中斷）。
+  - **驗證（合入 `ccadd594` 後，開發者自測）**：快組 91 檔 1,263 支全過；慢組 16 檔 366 支，1 支失敗；前端型別檢查、133 支測試、建置、19 項整合測試全過。失敗的是 `test_catos_lite_phase_b` 的 `test_web_and_daemon_in_separate_processes`：尾部防線重試佔住排程約 3 秒，Kill-Switch 清倉在 2.2–2.9 秒後才開始（門檻 2 秒）。`main` 單獨跑也失敗，另案處理。
 
 - **2026-12-21 V2 四核救援＋Phase 3 資料夾策略 Adapter＋WEAK 模擬盤跟跑閘門落地（`feat/v2-rescue-follow-gate` 併入 `main`；未經跨家獨立驗收，不中斷現行三策略與 `:8770`／`CatOS-Portfolio-Daemon`）**：
   - **A. V2 四核救援**：定位隔離分支 `origin/feat/catos-v2-alpha-and-backtest-os`（`3136bbc0`，距 `main` base `98a84376` 領先 11 檔 `+5,165/-1`，已含 PR #1 措辭修訂、零衝突），重跑 5 年 OKX 實證（`tools/v2_alpha_empirical_study.py --perms 1000 --seed 42`，逐位復現 `portfolio_v2_4core_carver_idm` CAGR `+20.08%`、Sharpe `1.434`、MDD `11.61%`、MCPT `0.0130/0.0050`、`DSR30=0.9275`）與 15 支 V2 單元測試全綠後併入 `main`，並透過 `catos/v2_shadow_bridge.py` 接入獨立影子跟跑帳戶（`v2_4core_carver_idm`）與 `/api/backtest-os/*`。

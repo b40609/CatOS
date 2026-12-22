@@ -71,7 +71,7 @@
 | **K1** | `K1_MDD_BREACH`：跟跑累積最大回撤 `> 1.5x` 事前登記歷史 MDD（無基線者硬上限 `15.0%`） | 自動標 `killed`、鎖定槽位不再調倉 |
 | **K2** | `K2_NET_EV_BREACH`：`>= 60` 天 **且** `>= 30` 筆獨立有效交易後，扣費後淨報酬 `<= 0%` 或淨期望值 `<= 0` | 自動標 `killed`、輸出 `FLOOR_BREACHED`；已交 KAI 人工裁決的槽位不再自動套用 |
 | **K3** | `K3_COST_DRIFT`：累計 `>= 5` 筆交易後實測平均單邊成本 `> 10 bps`（`2x` 回測假設）且淨損益 `<= 0`。實測＝手續費 `5 bps`＋成交當下買賣價差的一半，只有 `live_okx` 調倉量得到 | 自動標 `killed`、標記成本飄移 |
-| **K4** | `K4_RISK_OR_INTEGRITY`：調倉後山寨空頭仍穿透上限（之後的價格漂移不算）、資料夾策略的 `strategy.py`／`strategy.json` 與登記時不符或消失、或核准撤銷 | 立刻標 `killed`、停止調倉，部位原樣留存，絕不傳空清單誤平倉 |
+| **K4** | `K4_RISK_OR_INTEGRITY`：調倉後山寨空頭仍穿透上限（之後的價格漂移不算）、資料夾策略的 `strategy.py`／`strategy.json` 與登記時不符或消失（先比雜湊，不論改成什麼內容都算）、核准撤銷、或核准紀錄 `approvals.jsonl` 損毀 | 立刻標 `killed`、停止調倉，部位原樣留存，絕不傳空清單誤平倉 |
 | **K5** | `K5_CORR_BREAKDOWN`：對沖／保護腿在現行三核回撤 `>= 5%` 期間，與三核日報酬相關性 `> +0.60`（重疊不足 20 天不評） | 寫入 `review_flags` 並保留到檢視日，之後相關性回落也不清除；由 KAI 裁決是否下線（失去對沖目的） |
 
 每次 tick 的 `objective.kill_checks` 會寫明每一條是「已評估」還是「未評估」與原因；沒有評估過的條件不得當成通過。
@@ -144,6 +144,10 @@
 3. 把原檔連同 `-wal`、`-shm` 改名移到備份旁，不刪除。
 4. 更新歸檔到最新收盤：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py`，輸出的 `status` 要是 `updated` 或 `current`。它只在檔尾追加；若回 `needs_refetch`，把歸檔資料夾改名備份，再用 `tools/fetch_okx_multi_research.py` 整包重抓 5 年。
 5. 啟動服務，以當時實際 NAV 呼叫 `POST /api/portfolio/shadow-follow/bootstrap`，確認 4 個槽位、`legacy_slots_requiring_reset` 為空、檢視日為當天 `+30`／`+60`／`+120`。
-6. 執行第一次 tick，四個槽位都要是 `ok`；任何 `blocked:` 先處理資料再重試。
-7. 註冊每日更新歸檔的排程 `CatOS-Shadow-ArchiveUpdate`：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py --install-task --logon-type s4u`（系統管理員 PowerShell；不提權就用 `interactive`，登入後才會跑）。
-8. 之後每個 UTC 日收盤後都要「先更新歸檔、再 tick」。**tick 目前沒有排程**，要手動執行，沒做的日子不計入 60 天。用歸檔報價 tick 時，請在台北 08:30～12:00 執行：每日更新只保證補到 08:00 收盤，過了 12:00，4H 槽位會因缺最新一根而 `blocked`，要先手動再跑一次第 4 步。
+6. 執行第一次 tick：`.venv\Scripts\python.exe -B tools\shadow_daily_tick.py`，`ticked` 裡四個槽位都要是 `ok`；任何 `blocked:` 先處理資料再重試。
+7. 註冊兩個排程（系統管理員 PowerShell；不提權就把 `s4u` 換成 `interactive`，登入後才會跑）：
+   - `CatOS-Shadow-ArchiveUpdate`：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py --install-task --logon-type s4u`
+   - `CatOS-Shadow-DailyTick`：`.venv\Scripts\python.exe -B tools\shadow_daily_tick.py --install-task --logon-type s4u`
+8. 之後每個 UTC 日收盤後，歸檔排程先補資料，tick 排程等資料補齊再替每個槽位記一次帳（正常在台北 09:00 前完成）。漏掉的日子不補記，也不計入 60 天。若當天台北 16:00 後才第一次連上 OKX，會缺 08:00 UTC 那筆資金費而 `blocked:funding_unsettled`，手動再跑一次第 4 步即可。
+
+每日 tick 一律用 `live_okx`：訊號與資金費來自歸檔，成交價與買賣價差來自 OKX 公開報價，這樣 `K3` 才量得到。手動 tick 請用同一支工具，不要和 `local_archive` 混用，否則價格時間可能早於帳本而 `blocked`。
