@@ -111,7 +111,9 @@ def run(p, start, end, cost=1.0, detail=False):
                 ret -= cost * FEE_STOCK / k / CAP
                 sw += 1
             if c in new:
-                ret += (Y.at[t, c] - cost * 2 * (ffee + FUT_TAX) - DIV_DRAG) / k / CAP
+                # 首次進場只空次月一邊；近月到期前一天的賣價當作買現股的價格。之後每月轉倉是兩邊
+                legs = 2 if c in hold else 1
+                ret += (Y.at[t, c] - cost * legs * (ffee + FUT_TAX) - DIV_DRAG) / k / CAP
                 log.append((t, c, Y.at[t, c]))
             else:
                 y = Y.at[t, c] if t in Y.index and c in Y.columns else np.nan
@@ -145,8 +147,7 @@ def main() -> None:
         if p.get("fixed") == ["NYF"] and a.phase == "dev":
             s = "2014-11-01"  # 0050 期貨 2014-10 才上市
         eq, x = run(p, s, e)
-        m = lib.metrics(eq, None, per_year=12) | x | {"excess_pct": None}
-        m["excess_pct"] = round(m["ann_pct"] - 1.7, 3)
+        m = lib.metrics(eq, lib.flat_bench(eq.index, 0.017), per_year=12) | x
         lib.log_trial("T1", p, a.phase, m)
         print(i, json.dumps(p), {k: float(m[k]) for k in ("ann_pct", "excess_pct", "mdd_pct", "vol_pct")}, x, flush=True)
 

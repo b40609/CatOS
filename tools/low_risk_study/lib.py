@@ -15,9 +15,11 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "lowrisk"
-BASE_OKX = Path("C:/dev/CatOS/data/okx/btcdom-research")  # 既有行情，唯讀
+# 既有 OKX 主段行情（唯讀）；沒有這個資料夾時改讀 fetch.py 抓的完整檔
+BASE_OKX = Path(os.environ.get("CATOS_BASE_OKX", ROOT / "data" / "okx" / "btcdom-research"))
 RESULTS = ROOT / "docs" / "research" / "low-risk-20261222"
 TRIALS = RESULTS / "trials.jsonl"
+REV = 2  # 計算口徑版本；2＝2026-12-23 獨立驗算後修正
 
 PHASES = {
     "crypto": {"dev": ("2022-01-17", "2024-06-30"), "val": ("2024-07-01", "2025-09-30"),
@@ -53,7 +55,8 @@ def head_commit() -> str:
 
 def log_trial(cand: str, params: dict, phase: str, metrics: dict) -> None:
     TRIALS.parent.mkdir(parents=True, exist_ok=True)
-    rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "commit": head_commit(), "cand": cand, "phase": phase,
+    rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "commit": head_commit(), "rev": REV, "cand": cand,
+           "phase": phase,
            "params": params, "metrics": metrics}
     with _lock(), TRIALS.open("a", encoding="utf-8", newline="\n") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -105,6 +108,17 @@ def metrics(eq: pd.Series, idle: pd.Series | None = None, per_year: float = 365.
     return out
 
 
+def flat_bench(index: pd.DatetimeIndex, rate: float) -> pd.Series:
+    """固定年息的基準淨值線（台幣一年定存 1.7%）。"""
+    days = (index - index[0]).days.to_numpy()
+    return pd.Series((1 + rate) ** (days / 365.25), index=index)
+
+
+def max_dd_pct(eq: pd.Series) -> float:
+    eq = eq.dropna()
+    return round(float(-(eq / eq.cummax() - 1).min()) * 100, 3)
+
+
 def stress(eq: pd.Series, windows: dict) -> dict:
     out = {}
     for k, (a, b) in windows.items():
@@ -137,14 +151,16 @@ def _idx(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def okx_4h(inst: str) -> pd.DataFrame:
-    a = pd.read_csv(BASE_OKX / inst / "candles_4h.csv").rename(columns={"open_time_ms": "ts"})
+    p = BASE_OKX / inst / "candles_4h.csv"
+    a = pd.read_csv(p if p.exists() else DATA / "okx" / f"candles_{inst}_4H.csv").rename(columns={"open_time_ms": "ts"})
     p = DATA / "okx" / f"tail_{inst}_4H.csv"
     b = pd.read_csv(p)[["ts", "open", "high", "low", "close"]] if p.exists() else a.iloc[:0]
     return _idx(pd.concat([a[["ts", "open", "high", "low", "close"]], b], ignore_index=True))
 
 
 def okx_funding(inst: str) -> pd.Series:
-    a = pd.read_csv(BASE_OKX / inst / "funding_full.csv").rename(
+    p = BASE_OKX / inst / "funding_full.csv"
+    a = pd.read_csv(p if p.exists() else DATA / "okx" / f"funding_{inst}.csv").rename(
         columns={"funding_time_ms": "ts", "funding_rate": "rate"})[["ts", "rate"]]
     p = DATA / "okx" / f"ftail_{inst}.csv"
     if p.exists():
@@ -165,7 +181,9 @@ def lending(ccy: str) -> pd.DataFrame:
 
 
 def bn_4h(name: str) -> pd.DataFrame:
-    return _idx(pd.read_csv(DATA / "binance" / "dated" / f"{name}.csv"))
+    """月檔＋當月日檔尾段；當月才上市的合約只有尾段。"""
+    ps = [DATA / "binance" / d / f"{name}.csv" for d in ("dated", "dated_tail")]
+    return _idx(pd.concat([pd.read_csv(p) for p in ps if p.exists()], ignore_index=True))
 
 
 def bn_rate(name: str) -> pd.Series:

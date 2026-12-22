@@ -228,8 +228,7 @@ GRID = {
 
 
 def report(cand, p, phase, e, x):
-    m = lib.metrics(e, None, per_year=252) | x
-    m["excess_pct"] = round(m["ann_pct"] - 1.7, 3)
+    m = lib.metrics(e, lib.flat_bench(e.index, 0.017), per_year=252) | x
     lib.log_trial(cand, p, phase, m)
     print(cand, json.dumps(p), {k: float(m[k]) for k in ("ann_pct", "excess_pct", "mdd_pct", "vol_pct", "sharpe_excess",
                                                          "worst_day_pct")}, x, flush=True)

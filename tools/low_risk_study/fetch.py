@@ -179,6 +179,28 @@ def okx_futures(family: str) -> None:
     okx_archive(2, "FUTURES", family, sink)
 
 
+def okx_futures_tail(family: str, since: dt.datetime) -> None:
+    """當月月檔還沒出，用 history-candles 補現存交割合約的 4H 尾段（當月已到期的週合約補不到）。"""
+    path = OUT / "okx_futures" / family / f"tail-{since:%Y-%m}.4h.csv"
+    if path.exists():
+        return
+    lines, n = [], 0
+    for r in get(f"{OKX}/api/v5/public/instruments", OKX_PACE,
+                 params={"instType": "FUTURES", "instFamily": family}).json()["data"]:
+        inst, after = r["instId"], ms(END)
+        while after > ms(since):
+            page = get(f"{OKX}/api/v5/market/history-candles", OKX_PACE, params={
+                "instId": inst, "bar": "4H", "after": after, "limit": 100}).json().get("data") or []
+            if not page:
+                break
+            lines += [(inst, int(k[0]), *k[1:6]) for k in page if k[8] == "1" and int(k[0]) >= ms(since)]
+            after = int(page[-1][0])
+        n += 1
+    write(path, ("inst,ts,open,high,low,close,vol\n" + "".join(
+        ",".join(map(str, x)) + "\n" for x in sorted(set(lines)))).encode())
+    print("futtail", family, n, len(lines), flush=True)
+
+
 def okx_funding(inst_family: str) -> None:
     path = OUT / "okx" / f"funding_{inst_family}-SWAP.csv"
     if path.exists():
@@ -306,6 +328,37 @@ def binance_dated(workers: int = 12) -> None:
     print("dated", len(jobs), "done", flush=True)
 
 
+def binance_dated_tail(since: dt.date, last: dt.date) -> None:
+    """當月月檔還沒出，用日檔補 BTC／ETH 現貨、永續與交割合約的 4H 尾段。"""
+    jobs = [(f"data/spot/daily/klines/{c}USDT/4h/{c}USDT", f"spot_{c}USDT") for c in ("BTC", "ETH")]
+    for mkt in ("um", "cm"):
+        base = f"data/futures/{mkt}/daily/klines/"
+        for p in s3_list(base)[1]:
+            sym = p[len(base):-1]
+            m = re.fullmatch(r"(BTC|ETH)USDT?_(\d{6})", sym)
+            if (m and m.group(2) >= f"{since:%y%m%d}") or (mkt == "um" and sym in ("BTCUSDT", "ETHUSDT")):
+                jobs.append((f"{base}{sym}/4h/{sym}", f"{mkt}_{sym}"))
+    for prefix, name in jobs:
+        path = OUT / "binance" / "dated_tail" / f"{name}.csv"
+        if path.exists():
+            continue
+        rows, d = {}, since
+        while d <= last:
+            r = get(f"{BINANCE_DL}/{prefix}-4h-{d:%Y-%m-%d}.zip", ok404=True)
+            d += dt.timedelta(days=1)
+            if r is None:
+                continue
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                for ln in z.read(z.namelist()[0]).decode().splitlines():
+                    if ln and ln[0].isdigit():
+                        c = ln.split(",")
+                        t = int(c[0]) // (1000 if len(c[0]) > 13 else 1)
+                        rows[t] = ",".join([str(t), c[1], c[2], c[3], c[4], c[7]])
+        if rows:
+            write(path, ("ts,open,high,low,close,quote_vol\n" + "".join(rows[t] + "\n" for t in sorted(rows))).encode())
+        print("datedtail", name, len(rows), flush=True)
+
+
 # ---------- 台灣期交所／證交所／櫃買 ----------
 TAIFEX_PACE, TWSE_PACE, TPEX_PACE = Pace(1.0), Pace(2.2), Pace(1.5)
 
@@ -403,14 +456,14 @@ def tw_daily(start: int, end: int) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("job", choices=["okx", "lending", "futures", "funding", "binance", "taifex", "tw"])
+    ap.add_argument("job", choices=["okx", "lending", "futures", "futtail", "funding", "binance", "taifex", "tw"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     s, e = ms(START), ms(END)
     if a.job == "okx":
         for x in a.args:
             inst, bar, *since = x.split(":")
-            if since:  # 只補尾段；主段沿用 C:/dev/CatOS 既有 btcdom-research（唯讀）
+            if since:  # 只補尾段；主段沿用環境變數 CATOS_BASE_OKX 指到的既有行情（唯讀）
                 okx_candles(inst, bar, ms(dt.datetime.fromisoformat(since[0]).replace(tzinfo=UTC)), e, True)
             else:
                 okx_candles(inst, bar, s, e)
@@ -420,12 +473,20 @@ def main() -> None:
     elif a.job == "futures":
         for f in a.args:
             okx_futures(f)
+    elif a.job == "futtail":
+        for f in a.args:
+            okx_futures_tail(f, dt.datetime(2026, 12, 1, tzinfo=UTC))
     elif a.job == "funding":
         for f in a.args:
             okx_funding(f)
     elif a.job == "binance":
         for k in a.args:
-            binance_dated() if k == "dated" else binance(k)
+            if k == "datedtail":
+                binance_dated_tail(dt.date(2026, 12, 1), dt.date(2026, 12, 21))
+            elif k == "dated":
+                binance_dated()
+            else:
+                binance(k)
     elif a.job == "taifex":
         kind, y0, y1 = a.args
         taifex(kind, list(range(int(y0), int(y1) + 1)))

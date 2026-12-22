@@ -39,21 +39,71 @@ class LockedBasis(unittest.TestCase):
                 mock.patch.object(C, "dated", return_value={exp: fut}), \
                 mock.patch.object(lib, "lending", return_value=lend):
             e, x = C.run_c4({"mode": "cm", "h": 0.02}, "2025-01-01", "2025-04-15", coins=("BTC",))
-        return e, x, spot[pd.Timestamp("2025-01-01 08:00", tz="UTC")], spot[exp]
+        return e, x
 
-    def test_payoff_is_locked_except_exit_fees(self):
+    def test_payoff_is_locked_including_exit_fees(self):
         fs, ff = C.SPOT_FEE + C.slip("BTC"), C.PERP_FEE + C.slip("BTC")
         for p in (50.0, 100.0, 300.0):
-            e, _, s0, s1 = self._run(p)
+            e = self._run(p)[0]
             w = 1 - 0.98 * (fs + ff)
             n = 0.98 * w
-            # 只有「到期賣現貨與交割費」按到期價計，會隨價格變動
-            want = w + n * 0.20 * 86 / 365 - n * s1 / s0 * (C.DELIV_FEE + fs)
+            out = n * (1 + 0.20 * 86 / 365)  # 到期手上的幣固定值這麼多美元，出場費也按它計
+            want = w - n + out * (1 - C.DELIV_FEE - fs)
             self.assertAlmostEqual(float(e.iloc[-1]), want, places=6, msg=f"到期價 {p}")
 
     def test_entry_is_logged(self):
         x = self._run(120.0)[1]
         self.assertEqual([r[:3] for r in x["entries"]], [("BTC", "2025-01-01", "2025-03-28")])
+
+
+class StalePrint(unittest.TestCase):
+    """冷門合約單一根假價差：原規則會進場，保守成交不會。"""
+
+    def test_confirm_ignores_one_bar_spike(self):
+        t = pd.date_range("2025-01-01 00:00", "2025-02-01 00:00", freq="4h", tz="UTC")
+        exp = pd.Timestamp("2025-03-28 08:00", tz="UTC")
+        spot = pd.Series(100.0, index=t)
+        fut = spot.copy()
+        fut[pd.Timestamp("2025-01-10 08:00", tz="UTC")] = 103.0
+        lend = pd.DataFrame({"lend_rate": 0.0}, index=pd.date_range("2024-12-01", "2025-05-01", freq="1h", tz="UTC"))
+        with mock.patch.object(C, "spot_close", return_value=spot), \
+                mock.patch.object(C, "dated", return_value={exp: fut}), \
+                mock.patch.object(lib, "lending", return_value=lend):
+            n = [C.run_c4({"mode": "cm", "h": 0.02}, "2025-01-01", "2025-02-01", coins=("BTC",), confirm=c)[1]["trades"]
+                 for c in (False, True)]
+        self.assertEqual(n, [1, 0])
+
+
+class Carry(unittest.TestCase):
+    """單幣種保證金：現貨不能替空單補保證金，漲過強平線就真的斷倉。"""
+
+    def _run(self, lev: float, top: float):
+        t = pd.date_range("2025-01-01", periods=60, freq="4h", tz="UTC")
+        px = pd.Series(np.r_[np.full(10, 100.0), np.linspace(100, top, 40), np.full(10, top)], index=t)
+        d = pd.DataFrame({"s": px, "p": px, "ph": px, "pl": px, "f": 0.0, "idle": 0.0})
+        lend = pd.DataFrame({"lend_rate": 0.0}, index=pd.date_range("2024-12-01", "2025-02-01", freq="1h", tz="UTC"))
+        with mock.patch.object(C, "pair", return_value=d), mock.patch.object(lib, "lending", return_value=lend):
+            return C.carry_leg("BTC", "2025-01-01", "2025-02-01", n_days=1, hurdle=0.0, lev=lev, always=True)
+
+    def test_high_leverage_is_liquidated_and_costs_money(self):
+        e, x = self._run(0.90, 115.0)
+        self.assertGreaterEqual(x["liquidations"], 1)
+        self.assertLess(float(e.iloc[-1]), 0.99)
+
+    def test_catos_sizing_survives_the_same_move(self):
+        self.assertEqual(self._run(0.60, 115.0)[1]["liquidations"], 0)
+
+
+class Metrics(unittest.TestCase):
+    def test_flat_deposit_has_no_excess(self):
+        i = pd.date_range("2020-01-01", "2022-01-01", freq="D")
+        m = lib.metrics(lib.flat_bench(i, 0.017), lib.flat_bench(i, 0.017))
+        self.assertEqual((m["excess_pct"], m["sharpe_excess"]), (0.0, 0.0))
+
+    def test_bar_drawdown_sees_what_daily_misses(self):
+        t = pd.date_range("2025-01-01", periods=12, freq="4h", tz="UTC")
+        e = pd.Series([1, 1, .9, 1, 1, 1, 1, 1, 1, 1, 1, 1], index=t, dtype=float)
+        self.assertEqual((lib.max_dd_pct(C.daily(e)), lib.max_dd_pct(e)), (0.0, 10.0))
 
 
 class Parity(unittest.TestCase):

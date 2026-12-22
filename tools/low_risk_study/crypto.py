@@ -48,10 +48,16 @@ def carry_leg(c: str, start, end, *, n_days, hurdle, lev=0.60, cost=1.0, band=0.
     ps = pp = None
     for t, s, p, ph, f, idle, sig, ia in zip(d.index, d.s, d.p, d.ph, d.f, d.idle, d.sig, d.ia, strict=True):
         if on:
-            w += q * (s - ps) - q * (p - pp) + q * p * f + w * idle * idle_on
-            if ph / ref - 1 > (1 - lev) / lev * 0.9:
+            stop = ref * (1 + (1 - lev) / lev * 0.9)  # 空單只有自己的 USDT 保證金（acctLv=2），現貨不能抵
+            if ph >= stop:  # 強平：空單平在強平價、剩下一成保證金沒收，現貨當根收盤賣掉，等下次決策再進
+                w += q * (s - ps) - q * (stop - pp) - q * ref * (1 - lev) / lev * 0.1
+                w -= q * s * cost * (SPOT_FEE + slip(c))
+                q, on = 0.0, False
                 liq += 1
-            if abs(p / ref - 1) > band:  # 價格走遠就把兩腿一起調回目標，避免保證金耗盡
+                trades += 1
+            else:
+                w += q * (s - ps) - q * (p - pp) + q * p * f + w * idle * idle_on
+            if on and abs(p / ref - 1) > band:  # 價格走遠就把兩腿一起調回目標，避免保證金耗盡
                 nq = lev * w / s
                 w -= abs(nq - q) * s * fee
                 q, ref = nq, p
@@ -72,7 +78,7 @@ def carry_leg(c: str, start, end, *, n_days, hurdle, lev=0.60, cost=1.0, band=0.
         ps, pp = s, p
         eq.append(w)
     e = pd.Series(eq, index=d.index)
-    return e, {"trades": trades, "on_pct": round(onbars / len(d) * 100, 1), "liq_bars": liq}
+    return e, {"trades": trades, "on_pct": round(onbars / len(d) * 100, 1), "liquidations": liq}
 
 
 def idle_eq(index) -> pd.Series:
@@ -84,9 +90,10 @@ def daily(e: pd.Series) -> pd.Series:
 
 
 def summarize(e: pd.Series, extra: dict) -> dict:
-    e = daily(e)
-    m = lib.metrics(e, daily(idle_eq(e.index)))
-    return m | extra
+    """報酬用日頻；回撤另列逐根（4H 或 1H），過關標準以逐根為準。"""
+    d = daily(e)
+    m = lib.metrics(d, daily(idle_eq(e.index)))
+    return m | {"mdd_bar_pct": lib.max_dd_pct(e)} | extra
 
 
 def run_c1(p, start, end, **kw):
@@ -98,7 +105,7 @@ def run_c1(p, start, end, **kw):
         xs.append(x)
     e = pd.concat(es, axis=1).mean(axis=1)
     return e, {"on_pct": round(float(np.mean([x["on_pct"] for x in xs])), 1),
-               "trades": sum(x["trades"] for x in xs), "liq_bars": sum(x["liq_bars"] for x in xs)}
+               "trades": sum(x["trades"] for x in xs), "liquidations": sum(x["liquidations"] for x in xs)}
 
 
 def run_c3(p, start, end, cost=1.0, lev=0.60):
@@ -136,9 +143,10 @@ def run_c3(p, start, end, cost=1.0, lev=0.60):
 
 # ---------- C4／C5：季度交割合約（Binance 到期合約，含已到期） ----------
 @lru_cache(maxsize=None)
-def dated_okx(c: str) -> dict[pd.Timestamp, pd.Series]:
-    """OKX 幣本位交割合約。月檔在 2023-08 以前合約名稱錯置（用匯出當天的系列名回填），只取 2023-08-20 之後。"""
-    d = pd.concat([pd.read_csv(f) for f in sorted((lib.DATA / "okx_futures" / f"{c}-USD").glob("*.csv"))])
+def dated_okx(mkt: str, c: str) -> dict[pd.Timestamp, pd.Series]:
+    """OKX 交割合約（cm 幣本位、um USDT 本位），含當月尾段。月檔在 2023-08 以前合約名稱錯置（用匯出當天的系列名回填），只取 2023-08-20 之後。"""
+    fam = f"{c}-USD" + ("T" if mkt == "um" else "")
+    d = pd.concat([pd.read_csv(f) for f in sorted((lib.DATA / "okx_futures" / fam).glob("*.csv"))])
     d["t"] = pd.to_datetime(d["ts"], unit="ms", utc=True) + pd.Timedelta(hours=4)
     d = d[(d["t"] >= "2023-08-21") & (d["vol"] > 0)]
     out = {}
@@ -153,12 +161,12 @@ def dated_okx(c: str) -> dict[pd.Timestamp, pd.Series]:
 def dated(mkt: str, c: str) -> dict[pd.Timestamp, pd.Series]:
     base = f"{mkt}_{c}USD" + ("T" if mkt == "um" else "")
     out = {}
-    for f in (lib.DATA / "binance" / "dated").glob(f"{base}_*.csv"):
-        m = re.search(r"_(\d{6})$", f.stem)
+    for name in {f.stem for d in ("dated", "dated_tail") for f in (lib.DATA / "binance" / d).glob(f"{base}_*.csv")}:
+        m = re.search(r"_(\d{6})$", name)
         if not m:
             continue
         exp = pd.to_datetime(m.group(1), format="%y%m%d", utc=True) + pd.Timedelta(hours=8)
-        k = lib.bn_4h(f.stem)
+        k = lib.bn_4h(name)
         k = k[k["quote_vol"] > 0]["close"]
         k.index = k.index + pd.Timedelta(hours=4)
         if len(k):
@@ -173,16 +181,20 @@ def spot_close(c: str) -> pd.Series:
     return s
 
 
-def run_c4(p, start, end, cost=1.0, coins=("BTC", "ETH"), venue="binance"):
-    """買現貨＋空季度。cm：1 倍幣本位，整筆資金都是部位；um：60% 部位。抱到期，每天 08:00 UTC 決策。"""
+def run_c4(p, start, end, cost=1.0, coins=("BTC", "ETH"), venue="binance", confirm=False):
+    """買現貨＋空季度。cm：1 倍幣本位，整筆資金都是部位；um：60% 部位。抱到期，每天 08:00 UTC 決策。
+
+    confirm：冷門合約的收盤是最後一筆成交，可能和現貨差好幾分鐘，會出現成交不到的假價差。
+    開啟後，前一根和這一根都要過門檻，並用兩者較低的價差成交。
+    """
     mode, h = p["mode"], p["h"]
     lev = 0.98 if mode == "cm" else 0.60
-    es, tr, on_pct, log = [], 0, [], []
+    es, tr, on_pct, log, still, stale = [], 0, [], [], [], 0
     for c in coins:
         if venue == "okx":
             S = lib.okx_4h(f"{c}-USDT")["close"]
             S.index = S.index + pd.Timedelta(hours=4)
-            S, ks = S.loc[start:end], dated_okx(c)
+            S, ks = S.loc[start:end], dated_okx(mode, c)
         else:
             S, ks = spot_close(c).loc[start:end], dated(mode, c)
         idle = lib.idle_step(S.index)
@@ -197,6 +209,7 @@ def run_c4(p, start, end, cost=1.0, coins=("BTC", "ETH"), venue="binance"):
                 k = pos["k"]
                 f = k.get(t, np.nan)
                 if np.isnan(f):
+                    stale += t < pos["exp"]
                     f = pos["lf"] + (s - pos["ls"])  # 缺格：沿用上一格基差
                 if t >= pos["exp"]:
                     f = s
@@ -207,15 +220,17 @@ def run_c4(p, start, end, cost=1.0, coins=("BTC", "ETH"), venue="binance"):
                 n_on += 1
                 if mode == "um" and f / pos["ref"] - 1 > 0.40:
                     nq = lev * w / s
-                    w -= (pos["q"] - nq) * s * (fs + ff)
+                    w -= abs(pos["q"] - nq) * s * (fs + ff)
                     pos.update(q=nq, f0=f, ref=f, cash=w - nq * f)
                     # 重設後以現價重新對齊：價值 = q*(s-f+f0)，此時等於 q*s
                     pos["cash"] = w - nq * s
                     tr += 1
                 if t >= pos["exp"]:
-                    w -= pos["q"] * s * fd
+                    # 幣本位：到期手上剩 q×F0/S 枚幣，市值固定是 q×F0，不是 q×S
+                    out = pos["q"] * (pos["f0"] if mode == "cm" else s)
+                    w -= out * fd
                     log.append((c, pos["t0"], pos["exp"], pos["net_ann"]))
-                    pos = {"done": True, "q": pos["q"]}
+                    pos = {"done": True, "out": out}
             else:
                 w *= 1 + idle[i]
             if (pos is None or pos.get("done")) and t.hour == 8:
@@ -225,27 +240,37 @@ def run_c4(p, start, end, cost=1.0, coins=("BTC", "ETH"), venue="binance"):
                     dte = (exp - t).total_seconds() / 86400
                     if 14 <= dte <= 200 and t in k.index:
                         f = k[t]
+                        if confirm:
+                            t0 = t - pd.Timedelta(hours=4)
+                            if t0 not in k.index or t0 not in S.index:
+                                continue
+                            f = min(f, k[t0] / S[t0] * s)
                         c_all = (0 if rolled else fs) + ff + fs + fd
                         net = ((f / s - 1) - c_all) * lev * Y / dte
                         if best is None or net > best[0]:
                             best = (net, exp, k, f)
                 if best and best[0] > ia[t] + h:
-                    w -= lev * w * (ff + (0 if rolled else fs))
+                    # 新倉買足現貨；續倉只補買或賣掉差額
+                    w -= lev * w * ff + (abs(lev * w - pos["out"]) if rolled else lev * w) * fs
                     q = lev * w / s
                     pos = {"q": q, "f0": best[3], "ref": best[3], "exp": best[1], "k": best[2], "lf": best[3], "ls": s,
                            "cash": w - q * s, "t0": t, "net_ann": round(best[0] * 100, 2)}
                     tr += 1
                 elif rolled:
-                    w -= pos["q"] * s * fs
+                    w -= pos["out"] * fs
                     pos = None
             elif pos and pos.get("done"):
-                w -= pos["q"] * s * fs
+                w -= pos["out"] * fs
                 pos = None
             eq.append(w)
+        if pos:
+            still.append((c, str(pos["t0"].date()), str(pos["exp"].date()), pos["net_ann"],
+                          round((pos["lf"] / pos["ls"] - 1) * 100, 2)))
         es.append(pd.Series(eq, index=S.index))
         on_pct.append(n_on / len(S) * 100)
     e = pd.concat(es, axis=1).ffill().mean(axis=1)
-    return e, {"on_pct": round(float(np.mean(on_pct)), 1), "trades": tr,
+    return e, {"on_pct": round(float(np.mean(on_pct)), 1), "trades": tr, "stale_bars": stale, "last": str(e.index[-1])[:16],
+               "open": still,
                "entries": [(a, str(b.date()), str(x.date()), n) for a, b, x, n in log]}
 
 
@@ -343,6 +368,8 @@ def main() -> None:
     ap.add_argument("--only", type=int, help="只跑第幾組（驗證期／保留期必填）")
     ap.add_argument("--venue", default="binance", choices=["binance", "okx"], help="C4 用哪一家的交割合約")
     ap.add_argument("--cost", type=float, default=1.0)
+    ap.add_argument("--zero-fee", action="store_true", help="C6 的 USDC-USDT 零手續費情境")
+    ap.add_argument("--confirm", action="store_true", help="C4 保守成交：連兩根過門檻、用較低價差")
     a = ap.parse_args()
     if a.phase != "dev" and a.only is None:
         raise SystemExit("驗證期與保留期只准跑開發期選出的那一組，請給 --only")
@@ -350,7 +377,7 @@ def main() -> None:
     for i, p in enumerate(GRID[a.cand]):
         if a.only is not None and i != a.only:
             continue
-        kw = {"venue": a.venue} if a.cand == "C4" else {}
+        kw = {"venue": a.venue, "confirm": a.confirm} if a.cand == "C4" else {"fee": 0.0} if a.zero_fee and a.cand == "C6" else {}
         if a.venue == "okx":
             start = max(start, "2023-08-22")
         e, x = RUN[a.cand](p, start, end, cost=a.cost, **kw)
@@ -358,7 +385,8 @@ def main() -> None:
         p = p | kw | {"cost": a.cost}
         m = summarize(e, x)
         lib.log_trial(a.cand, p, a.phase, m)
-        print(i, p, {k: float(m[k]) for k in ("ann_pct", "idle_pct", "excess_pct", "mdd_pct", "sharpe_excess")}, x)
+        print(i, p, {k: float(m[k]) for k in ("ann_pct", "idle_pct", "excess_pct", "mdd_pct", "mdd_bar_pct",
+                                              "sharpe_excess")}, x)
         for r in ent or []:
             print("   ", *r)
 
