@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
-import json
 import logging
 from pathlib import Path
 
@@ -247,6 +246,23 @@ def _execute_maker_chase(
         return orders, False, ""
 
 
+def net_filled_qty(orders: list[OrderResult]) -> Decimal:
+    """Total filled size of one leg (a re-read order counts once, with its largest reported fill)."""
+    with localcontext(ACCOUNTING_CTX):
+        seen: dict[str, Decimal] = {}
+        for o in orders:
+            seen[o.cl_ord_id] = max(seen.get(o.cl_ord_id, ZERO), o.filled_qty)
+        return sum(seen.values(), ZERO)
+
+
+def hedge_safe_spot_sell_qty(spot_qty: Decimal, open_short_qty: Decimal) -> Decimal:
+    """2026-12-22: spot an emergency flatten may sell while ``open_short_qty`` of that coin's SWAP short is open.
+
+    Selling more would leave a naked short, so the size that covers the open short is always kept."""
+    with localcontext(ACCOUNTING_CTX):
+        return max(ZERO, spot_qty - max(ZERO, open_short_qty))
+
+
 def reconcile_targets(
     broker: BrokerAdapter,
     targets: list[TargetAllocation],
@@ -291,6 +307,18 @@ def reconcile_targets(
                 (s for s, q in snap.positions_qty.items() if q != ZERO and s not in config.excluded_insts),
                 key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
             )
+            # 2026-12-22: SWAP short of ours that is still open per instrument. It starts at the full size (an
+            # isolated SWAP gets no order and keeps it) and only confirmed buyback fills bring it down.
+            open_short: dict[str, Decimal] = {}
+            incomplete: list[str] = []
+            for s, q in snap.positions_qty.items():
+                own = q if config.owned_qty is None else config.owned_qty.get(s, ZERO)
+                if q * own <= ZERO:
+                    continue
+                if s in config.excluded_insts:
+                    incomplete.append(s)
+                if s.endswith("-SWAP") and q < ZERO:
+                    open_short[s] = min(-q, -own)
             for sym in flatten_syms:
                 cur_q = snap.positions_qty[sym]
                 px = snap.mark_prices.get(sym, ZERO)
@@ -302,9 +330,20 @@ def reconcile_targets(
                         outcome.skipped.append(f"{sym}:emergency_flatten_not_owned")
                         continue
                     qty = min(abs(cur_q), abs(own_q))
+                if not sym.endswith("-SWAP"):
+                    safe_qty = hedge_safe_spot_sell_qty(qty, open_short.get(f"{sym}-SWAP", ZERO))
+                    if safe_qty < qty:
+                        outcome.alerts.append(f"HEDGE_SPOT_SELL_BLOCKED:{sym}:safe_qty={round(safe_qty, 8)}")
+                        incomplete.append(sym)
+                        qty = safe_qty
+                        if qty <= ZERO:
+                            outcome.skipped.append(f"{sym}:hedge_spot_kept_for_open_short")
+                            continue
                 po = PlannedOrder(sym, side, qty, qty * px, "TAKER", True, "emergency_flatten", reason)
                 outcome.planned_orders.append(po)
-                if not config.dry_run:
+                if config.dry_run:
+                    open_short.pop(sym, None)
+                else:
                     ords, halted, h_reason = _execute_maker_chase(
                         broker,
                         inst_id=sym,
@@ -321,6 +360,16 @@ def reconcile_targets(
                         outcome.halt_reason = h_reason
                         outcome.alerts.append(f"HALTED:{h_reason}")
                         return outcome
+                    left = max(ZERO, qty - net_filled_qty(ords))
+                    if sym in open_short:
+                        open_short[sym] = left
+                    # A SWAP leg is whole contracts, so anything left is a real position; spot may leave lot dust.
+                    if left > ZERO and (sym.endswith("-SWAP") or px <= ZERO or left * px >= config.min_trade_usdt):
+                        incomplete.append(sym)
+            if incomplete:
+                outcome.halted = True
+                outcome.halt_reason = "emergency_flatten_incomplete:" + ",".join(sorted(set(incomplete)))
+                outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
             return outcome
 
         # 2. Aggregate targets per instrument

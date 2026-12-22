@@ -1729,6 +1729,15 @@ class PortfolioScheduler:
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             return {}
 
+    def _has_unresolved_sells(self) -> bool:
+        """2026-12-22: an own SWAP sell of unknown outcome may be a short the ledger does not show yet."""
+        try:
+            return any(
+                u["inst_id"].endswith("-SWAP") and u["side"].lower() == "sell" for u in self.get_store().get_unresolved_orders()
+            )
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            return False
+
     def _lock_reason(self) -> str | None:
         """Why trading is locked (Kill-Switch first, then the persisted hard daily-loss latch)."""
         if self.kill_switch_engaged is not None:
@@ -1788,9 +1797,13 @@ class PortfolioScheduler:
                 st["emergency_notified_at"] = _iso(now)
             self._save(st)
             if notify:
+                held = "、".join(f"{k} {v}" for k, v in sorted((res.get("hedge_spot_held") or {}).items()))
+                left = "仍有部位未平，每分鐘重試（30 分鐘提醒一次）。" + (
+                    f"現貨 {held} 先留著，用來對沖還沒買回的永續空單。" if held else ""
+                )
                 self._notify(
                     "CatOS 模擬盤：緊急只減倉全平" + ("完成" if ok else "未完成"),
-                    f"原因：{reason}。{'本引擎部位已清空，禁止新開倉直到你解除。' if ok else '仍有部位未平，每分鐘重試（30 分鐘提醒一次）。'}",
+                    f"原因：{reason}。{'本引擎部位已清空，禁止新開倉直到你解除。' if ok else left}",
                 )
             return f"emergency:{reason}:{'ok' if ok else 'incomplete'}"
         except Exception as exc:
@@ -1839,7 +1852,7 @@ class PortfolioScheduler:
         owned = self._owned_positions()
         if (
             lock_reason is not None
-            and owned
+            and (owned or self._has_unresolved_sells())
             and self.emergency_flatten is not None
             and not self._emergency_settled(st, lock_reason, owned)
         ):

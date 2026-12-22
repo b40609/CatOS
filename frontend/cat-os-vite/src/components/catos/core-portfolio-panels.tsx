@@ -51,6 +51,7 @@ import {
   type StrategyVerifyResponse,
 } from "@/adapters/core-portfolio-adapter";
 import { formatDateTime, formatDecimal, toneOf } from "@/lib/format";
+import { describeFlattenResult, portfolioPresetName } from "@/lib/portfolio-text";
 import { cn } from "@/lib/utils";
 
 export const CORE_STRATEGY_OPTIONS = [
@@ -153,12 +154,7 @@ export function CorePortfolioOverviewBand() {
 
   const acc = ov.account;
   const reconciled = ov.reconcile.reconciled;
-  const presetName =
-    acc.preset_id === "steady"
-      ? "穩健複利 2.0x"
-      : acc.preset_id === "aggressive"
-      ? "極限進取 4.0x"
-      : "推薦開箱 3.0x 全倉疊加";
+  const presetName = portfolioPresetName(acc.preset_id);
 
   return (
     <section className="rounded-md border border-white/[0.07] bg-surface overflow-hidden">
@@ -327,9 +323,9 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
   const [busy, setBusy] = useState(false);
 
   const [tdMode, setTdMode] = useState<"cross" | "isolated">("cross");
-  const [carryPct, setCarryPct] = useState("20");
-  const [dirMult, setDirMult] = useState("3.00");
-  const [coinCapPct, setCoinCapPct] = useState("25");
+  const [carryPct, setCarryPct] = useState("10");
+  const [dirMult, setDirMult] = useState("1.00");
+  const [coinCapPct, setCoinCapPct] = useState("20");
   const [contractLev, setContractLev] = useState("3");
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>({});
 
@@ -1142,10 +1138,11 @@ export function CorePortfolioDemoPanel() {
   const handleConfirmFlatten = async () => {
     setBusy(true);
     try {
-      await corePortfolioApi.demoFlatten(flattenConfirm);
+      const outcome = describeFlattenResult((await corePortfolioApi.demoFlatten(flattenConfirm)).flatten);
       setFlattenModalOpen(false);
       setFlattenConfirm("");
-      toast.success("已平倉本組合引擎歸屬持倉（外部陌生倉位維持不動）");
+      if (outcome.ok) toast.success(outcome.message);
+      else toast.error(outcome.message, { duration: Infinity });
       await handlePreflight();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "全平模擬盤失敗");
@@ -1916,7 +1913,7 @@ export function CorePortfolioRiskActionsPanel() {
 export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "optimize" }) {
   const [strategyId, setStrategyId] = useState<string>("core_tsmom_1d");
   const [capital, setCapital] = useState("1000");
-  const [multiplier, setMultiplier] = useState("3.0");
+  const [multiplier, setMultiplier] = useState("1.0");
   const [lookbackDays, setLookbackDays] = useState(365);
   const [busy, setBusy] = useState(false);
   const [btRes, setBtRes] = useState<PortfolioBacktestResponse | null>(null);
