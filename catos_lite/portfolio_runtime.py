@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -567,7 +567,8 @@ class PortfolioRuntime:
           - per-instrument readiness & boundary tracking so timeouts/partial fills retry (B09);
           - provisional mark-price entry upgrades from trustworthy ``avg_px`` (B10).
         """
-        with self.exec_section("tail_guard_4h", wait=wait):
+        with self.exec_section("tail_guard_4h", wait=wait), ExitStack() as cleanup:
+            self._raise_if_kill_switch()  # before the first request; the lock wait above can be long
             now_dt = now_utc or datetime.now(UTC)
             now_s = _iso(now_dt)
             expected_boundary_ms = latest_closed_4h_boundary_ms(now_dt)
@@ -655,6 +656,7 @@ class PortfolioRuntime:
                 else {}
             )
             # Only GETs (and gap log events) from here to the end of the scan loop: safe to abandon at any GET.
+            cleanup.callback(setattr, broker, "read_preempt", None)  # every exit, a reused broker included
             broker.read_preempt = self._raise_if_kill_switch
             snap = broker.get_snapshot()
             owned = store.get_owned_positions_qty()

@@ -113,7 +113,7 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
             "pool": "全倉方向三核（權重 33%）",
             "exec_mode": "MAKER_CHASE",
             "period": "2023-01 至 2026-12（4 年；4.67 年 +155.32%）",
-            "backtest_capital": "任意本金百分比制（10 幣強多弱空 7 相位每日交錯調倉，受單幣 25% 淨上限保護）",
+            "backtest_capital": "任意本金百分比制（10 幣強多弱空 7 相位每日交錯調倉，受單幣 20% 淨上限保護）",
             "cost_model": "Maker-Chase（Post-Only 逾時追單，手續費較 Taker 省 57%）+ 真實資金費",
             "return_4y": "+84.89%",
             "cagr_4y": "+17.02%",

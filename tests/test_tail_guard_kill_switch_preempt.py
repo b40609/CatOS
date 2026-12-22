@@ -123,6 +123,62 @@ class TailGuardKillSwitchPreemptTests(unittest.TestCase):
         self.assertEqual([k for k, v in self.okx.positions_contracts.items() if v != ZERO], [])
         self.assertEqual(self.store.get_owned_positions_qty(), {})
 
+    def test_restarted_tick_error_reaches_the_caller(self):
+        # Review R1 P1: the restart used to sit inside the tail guard's own ``try``, which hid its errors.
+        sched = self.rt.build_scheduler(mode="external", tick_seconds=5)
+        self.sender.at = "/public/funding-rate"
+        with (
+            mock.patch.object(sched, "_run_emergency", side_effect=RuntimeError("disk full")),
+            self.assertRaisesRegex(RuntimeError, "disk full"),
+        ):
+            sched.tick()
+        self.assertNotIn("tail_guard_error", sched.state())
+
+    def test_preempt_without_a_lock_restarts_once(self):
+        # Review R1 P1 (probe 2): "preempted" while the scheduler itself sees no lock must not recurse for ever.
+        sched = self.rt.build_scheduler(mode="external", tick_seconds=5)
+        sched.refresh_account = lambda: {}
+        sched.check_tail_guard = mock.Mock(return_value={"preempted": True})
+        with self.assertLogs("catos_lite.demo_instances", "WARNING"):
+            sched.tick()
+        self.assertEqual(sched.check_tail_guard.call_count, 2)
+        self.assertNotIn("tail_guard_error", sched.state())
+        self.assertIsNone(sched.state().get("last_tail_guard_4h_ms"), "the 4H check is still owed")
+
+    def test_engage_during_the_account_read_skips_the_scan(self):
+        sched = self.rt.build_scheduler(mode="external", tick_seconds=5)
+        sched.refresh_account = lambda: self.sender.hook() or {}
+        with mock.patch.object(sched, "check_tail_guard") as scan:
+            did = sched.tick()
+        scan.assert_not_called()
+        self.assertEqual(did, "emergency:kill_switch_engaged:ok")
+        self.assertEqual(self.store.get_owned_positions_qty(), {})
+
+    def test_hard_loss_flatten_result_is_not_replaced(self):
+        # The monitor already flattened in this tick: no scan and no restart on top of it.
+        sched = self.rt.build_scheduler(mode="external", tick_seconds=5)
+
+        def _breach():
+            self.store.kv_set("hard_latched", True)
+            return {"risk": {"hard_latched": True, "newly_hard_latched": True}}
+
+        sched.refresh_account = _breach
+        with mock.patch.object(sched, "check_tail_guard") as scan:
+            did = sched.tick()
+        scan.assert_not_called()
+        self.assertEqual(did, "emergency:hard_daily_loss_latched:ok")
+
+    def test_engaged_before_the_scan_sends_nothing(self):
+        self.sender.hook()
+        self.assertTrue(self.rt.check_tail_guard().get("preempted"))
+        self.assertEqual(self.okx.requests, [])
+
+    def test_reused_broker_is_not_left_preempting(self):
+        broker, account = self.rt.connect_demo()
+        with mock.patch.object(self.rt, "connect_demo", return_value=(broker, account)):
+            self._assert_scan_abandoned("/public/funding-rate")
+        self.assertIsNone(broker.read_preempt)
+
 
 if __name__ == "__main__":
     unittest.main()
