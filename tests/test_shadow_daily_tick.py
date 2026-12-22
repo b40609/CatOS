@@ -96,7 +96,7 @@ class DailyTickCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tmp.name).resolve()  # the engine reports resolved paths; TEMP can be an 8.3 short name
         self.work, self.state, self.data, self.root = self.tmp / "work", self.tmp / "state", self.full, REPO
         self.okx = LiveOKX(self.full)
         self.told: list[tuple[str, str]] = []
