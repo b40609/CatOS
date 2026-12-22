@@ -41,7 +41,7 @@ def write_archive(root: Path) -> Path:
         px = _BASE.get(sym.split("-")[0], 20.0)
         start = END_MS - DAYS * DAY
         with (folder / "candles_4h.csv").open("w", encoding="utf-8", newline="") as fh:
-            out = csv.writer(fh)
+            out = csv.writer(fh, lineterminator="\n")
             out.writerow(["open_time_ms", "open", "high", "low", "close"])
             for i in range(DAYS * 6):
                 close = px * (1 + 0.02 * _noise(f"p:{sym}:{i}") + 0.0002)
@@ -49,7 +49,7 @@ def write_archive(root: Path) -> Path:
                 out.writerow([start + i * H4, *(f"{v:.8f}" for v in (px, hi, lo, close))])
                 px = close
         with (folder / "funding_full.csv").open("w", encoding="utf-8", newline="") as fh:
-            out = csv.writer(fh)
+            out = csv.writer(fh, lineterminator="\n")
             out.writerow(["funding_time_ms", "funding_rate", "source"])
             for ts in range(start, END_MS + 1, H8):
                 out.writerow([ts, funding_rate(sym, ts), "fixture"])
@@ -67,4 +67,5 @@ def drop_rows(root: Path, sym: str, name: str, drop) -> None:
     """Rewrite one archive file without the rows whose timestamp satisfies ``drop``."""
     path = root / sym / name
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    path.write_text(lines[0] + "".join(x for x in lines[1:] if not drop(int(x.split(",")[0]))), encoding="utf-8")
+    kept = "".join(x for x in lines[1:] if not drop(int(x.split(",")[0])))
+    path.write_text(lines[0] + kept, encoding="utf-8", newline="\n")

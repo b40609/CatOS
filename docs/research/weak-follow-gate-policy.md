@@ -142,7 +142,8 @@
 1. 確認沒有其他程序在 tick，停掉 `:8770` 的 CatOS 服務（要重啟才會載入新程式）。
 2. 備份：用 SQLite 線上備份把 `outputs/core-portfolio/shadow_follow.sqlite3` 存成 `shadow_follow.legacy-<日期>.sqlite3`，對備份跑 `PRAGMA integrity_check`，並核對三張表的筆數與原檔一致。
 3. 把原檔連同 `-wal`、`-shm` 改名移到備份旁，不刪除。
-4. 更新歸檔到最新收盤：`tools/fetch_okx_multi_research.py`（整包重抓 5 年，10 檔約 1,800 次請求；`--days` 不可縮短，否則歷史會被截短）。
+4. 更新歸檔到最新收盤：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py`，輸出的 `status` 要是 `updated` 或 `current`。它只在檔尾追加；若回 `needs_refetch`，把歸檔資料夾改名備份，再用 `tools/fetch_okx_multi_research.py` 整包重抓 5 年。
 5. 啟動服務，以當時實際 NAV 呼叫 `POST /api/portfolio/shadow-follow/bootstrap`，確認 4 個槽位、`legacy_slots_requiring_reset` 為空、檢視日為當天 `+30`／`+60`／`+120`。
 6. 執行第一次 tick，四個槽位都要是 `ok`；任何 `blocked:` 先處理資料再重試。
-7. 之後每個 UTC 日收盤後都要「先更新歸檔、再 tick」。目前沒有排程會做這件事，沒做的日子不計入 60 天。
+7. 註冊每日更新歸檔的排程 `CatOS-Shadow-ArchiveUpdate`：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py --install-task --logon-type s4u`（系統管理員 PowerShell；不提權就用 `interactive`，登入後才會跑）。
+8. 之後每個 UTC 日收盤後都要「先更新歸檔、再 tick」。**tick 目前沒有排程**，要手動執行，沒做的日子不計入 60 天。用歸檔報價 tick 時，請在台北 08:30～12:00 執行：每日更新只保證補到 08:00 收盤，過了 12:00，4H 槽位會因缺最新一根而 `blocked`，要先手動再跑一次第 4 步。

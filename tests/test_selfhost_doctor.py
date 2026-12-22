@@ -31,6 +31,7 @@ import demo_bot_autostart
 import demo_bot_notify
 import portfolio_soak_guard
 import selfhost_doctor as doctor
+import shadow_archive_update
 
 SECRET = "do-not-read-0123456789abcdef"
 
@@ -335,7 +336,7 @@ class ScheduledTasks(_Base):
 
     def test_task_names_match_the_tools_that_register_them(self):
         for name in (portfolio_soak_guard.TASK_NAME, intel_radar.TASK_NAME, portfolio_daemon.TASK_NAME,
-                     demo_bot_autostart.RUN_TASK):
+                     demo_bot_autostart.RUN_TASK, shadow_archive_update.TASK_NAME):
             self.assertIn(name, doctor.TASKS)
         readme = (REPO / "README.md").read_text(encoding="utf-8")
         for name in ("CatOS-DemoBot-Guardian-5m", "CatOS-DemoBot-Autostart-5m", "CatOS-DemoBot-Run"):
@@ -453,8 +454,9 @@ class ScheduledTasks(_Base):
         prefix = ".venv\\Scripts\\python.exe "
         commands = {name: text for name, text in doctor.TASKS.items() if text.startswith(prefix)}
         self.assertEqual(set(commands), {portfolio_soak_guard.TASK_NAME, intel_radar.TASK_NAME,
-                                         portfolio_daemon.TASK_NAME})
+                                         portfolio_daemon.TASK_NAME, shadow_archive_update.TASK_NAME})
         targets = {portfolio_soak_guard.TASK_NAME: ["tools\\portfolio_soak_guard.py"],
+                   shadow_archive_update.TASK_NAME: ["tools\\shadow_archive_update.py"],
                    intel_radar.TASK_NAME: ["-m", intel_radar.__name__],
                    portfolio_daemon.TASK_NAME: ["-m", portfolio_daemon.__name__]}
         for name, text in commands.items():
