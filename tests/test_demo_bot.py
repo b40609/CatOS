@@ -546,7 +546,7 @@ class DemoBotTests(unittest.TestCase):
 
     def test_only_the_authorized_contract(self):
         from catos.demo_bot import BotStopped
-        record = dict(self.record, profile=dict(PROFILE, inst_id="ETH-USDT-SWAP"))
+        record = dict(self.record, profile=dict(PROFILE, inst_id="PEPE-USDT-SWAP"))
         clock = Clock(BASE)
         with self.assertRaises(BotStopped):
             DemoBot(client=DemoClient(Credentials("k", "s", "p"), FakeOkx(clock, start_index=3)), record=record,

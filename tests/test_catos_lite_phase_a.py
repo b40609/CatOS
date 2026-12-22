@@ -111,7 +111,7 @@ class XsmomTranchePersistenceTests(unittest.TestCase):
     """P0-1: the live XSMOM book keeps its 7 tranches across Taipei days (6/7 old + 1/7 new)."""
 
     def setUp(self) -> None:
-        self.cfg = LitePortfolioConfig(single_coin_dir_cap_pct=D("50"), max_total_short_pct=D("200"))
+        self.cfg = LitePortfolioConfig(single_coin_dir_cap_pct=D("50"), max_total_short_pct=D("200"), alt_short_single_coin_cap_pct=D("100"))
         self.inst = _instances(xsmom_14d_stagger7={"state": "running", "alloc_pct": "100", "multiplier": "1"})
         self.eq = D("10000")
 
@@ -505,6 +505,7 @@ class TotalShortCapTests(unittest.TestCase):
             directional_multiplier=D("3"),
             single_coin_dir_cap_pct=D("20"),
             max_total_short_pct=D("35"),
+            alt_short_single_coin_cap_pct=D("100"),
             strategy_enabled={"carry_3_spot_swap": False, "core_tsmom_1d": False, "donchian_ens_9": False, "xsmom_14d_stagger7": True},
         )
         m = _xs_market(0, flip=False)
