@@ -448,7 +448,8 @@ class PortfolioSoakGuardTests(unittest.TestCase):
         )
         self.assertIn("LogonType S4U", cmd_s)
         self.assertIn("AtStartup", cmd_s)
-        self.assertIn("RunLevel Highest", cmd_s)
+        self.assertIn("-RunLevel Limited", cmd_s)
+        self.assertNotIn("Highest", cmd_s)
         self.assertIn("--once --soak-start-day 2026-12-20'", cmd_s)
 
         with tempfile.TemporaryDirectory() as td:

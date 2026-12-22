@@ -424,7 +424,7 @@ def build_task_install_command(
             "$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
             f"-RepetitionInterval (New-TimeSpan -Minutes {mins}) -RepetitionDuration (New-TimeSpan -Days 3650); "
             "$triggers = @($t1, $t2); "
-            "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest; "
+            "$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Limited; "
         )
     else:
         triggers = (

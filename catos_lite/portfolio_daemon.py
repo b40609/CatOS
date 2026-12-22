@@ -266,7 +266,7 @@ def build_install_task_ps(
     tn = task_name.replace("'", "''")
     log_s = log_rel.replace("'", "''")
     first = "New-ScheduledTaskTrigger -AtStartup" if logon_type == "s4u" else "New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME"
-    principal = "-LogonType S4U -RunLevel Highest" if logon_type == "s4u" else "-LogonType Interactive -RunLevel Limited"
+    principal = "-LogonType S4U -RunLevel Limited" if logon_type == "s4u" else "-LogonType Interactive -RunLevel Limited"
     return (
         "$ErrorActionPreference = 'Stop'; "
         f"$a = New-ScheduledTaskAction -Execute '{pyw}' "
