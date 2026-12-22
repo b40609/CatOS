@@ -87,7 +87,7 @@ DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
     {
         "id": "D1",
         "title": "全倉 USDT 活水池＋現貨賣不掉壓測與成對縮倉保護",
-        "detail": "驗證 acctLv=2 單幣全倉（tdMode=cross）下，套利現貨 20%＋方向 3.0x＋單幣淨上限 25%，假設現貨完全賣不掉時雙向 30%／單幣 40% 壓後全倉保證金率仍 >= 3.0x，跳漲達門檻成對縮倉換回 USDT。",
+        "detail": "驗證 acctLv=2 單幣全倉（tdMode=cross）下，目前設定的套利現貨、方向倍率與單幣淨上限，假設現貨完全賣不掉時雙向 30%／單幣 40% 壓後全倉保證金率仍 >= 3.0x，跳漲達門檻成對縮倉換回 USDT。",
         "status": "cut2_ready",
     },
     {
@@ -152,7 +152,7 @@ class FlattenAllRequest(BaseModel):
 class BacktestRequest(BaseModel):
     strategy_id: str
     initial_capital_usdt: str = Field(default="1000")
-    multiplier: str = Field(default="3.0")
+    multiplier: str = Field(default="1.0")
     lookback_days: int = Field(default=365, ge=30, le=1500)
     fee_bps: str = Field(default="5")
     top_k: int = Field(default=2, ge=1, le=4)

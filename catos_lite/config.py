@@ -5,11 +5,13 @@ cross-model audit (Codex Astra xhigh + fs_guard):
   - Any capital supported (>= 100 USDT); allocations are strictly percentage-based.
   - Default mode: OKX acctLv=2 single-currency USDT cross-margin (`td_mode="cross"`)
     with Capital Stacking (spot carry + directional 3-core sharing the unified USDT margin pool).
-  - Recommended out-of-box preset ("recommended"):
-      * carry_spot_pct = 20% (spot BTC/DOGE/LINK + equal SWAP shorts)
+  - Out-of-box default ("demo_first_1x", 2026-12-22 for the open-source trial; the user raises it):
+      * directional_multiplier = 1.00x (the 3-core averages ~0.42x gross at 1x)
+      * carry_spot_pct = 10% (spot BTC/DOGE/LINK + equal SWAP shorts)
       * reserve_pct = 0% (no idle cash silo; USDT cross pool acts as live cushion)
-      * directional_multiplier = 3.00x (1x 3-core averages ~0.42x gross; 3.0x deploys ~1.25x avg)
-      * single_coin_dir_cap_pct = 25% (caps single-coin squeeze impact, e.g. XRP +101.7%)
+      * single_coin_dir_cap_pct = 20% (caps single-coin squeeze impact, e.g. XRP +101.7%)
+  - The dataclass defaults below must equal PRESET_PROFILES["demo_first_1x"]: ledgers saved before a
+    field existed fall back to them.
       * disaster_daily_loss_pct = 20% (replaces counter-productive -10% Hard flatten lockout)
 """
 
@@ -51,8 +53,8 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
     # 1.0x／1.5x 的 4.92 年組合回測尚未重算，摘要不放未驗證數字。
     "demo_first_1x": {
         "id": "demo_first_1x",
-        "label": "模擬盤首跑（1.0x 全倉）",
-        "summary": "OKX Demo 首輪 48h 驗證用 · 先驗執行、對帳與告警，再逐級升 1.5x／2.0x · 組合回測數字未重算",
+        "label": "預設（1.0x 全倉）",
+        "summary": "新安裝的預設 · 先驗執行、對帳與告警，要不要升 1.5x／2.0x 由你決定 · 組合回測數字未重算",
         "td_mode": "cross",
         "carry_spot_pct": "10",
         "reserve_pct": "0",
@@ -93,7 +95,7 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
     },
     "recommended": {
         "id": "recommended",
-        "label": "推薦開箱（3.0x 全倉疊加）",
+        "label": "高倍率（3.0x 全倉疊加）",
         "summary": "4.92 年 CAGR +31.80% · MDD 33.66% · Sharpe 1.05 · 最低壓測保證金率 39.03x",
         "td_mode": "cross",
         "carry_spot_pct": "20",
@@ -134,10 +136,10 @@ def _d(val: Any) -> Decimal:
 class LitePortfolioConfig:
     # Any starting capital (>= 100 USDT); Paper uses this, Demo reads real OKX equity
     total_capital_usdt: Decimal = D("1000")
-    preset_id: str = "recommended"
+    preset_id: str = "demo_first_1x"
 
     # Percentage-based allocation (0..100%) — no hardcoded 1,000 U silos!
-    carry_spot_pct: Decimal = D("20")       # % of total equity held as BTC/DOGE/LINK spot (+ equal SWAP shorts)
+    carry_spot_pct: Decimal = D("10")       # % of total equity held as BTC/DOGE/LINK spot (+ equal SWAP shorts)
     reserve_pct: Decimal = D("0")           # Optional locked cash reserve % (0% in cross mode so no capital sleeps)
     carry_coins: tuple[str, ...] = ("BTC", "DOGE", "LINK")
     carry_rebalance_drift_pct: Decimal = D("15")  # Rebalance spot <-> USDT when spot drifts > 15% from target
@@ -147,10 +149,10 @@ class LitePortfolioConfig:
     acct_lv: int = 2
     td_mode: str = "cross"                  # "cross" (recommended default) | "isolated"
     contract_leverage: Decimal = D("3")     # OKX initial margin leverage setting (separate from strategy multiplier)
-    directional_multiplier: Decimal = D("3.00")
+    directional_multiplier: Decimal = D("1.00")  # user-adjustable up to max_directional_multiplier
     red_zone_multiplier: Decimal = D("3.50")
     max_directional_multiplier: Decimal = D("5.00")
-    single_coin_dir_cap_pct: Decimal = D("25")    # Hard cap on merged directional net notional per coin (% of equity)
+    single_coin_dir_cap_pct: Decimal = D("20")    # Hard cap on merged directional net notional per coin (% of equity)
 
     pause_new_entries: bool = False
 
