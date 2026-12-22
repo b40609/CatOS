@@ -50,7 +50,6 @@ FETCH_COMMAND = (r".venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py
 # catos_lite/ledger.py: fewer than 380 common days (six 4H bars each) falls back to the built-in sample.
 MIN_DAYS, BARS_PER_DAY = 380, 6
 SINGLE_KEY_ENV, PORTFOLIO_KEY_ENV = "CATOS_OKX_DEMO_CREDENTIALS", "CATOS_PORTFOLIO_DEMO_CREDENTIALS"
-DISABLE_DESKTOP_KEY_FALLBACK_ENV = "CATOS_DISABLE_DESKTOP_KEY_FALLBACK"
 SCHEDULER_MODE_ENV, DAEMON_TASK = "CATOS_PORTFOLIO_SCHEDULER_MODE", "CatOS-Portfolio-Daemon"
 
 # Windows Scheduled Tasks CatOS can register, with the command that registers each one.
@@ -234,7 +233,7 @@ def check_market_data(probe):
 class KeySource:
     label: str
     path: Path
-    kind: str  # "env" (an environment variable names it), "home" (~/.catos) or "desktop"
+    kind: str  # "env" (an environment variable names it) or "home" (~/.catos)
 
     def exists(self):
         return self.path.exists()
@@ -248,8 +247,7 @@ def credential_sources(probe):
     return [*sources,
             KeySource("~/.catos/okx-demo-portfolio.json", home / ".catos" / "okx-demo-portfolio.json", "home"),
             KeySource("~/.catos/okx-demo-portfolio.txt", home / ".catos" / "okx-demo-portfolio.txt", "home"),
-            KeySource("~/.catos/okx-demo.json", home / ".catos" / "okx-demo.json", "home"),
-            KeySource("桌面的 OKX_API.txt", home / "Desktop" / "OKX_API.txt", "desktop")]
+            KeySource("~/.catos/okx-demo.json", home / ".catos" / "okx-demo.json", "home")]
 
 
 def credential_plan(probe):
@@ -260,12 +258,7 @@ def credential_plan(probe):
     An environment variable wins and is never backed up by another file.
     """
     by_label = {source.label: source for source in credential_sources(probe)}
-    primary, desktop = by_label["~/.catos/okx-demo.json"], by_label["桌面的 OKX_API.txt"]
-    desktop_disabled = probe.env(DISABLE_DESKTOP_KEY_FALLBACK_ENV).strip().lower() in ("1", "true")
-    single_env = by_label.get(f"環境變數 {SINGLE_KEY_ENV} 指到的檔案")
-    single = single_env
-    if single is None:
-        single = desktop if (not desktop_disabled and not primary.exists() and desktop.exists()) else primary
+    single = by_label.get(f"環境變數 {SINGLE_KEY_ENV} 指到的檔案") or by_label["~/.catos/okx-demo.json"]
     dedicated = [by_label["~/.catos/okx-demo-portfolio.json"], by_label["~/.catos/okx-demo-portfolio.txt"]]
     portfolio = by_label.get(f"環境變數 {PORTFOLIO_KEY_ENV} 指到的檔案")
     if portfolio is None:
@@ -287,15 +280,15 @@ def check_credentials(probe):
     dangling = [source.label for _, source in engines if source.kind == "env" and not source.exists()]
     if dangling:
         return Check("credentials", WARN, "OKX 模擬盤金鑰",
-                     f"{'、'.join(dict.fromkeys(dangling))}不存在；設了環境變數就只認那個檔，不會改找 ~/.catos 或桌面",
+                     f"{'、'.join(dict.fromkeys(dangling))}不存在；設了環境變數就只認那個檔，不會改找 ~/.catos",
                      "把環境變數改成正確的路徑，或拿掉它改用預設位置 ~/.catos/okx-demo.json。")
+    if not all(source.exists() for _, source in engines) and (probe.home_dir() / "Desktop" / "OKX_API.txt").exists():
+        return Check("credentials", WARN, "OKX 模擬盤金鑰", f"{summary}；桌面的 OKX_API.txt 已不再讀取（2026-12-22 起）",
+                     "自己把那個檔搬到 ~/.catos/okx-demo.json，內容不用改；桌面常被雲端硬碟同步，不適合放明文金鑰。")
     if not any(source.exists() for _, source in engines):
         return Check("credentials", INFO, "OKX 模擬盤金鑰", "沒有金鑰檔：研究、回測、local-sim 與 Paper 都能用，OKX 模擬盤不能",
                      "要接 OKX 模擬盤時，在 OKX 建一把模擬盤專用金鑰（不開提幣），自己存成 ~/.catos/okx-demo.json。"
                      "不要把金鑰貼給任何 AI Agent。")
-    if any(source.kind == "desktop" for _, source in engines):
-        return Check("credentials", WARN, "OKX 模擬盤金鑰", f"{summary}（桌面上的明文檔）",
-                     "桌面常被雲端硬碟同步或螢幕分享拍到；建議自己把檔案搬到 ~/.catos/okx-demo.json。")
     return Check("credentials", OK, "OKX 模擬盤金鑰", f"{summary}（只確認檔案存在，沒有開啟）")
 
 
