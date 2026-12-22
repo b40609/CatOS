@@ -130,7 +130,7 @@
 
 ## 8. 重設影子帳本（合併後另外執行）
 
-舊帳本沒有資金費、獨立交易數與價格時間，修正後的程式會拒絕續算（`blocked:legacy_ledger_requires_reset`），也不會改動它。
+舊帳本沒有資金費、獨立交易數與價格時間，修正後的程式會拒絕續算（`blocked:legacy_ledger_requires_reset`），也不會改動它。停服務、啟動服務、登記槽位都要先取得使用者同意（`AGENTS.md`「先問再做」）。
 
 1. 確認沒有其他程序在 tick，停掉 `:8770` 的 CatOS 服務（要重啟才會載入新程式）。
 2. 備份：用 SQLite 線上備份把 `outputs/core-portfolio/shadow_follow.sqlite3` 存成 `shadow_follow.legacy-<日期>.sqlite3`，對備份跑 `PRAGMA integrity_check`，並核對三張表的筆數與原檔一致。
