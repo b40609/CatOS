@@ -32,7 +32,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from urllib.request import Request, urlopen
 
 from .folder_adapter import (
@@ -98,6 +98,9 @@ MIN_FOLLOW_TRADES = 30
 # Review days count from the day a slot is registered, so resetting the ledger restarts the 60-day window.
 FIRST_REVIEW_AFTER_DAYS = 30
 FINAL_REVIEW_AFTER_DAYS = 60
+# A slot still short of the minimum window on this day goes to the owner instead of being watched forever.
+EXTENDED_REVIEW_AFTER_DAYS = 120
+MANUAL_REVIEW = "manual_review"
 OWNER = "KAI / CatOS Mainline"
 
 SHADOW_FEE_BPS = D("5.0")
@@ -133,12 +136,13 @@ INTEGRITY_KILL_REASONS = frozenset(
 )
 
 WEAK_GATE_POLICY: dict[str, Any] = {
-    "policy_version": "2026-12-21-v1",
+    "policy_version": "2026-12-22-v2",
     "owner": OWNER,
     "registered_at": "2026-12-21",
     "accounting_version": ACCOUNTING_VERSION,
     "first_review_after_days": FIRST_REVIEW_AFTER_DAYS,
     "final_review_after_days": FINAL_REVIEW_AFTER_DAYS,
+    "extended_review_after_days": EXTENDED_REVIEW_AFTER_DAYS,
     "live_locked": True,
     "execution_scope": "shadow_paper_only",
     "tiers": {
@@ -167,7 +171,9 @@ WEAK_GATE_POLICY: dict[str, Any] = {
     "follow_window": {
         "min_days": MIN_FOLLOW_DAYS,
         "min_trades": MIN_FOLLOW_TRADES,
-        "rule": "60 天且 30 筆，取較晚達成者（制度第 4 節 K2 寫「或」，待 KAI 定案；定案前採不會提早判死的「且」）",
+        "max_days": EXTENDED_REVIEW_AFTER_DAYS,
+        "rule": "60 天且 30 筆，取較晚達成者",
+        "extension": "登記日 +120 天仍未同時達到 60 天與 30 筆：停止自動 K2 裁決，交 KAI 人工裁決；K1／K3／K4 照常",
         "day": "首次有效 K 棒之後，有新收盤 K 棒且資料完整的不同 UTC 日數（不是 K 棒數）",
         "trade": "獨立有效交易＝一次完整進出場（平倉或反手），不含同方向調倉",
     },
@@ -182,7 +188,7 @@ WEAK_GATE_POLICY: dict[str, Any] = {
         {"id": "K2_NET_EV_BREACH", "rule": "滿 60 天且 30 筆獨立交易後，扣費與資金費後淨期望 <= 0 或淨報酬 <= 0%"},
         {"id": "K3_COST_DRIFT", "rule": "實測平均單邊成本（手續費＋即時買賣價差一半）> 10 bps、>= 5 筆且淨損益 <= 0；無即時報價成交則不評"},
         {"id": "K4_RISK_OR_INTEGRITY", "rule": "調倉後山寨空頭仍穿透上限、策略檔案與登記時不符或核准撤銷"},
-        {"id": "K5_CORR_BREAKDOWN", "rule": "WEAK 保護／對沖腿於主三核回撤 >= 5% 期間相關性 > +0.60：檢視日旗標，不自動淘汰；重疊不足 20 天不評"},
+        {"id": "K5_CORR_BREAKDOWN", "rule": "WEAK 保護／對沖腿於主三核回撤 >= 5% 期間相關性 > +0.60：只標記並保留到檢視日由 KAI 裁決，不自動淘汰；重疊不足 20 天不評"},
     ],
     "promotion_criteria": {
         "to_demo_small_slot": "滿 60 天且 >= 30 筆、0 Kill、淨 Sharpe >= 0.50、淨期望 > 0、組合 Sharpe +0.05 或 MDD -1.0%",
@@ -211,6 +217,10 @@ def _d(val: Any, default: Decimal = ZERO) -> Decimal:
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _extended_review_date(created_at: str) -> date:
+    return date.fromisoformat(created_at[:10]) + timedelta(days=EXTENDED_REVIEW_AFTER_DAYS)
 
 
 def _utc_day(bar_close_ms: int) -> int:
@@ -333,10 +343,14 @@ def evaluate_objective_and_kill_criteria(
     funding_settled: bool = True,
     stress_corr: Decimal | None = None,
     stress_days: int = 0,
+    extension_expired: bool = False,
+    awaiting_owner: bool = False,
+    prior_review_flags: Sequence[str] = (),
 ) -> tuple[dict[str, Any], str, list[str]]:
     """Compute objective score (turnover + engagement + hard net-EV floor) and pre-registered kill flags.
 
     ``days_observed`` counts UTC days, ``trade_count`` completed round trips; equity is net of fees and funding.
+    ``awaiting_owner`` means an earlier tick already handed the net-EV verdict (K2) to the owner.
     """
     with localcontext(ACCOUNTING_CTX):
         net_pnl = current_equity - initial_equity
@@ -351,7 +365,9 @@ def evaluate_objective_and_kill_criteria(
 
         # Hard floor: net EV after cost must stay > 0 once the minimum observation window is met. Both limits
         # must be reached (policy section 2) and funding must be booked before the verdict is final.
-        mature = days_observed >= MIN_FOLLOW_DAYS and trade_count >= MIN_FOLLOW_TRADES and funding_settled
+        window_met = days_observed >= MIN_FOLLOW_DAYS and trade_count >= MIN_FOLLOW_TRADES
+        owner_verdict = awaiting_owner or (extension_expired and not window_met)
+        mature = window_met and funding_settled and not owner_verdict
         net_ev_floor_ok = (net_pnl > ZERO) if mature else (net_return_pct > D("-10.0"))
 
         # Normalized components for composite ranking (informational; never overrides hard floor)
@@ -387,12 +403,18 @@ def evaluate_objective_and_kill_criteria(
             kills.append(f"K3_COST_DRIFT:avg_cost_bps={round(measured_cost_bps, 2)}>10bps")
         if integrity_blocked:
             kills.append(f"K4_RISK_OR_INTEGRITY:{integrity_detail or 'integrity_or_risk_blocked'}")
-        review_flags: list[str] = []
+        # K5 never kills. Once raised it stays for the review day, even if the correlation later drops.
+        review_flags = list(prior_review_flags)
         stress_known = stress_corr is not None and stress_days >= STRESS_MIN_DAYS
         if gate_tier == "weak" and stress_known and stress_corr > STRESS_CORR_LIMIT:
-            review_flags.append(f"K5_CORR_BREAKDOWN:corr={round(stress_corr, 3)}>0.60,days={stress_days}")
+            review_flags = [f"K5_CORR_BREAKDOWN:corr={round(stress_corr, 3)}>0.60,days={stress_days}"]
 
-        kill_status = "killed" if kills else ("watching" if not mature else "ready_for_review")
+        if kills:
+            kill_status = "killed"
+        elif owner_verdict:
+            kill_status = MANUAL_REVIEW
+        else:
+            kill_status = "ready_for_review" if mature else "watching"
         objective = {
             "net_pnl_usdt": str(round(net_pnl, 4)),
             "net_return_pct": str(round(net_return_pct, 3)),
@@ -411,7 +433,13 @@ def evaluate_objective_and_kill_criteria(
             "review_flags": review_flags,
             "kill_checks": {
                 "K1": "evaluated",
-                "K2": "evaluated" if mature else "not_evaluated:window_not_mature",
+                "K2": (
+                    "evaluated"
+                    if mature
+                    else "not_evaluated:owner_verdict"
+                    if owner_verdict
+                    else "not_evaluated:window_not_mature"
+                ),
                 "K3": "evaluated" if measured_cost_bps is not None else "not_evaluated:no_live_quote_fills",
                 "K4": "evaluated",
                 "K5": (
@@ -1029,7 +1057,8 @@ class ShadowFollowEngine:
             prev_pos: dict[str, Decimal] = {k: _d(v) for k, v in json.loads(state_d["positions_json"]).items()}
             prev_marks: dict[str, Decimal] = {k: _d(v) for k, v in json.loads(state_d["marks_json"]).items()}
             opened_map: dict[str, int | None] = json.loads(state_d["opened_at_map_json"])
-            track: dict[str, Any] = json.loads(state_d["objective_json"]).get("tracking") or {}
+            prev_objective: dict[str, Any] = json.loads(state_d["objective_json"])
+            track: dict[str, Any] = prev_objective.get("tracking") or {}
             init_eq = _d(state_d["initial_equity_usdt"], D("1000"))
             equity = _d(state_d["equity_usdt"], init_eq)
             hwm = _d(state_d["hwm_equity_usdt"], equity)
@@ -1185,6 +1214,10 @@ class ShadowFollowEngine:
                 funding_settled=funding_settled,
                 stress_corr=_d(track["stress_corr"]) if track.get("stress_corr") is not None else None,
                 stress_days=int(track.get("stress_days") or 0),
+                extension_expired=datetime.fromtimestamp(eff_now_ms / 1000, UTC).date()
+                >= _extended_review_date(slot_d["created_at"]),
+                awaiting_owner=state_d["kill_status"] == MANUAL_REVIEW,
+                prior_review_flags=prev_objective.get("review_flags") or (),
             )
             objective["tracking"] = track
 
@@ -1309,6 +1342,7 @@ class ShadowFollowEngine:
             "baseline_mdd_pct": s["baseline_mdd_pct"],
             "review_date_mid": s["review_date_mid"],
             "review_date_final": s["review_date_final"],
+            "review_date_extended": _extended_review_date(s["created_at"]).isoformat(),
             "config": json.loads(s["config_json"]),
             "initial_equity_usdt": st["initial_equity_usdt"],
             "equity_usdt": st["equity_usdt"],
@@ -1350,6 +1384,7 @@ class ShadowFollowEngine:
                 "total_slots": len(slots),
                 "running_slots": sum(1 for s in slots if s["state"] == "running"),
                 "killed_slots": sum(1 for s in slots if s["state"] == "killed"),
+                "slots_awaiting_owner_verdict": [s["slot_id"] for s in slots if s["kill_status"] == MANUAL_REVIEW],
                 "weak_slots": [s["slot_id"] for s in slots if s["gate_tier"] == "weak"],
                 "weak_committed_alloc_pct": str(weak_alloc),
                 "weak_total_cap_pct": str(WEAK_TOTAL_MAX_ALLOC_PCT),

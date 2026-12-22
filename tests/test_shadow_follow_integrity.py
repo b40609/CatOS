@@ -133,18 +133,19 @@ class ShadowCase(unittest.TestCase):
 
 
 class Finding1MaturityTests(ShadowCase):
-    def verdict(self, *, days: int, trades: int, equity: str) -> str:
+    def verdict(self, *, days: int, trades: int, equity: str, max_dd: str = "1", **kw) -> str:
         return evaluate_objective_and_kill_criteria(
             gate_tier="weak",
             initial_equity=D("1000"),
             current_equity=D(equity),
-            max_dd_pct=D("1"),
+            max_dd_pct=D(max_dd),
             baseline_mdd_pct=D("12"),
             cumulative_turnover=D("1"),
             total_fees_usdt=D("0.7"),
             signal_switches=4,
             trade_count=trades,
             days_observed=days,
+            **kw,
         )[1]
 
     def test_verdict_needs_both_60_days_and_30_trades(self) -> None:
@@ -154,6 +155,41 @@ class Finding1MaturityTests(ShadowCase):
                 self.assertEqual(self.verdict(days=days, trades=trades, equity="1001"), "watching")
         self.assertEqual(self.verdict(days=60, trades=30, equity="999"), "killed")
         self.assertEqual(self.verdict(days=60, trades=30, equity="1001"), "ready_for_review")
+
+    def test_too_few_trades_at_the_extension_limit_goes_to_the_owner(self) -> None:
+        for equity in ("999", "1001"):
+            for days, trades in ((120, 29), (45, 40)):
+                with self.subTest(equity=equity, days=days, trades=trades):
+                    got = self.verdict(days=days, trades=trades, equity=equity, extension_expired=True)
+                    self.assertEqual(got, "manual_review")
+        # Enough data is judged as usual, also after day 120; funding that is still due only delays the verdict.
+        self.assertEqual(self.verdict(days=120, trades=30, equity="999", extension_expired=True), "killed")
+        self.assertEqual(self.verdict(days=120, trades=30, equity="1001", extension_expired=True), "ready_for_review")
+        self.assertEqual(
+            self.verdict(days=120, trades=30, equity="999", extension_expired=True, funding_settled=False), "watching"
+        )
+
+    def test_a_slot_handed_to_the_owner_is_not_killed_by_k2_but_still_by_risk(self) -> None:
+        self.assertEqual(self.verdict(days=121, trades=30, equity="999", awaiting_owner=True), "manual_review")
+        self.assertEqual(self.verdict(days=121, trades=5, equity="999", max_dd="18.01", awaiting_owner=True), "killed")
+        self.assertEqual(self.verdict(days=121, trades=5, equity="999", integrity_blocked=True, awaiting_owner=True), "killed")
+
+    def test_extension_limit_is_120_calendar_days_after_registration(self) -> None:
+        now = END_MS + MINUTE  # 2026-12-01
+        for registered, expected in (("2026-08-04", "watching"), ("2026-08-03", "manual_review")):
+            with self.subTest(registered=registered):
+                eng = self.engine()
+                with mock.patch.object(sf, "_now_utc_iso", return_value=f"{registered}T23:59:59Z"):
+                    eng.register_slot(slot())
+                self.assertEqual(eng.tick_slot(CROWDING, now_ms=now)["kill_status"], expected)
+        self.assertEqual(eng.public_status()["summary"]["slots_awaiting_owner_verdict"], [CROWDING])
+        # The 30th trade arriving afterwards does not hand the decision back to the automatic K2 rule.
+        with eng._conn() as con:
+            con.execute("UPDATE shadow_state SET days_observed=60, trade_count=30, equity_usdt='990'")
+        res = eng.tick_slot(CROWDING, now_ms=now + MINUTE)
+        self.assertEqual((res["kill_status"], res["kill_reasons"]), ("manual_review", []))
+        got = eng.get_slot(CROWDING)
+        self.assertEqual((got["state"], got["objective"]["kill_checks"]["K2"]), ("running", "not_evaluated:owner_verdict"))
 
     def test_repeated_ticks_on_one_daily_bar_trade_once_and_never_mature(self) -> None:
         now = END_MS + H4
@@ -589,6 +625,22 @@ class Finding6KillCriteriaAndFundingTests(ShadowCase):
         self.assertEqual([f.split(":")[0] for f in res["review_flags"]], ["K5_CORR_BREAKDOWN"])
         self.assertEqual((res["kill_status"], res["kill_reasons"]), ("watching", []))
 
+    def test_k5_flag_is_kept_until_the_review(self) -> None:
+        eng = self.engine()
+        eng.register_slot(slot())
+        with mock.patch.object(ShadowFollowEngine, "_stress_correlation", return_value=(D("0.75"), 25)):
+            first = eng.tick_slot(CROWDING, now_ms=END_MS - DAY + MINUTE)
+        self.assertEqual(first["review_flags"], ["K5_CORR_BREAKDOWN:corr=0.750>0.60,days=25"])
+        for later in ((D("0.40"), 26), (None, 0)):
+            with self.subTest(later=later), mock.patch.object(
+                ShadowFollowEngine, "_stress_correlation", return_value=later
+            ):
+                with eng._conn() as con:
+                    con.execute("UPDATE shadow_state SET last_bar_ms=?", (END_MS - DAY,))
+                res = eng.tick_slot(CROWDING, now_ms=END_MS + MINUTE)
+                self.assertEqual(res["review_flags"], first["review_flags"])
+                self.assertEqual((res["kill_status"], res["kill_reasons"]), ("watching", []))
+
     def test_k5_reference_book_comes_from_the_three_live_cores(self) -> None:
         mock.patch.stopall()
         core = V2ShadowSignalProvider(self.archive).core3_daily_returns(END_MS - DAY + H4)
@@ -622,6 +674,17 @@ class Finding6KillCriteriaAndFundingTests(ShadowCase):
         with mock.patch.object(sf, "_now_utc_iso", return_value="2027-01-05T01:02:03Z"):
             got = self.engine().register_slot(slot())
         self.assertEqual((got["review_date_mid"], got["review_date_final"]), ("2027-02-04", "2027-03-06"))
+        self.assertEqual(got["review_date_extended"], "2027-05-05")
+
+    def test_policy_document_and_program_state_the_same_rules(self) -> None:
+        doc = (REPO / "docs" / "research" / "weak-follow-gate-policy.md").read_text("utf-8")
+        policy = sf.WEAK_GATE_POLICY
+        window = policy["follow_window"]
+        self.assertIn(f"**制度版本**：`{policy['policy_version']}`", doc)
+        self.assertEqual((window["min_days"], window["min_trades"], window["max_days"]), (60, 30, 120))
+        k2 = next(line for line in doc.splitlines() if line.startswith("| **K2**"))
+        self.assertIn("`>= 60` 天 **且** `>= 30` 筆", k2)
+        self.assertNotIn("待 KAI 定案", doc + json.dumps(policy, ensure_ascii=False))
 
 
 if __name__ == "__main__":
