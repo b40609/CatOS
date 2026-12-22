@@ -459,20 +459,27 @@ class StrategyApprovalLedger:
         self.path = approvals_path
 
     def _load_records_unlocked(self) -> tuple[list[dict[str, Any]], bool]:
+        """Every readable record and whether the file is intact. Damaged content is an answer, not an exception."""
         if not self.path.is_file():
             return [], True
+        try:
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError:
+            return [], False
         records: list[dict[str, Any]] = []
         prev = "GENESIS"
         chain_ok = True
-        for line in self.path.read_text(encoding="utf-8").splitlines():
+        for line in lines:
             text = line.strip()
             if not text:
                 continue
-            rec = json.loads(text)
-            expected_prev = rec.get("prev_hash")
-            rec_copy = {k: v for k, v in rec.items() if k != "record_hash"}
-            expected_hash = _record_hash(rec_copy)
-            if expected_prev != prev or rec.get("record_hash") != expected_hash:
+            try:
+                rec = json.loads(text)
+                expected_hash = _record_hash({k: v for k, v in rec.items() if k != "record_hash"})
+            except (ValueError, AttributeError, RecursionError):  # not JSON, not an object, or not encodable
+                chain_ok = False
+                continue
+            if rec.get("prev_hash") != prev or rec.get("record_hash") != expected_hash:
                 chain_ok = False
             prev = str(rec.get("record_hash", ""))
             records.append(rec)
@@ -484,6 +491,8 @@ class StrategyApprovalLedger:
 
     def active_approvals(self) -> tuple[dict[str, dict[str, Any]], bool]:
         records, chain_ok = self.load_records()
+        if not chain_ok:
+            return {}, False  # the damaged line may have been a revocation
         active_by_id: dict[str, dict[str, Any]] = {}
         for r in records:
             aid = str(r.get("approval_id", ""))

@@ -550,11 +550,24 @@ class Finding6KillCriteriaAndFundingTests(ShadowCase):
         def append(name: str, raw: bytes):
             return lambda d: (d / name).write_bytes((d / name).read_bytes() + raw)
 
+        def edit(change):
+            def tamper(d: Path) -> None:
+                manifest = json.loads((d / "strategy.json").read_text("utf-8"))
+                change(manifest)
+                (d / "strategy.json").write_text(json.dumps(manifest), "utf-8")
+
+            return tamper
+
         for name, tamper in (
             ("source changed", append("strategy.py", b"\n")),
             ("forbidden import", append("strategy.py", b"\nimport os\n")),
             ("manifest changed", append("strategy.json", b"\n")),
             ("manifest unreadable", append("strategy.json", b"{")),
+            ("manifest not an object", lambda d: (d / "strategy.json").write_text("[]", "utf-8")),
+            ("lookback too long", edit(lambda m: m.update(lookback=9999))),
+            ("lookback zero", edit(lambda m: m.update(lookback=0))),
+            ("default not a number", edit(lambda m: m["parameters"][0].update(default="x"))),
+            ("source not text", append("strategy.py", b"\xff")),
             ("source deleted", lambda d: (d / "strategy.py").unlink()),
             ("folder deleted", shutil.rmtree),
         ):
@@ -571,7 +584,14 @@ class Finding6KillCriteriaAndFundingTests(ShadowCase):
                 got = eng.get_slot(FOLDER)
                 self.assertEqual((got["state"], got["positions"]), ("killed", before))
 
-    def test_k4_kills_when_the_approval_is_revoked(self) -> None:
+    def test_k4_kills_when_the_lookback_no_longer_fits_the_contract(self) -> None:
+        eng = self.engine()
+        eng.register_slot(folder_slot())
+        with mock.patch("catos_lite.folder_adapter.MAX_LOOKBACK_BARS", 10):  # files unchanged, so the hashes match
+            res = eng.tick_slot(FOLDER, now_ms=END_MS + MINUTE)
+        self.assertEqual(res["kill_reasons"], ["K4_RISK_OR_INTEGRITY:lookback_out_of_range"])
+
+    def approved_engine(self) -> tuple[ShadowFollowEngine, StrategyApprovalLedger, dict]:
         root, _ = self.strategy_root()
         ledger = StrategyApprovalLedger(root / "approvals.jsonl")
         ver = verify_folder_strategy(root, "example-sma-cross", sf.MarketSeriesStore(None))
@@ -579,9 +599,58 @@ class Finding6KillCriteriaAndFundingTests(ShadowCase):
         eng = self.engine(root=root, approval_ledger=ledger)
         eng.register_slot(folder_slot(params={"require_approval": True}))
         self.assertTrue(eng.tick_slot(FOLDER, now_ms=END_MS + MINUTE)["ok"])
+        return eng, ledger, rec
+
+    def test_k4_kills_when_the_approval_file_is_corrupt(self) -> None:
+        for name, damage in (
+            ("torn last line", lambda raw: raw + raw[:40]),
+            ("cut short", lambda raw: raw[:-20]),
+            ("not text", lambda raw: raw + b"\xff\xfe\n"),
+            ("not an object", lambda raw: raw + b"[]\n"),
+            ("empty object", lambda raw: raw + b"{}\n"),
+            ("lone surrogate", lambda raw: raw + b'{"folder": "\\ud800"}\n'),
+            ("nested too deep", lambda raw: raw + b"[" * 200_000 + b"\n"),
+            ("edited", lambda raw: raw.replace(b'"approve"', b'"Approve"')),
+        ):
+            with self.subTest(name):
+                eng, ledger, rec = self.approved_engine()
+                before = eng.get_slot(FOLDER)["positions"]
+                self.assertTrue(before)
+                broken = damage(ledger.path.read_bytes())
+                ledger.path.write_bytes(broken)
+                res = eng.tick_slot(FOLDER, now_ms=END_MS + 2 * MINUTE)
+                self.assertEqual(res["kill_reasons"], ["K4_RISK_OR_INTEGRITY:approval_chain_corrupt"])
+                got = eng.get_slot(FOLDER)
+                self.assertEqual((got["state"], got["positions"]), ("killed", before))
+                self.assertEqual(ledger.active_approvals(), ({}, False))  # nothing in a broken file counts as approved
+                with self.assertRaisesRegex(RuntimeError, "雜湊鏈異常"):
+                    ledger.append_revoke(approval_id=rec["approval_id"], confirm_text="撤銷核准")
+                self.assertEqual(ledger.path.read_bytes(), broken)
+
+    def test_k4_kills_when_the_approval_is_revoked(self) -> None:
+        eng, ledger, rec = self.approved_engine()
         ledger.append_revoke(approval_id=rec["approval_id"], confirm_text="撤銷核准", reason="test")
         res = eng.tick_slot(FOLDER, now_ms=END_MS + 2 * MINUTE)
         self.assertEqual(res["kill_reasons"], ["K4_RISK_OR_INTEGRITY:approval_missing_or_revoked"])
+
+    def test_a_tick_that_overlaps_another_process_writes_nothing(self) -> None:
+        eng, ledger, rec = self.approved_engine()
+        other = ShadowFollowEngine(
+            project_root=eng.project_root, work_dir=eng.work_dir, data_dir=self.archive, approval_ledger=ledger
+        )
+        real = eng._slot_market
+
+        def overtaken(*args, **kw):
+            market = real(*args, **kw)  # this engine still saw the approval
+            ledger.append_revoke(approval_id=rec["approval_id"], confirm_text="撤銷核准", reason="test")
+            self.assertEqual(other.tick_slot(FOLDER, now_ms=END_MS + 2 * MINUTE)["kill_status"], "killed")
+            return market
+
+        with mock.patch.object(eng, "_slot_market", overtaken):
+            res = eng.tick_slot(FOLDER, now_ms=END_MS + 2 * MINUTE)
+        self.assertEqual(res["status"], "skipped_concurrent_tick")
+        got = eng.get_slot(FOLDER)
+        self.assertEqual((got["state"], got["kill_status"], len(got["recent_runs"])), ("killed", "killed", 2))
 
     def test_k4_kills_when_an_alt_short_gets_past_the_cap(self) -> None:
         eng = self.engine()

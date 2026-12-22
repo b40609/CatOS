@@ -760,6 +760,8 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=500, detail=f"撤銷寫入失敗：{exc}") from exc
 
     @router.get("/demo/history")
     def portfolio_demo_history() -> dict[str, Any]:

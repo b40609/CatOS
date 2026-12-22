@@ -117,6 +117,7 @@ STRESS_MIN_DAYS = 20
 PRICE_SOURCES = ("local_archive", "live_okx")
 # Slots written before funding, independent trades and price timestamps were tracked cannot be judged.
 ACCOUNTING_VERSION = 2
+LAST_RUN_SQL = "SELECT COALESCE(MAX(id), 0) FROM shadow_runs WHERE slot_id=?"
 # Any of these after registration means the pinned strategy or its approval is no longer what was registered (K4).
 INTEGRITY_KILL_REASONS = frozenset(
     {
@@ -129,6 +130,7 @@ INTEGRITY_KILL_REASONS = frozenset(
         "path_escape",
         "invalid_manifest",
         "strategy_id_mismatch",
+        "lookback_out_of_range",
         "approval_chain_corrupt",
         "approval_missing_or_revoked",
         "approval_hash_mismatch",
@@ -187,7 +189,7 @@ WEAK_GATE_POLICY: dict[str, Any] = {
         {"id": "K1_MDD_BREACH", "rule": "跟跑累積回撤 > 1.5x 事前登記歷史 MDD（無基線硬頂 15%）"},
         {"id": "K2_NET_EV_BREACH", "rule": "滿 60 天且 30 筆獨立交易後，扣費與資金費後淨期望 <= 0 或淨報酬 <= 0%"},
         {"id": "K3_COST_DRIFT", "rule": "實測平均單邊成本（手續費＋即時買賣價差一半）> 10 bps、>= 5 筆且淨損益 <= 0；無即時報價成交則不評"},
-        {"id": "K4_RISK_OR_INTEGRITY", "rule": "調倉後山寨空頭仍穿透上限、策略檔案與登記時不符或核准撤銷"},
+        {"id": "K4_RISK_OR_INTEGRITY", "rule": "調倉後山寨空頭仍穿透上限、策略檔案與登記時不符、核准撤銷或核准紀錄損毀"},
         {"id": "K5_CORR_BREAKDOWN", "rule": "WEAK 保護／對沖腿於主三核回撤 >= 5% 期間相關性 > +0.60：只標記並保留到檢視日由 KAI 裁決，不自動淘汰；重疊不足 20 天不評"},
     ],
     "promotion_criteria": {
@@ -1031,6 +1033,7 @@ class ShadowFollowEngine:
         with self._conn() as con:
             slot_row = con.execute("SELECT * FROM shadow_slots WHERE slot_id=?", (slot_id,)).fetchone()
             state_row = con.execute("SELECT * FROM shadow_state WHERE slot_id=?", (slot_id,)).fetchone()
+            seen_run = con.execute(LAST_RUN_SQL, (slot_id,)).fetchone()[0]
             if not slot_row or not state_row:
                 raise KeyError(f"找不到跟跑槽位：{slot_id}")
             slot_d = dict(slot_row)
@@ -1223,6 +1226,17 @@ class ShadowFollowEngine:
 
             next_state = "killed" if kill_status == "killed" else slot_d["state"]
             with self._conn() as con:
+                # The web service and the scheduled tick are two processes. Every tick adds a run, so a newer run
+                # means this one started from an outdated state and could, for example, revive a killed slot.
+                con.execute("BEGIN IMMEDIATE")
+                if con.execute(LAST_RUN_SQL, (slot_id,)).fetchone()[0] != seen_run:
+                    return {
+                        "slot_id": slot_id,
+                        "ok": False,
+                        "status": "skipped_concurrent_tick",
+                        "kill_status": state_d["kill_status"],
+                        "notes": ["另一個程序同時跑了這個槽位，這次的結果作廢，沒有寫入。"],
+                    }
                 con.execute(
                     "UPDATE shadow_slots SET state=?, updated_at=? WHERE slot_id=?",
                     (next_state, now_iso, slot_id),
