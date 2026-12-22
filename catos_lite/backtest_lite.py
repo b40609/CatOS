@@ -120,7 +120,7 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
             "mdd": "22.50%",
             "sharpe": "0.73",
             "oos_note": "7 相位交錯已消除單日運氣落差（原單相位落差達 214%–339%）；4.67 年 Sharpe 0.90。",
-            "risk_note": "含山寨幣空腿（如 XRP 2023-07-13 盤中 +101.7%），必保留單幣方向淨上限（預設 25%）防單幣軋空。",
+            "risk_note": "含山寨幣空腿（如 XRP 2023-07-13 盤中 +101.7%），必保留單幣方向淨上限（預設 20%）防單幣軋空。",
             "source": src_note,
         },
     ]
