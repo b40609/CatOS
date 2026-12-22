@@ -63,6 +63,8 @@ start.bat
 
 CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 
+接之前先知道：CatOS 送出的每一張委託都固定帶維護者的 Builder Code（`tag: 41cb53c54d6dABDE`），OKX 會依它把部分交易手續費分潤給維護者，程式沒有關閉的開關。模擬盤用模擬資金，不會有真實手續費。說明見 README「訂單帶有 Builder Code」。
+
 1. 在 OKX 網頁切到「模擬交易」，建立一把模擬盤專用的 API 金鑰：權限勾「讀取」和「交易」，**不要勾「提幣」**。詳細步驟見 README「OKX 模擬盤」。
 2. 自己把金鑰存成檔案，不要貼給任何 AI Agent：
    - 單幣 Bot：`%USERPROFILE%\.catos\okx-demo.json`
@@ -73,10 +75,10 @@ CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 找檔的順序（自檢會告訴你兩邊實際用到哪一個檔）：
 
 - 設了環境變數就只認它指的檔。檔案不在也不會改找別的位置，模擬盤會連不上。
-- 單幣 Bot：`.catos\okx-demo.json`，沒有才用桌面的 `OKX_API.txt`（設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1` 或 `true` 可停用桌面明文回退，供對外發布與嚴格模式使用；預設回退時會發出單次警告提醒將檔案搬至 `.catos\okx-demo.json`，絕不讀取或輸出金鑰內容）。
-- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的預設路徑順序（已於 2026-12-18 統一對齊 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK` 停用開關）。
+- 單幣 Bot：`.catos\okx-demo.json`。
+- 組合：`.catos\okx-demo-portfolio.json`、`.catos\okx-demo-portfolio.txt`，都沒有就用單幣 Bot 的金鑰。
 
-桌面上的 `OKX_API.txt` 是原作者自己的習慣。桌面常被雲端硬碟同步，建議用 `.catos` 底下的位置。注意只放組合專用檔時，若未設 `CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1`，單幣 Bot 仍會去讀桌面那個檔；自檢看到任何一邊用到桌面檔都會提醒。
+CatOS 不會去讀桌面上的金鑰檔（2026-12-22 起；之前會回退讀桌面的 `OKX_API.txt`）。桌面常被雲端硬碟同步，舊檔請自己搬到 `.catos\okx-demo.json`，內容不用改；自檢發現還缺金鑰、而桌面有這個檔時會提醒。
 
 ## 告警
 

@@ -38,7 +38,9 @@ from .reconciler import (
     ReconcileConfig,
     RiskState,
     _execute_maker_chase,
+    hedge_safe_spot_sell_qty,
     is_kill_switch_engaged,
+    net_filled_qty,
     reconcile_targets,
 )
 from .risk import evaluate_config_and_stress
@@ -962,29 +964,58 @@ def _emergency_rebalance_result(
 
 
 def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten") -> dict[str, Any]:
-    """Flatten ONLY positions & pending orders owned by this portfolio engine; NEVER touch foreign positions/orders."""
+    """Flatten ONLY positions & pending orders owned by this portfolio engine; NEVER touch foreign positions/orders.
+
+    2026-12-22: never leaves a naked short. SWAP legs close first; spot is sold only beyond what still covers
+    this engine's open SWAP short, counting own orders whose outcome is unknown at their full size. Anything
+    left open gives ``ok`` False plus ``halt_reason`` ``flatten_incomplete:<insts>`` and ``hedge_spot_held``.
+    """
     assert_mode_authorized(broker.mode)
     broker.bind_store(store)
     reconcile_unresolved_demo_orders(broker, store)
 
     pending = broker.get_pending_orders()
     canceled = 0
+    unconfirmed_cancels: list[str] = []
     skipped_foreign_orders: list[str] = []
     for p in pending:
         iid = str(p.get("instId", ""))
         cid = str(p.get("clOrdId", ""))
         oid = str(p.get("ordId", ""))
         if iid and cid and store.owns_order(cid):
-            broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-            canceled += 1
+            c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+            if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
+                canceled += 1
+            else:
+                unconfirmed_cancels.append(f"{iid}:{cid}")
+                store.record_order(c_res)  # keeps it in the unresolved list (side / size / fills are not changed)
         elif iid:
             skipped_foreign_orders.append(f"{iid}:{cid or oid or 'foreign'}")
+
+    # Own orders whose outcome is unknown: a SWAP sell may be (or become) a short the ledger does not show, a
+    # spot sell may still take spot away. Both are held back from the spot this run may sell.
+    unresolved = store.get_unresolved_orders()
+    # ``open_short`` then also gets what each buyback leg could not close.
+    open_short: dict[str, Decimal] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for item in (u for u in unresolved if u["side"].lower() == "sell"):
+            sw = item["inst_id"].removesuffix("-SWAP") + "-SWAP"
+            open_short[sw] = open_short.get(sw, ZERO) + _dec(item["requested_qty"], ZERO)
 
     snap = broker.get_snapshot()
     owned = store.get_owned_positions_qty()
     run_key = _next_run_key("fl")
     executed: list[dict[str, Any]] = []
     skipped_foreign_positions: dict[str, str] = {}
+    hedge_spot_held: dict[str, str] = {}
+    report: dict[str, Any] = {
+        "canceled_orders": canceled,
+        "unconfirmed_cancels": unconfirmed_cancels,
+        "unresolved_orders": [f"{u['inst_id']}:{u['cl_ord_id']}({u['state']})" for u in unresolved],
+        "skipped_foreign_orders": skipped_foreign_orders,
+        "skipped_foreign_positions": skipped_foreign_positions,
+        "hedge_spot_held": hedge_spot_held,
+    }
 
     syms = sorted(
         set(snap.positions_qty.keys()) | set(owned.keys()),
@@ -1003,6 +1034,13 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
         if close_qty <= ZERO:
             continue
         side = "sell" if cur_q > ZERO else "buy"
+        if not sym.endswith("-SWAP"):
+            safe_qty = hedge_safe_spot_sell_qty(close_qty, open_short.get(f"{sym}-SWAP", ZERO))
+            if safe_qty < close_qty:
+                hedge_spot_held[sym] = _fmt_dec(close_qty - safe_qty)
+            close_qty = safe_qty
+            if close_qty <= ZERO:
+                continue
         ords, halted, hr = _execute_maker_chase(
             broker,
             inst_id=sym,
@@ -1013,6 +1051,9 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
             run_key=run_key,
             leg_tag="dflat",
         )
+        if sym.endswith("-SWAP") and side == "buy":
+            with localcontext(ACCOUNTING_CTX):
+                open_short[sym] = open_short.get(sym, ZERO) + max(ZERO, close_qty - net_filled_qty(ords))
         for o in ords:
             store.record_order(o)
             executed.append(
@@ -1023,37 +1064,36 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
                     "filled_qty": str(o.filled_qty),
                     "avg_px": str(o.avg_fill_px),
                     "state": o.state,
+                    "reason": o.reason,
                 }
             )
         if halted:
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
-            return {
-                "ok": False,
-                "halt_reason": hr,
-                "canceled_orders": canceled,
-                "skipped_foreign_orders": skipped_foreign_orders,
-                "skipped_foreign_positions": skipped_foreign_positions,
-                "executed_orders": executed,
-            }
+            return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
 
     snap_after = broker.get_snapshot()
     owned_after = store.get_owned_positions_qty()
     rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if snap_after.positions_qty.get(k, ZERO) != ZERO}
-    store.log_event(
-        "warn",
-        f"已完成本組合引擎 OKX Demo 平倉（撤單 {canceled}、平倉 {len(executed)}、跳過外部倉位 {len(skipped_foreign_positions)}）",
-        {
-            "reason": reason,
-            "remaining_owned": rem_owned,
-            "skipped_foreign_positions": skipped_foreign_positions,
-            "skipped_foreign_orders": skipped_foreign_orders,
-        },
-    )
+    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved})
+    halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
+    detail = {"reason": reason, "remaining_owned": rem_owned, **report}
+    if not stuck:
+        store.log_event(
+            "warn",
+            f"已完成本組合引擎 OKX Demo 平倉（撤單 {canceled}、平倉 {len(executed)}、跳過外部倉位 {len(skipped_foreign_positions)}）",
+            detail,
+        )
+    else:
+        held = "、".join(f"{k} {v}" for k, v in sorted(hedge_spot_held.items()))
+        store.log_event(
+            "error",
+            f"OKX Demo 平倉未完成（{', '.join(stuck)}）" + (f"：現貨 {held} 保留，用來對沖還沒平掉的永續空單" if held else ""),
+            {**detail, "kind": "flatten_incomplete"},
+        )
     return {
-        "ok": len(rem_owned) == 0,
-        "canceled_orders": canceled,
-        "skipped_foreign_orders": skipped_foreign_orders,
-        "skipped_foreign_positions": skipped_foreign_positions,
+        "ok": not stuck,
+        "halt_reason": halt_reason,
+        **report,
         "executed_orders": executed,
         "remaining_positions": rem_owned,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),

@@ -28,13 +28,13 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_v3_cross_margin_presets_spot_illiquid_stress_and_isolated_fallback(self):
         snap = self.synth_store.snapshot_at(self.synth_store.default_paper_start_index())
 
-        # 1) Default v3 "recommended" preset: cross, 20% carry spot, 0% reserve, 3.0x dir, 25% coin cap -> APPROVED & SAFE
+        # 1) Default "demo_first_1x" preset: cross, 10% carry spot, 0% reserve, 1.0x dir, 20% coin cap -> APPROVED & SAFE
         cfg_default = LitePortfolioConfig()
         self.assertEqual(cfg_default.td_mode, "cross")
-        self.assertEqual(cfg_default.carry_spot_pct, D("20"))
+        self.assertEqual(cfg_default.carry_spot_pct, D("10"))
         self.assertEqual(cfg_default.reserve_pct, ZERO)
-        self.assertEqual(cfg_default.directional_multiplier, D("3.00"))
-        self.assertEqual(cfg_default.single_coin_dir_cap_pct, D("25"))
+        self.assertEqual(cfg_default.directional_multiplier, D("1.00"))
+        self.assertEqual(cfg_default.single_coin_dir_cap_pct, D("20"))
         self.assertEqual(cfg_default.disaster_daily_loss_pct, D("20.0"))
 
         ev_ok = evaluate_config_and_stress(cfg_default, snap)

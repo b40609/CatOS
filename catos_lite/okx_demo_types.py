@@ -31,6 +31,7 @@ from catos.okx_shared import (
     SIMULATED_HEADER,  # noqa: F401 - re-exported top-level symbol
     CredentialParseError,
     HttpSender,  # noqa: F401 - re-exported top-level symbol
+    desktop_key_hint,
     iso_stamp,
     parse_credential_bytes,
     parse_json_credential_dicts,  # noqa: F401 - re-exported shared parser
@@ -270,18 +271,9 @@ def resolve_credentials_path() -> Path:
     if portfolio_txt.exists():
         return portfolio_txt
     # 與 catos/okx_demo.py credentials_path() 相同順序（保留組合引擎獨立尋址契約；底層解析與簽名共用 catos.okx_shared）
-    main_raw = os.environ.get("CATOS_OKX_DEMO_CREDENTIALS")
-    desktop_disabled = os.environ.get("CATOS_DISABLE_DESKTOP_KEY_FALLBACK", "").strip().lower() in ("1", "true")
-    if main_raw:
-        candidates = [Path(main_raw)]
-    elif desktop_disabled:
-        candidates = [Path.home() / ".catos" / "okx-demo.json"]
-    else:
-        candidates = [Path.home() / ".catos" / "okx-demo.json", Path.home() / "Desktop" / "OKX_API.txt"]
-    for main_path in candidates:
-        if main_path.exists():
-            return main_path
-    return portfolio_json
+    main_raw = os.environ.get(CREDENTIALS_ENV)
+    main_path = Path(main_raw) if main_raw else Path.home() / ".catos" / "okx-demo.json"
+    return main_path if main_path.exists() else portfolio_json
 
 
 def _main_bot_lock_held(lock_path: Path) -> bool:
@@ -356,7 +348,7 @@ def load_demo_credential_sets(path: Path | None = None) -> tuple[list[DemoCreden
         raw = resolved.read_bytes()
     except FileNotFoundError:
         raise DemoBrokerError(
-            f"找不到 OKX Demo 金鑰檔：{resolved}（組合專用 ~/.catos/okx-demo-portfolio.json 與主線 Bot 金鑰都不存在）"
+            f"找不到 OKX Demo 金鑰檔：{resolved}（組合專用 ~/.catos/okx-demo-portfolio.json 與主線 Bot 金鑰都不存在）{desktop_key_hint()}"
         ) from None
     except OSError:
         raise DemoBrokerError(f"無法讀取 OKX Demo 金鑰檔：{resolved}") from None

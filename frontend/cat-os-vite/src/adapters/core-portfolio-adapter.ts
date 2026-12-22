@@ -556,6 +556,15 @@ async function requestPortfolioJson<T>(url: string, init?: RequestInit): Promise
 
 const BASE = "/api/portfolio";
 
+/** catos_lite/okx_demo_execution.py flatten_demo_account 的回傳；ok 為 false 時仍是 HTTP 200。 */
+export interface PortfolioFlattenResult {
+  ok: boolean;
+  halt_reason?: string | null;
+  remaining_positions?: Record<string, string>;
+  hedge_spot_held?: Record<string, string>;
+  unresolved_orders?: string[];
+}
+
 export const corePortfolioApi = {
   overview: (signal?: AbortSignal) =>
     requestPortfolioJson<CorePortfolioOverview>(`${BASE}/overview`, { signal }),
@@ -690,7 +699,7 @@ export const corePortfolioApi = {
       },
     ),
   demoFlatten: (confirm_text: string, reason = "operator_demo_flatten") =>
-    requestPortfolioJson<{ flatten: Record<string, unknown>; history: PortfolioDemoHistory }>(
+    requestPortfolioJson<{ flatten: PortfolioFlattenResult; history: PortfolioDemoHistory }>(
       `${BASE}/demo/flatten`,
       {
         method: "POST",
