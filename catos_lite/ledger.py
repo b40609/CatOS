@@ -3,9 +3,9 @@
 Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
   - Any capital supported (>= 100 USDT); percentage-based allocation across all sizes.
   - Default OKX acctLv=2 single-currency USDT cross-margin (`td_mode="cross"`) with Capital Stacking:
-      * 20% spot carry (BTC/DOGE/LINK) + equal SWAP shorts
+      * spot carry (BTC/DOGE/LINK, default 10%) + equal SWAP shorts
       * 0% idle reserve silo (entire remaining USDT sits in unified live cross-margin cushion)
-      * 3.0x directional multiplier + 25% single-coin directional net cap
+      * user-set directional multiplier (default 1.0x) + single-coin directional net cap (default 20%)
   - Wired `rebalance_buffer_pct` in single-writer execution to cut churn & fees.
   - Replaces counter-productive -10% Hard dump with -20% disaster alert + pause-new-entries.
   - Preserves exact virtual == exchange zero-drift reconciliation across cold restarts.
@@ -128,7 +128,7 @@ class MarketSeriesStore:
             return
 
         common = set(bars_by_sym["BTC-USDT-SWAP"].keys())
-        for sym, dmap in bars_by_sym.items():
+        for dmap in bars_by_sym.values():
             common &= set(dmap.keys())
         sorted_days = sorted(common)
         if len(sorted_days) > 1600:

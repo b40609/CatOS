@@ -23,7 +23,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
-import warnings
 
 from catos.okx_shared import (
     _CRED_LABELS,
@@ -34,6 +33,7 @@ from catos.okx_shared import (
     CredentialParseError,
     DirectHttpsSender,
     HttpSender,
+    desktop_key_hint,
     iso_stamp,
     parse_credential_bytes,
     parse_json_credential_dicts,  # noqa: F401 - re-exported shared parser
@@ -46,8 +46,6 @@ from catos.okx_shared import (
 TAG = "41cb53c54d6dABDE"
 DEFAULT_INST = "BTC-USDT-SWAP"
 CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"
-DISABLE_DESKTOP_KEY_FALLBACK_ENV = "CATOS_DISABLE_DESKTOP_KEY_FALLBACK"
-_DESKTOP_KEY_FALLBACK_WARNED = False
 MIN_INTERVAL_S = 0.25
 TIMEOUT_S = 10.0
 
@@ -101,36 +99,13 @@ class Credentials:
         return "Credentials(<redacted>)"
 
 
-def desktop_key_fallback_disabled() -> bool:
-    """設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1（或 true）時停用桌面明文 OKX_API.txt 回退。"""
-    return os.environ.get(DISABLE_DESKTOP_KEY_FALLBACK_ENV, "").strip().lower() in ("1", "true")
-
-
 def credentials_path() -> Path:
-    """環境變數優先；否則用 ~/.catos/okx-demo.json，沒有再用桌面的 OKX_API.txt（2026-11-16 使用者指定）。
+    """環境變數優先；否則用 ~/.catos/okx-demo.json。
 
-    設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1（或 true）時停用桌面明文回退，直接回傳 ~/.catos/okx-demo.json。
-    預設回退至桌面 OKX_API.txt 時發出單次明確警告（只檢查檔案是否存在，絕不讀取或輸出金鑰內容）。
+    2026-12-22（開源試用版）起不再回退去讀桌面的明文 OKX_API.txt；要用別的位置就設環境變數指過去。
     """
-    global _DESKTOP_KEY_FALLBACK_WARNED
     raw = os.environ.get(CREDENTIALS_ENV)
-    if raw:
-        return Path(raw)
-    primary = Path.home() / ".catos" / "okx-demo.json"
-    if desktop_key_fallback_disabled():
-        return primary
-    desktop = Path.home() / "Desktop" / "OKX_API.txt"
-    if not primary.exists() and desktop.exists():
-        if not _DESKTOP_KEY_FALLBACK_WARNED:
-            _DESKTOP_KEY_FALLBACK_WARNED = True
-            warnings.warn(
-                "正在回退使用桌面明文金鑰檔 Desktop/OKX_API.txt；建議將檔案移至 ~/.catos/okx-demo.json"
-                "（或設 CATOS_DISABLE_DESKTOP_KEY_FALLBACK=1 停用桌面明文回退）。",
-                UserWarning,
-                stacklevel=2,
-            )
-        return desktop
-    return primary
+    return Path(raw) if raw else Path.home() / ".catos" / "okx-demo.json"
 
 
 _LABELS = _CRED_LABELS
@@ -159,7 +134,7 @@ def _parse_text(text: str, path: Path) -> list[Credentials]:
         sets = parse_text_credential_dicts(text, path)
     except CredentialParseError as exc:
         _raise_demo_cred_error(exc, path)
-        raise AssertionError("unreachable")  # pragma: no cover
+        raise AssertionError("unreachable") from None  # pragma: no cover
     return [Credentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 
@@ -169,14 +144,14 @@ def load_credential_sets(path: Path | None = None) -> list[Credentials]:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        raise DemoError(f"找不到金鑰檔：{path}") from None
+        raise DemoError(f"找不到金鑰檔：{path}{desktop_key_hint()}") from None
     except OSError:
         raise DemoError(f"讀不到金鑰檔：{path}") from None
     try:
         sets = parse_credential_bytes(raw, path)
     except CredentialParseError as exc:
         _raise_demo_cred_error(exc, path)
-        raise AssertionError("unreachable")  # pragma: no cover
+        raise AssertionError("unreachable") from None  # pragma: no cover
     return [Credentials(e["api_key"], e["secret"], e["passphrase"]) for e in sets]
 
 

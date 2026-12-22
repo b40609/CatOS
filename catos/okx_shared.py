@@ -117,6 +117,16 @@ def parse_credential_bytes(raw_bytes: bytes, path: Path) -> list[dict[str, str]]
     return parse_text_credential_dicts(text, path)
 
 
+def desktop_key_hint() -> str:
+    """Extra sentence for "no key file" errors: the desktop OKX_API.txt stopped being read on 2026-12-22.
+
+    Existence check only; the file is never opened.
+    """
+    if (Path.home() / "Desktop" / "OKX_API.txt").exists():
+        return "；桌面的 OKX_API.txt 已不再讀取，請自己把它搬到 ~/.catos/okx-demo.json（內容不用改）"
+    return ""
+
+
 def iso_stamp(ms: int) -> str:
     """Format epoch milliseconds as OKX ISO-8601 UTC timestamp (``YYYY-MM-DDTHH:MM:SS.sssZ``)."""
     return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")

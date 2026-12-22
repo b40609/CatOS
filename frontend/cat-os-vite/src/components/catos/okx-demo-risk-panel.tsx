@@ -23,6 +23,7 @@ import { useInstances } from "@/components/catos/instance-widgets";
 import { corePortfolioApi, type PortfolioDemoStatusResponse } from "@/adapters/core-portfolio-adapter";
 import { instancesApi, isoMs } from "@/adapters/strategy-instances-adapter";
 import { formatDateTime, formatDecimal, toPlotNumber } from "@/lib/format";
+import { describeFlattenResult } from "@/lib/portfolio-text";
 import { cn } from "@/lib/utils";
 
 type DemoRiskAction = "flatten" | "rearm";
@@ -76,8 +77,9 @@ export function OkxDemoPortfolioRiskPanel() {
     setActionBusy(true);
     try {
       if (confirmKind === "flatten") {
-        await corePortfolioApi.demoFlatten(confirmText);
-        toast.success("已送出 OKX 模擬盤全平指令");
+        const outcome = describeFlattenResult((await corePortfolioApi.demoFlatten(confirmText)).flatten);
+        if (outcome.ok) toast.success(outcome.message);
+        else toast.error(outcome.message, { duration: Infinity });
       } else {
         await corePortfolioApi.demoRearm(confirmText);
         toast.success("已解除 OKX 模擬盤極端日損鎖定");

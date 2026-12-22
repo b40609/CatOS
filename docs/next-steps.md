@@ -2,6 +2,12 @@
 
 更新：2026-12-22。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **2026-12-22 開源試用前修正（分支 `t3/open-source-demo-safety-fixes`，草稿 PR；未合併、未部署、未經獨立驗收）**：第一版範圍是模擬盤與 OKX 模擬盤，不含實盤。
+  - 緊急全平與手動全平：永續空單買回確認成交多少，現貨才賣多少；沒平乾淨會回報未完成、排程每分鐘重試，介面顯示錯誤而不是「已平倉」（`catos_lite/reconciler.py`、`okx_demo_execution.py`、`demo_instances.py`）。
+  - 新安裝的方向倍率預設 `1.0x`（檔位 `demo_first_1x`，套利現貨 10%、單幣上限 20%）；已存的設定與執行中的實例不變。
+  - 不再回退讀桌面的 `OKX_API.txt`。合併後要用單幣 Bot，得先把檔案搬到 `~/.catos/okx-demo.json`。
+  - `AGENTS.md`：核准、啟停、調倉、平倉、解鎖、push、合併改回先問使用者。README 與安裝說明寫明訂單帶 Builder Code。
+
 - **2026-12-22 影子跟跑 6 項高嚴重度修正（分支 `t3/shadow-weak-high-fixes`，草稿 PR，待 Gemini 獨立驗收；未合併、未部署、線上影子帳本未動）**：K2 改成 60 天且 30 筆獨立交易；過期行情、缺資金費、即時報價中斷一律 `blocked`；登記閘門補上層級、配額、黑名單正規化與淘汰後不得復活；真實資金費入帳；K3 用實測價差、K4 涵蓋全部完整性失敗、K5 只標記。
   - **待 KAI 定案**：4 題在 `docs/research/weak-follow-gate-policy.md` 第 7 節。
   - **合併後要做**：備份並重設影子帳本（同文件第 8 節），60 天重新起算。前提是每天先更新歸檔再 tick，目前沒有排程，歸檔停在 2026-12-01。
@@ -23,7 +29,7 @@
   - **B1 規格 2.2 山寨空頭尾部三防線（`catos_lite/tail_guard.py`、`portfolio_runtime.py`、`okx_demo_client.py`）**：① 單幣山寨方向空頭硬上限鎖死 `10.0%` NAV（合併方向淨額後只套一次，排除 BTC/ETH 與 carry 1:1 對沖腿）；② 公開唯讀 `/api/v5/public/funding-rate`＋`InstrumentSpec.{state,exp_time}`（缺 `state` 留空不預設 `live`，平倉後仍持續重查，無有效證據不解除，首次開空／加空前即時查核 fail-closed）；③ `PortfolioScheduler` 每 4H UTC 收盤窗嚴格比對當窗已收盤 4H K 線與 `opened_at`（缺當窗不誤平且重試、`avg_px` 暫缺標記降級並於恢復時升級、鎖內先對帳未決單並立刻落盤份額與 pending、隔離不明倉差）。
   - **`id=51` 日誌修正（`catos_lite/okx_demo_execution.py`）**：實倉空頭超限但依相同 `spec` 量化可送量核對終態全成且事後無總額／單幣超限，僅擋下新增空頭時改記 `info`（`short_cap_blocked_new`）；任何非終態（`PARTIAL`/`UNKNOWN`/`LIVE`）、缺量或仍超限維持 `error`；紅燈擋新空與尾部限制逾時不再誤報空頭上限壓回失敗。
   - **跨家獨立驗收與測試證據**：`codex` Kai（`gpt-6.3-astra`、`reasoningEffort: high`、`serviceTier: priority`）完成三輪唯讀審查——R1（`d16b88e1`）FAIL 12 項（B01–B12）→ R2（`27706195`）FAIL 10 項（F01–F10；B03/B06/B07 通過）→ R3/3（`7cdb8bbf`）**F01–F10 原反例與 B03/B06/B07 全過**、延伸測試餘 3 項微小缺陷 G01–G03；達 3 輪硬上限後依使用者拍板方案 A 補 G01–G03 最小修正並重跑 6 支回歸套件（`test_b1_risk_and_carry_guard` 22/22＋5 支 `catos_lite`/`soak_guard` 108/108，合計 **130/130 OK, skipped=1**）。未開 R4、未跑前端測試（零改動前端）。
-  - **後續待辦**：① 確認 `CatOS_Test` 現貨權限後啟用 `carry_3_spot_swap` `9%`；② **B1 規格 2.3**（連虧降倉／利潤隔離參數）；③ **既有觀察另案修**：`catos_lite/reconciler.py:286-324` `hard_latched` 緊急全平分支賣現貨前須確認永續買回成交；④ **B2**（實盤帳務／`OkxLiveBroker`）與 **Phase 3**（資料夾策略 Adapter 接入 `catos_lite/`）。
+  - **後續待辦**：① 確認 `CatOS_Test` 現貨權限後啟用 `carry_3_spot_swap` `9%`；② **B1 規格 2.3**（連虧降倉／利潤隔離參數）；③ `hard_latched` 緊急全平分支賣現貨前須確認永續買回成交（2026-12-22 已修，見上）；④ **B2**（實盤帳務／`OkxLiveBroker`）與 **Phase 3**（資料夾策略 Adapter 接入 `catos_lite/`）。
 
 - **Phase 1 低風險稽核收斂（已於 2026-12-18 PR #9 合併進 `main` `@ 25d8d7d2`，Anne Astra 6.3 Low R2 PASS）**：
   - **P0-1**：`strategy_folder.check()` 與 `strategy_approvals.folder_check()` 支援傳入部署檔 `timeframe_ms` 與多尺度價格／波動重試（`default 60000` → `low_price 100` → `high_vol 100`）；若重試後仍 `trades == 0` 不一刀切封殺，改為強制標示 `holding_branch_untested = True`，並於 CLI 核准摘要與本機核准抽屜（`DemoDeployDrawer`）以固定 `--bad` 系統紅字警示。
