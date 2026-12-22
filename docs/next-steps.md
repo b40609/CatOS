@@ -2,6 +2,10 @@
 
 更新：2026-12-22。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **2026-12-23 上架文件草稿（分支 `t3/open-source-launch-docs`，草稿 PR，只改文件）**：新增風險說明、Builder Code 揭露、代理使用說明、版本與發布方案、`CHANGELOG.md`；維護者授權紀錄從 `AGENTS.md` 移到 `docs/maintainer-authorizations.md`，「先問再做」「紅線」「INVARIANTS」沒有改。
+  - 待維護者定案：Builder Code 的揭露文字、第一個公開版的版本號（建議 `v0.5.0-beta.1`）。
+  - 待辦（要改程式，這輪沒動）：介面補上分潤揭露（位置在 `docs/builder-code.md`）；`demo --help` 列出 `bot`、`rearm`、`protection-check`；`catos_lite/api.py:108` 的說明還寫「絕不於急跌底部市價全平」，和 30% 全平線不一致。
+
 - **2026-12-22 開源試用前修正（分支 `t3/open-source-demo-safety-fixes`，草稿 PR；未合併、未部署、未經獨立驗收）**：第一版範圍是模擬盤與 OKX 模擬盤，不含實盤。
   - 緊急全平與手動全平：永續空單買回確認成交多少，現貨才賣多少；沒平乾淨會回報未完成、排程每分鐘重試，介面顯示錯誤而不是「已平倉」（`catos_lite/reconciler.py`、`okx_demo_execution.py`、`demo_instances.py`）。
   - 新安裝的方向倍率預設 `1.0x`（檔位 `demo_first_1x`，套利現貨 10%、單幣上限 20%）；已存的設定與執行中的實例不變。

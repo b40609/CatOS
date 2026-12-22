@@ -1,5 +1,7 @@
 # 在自己的電腦安裝 CatOS
 
+> 安裝前先讀[風險說明](risk-disclosure.md)。CatOS 不保證獲利，目前只能跑模擬。
+
 CatOS 是本機專用的程式：每個人裝在自己的 Windows 電腦上，用自己的交易所金鑰，資料都留在自己的電腦。沒有帳號系統，也沒有伺服器替你代跑。
 
 這份文件給第一次安裝的人看。裝完後先跑一次自檢，它會告訴你這台電腦還缺什麼：
@@ -14,7 +16,7 @@ CatOS 是本機專用的程式：每個人裝在自己的 Windows 電腦上，�
 
 | 項目 | 需求 | 為什麼 |
 | --- | --- | --- |
-| 作業系統 | Windows 10／11 | 帳戶鎖用 Windows 的檔案鎖（`catos/account_lock.py`），一鍵啟動與排程也是 Windows 專用。macOS、Linux 目前不能用 |
+| 作業系統 | Windows 10／11 | 一鍵啟動、排程與安裝自檢只支援 Windows。帳戶鎖的程式有 macOS、Linux 的寫法，但整套安裝沒有在那裡驗證過，請當作不支援 |
 | Python | 3.11 以上 | 執行與儲存只用 Python 與 SQLite |
 | Node.js | 18 以上 | 只用來建置介面，執行時不需要 |
 | Git | 任何近期版本 | 取得程式。不要用會轉換換行字元的方式複製資料夾，策略的雜湊會對不上 |
@@ -63,9 +65,9 @@ start.bat
 
 CatOS 只連 OKX 模擬盤，程式裡沒有實盤模式。
 
-接之前先知道：CatOS 送出的每一張委託都固定帶維護者的 Builder Code（`tag: 41cb53c54d6dABDE`），OKX 會依它把部分交易手續費分潤給維護者，程式沒有關閉的開關。模擬盤用模擬資金，不會有真實手續費。說明見 README「訂單帶有 Builder Code」。
+接之前先知道：CatOS 送出的每一張委託都固定帶維護者的 Builder Code（`tag: 41cb53c54d6dABDE`），OKX 會依它把部分交易手續費分潤給維護者，程式沒有關閉的開關。模擬盤用模擬資金，不會有真實手續費。說明見 [`builder-code.md`](builder-code.md)。
 
-1. 在 OKX 網頁切到「模擬交易」，建立一把模擬盤專用的 API 金鑰：權限勾「讀取」和「交易」，**不要勾「提幣」**。詳細步驟見 README「OKX 模擬盤」。
+1. 在 OKX 網頁切到「模擬交易」，建立一把模擬盤專用的 API 金鑰：權限勾「讀取」和「交易」，**不要勾「提幣」**。帳戶模式選「單幣種保證金」，持倉模式選「單向持倉」，四大策略組合只接受這個組合。詳細步驟見 README「OKX 模擬盤」。
 2. 自己把金鑰存成檔案，不要貼給任何 AI Agent：
    - 單幣 Bot：`%USERPROFILE%\.catos\okx-demo.json`
    - 四大策略組合：`%USERPROFILE%\.catos\okx-demo-portfolio.json`（沒有這個檔時，組合會改用單幣 Bot 的金鑰）
