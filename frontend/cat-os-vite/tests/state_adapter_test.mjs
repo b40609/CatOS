@@ -237,6 +237,32 @@ test('startBot persists a 32-hex request_id before POST, sends build/instance he
   assert.equal(store.getState().commandHistory[0].error_code, 'simulation_slot_occupied');
 });
 
+test('recoverBot posts to the run and an uncertain outcome replays as recover, not stop', async () => {
+  let fail = true;
+  const seen = [];
+  const { adapter, fetch, storage } = make([
+    ['GET /api/workspace/simulation/version', () => json(version())],
+    ['GET /api/workspace/simulation/state', () => json(state(1))],
+    ['GET /api/workspace/simulation/events', () => json({ items: [], next_since: 0, more: false, version: 1, omitted: 0 })],
+    ['POST /api/workspace/simulation/runs/', ({ init }) => {
+      seen.push(JSON.parse(init.body).request_id);
+      if (fail) throw new TypeError('fetch failed');
+      return json({ run_id: RUN, control_state: 'failed' });
+    }],
+  ]);
+  await adapter.init();
+  adapter.stopPolling();
+  await assert.rejects(adapter.recoverBot(RUN), (e) => e.status === 0);
+  fail = false;
+  await adapter.retryPendingCommand();
+  const posts = fetch.calls.filter((c) => c.method === 'POST').map((c) => c.path ?? c.url);
+  assert.equal(posts.length, 2);
+  for (const path of posts) assert.ok(String(path).endsWith(`/runs/${RUN}/recover`), String(path));
+  assert.equal(seen[0], seen[1]);
+  assert.equal(storage.getItem('catos.simulation.pending_command'), null);
+  assert.equal(store.getState().commandHistory[0].command_type, 'recover_bot');
+});
+
 test('a network failure keeps the pending command and retry replays the same request_id', async () => {
   let fail = true;
   const seen = [];

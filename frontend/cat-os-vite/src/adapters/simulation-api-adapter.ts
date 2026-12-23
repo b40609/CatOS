@@ -120,7 +120,7 @@ export class SimulationApiAdapter implements WorkspaceAdapter {
       this.remember(data);
       return { available: true, data };
     } catch (err) {
-      networkError(err, '無法連線至本機模擬服務 (127.0.0.1:8770)');
+      networkError(err, '無法連線至本機模擬服務');
     }
   }
 
@@ -160,6 +160,11 @@ export class SimulationApiAdapter implements WorkspaceAdapter {
   async stopBot(runId: string, requestId?: string): Promise<RunDTO> {
     if (!/^[0-9a-f]{32}$/.test(runId)) throw new ResearchApiError(422, 'invalid_run_id');
     return this.command<RunDTO>(`${SIMULATION_PREFIX}/runs/${runId}/stop`, 'stop_bot', {}, requestId);
+  }
+
+  async recoverBot(runId: string, requestId?: string): Promise<RunDTO> {
+    if (!/^[0-9a-f]{32}$/.test(runId)) throw new ResearchApiError(422, 'invalid_run_id');
+    return this.command<RunDTO>(`${SIMULATION_PREFIX}/runs/${runId}/recover`, 'recover_bot', {}, requestId);
   }
 
   async engageKill(reason: string, requestId?: string): Promise<KillSwitchCommandResponseDTO> {

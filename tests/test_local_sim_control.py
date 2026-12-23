@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -16,8 +17,10 @@ from fastapi.testclient import TestClient
 from catos import account_lock
 from catos import local_sim_control as control
 from catos import local_sim_control_runner as runner
+from catos import worker_host
 from catos.local_sim_control_api import PREFIX
 from catos.supervisor import LocalSupervisor
+from catos.worker_host import WorkerHost
 from catos.workspace_api import create_app
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401  (isolated Kill-Switch file)
 
@@ -214,6 +217,56 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state["cleanup_confirmed"])
         with self.assertRaises(control.ControlError):
             await self.start(service, "c" * 32)
+
+    async def stuck(self):
+        async def uncertain(*args):
+            return dict(control_state="failed", cleanup_confirmed=False, error="cleanup_TimeoutError")
+        locks = patch.object(account_lock, "LOCK_DIRECTORY", self.root / "locks")
+        locks.start()
+        self.addCleanup(locks.stop)
+        service = self.service(runner=uncertain)
+        run_id = (await self.start(service))["run_id"]
+        await service.task
+        self.assertEqual(service.snapshot(run_id)["control_state"], "recovery_required")
+        return service, run_id
+
+    async def test_user_recovery_releases_slot_and_keeps_the_failure(self):
+        service, run_id = await self.stuck()
+        recovered = await service.recover(run_id, STOP)
+        self.assertEqual((recovered["control_state"], recovered["cleanup_confirmed"], recovered["error"]),
+                         ("failed", True, "cleanup_TimeoutError"))
+        self.assertEqual((await service.recover(run_id, STOP))["control_state"], "failed")  # Replay.
+        self.assertEqual(service.version()["slot"], "idle")
+        with self.assertRaisesRegex(control.ControlError, "recovery_not_required"):
+            await service.recover(run_id, "e" * 32)
+        with self.assertRaisesRegex(control.ControlError, "request_id_conflict"):
+            await self.start(service, STOP)
+        await service.close()
+        new = self.service()  # Durable: a restart does not lock the slot again.
+        self.assertEqual(new.snapshot(run_id)["control_state"], "failed")
+        await self.start(new, "c" * 32)
+        await new.stop(new.active, "d" * 32)
+        await new.task
+
+    async def test_user_recovery_is_refused_while_the_ledger_is_held(self):
+        service, run_id = await self.stuck()
+        held = account_lock.AccountLock(runner.account_id(run_id))
+        held.acquire()
+        try:
+            with self.assertRaisesRegex(control.ControlError, "ledger_in_use"):
+                await service.recover(run_id, STOP)
+            self.assertEqual(service.version()["slot"], "recovery_required")
+        finally:
+            held.close()
+        self.assertEqual((await service.recover(run_id, STOP))["control_state"], "failed")
+
+    async def test_user_recovery_is_refused_while_a_run_is_active(self):
+        service = self.service()
+        run_id = (await self.start(service))["run_id"]
+        with self.assertRaisesRegex(control.ControlError, "recovery_not_required"):
+            await service.recover(run_id, STOP)
+        await service.stop(run_id, STOP)
+        await service.task
 
     async def test_schedule_failure_is_durable_without_untracked_task(self):
         service = self.service()
@@ -450,6 +503,37 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status["cleanup_confirmed"])
         self.assertTrue((self.service.root / run_id / "state.sqlite3").is_file())
         self.assertTrue(processes and processes[0].returncode is not None)
+
+    async def test_stalled_event_loop_during_worker_stop_still_completes(self):
+        # A clean-install trial finished all 8 bars, then hit cleanup_TimeoutError: the
+        # stop timer fired before the exit notification of an already dead worker.
+        original = WorkerHost.close
+
+        async def stalled(host):
+            asyncio.get_running_loop().call_soon(time.sleep, 0.5)
+            return await original(host)
+
+        with patch.object(WorkerHost, "close", stalled), patch.object(worker_host, "STOP_TIMEOUT", 0.2), \
+                patch.object(runner, "INTERVAL_SECONDS", 0):
+            run_id = await self.launch()
+            await self.service.task
+        status = self.service.snapshot(run_id)
+        self.assertEqual((status["control_state"], status["error"]), ("completed", None))
+        self.assertTrue(status["cleanup_confirmed"] and status["worker_closed"])
+
+    async def test_unconfirmed_worker_exit_blocks_slot_but_closes_ledger_and_can_be_recovered(self):
+        async def never(host):
+            raise TimeoutError("worker exit not confirmed")
+
+        with patch.object(WorkerHost, "_wait_exit", never), patch.object(runner, "INTERVAL_SECONDS", 0):
+            run_id = await self.launch()
+            await self.service.task
+        status = self.service.snapshot(run_id)
+        self.assertEqual((status["control_state"], status["error"]), ("recovery_required", "cleanup_TimeoutError"))
+        # Lock and ledger were released, so the user's recovery finds nothing holding them.
+        recovered = await self.service.recover(run_id, STOP)
+        self.assertEqual((recovered["control_state"], recovered["cleanup_confirmed"]), ("failed", True))
+        self.assertTrue((self.service.root / run_id / "state.sqlite3").is_file())
 
     async def test_real_close_exception_does_not_release_slot(self):
         original = LocalSupervisor.close

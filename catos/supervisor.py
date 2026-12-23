@@ -965,9 +965,19 @@ class LocalSupervisor:
 
     async def close(self):
         self._closing = True
-        await self._stop_worker()
+        try:
+            await self._stop_worker()
+        except Exception:
+            pass  # Retried below; an unconfirmed exit still raises from there.
         await self._drained.wait()
-        await self._stop_worker()
+        try:
+            await self._stop_worker()
+        finally:
+            # The worker never touches the ledger: an unconfirmed exit must not leave
+            # the SQLite handle and the account lock open until this process ends.
+            await self._close_ledger()
+
+    async def _close_ledger(self):
         try:
             if self._journal is not None:
                 # Persist known latches when possible, including after other failures.
