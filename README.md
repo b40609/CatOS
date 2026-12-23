@@ -39,7 +39,9 @@ cd CatOS
 start.bat
 ```
 
-第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；之後只會啟動服務。在視窗按 Ctrl+C 停止。
+第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；我們實測約 7 分鐘，網路慢會更久，視窗會顯示每一步的進度，不要關掉它。之後只會啟動服務。在視窗按 Ctrl+C 停止。
+
+8770 被別的程式占用時，換一個埠：`start.bat -Port 8771`（下文的 8770 都換成你選的埠）。一台電腦只能跑一份 CatOS，換埠也一樣。
 
 裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、目前的限制）見 `docs/selfhost-install.md`。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
 
@@ -70,7 +72,7 @@ CatOS 啟動後，把這個 stdio MCP 伺服器加進你的 Agent，工作目錄
 }
 ```
 
-工具有 `research_catalog`、`research_check_strategy`、`research_list_runs`、`research_submit_backtest`、`research_submit_optimization`、`research_submit_validation`、`research_get_run`、`research_get_result`、`research_get_report`。它只連本機 8770（另開的測試服務用 `--port` 指定，例如 `"args": ["-B", "-m", "catos.research_mcp", "--port", "18770"]`），和網頁介面共用同一個研究服務，同一時間只跑一個任務。
+工具有 `research_catalog`、`research_check_strategy`、`research_list_runs`、`research_submit_backtest`、`research_submit_optimization`、`research_submit_validation`、`research_get_run`、`research_get_result`、`research_get_report`。它預設連本機 8770（CatOS 換了埠，就用 `--port` 指定同一個埠，例如 `"args": ["-B", "-m", "catos.research_mcp", "--port", "18770"]`），和網頁介面共用同一個研究服務，同一時間只跑一個任務。
 
 ### 讓 Agent 寫策略
 
@@ -103,14 +105,14 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## 平台與環境需求
 
-- **作業系統**：主要於 Windows 驗證。`catos/account_lock.py` 的 `AccountLock` 已支援 Windows `msvcrt` 與 POSIX `fcntl.flock`（Linux／macOS／WSL 沙箱亦已可執行 `local_sim_replay` 與 `LocalSupervisor` 隔離測試）。但一鍵啟動（`start.bat`）、排程與安裝自檢只支援 Windows，整套安裝在 macOS、Linux 上沒有驗證過，請當作不支援。
+- **作業系統**：只支援 Windows。帳戶鎖等核心程式有 POSIX 的寫法，可以在 Linux、macOS 跑部分隔離測試；但一鍵啟動（`start.bat`）、排程與安裝自檢只支援 Windows，整套安裝在 macOS、Linux 上沒有驗證過，請當作不支援。
 - **Python**：3.11 以上；本文件的驗證使用 `.venv`（2026-11-11：Python 3.14.6；2026-11-04：3.12.10）。執行與儲存底座只有 Python 與 SQLite（WAL），不使用 Docker、PostgreSQL、Redis。
 - **Node.js**：只用來建置與開發介面，執行時不需要。`frontend/cat-os-vite/package.json` 未宣告 `engines`；Vite 6 需要 Node 18 以上，本文件的驗證使用 Node 26.4.0（2026-11-04：24.19.0）。
 - **換行與策略雜湊**：策略製品的 sha256 直接算在檔案位元組上，`.gitattributes` 已固定所有文字檔為 LF。Windows 使用者請設 `git config core.autocrlf false`（本 repo 已含 `.gitattributes`，兩者擇一即可）；若工作樹被轉成 CRLF，`research_catalog`／`strategy_registry` 會以 `artifact_hash_mismatch` 拒絕載入策略，測試也會失敗。
 
 ## 手動安裝與啟動
 
-`start.bat`（呼叫 `scripts/start.ps1`）做的就是下面這些步驟；它只在 `.venv` 不存在、requirements 變更、介面未建置或原始碼比建置新時才重做，8770 被別的程式占用時不接管。
+`start.bat`（呼叫 `scripts/start.ps1`）做的就是下面這些步驟；它只在 `.venv` 不存在、requirements 變更、介面未建置或原始碼比建置新時才重做，埠被別的程式占用時不接管。照這裡手動裝完，也可以用 `tools\selfhost_doctor.py` 自檢。
 
 後端（repo 根目錄）：
 
@@ -136,7 +138,7 @@ npm --prefix frontend/cat-os-vite run build
 
 | 服務 | 埠 | 指令 |
 | --- | --- | --- |
-| CatOS（介面＋研究 API＋local-sim 控制面） | `127.0.0.1:8770` | `.venv/Scripts/python.exe -B -m catos.workspace_api` |
+| CatOS（介面＋研究 API＋local-sim 控制面） | `127.0.0.1:8770` | `.venv/Scripts/python.exe -B -m catos.workspace_api`（換埠加 `--port 8771`） |
 | 前端 Vite 開發伺服器（改前端時用，熱更新，代理到 8770） | `127.0.0.1:8890` | `npm --prefix frontend/cat-os-vite run dev` |
 | 整合測試隔離埠 | `18870`／`18890` | 由 `frontend/cat-os-vite/tests/simulation_integration_test.mjs` 自行啟停，不碰 8770／8890 |
 
@@ -177,7 +179,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 
 **`demo` 的子指令**
 
-`demo --help` 目前只列出 `status` 和 `first-order`，另外三個也能用，各自加 `--help` 看參數：
+`demo --help` 會列出全部五個，各自加 `--help` 看參數：
 
 | 指令 | 做什麼 | 會不會送單 |
 | --- | --- | --- |
@@ -349,13 +351,13 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 
 ## v1 不包含
 
-這是 2026-11-04 v1 驗收當時的邊界，留作紀錄。之後已經做好的有：OKX 模擬盤下單與撤單、交易所端保底停損、模擬盤的 Kill-Switch 清倉、四大策略組合。現在仍然沒有的是實盤。
+2026-11-04 v1 驗收時沒有 OKX 模擬盤、交易所端保底停損、模擬盤的 Kill-Switch 清倉與多策略組合，這些之後都做好了。現在仍然沒有的：
 
-- OKX Demo／Live 下單、撤單、帳戶修改與憑證載入；前端 demo／live 模式只回「未開放」。
+- OKX 實盤（Live）的任何連線與下單。
 - 市場情報（Yaozi）：2026-11-11 拆成獨立專案，程式、測試與文件都不在本 repo；之後以獨立服務的方式接回來，不共用程式碼。
 - 策略覆盤：需要 Demo／實盤的成交與權益歷史；前端「策略覆盤」頁標示「v1 未啟用」，不顯示任何示範數字。
-- 多 Bot、多合約、門檻修改與單一 Bot re-arm 的 HTTP、P6 交易所端實際掛單。
-- Kill-Switch 在本機模擬不平倉：觸發後所有 run 在下一根 K 線前停止、帳本鎖存，部位留在帳本；真的市價清倉在接上交易所後才做。
+- 門檻修改與單一 Bot re-arm 的 HTTP。
+- Kill-Switch 在本機模擬不平倉：觸發後所有 run 在下一根 K 線前停止、帳本鎖存，部位留在帳本。OKX 模擬盤會用市價單清倉。
 
 ## 文件索引
 
@@ -370,7 +372,6 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 - `docs/research-real-data-plan.md`：研究線（真實歷史 K 線）方案、採集授權範圍與實作紀錄。
 - `docs/research-validation-api.md`：滾動驗證任務的請求、限制與結果欄位（v2）。
 - [`docs/research/strategy-research-synthesis-and-gates.md`](docs/research/strategy-research-synthesis-and-gates.md)：策略研究總吸收報告（2,708 次試驗淘汰帳本、四項風控營運規格、五條防敷衍研究守門規範與 1A 補驗追蹤規格）。
-- API 參考：服務啟動後開 `http://127.0.0.1:8770/docs`（FastAPI 依現行路由自動產生）。
 - `docs/backend-frontend-integration-map.md`：研究與模擬 API 的請求範例與欄位對照（2026-10-25 的交接文件，狀態敘述已過時，範例仍可用）。
 - `docs/worker.md`：Worker／IPC 契約與策略登錄。
 - `docs/step2-research-to-bot.md`：研究策略核准、Bot 歷史重播與一致性比對（第 2 步）；設計與決策見 `docs/step2-research-to-bot-proposal.md`。

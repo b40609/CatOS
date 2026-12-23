@@ -11,7 +11,7 @@
 
 目前的版本只能連 OKX 模擬盤，用的是模擬資金，沒有真實手續費，所以預期不會有分潤。OKX 的規則沒有單獨說明模擬盤。
 
-如果以後開放實盤，上面的揭露就會變成真的金流。開放前會先更新這一頁，並在介面上揭露。
+如果以後開放實盤，上面的揭露就會變成真的金流。開放前會先更新這一頁與介面上的說明。
 
 ## OKX 的規則怎麼寫
 
@@ -33,15 +33,10 @@
 - 回測會把手續費單獨列出來，讓你看到成本吃掉多少。
 - 策略與預設值的改動都在公開的 git 歷史裡，可以檢查。
 
-## 介面還沒有揭露（待辦）
+## 介面上哪裡看得到
 
-目前只有文件寫了分潤，介面沒有。`frontend/cat-os-vite/src/pages/live.tsx:37` 只顯示代碼，沒說維護者會拿到分潤。公開發布前要補：
+- 四大策略的「確認啟用」與單幣 Bot 的啟動抽屜：按下啟動之前。
+- 系統設定的「交易環境與金鑰隔離狀態」：隨時可查。
+- 實盤檢核頁的「OKX 專用子帳戶與委託標記」。
 
-- [ ] 四大策略的啟用確認框：`frontend/cat-os-vite/src/components/catos/instance-dialogs.tsx`，放在「確認啟用」的說明下面。
-- [ ] 單幣 Bot 的啟動抽屜：`frontend/cat-os-vite/src/components/catos/demo-deploy-drawer.tsx`，放在確認字輸入框上面。
-- [ ] 系統設定頁：`frontend/cat-os-vite/src/v2/components/SystemSettingsContent.tsx`，放一段固定說明。
-- [ ] `live.tsx:37` 的中英文說明補上「維護者會因此獲得 OKX 分潤」。
-
-建議文字：
-
-> 這張委託會帶 CatOS 維護者的 Builder Code。OKX 會把部分手續費分給維護者。目前是模擬盤，沒有真實手續費。
+三處用的是同一段文字，放在 `frontend/cat-os-vite/src/lib/builder-code.ts`（實盤檢核頁另有自己的一句）；改這一頁時要一起改。

@@ -40,6 +40,8 @@ import {
 } from "@/v2/store/v2WorkspaceStore";
 import { useRouter } from "@/lib/router";
 import { formatDateTime, formatDecimal, formatRatioPct } from "@/lib/format";
+import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
+import { serviceHost } from "@/lib/service-host";
 import { backendSyncText } from "@/lib/status-truth";
 
 function formatUntil(iso: string | null | undefined, nowMs: number): string {
@@ -130,7 +132,7 @@ export function useSystemSettingsData(enabled = true): SystemSettingsSnapshot {
 
       if (notify) {
         if (isUp) toast.success("本機後端與環境狀態已同步");
-        else toast.error("連不到本機後端服務（127.0.0.1:8770）");
+        else toast.error(`連不到本機後端服務（${serviceHost()}）`);
       }
     } finally {
       setHasChecked(true);
@@ -345,7 +347,7 @@ export function SystemSettingsContent({
           <div className="divide-y divide-transparent">
             <MetricRow
               label="服務端點與架構"
-              value="127.0.0.1:8770 · Python / SQLite WAL"
+              value={`${serviceHost()} · Python / SQLite WAL`}
               hint="僅監聽本機迴路，不對外網公開"
             />
             <MetricRow
@@ -393,9 +395,10 @@ export function SystemSettingsContent({
               </button>
             }
           />
+          <p className="pb-3 text-t2 text-muted-foreground">Builder Code 揭露：{BUILDER_CODE_NOTICE}</p>
           {envs.length === 0 ? (
             <p className="py-3 text-t2 text-muted-foreground">
-              {data.checking ? "正在檢測本機環境與金鑰檔…" : "尚未取得環境就緒度（確認 8770 後端運行中）"}
+              {data.checking ? "正在檢測本機環境與金鑰檔…" : "尚未取得環境就緒度（確認本機服務正在執行）"}
             </p>
           ) : (
             <div className="space-y-2.5">
