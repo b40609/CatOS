@@ -964,17 +964,39 @@ class LocalSupervisor:
             return receipt
 
     async def close(self):
+        """Stop the worker, let in-flight work end, then always release ledger and account.
+
+        The worker never touches the ledger, so neither an unconfirmed exit nor a
+        cancellation may leave the SQLite handle and the account lock open until this
+        process ends. Both are still raised to the caller afterwards.
+        """
         self._closing = True
+        cancelled = failed = unconfirmed = None
         try:
             await self._stop_worker()
-        except Exception:
-            pass  # Retried below; an unconfirmed exit still raises from there.
-        await self._drained.wait()
+        except asyncio.CancelledError as exc:
+            cancelled, unconfirmed = exc, self._worker
+        except Exception as exc:
+            failed, unconfirmed = exc, self._worker
+        # In-flight work owns the ledger; cancelling close() must not cut that short.
+        while not self._drained.is_set():
+            try:
+                await self._drained.wait()
+            except asyncio.CancelledError as exc:
+                cancelled = exc
         try:
-            await self._stop_worker()
+            # In-flight work may have started a worker after the first stop. One whose
+            # stop already failed is not waited for again; it only counts if it has exited.
+            if self._worker is not None:
+                if self._worker is not unconfirmed:
+                    await self._stop_worker()
+                elif cancelled is None:
+                    if self._worker.process.returncode is None:
+                        raise failed
+                    await self._stop_worker()
+            if cancelled is not None:
+                raise cancelled
         finally:
-            # The worker never touches the ledger: an unconfirmed exit must not leave
-            # the SQLite handle and the account lock open until this process ends.
             await self._close_ledger()
 
     async def _close_ledger(self):

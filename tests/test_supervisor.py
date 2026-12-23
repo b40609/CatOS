@@ -15,7 +15,8 @@ from catos import account_lock
 from catos.account_lock import AccountBindingError, AccountBusy, AccountLock
 from catos.journal import FixtureDecision, Journal, OwnershipError
 from catos.supervisor import LocalSupervisor, SupervisorBusy, SupervisorUnavailable
-from catos.worker_host import worker_environment, WorkerError
+from catos import worker_host
+from catos.worker_host import WorkerHost, worker_environment, WorkerError
 from test_ipc import STEP, account, bar, config
 from test_journal import prepare_and_commit, proof
 
@@ -148,6 +149,118 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(supervisor._worker)
         resumed = await self.supervisor()
         self.assertEqual(resumed.total_reserved, D("80"))
+
+    def assert_ledger_released(self, supervisor):
+        self.assertIsNone(supervisor._journal)
+        self.assertIsNone(supervisor._executor)
+        self.assertIsNone(supervisor._lock._file)
+        lock = AccountLock(self.account_id)
+        lock.acquire()
+        lock.close()
+
+    async def commit_in_flight(self, supervisor):
+        """One event whose COMMIT blocks until release is set; its worker is already idle."""
+        entered, release = threading.Event(), threading.Event()
+        original = Journal._commit
+
+        def delayed(journal):
+            if journal.connection.execute("SELECT consumed_seq FROM bots").fetchone()[0] == 3:
+                entered.set()
+                if not release.wait(10):
+                    raise sqlite3.OperationalError("test timeout")
+            original(journal)
+
+        delay = patch.object(Journal, "_commit", delayed)
+        delay.start()
+        self.addCleanup(delay.stop)
+        self.addCleanup(release.set)
+        task = asyncio.create_task(self.event(supervisor, 2, amount="80"))
+        await wait_flag(entered)
+        return task, release
+
+    async def test_cancelled_close_still_releases_ledger_and_account(self):
+        supervisor = await self.ready()
+        waiting = asyncio.Event()
+
+        async def stuck(host):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(WorkerHost, "_wait_exit", stuck):
+            task = asyncio.create_task(supervisor.close())
+            await asyncio.wait_for(waiting.wait(), 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+        self.assert_ledger_released(supervisor)
+
+    async def test_cancelled_close_keeps_the_account_until_the_inflight_commit_ends(self):
+        supervisor = await self.ready()
+        task, release = await self.commit_in_flight(supervisor)
+        closing_task = asyncio.create_task(supervisor.close())
+        for _ in range(3):  # Repeated cancellation must not cut the wait short either.
+            await asyncio.sleep(0.03)
+            closing_task.cancel()
+        await asyncio.sleep(0.03)
+        self.assertFalse(closing_task.done())
+        with self.assertRaises(AccountBusy):
+            AccountLock(self.account_id).acquire()
+        release.set()
+        with self.assertRaises(SupervisorUnavailable):
+            await task
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(closing_task, 5)
+        self.assert_ledger_released(supervisor)
+        resumed = await self.supervisor()
+        self.assertEqual(resumed.total_reserved, D("80"))
+
+    async def test_stuck_worker_is_waited_for_once_with_or_without_an_inflight_event(self):
+        for inflight in (False, True):
+            with self.subTest(inflight=inflight):
+                self.account_id = f"stuck-{inflight}"
+                self.path = self.root / f"stuck-{inflight}.sqlite3"
+                supervisor = await self.ready()
+                task, release = await self.commit_in_flight(supervisor) if inflight else (None, None)
+                slices = []
+
+                async def never():
+                    slices.append(1)
+                    await asyncio.Event().wait()
+
+                with patch.object(worker_host, "STOP_TIMEOUT", 0.02), \
+                        patch.object(supervisor._worker.process, "wait", never), \
+                        patch.object(type(supervisor._worker.process), "returncode", None):
+                    closing_task = asyncio.create_task(supervisor.close())
+                    if inflight:
+                        await asyncio.sleep(0.5)
+                        self.assertFalse(closing_task.done())
+                        release.set()
+                        with self.assertRaises(SupervisorUnavailable):
+                            await task
+                    with self.assertRaises(TimeoutError):
+                        await asyncio.wait_for(closing_task, 5)
+                self.assertEqual(len(slices), worker_host.STOP_ATTEMPTS)
+                self.assert_ledger_released(supervisor)
+
+    async def test_worker_exit_seen_while_draining_counts_as_a_clean_close(self):
+        supervisor = await self.ready()
+        task, release = await self.commit_in_flight(supervisor)
+        process = supervisor._worker.process
+
+        async def never():
+            await asyncio.Event().wait()
+
+        with patch.object(worker_host, "STOP_TIMEOUT", 0.02), patch.object(process, "wait", never), \
+                patch.object(type(process), "returncode", None):
+            closing_task = asyncio.create_task(supervisor.close())
+            await asyncio.sleep(0.5)
+        await process.wait()
+        release.set()
+        with self.assertRaises(SupervisorUnavailable):
+            await task
+        await asyncio.wait_for(closing_task, 5)
+        self.assertIsNone(supervisor._worker)
+        self.assert_ledger_released(supervisor)
 
     async def test_torn_account_binding_is_rejected_without_database_creation(self):
         lock = AccountLock("fake-account")

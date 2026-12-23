@@ -3,7 +3,7 @@
 更新：2026-12-23。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 - **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：
-  - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認也會關帳本和帳戶鎖。
+  - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認、或收尾本身被取消，都會先等進行中的寫入結束，再關帳本和帳戶鎖；停不掉的程序不重等一輪。
   - 停在「待恢復」以前沒有出路，重開也一樣。新增 `POST /api/workspace/simulation/runs/{run_id}/recover` 與「策略中心 → 本機模擬盤」的「確認釋放」：只能由使用者觸發，先確認帳戶鎖沒人握著，再標成失敗並釋放。不自動恢復。
   - `start.bat -Port`、`workspace_api --port`、`selfhost_doctor --port`；預設仍是 8770。新增 `~/.catos/workspace-service.lock`，同一個使用者只能跑一份 CatOS：以前靠固定埠擋住兩個資料夾同時對同一個 OKX 帳戶下單，現在靠這個鎖。
   - 看門狗排程仍固定檢查 8770，換埠時不支援（寫在 `docs/selfhost-install.md`）。

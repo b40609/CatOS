@@ -535,6 +535,25 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((recovered["control_state"], recovered["cleanup_confirmed"]), ("failed", True))
         self.assertTrue((self.service.root / run_id / "state.sqlite3").is_file())
 
+    async def test_cancelled_cleanup_leaves_nothing_holding_the_ledger(self):
+        waiting = asyncio.Event()
+
+        async def stuck(host):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(WorkerHost, "_wait_exit", stuck), patch.object(runner, "INTERVAL_SECONDS", 0):
+            run_id = await self.launch()
+            await asyncio.wait_for(waiting.wait(), 20)
+            self.service.task.cancel()
+            await self.service.task
+        status = self.service.snapshot(run_id)
+        self.assertEqual((status["control_state"], status["error"]), ("recovery_required", "cleanup_CancelledError"))
+        # Before the fix the ledger and lock handles were only freed by garbage collection.
+        (self.service.root / run_id / "state.sqlite3").rename(self.root / "moved.sqlite3")
+        recovered = await self.service.recover(run_id, STOP)
+        self.assertEqual(recovered["control_state"], "failed")
+
     async def test_real_close_exception_does_not_release_slot(self):
         original = LocalSupervisor.close
 
@@ -601,6 +620,42 @@ class APITests(unittest.TestCase):
             self.assertEqual(client.get(PREFIX + "/runs/" + "f" * 32).status_code, 404)
             self.assertEqual(client.get(PREFIX + "/runs/private").status_code, 422)
             self.assertEqual(client.post(PREFIX + "/runs/" + run_id + "/stop", json={"request_id": STOP}, headers=headers).status_code, 202)
+
+    def test_recover_route_contract_conflicts_and_replay(self):
+        async def unconfirmed(directory, run_id, stop, emit, update, source_ok):
+            update(control_state="running")
+            await stop.wait()
+            return dict(control_state="stopped", cleanup_confirmed=False, worker_closed=False)
+
+        app = self.app()
+        app.state.simulation.runner = unconfirmed
+        with patch.object(account_lock, "LOCK_DIRECTORY", self.root / "locks"), \
+                TestClient(app, base_url="http://127.0.0.1") as client:
+            headers = self.headers(client)
+            run_id = self.submit(client, headers).json()["run_id"]
+            path = PREFIX + "/runs/" + run_id + "/recover"
+
+            def recover(request="d" * 32, sent=headers, path=path, **extra):
+                return client.post(path, json={"request_id": request, **extra}, headers=sent)
+
+            self.assertEqual(recover().status_code, 409)  # Still running.
+            client.post(PREFIX + "/runs/" + run_id + "/stop", json={"request_id": STOP}, headers=headers)
+            for _ in range(200):
+                if client.get(PREFIX + "/runs/" + run_id).json()["control_state"] == "recovery_required":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(recover(sent={}).status_code, 409)
+            self.assertEqual(recover(sent={**headers, "X-CatOS-Instance": "old"}).status_code, 409)
+            self.assertEqual(recover(sent={**headers, "Origin": "https://external.invalid"}).status_code, 403)
+            self.assertEqual(recover(request="A" * 32).status_code, 422)
+            self.assertEqual(recover(confirm=True).status_code, 422)
+            self.assertEqual(recover(path=PREFIX + "/runs/" + "f" * 32 + "/recover").status_code, 404)
+            self.assertEqual(recover(request=STOP).status_code, 409)  # Already used by the stop.
+            self.assertEqual(client.get(PREFIX + "/runs/" + run_id).json()["control_state"], "recovery_required")
+            for _ in range(2):  # The second one is an idempotent replay.
+                response = recover()
+                self.assertEqual((response.status_code, response.json()["control_state"]), (200, "failed"), response.text)
+            self.assertEqual(recover(request="e" * 32).status_code, 409)
 
     def test_get_and_http_client_teardown_leave_task_running_lifespan_shutdown_drains(self):
         app = self.app()
