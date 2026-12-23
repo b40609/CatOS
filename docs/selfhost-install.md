@@ -57,6 +57,7 @@ start.bat
 - 只呼叫 OKX 的公開端點，不用金鑰、不碰帳戶；每次請求間隔至少 0.25 秒。
 - 內容是 10 檔 USDT 永續與 3 檔現貨約 5 年的 4H K 線，永續另有歷史資金費。資料量大，中斷後用同一個指令（`--resume`）接著抓。
 - `--resume` 只跳過「結束時間相同」的已完成標的。結束時間預設是當下那一根 4H K 線的開頭（UTC 0、4、8…20 點換一次），中斷後跨過換線時間才重跑，已抓完的標的會整個重抓。要避免就自己固定結束時間：第一次與之後每次都加同一個 `--end-ms <毫秒時間戳>`（要對齊 4 小時、不能在未來）。
+- 之後要補到最新，不用整包重抓：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py`，一次約 25～40 次請求，只在檔尾追加。停更超過約三個月就接不上（OKX 不再提供那段資金費），要改回整包重抓。
 - 抓完再跑一次自檢，「組合歷史資料」那一項會變成 OK。自檢會看每個標的的 K 線列數與資金費檔，空檔或不到 380 天不算數。
 
 ## 接 OKX 模擬盤（選用）
@@ -94,6 +95,8 @@ CatOS 不會去讀桌面上的金鑰檔（2026-12-22 起；之前會回退讀桌
 | --- | --- | --- |
 | `CatOS-Portfolio-SoakGuard-10m` | 每 10 分鐘檢查服務與組合模擬盤，寫每日對帳紀錄 | `.venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task`（可加 `--soak-start-day YYYY-MM-DD`） |
 | `CatOS-IntelRadar-Scan-5m` | 每 5 分鐘掃描公開行情情報 | `.venv\Scripts\python.exe -m catos.intel_radar install-task` |
+| `CatOS-Shadow-ArchiveUpdate` | 每天 00:00 UTC（台北 08:00）收盤後，把 `data\okx\btcdom-research` 補到最新（只用 OKX 公開行情）。有用影子跟跑才需要 | `.venv\Scripts\python.exe -B tools\shadow_archive_update.py --install-task`（加 `--print-only` 只看指令、不註冊） |
+| `CatOS-Shadow-DailyTick` | 歷史行情補到當天 00:00 UTC 後，替影子跟跑每個槽位記一次帳（純模擬，不下單）。要和上一個排程一起裝 | `.venv\Scripts\python.exe -B tools\shadow_daily_tick.py --install-task`（加 `--print-only` 只看指令、不註冊） |
 | `CatOS-Portfolio-Daemon`（進階，先看下面的說明） | 組合每日調倉的獨立排程行程 | `.venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task` |
 | `CatOS-DemoBot-Guardian-5m`、`CatOS-DemoBot-Autostart-5m`、`CatOS-DemoBot-Run` | 單幣模擬盤 Bot 的監看與自動接續 | 目前沒有註冊指令，要照 README「OKX 模擬盤」的排程表在工作排程器手動建立 |
 
