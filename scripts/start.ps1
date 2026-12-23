@@ -2,24 +2,33 @@
 param(
     [switch]$NoBrowser,
     [switch]$Rebuild,
+    [ValidateRange(1024, 65535)][int]$Port = 8770,
     [ValidateRange(5, 300)][int]$TimeoutSeconds = 40
 )
 
 # One command for the whole app: create the virtual environment, install the pinned
 # requirements, build the React UI when it is missing or stale, then run CatOS on
-# http://127.0.0.1:8770/ in this window. Ctrl+C stops it.
+# http://127.0.0.1:8770/ in this window (another port: start.bat -Port 8771). Ctrl+C stops it.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $root 'frontend\cat-os-vite'
-$url = 'http://127.0.0.1:8770'
+$url = "http://127.0.0.1:$Port"
 $server = $null
 
-function Get-Json($path) {
-    try { Invoke-RestMethod -Uri "$url$path" -TimeoutSec 2 } catch { $null }
+function Get-Json($path, $base = $url) {
+    try { Invoke-RestMethod -Uri "$base$path" -TimeoutSec 2 } catch { $null }
+}
+
+# Runs one slow setup step with its own output visible, then says how long it took.
+function Invoke-Step($title, [scriptblock]$action) {
+    Write-Host "== $title"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    & $action
+    Write-Host ('   done in {0:0} s' -f $watch.Elapsed.TotalSeconds)
 }
 
 function Test-PortOccupied {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse('127.0.0.1'), 8770)
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse('127.0.0.1'), $Port)
     $listener.Server.ExclusiveAddressUse = $true
     try { $listener.Start(); return $false } catch { return $true } finally { $listener.Stop() }
 }
@@ -37,22 +46,29 @@ function Find-Python {
 }
 
 try {
-    # 1. Python environment
     $venvPython = Join-Path $root '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $venvPython)) {
+        Write-Host 'First run: setting up CatOS. This took about 7 minutes on the test computer and can take longer'
+        Write-Host 'on a slow connection. Keep this window open; the steps below show their own progress.'
+    }
+
+    # 1. Python environment
     if (-not (Test-Path -LiteralPath $venvPython)) {
         $python = Find-Python
         $rest = @($python | Select-Object -Skip 1)
-        Write-Host 'Creating .venv ...'
-        & $python[0] @rest -m venv (Join-Path $root '.venv')
-        if ($LASTEXITCODE -ne 0) { throw "python -m venv failed: $LASTEXITCODE" }
+        Invoke-Step 'Creating the Python environment (.venv)' {
+            & $python[0] @rest -m venv (Join-Path $root '.venv')
+            if ($LASTEXITCODE -ne 0) { throw "python -m venv failed: $LASTEXITCODE" }
+        }
     }
     $stamp = Join-Path $root '.venv\.catos-requirements'
     $wanted = ((Get-FileHash (Join-Path $root 'requirements-http.txt')).Hash +
         (Get-FileHash (Join-Path $root 'requirements-research.txt')).Hash)
     if (-not (Test-Path -LiteralPath $stamp) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $wanted) {
-        Write-Host 'Installing Python requirements ...'
-        & $venvPython -m pip install --disable-pip-version-check -q -r (Join-Path $root 'requirements-http.txt')
-        if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE" }
+        Invoke-Step 'Installing Python packages (pip; "Installing collected packages" can stay still for minutes)' {
+            & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $root 'requirements-http.txt')
+            if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE" }
+        }
         Set-Content -LiteralPath $stamp -Value $wanted -Encoding ascii
     }
 
@@ -79,31 +95,39 @@ try {
             $uiWanted = (Get-FileHash -LiteralPath (Join-Path $ui 'package-lock.json')).Hash
             if (-not (Test-Path -LiteralPath $uiStamp) -or
                 ([string](Get-Content -LiteralPath $uiStamp -Raw)).Trim() -ne $uiWanted) {
-                Write-Host 'Installing UI packages (npm ci) ...'
-                & npm.cmd ci
-                if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                Invoke-Step 'Installing UI packages (npm ci)' {
+                    & npm.cmd ci
+                    if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                }
                 Set-Content -LiteralPath $uiStamp -Value $uiWanted -Encoding ascii
             }
-            Write-Host 'Building the UI ...'
-            & npm.cmd run build
-            if ($LASTEXITCODE -ne 0) { throw "npm run build failed: $LASTEXITCODE" }
+            Invoke-Step 'Building the UI' {
+                & npm.cmd run build
+                if ($LASTEXITCODE -ne 0) { throw "npm run build failed: $LASTEXITCODE" }
+            }
         } finally { Pop-Location }
     }
 
     # 3. Server: reuse a CatOS from this checkout, never stop an unknown port owner
+    # Only one CatOS may run on this computer, so a custom port also looks at the default one.
     $running = Get-Json '/api/research/version'
+    if (-not $running -and $Port -ne 8770) {
+        $running = Get-Json '/api/research/version' 'http://127.0.0.1:8770'
+        if ($running -and $running.workspace) { $url = 'http://127.0.0.1:8770' }
+        else { $running = $null }
+    }
     if ($running) {
         if (-not [string]::Equals([string]$running.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Port 8770 is serving another CatOS checkout ($($running.workspace)). It was not stopped."
+            throw "$url is serving another CatOS checkout ($($running.workspace)). It was not stopped."
         }
         Write-Host "CatOS is already running: $url/"
         if ($running.restart_required) { Write-Warning 'Its source changed since it started; stop it and run this again to load the update.' }
         if (-not $NoBrowser) { Start-Process "$url/" }
         exit 0
     }
-    if (Test-PortOccupied) { throw 'Port 8770 is in use by another program. It was not stopped.' }
+    if (Test-PortOccupied) { throw "Port $Port is in use by another program. It was not stopped. To use another port: start.bat -Port $(if ($Port -lt 65535) { $Port + 1 } else { 8770 })" }
 
-    $server = Start-Process -FilePath $venvPython -ArgumentList @('-B', '-m', 'catos.workspace_api') `
+    $server = Start-Process -FilePath $venvPython -ArgumentList @('-B', '-m', 'catos.workspace_api', '--port', $Port) `
         -WorkingDirectory $root -NoNewWindow -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $ready = $null

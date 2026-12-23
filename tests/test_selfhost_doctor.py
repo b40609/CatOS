@@ -78,7 +78,7 @@ class EnvironmentChecks(_Base):
         self.assertEqual(doctor.check_platform(self.probe()).status, doctor.OK)
         other = doctor.check_platform(self.probe(platform="linux"))
         self.assertEqual(other.status, doctor.FAIL)
-        self.assertIn("account_lock", other.fix)
+        self.assertIn("Windows", other.fix)
 
     def test_python_must_be_3_11_or_newer(self):
         self.assertEqual(doctor.check_python(self.probe(python_version=(3, 11, 0))).status, doctor.OK)
@@ -88,10 +88,38 @@ class EnvironmentChecks(_Base):
         missing = doctor.check_venv(self.probe())
         self.assertEqual((missing.status, "還沒有 .venv" in missing.detail), (doctor.WARN, True))
         _touch(self.repo / ".venv" / "Scripts" / "python.exe")
+        _touch(self.repo / "requirements-http.txt", b"fastapi==1.0\n")
         half = doctor.check_venv(self.probe())
         self.assertEqual((half.status, "還沒裝完" in half.detail), (doctor.WARN, True))
         _touch(self.repo / ".venv" / ".catos-requirements")
         self.assertEqual(doctor.check_venv(self.probe()).status, doctor.OK)
+
+    def install(self, name, version):
+        _touch(self.repo / ".venv" / "Lib" / "site-packages" / f"{name}-{version}.dist-info" / "METADATA",
+               f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n".encode())
+
+    def test_manual_pip_install_without_the_start_bat_stamp_is_ready(self):
+        _touch(self.repo / ".venv" / "Scripts" / "python.exe")
+        _touch(self.repo / "requirements-http.txt", b"# web\n-r requirements-research.txt\nFast_API==1.0  # pin\n")
+        _touch(self.repo / "requirements-research.txt", b"optuna==4.9.0\n")
+        self.install("fast-api", "1.0")
+        half = doctor.check_venv(self.probe())
+        self.assertEqual(half.status, doctor.WARN)
+        self.assertIn("optuna 沒裝", half.detail)
+        self.install("optuna", "4.9.0")
+        self.assertEqual(doctor.check_venv(self.probe()).status, doctor.OK)
+
+    def test_other_package_version_is_named(self):
+        _touch(self.repo / ".venv" / "Scripts" / "python.exe")
+        _touch(self.repo / "requirements-http.txt", b"mcp==2.0\n")
+        self.install("mcp", "1.0")
+        self.assertIn("mcp 版本是 1.0，要 2.0", doctor.check_venv(self.probe()).detail)
+
+    def test_the_real_requirement_files_are_understood(self):
+        for name in ("requirements-http.txt", "requirements-research.txt"):
+            _touch(self.repo / name, (REPO / name).read_bytes())
+        self.assertEqual({row.split()[0] for row in doctor._missing_packages(self.repo)},
+                         {"fastapi", "uvicorn", "httpx", "optuna", "tzdata", "mcp"})
 
     def test_unbuilt_interface_fails_only_without_node(self):
         self.assertEqual(doctor.check_frontend(self.probe()).status, doctor.FAIL)
@@ -570,6 +598,12 @@ class Port(_Base):
         asked = []
         doctor.check_port(self.probe(fetch_version=lambda url: asked.append(url) or ("closed", None)))
         self.assertEqual(asked, ["http://127.0.0.1:8770/api/research/version"])
+
+    def test_chosen_port_is_the_one_asked_and_an_occupied_one_gets_a_way_out(self):
+        asked = []
+        check = doctor.check_port(self.probe(port=8771, fetch_version=lambda url: asked.append(url) or ("other", None)))
+        self.assertEqual(asked, ["http://127.0.0.1:8771/api/research/version"])
+        self.assertIn("start.bat -Port 8772", check.fix)
 
 
 class WholeRun(_Base):

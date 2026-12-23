@@ -2,8 +2,10 @@
 
 import argparse
 import hashlib
+import json
 import os
 import socket
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -31,6 +33,7 @@ def _portfolio_owner_alert(title: str, body: str) -> dict:
     return res
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_PORT = 8770
 UI_DIST = ROOT / "frontend" / "cat-os-vite" / "dist"
 # Explicit types: Windows registry MIME lookups can label .js as text/plain, which
 # browsers refuse to run as a module script. Unlisted suffixes are not served.
@@ -406,11 +409,39 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
 
 
+def _port(value):
+    if not value.isascii() or not value.isdigit() or not 1024 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("must be a whole number from 1024 to 65535")
+    return int(value)
+
+
+def service_lock_path():
+    """One CatOS service per Windows user, whatever its port or folder.
+
+    The ledger and scheduler locks are per checkout. While 8770 was the only port it
+    also kept a second checkout from trading the same OKX account; with ``--port`` this
+    lock does. The environment variable is for isolated tests only.
+    """
+    override = os.environ.get("CATOS_SERVICE_LOCK")
+    return Path(override) if override else Path.home() / ".catos" / "workspace-service.lock"
+
+
+def catos_on(port):
+    """Does a CatOS already answer there? One GET to this computer, never through a proxy."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/workspace/version", timeout=5) as response:
+            return json.loads(response.read(65536)).get("contract") == "catos.workspace.v1"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="CatOS localhost app (UI, research and local-sim) on 127.0.0.1:8770")
-    parser.parse_args(argv)
-    port = 8770
+        description="CatOS localhost app (UI, research and local-sim) on 127.0.0.1")
+    parser.add_argument("--port", type=_port, default=DEFAULT_PORT,
+                        help=f"port on 127.0.0.1, 1024-65535 (default {DEFAULT_PORT})")
+    port = parser.parse_args(argv).port
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -420,7 +451,22 @@ def main(argv=None):
         listener.close()
         print(f"Port {port} already in use; no owner stopped or alternate port selected.")
         return 2
+    from catos_lite.process_lock import SingleInstanceLock, read_owner
+    lock = SingleInstanceLock(service_lock_path())
     try:
+        # An older CatOS on the default port does not hold the lock, so ask that port too.
+        if port != DEFAULT_PORT and catos_on(DEFAULT_PORT):
+            print(f"CatOS is already running on port {DEFAULT_PORT}; one per computer. It was not stopped.")
+            return 2
+        try:
+            acquired = lock.acquire(purpose=f"port {port}, {ROOT}")
+        except OSError as error:
+            print(f"Cannot open {lock.path} ({type(error).__name__}); CatOS was not started.")
+            return 2
+        if not acquired:
+            print("CatOS is already running "
+                  f"({read_owner(lock.path).get('purpose') or 'owner unknown'}); one per computer. It was not stopped.")
+            return 2
         import uvicorn
         print(f"CatOS http://127.0.0.1:{port}/")
         if not (UI_DIST / "index.html").is_file():
@@ -430,6 +476,7 @@ def main(argv=None):
             sockets=[listener])
     finally:
         listener.close()
+        lock.release()
     return 0
 
 

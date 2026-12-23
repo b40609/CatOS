@@ -257,7 +257,7 @@ export function buildDemoBotActionItems(params: {
       symbol: 'OKX Demo',
       brief: `無法讀取 /api/workspace/demo-bot（${demoBotError}）`,
       hero: { value: '讀取失敗', tone: 'warn' },
-      fact: `無法取得模擬盤 Bot 狀態（${demoBotError}），請確認 8770 服務與資料目錄可讀`,
+      fact: `無法取得模擬盤 Bot 狀態（${demoBotError}），請確認本機 CatOS 服務與資料目錄可讀`,
       metrics: [
         { label: '端點', value: '/api/workspace/demo-bot' },
         { label: '錯誤', value: demoBotError, tone: 'warn' },
