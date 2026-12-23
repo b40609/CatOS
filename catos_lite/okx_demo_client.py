@@ -108,6 +108,9 @@ class OkxDemoBroker:
         self._specs: dict[str, InstrumentSpec] = {}
         self._leverage_set: set[tuple[str, str, str]] = set()
         self._bound_store: DemoExecutionStore | None = None
+        # Called before every GET while set; raises to abandon a long read-only scan (Kill-Switch preemption).
+        # Never consulted for POST: an order that is about to be sent is not the place to bail out.
+        self.read_preempt: Callable[[], None] | None = None
 
     def bind_store(self, store: DemoExecutionStore | None) -> None:
         """Bind execution ledger so write-ahead order intents & fills are tracked atomically."""
@@ -126,15 +129,13 @@ class OkxDemoBroker:
             self._sleep(self._post_only_wait_s)
 
     def _request(
-        self,
-        method: str,
-        path: str,
-        params: dict[str, str] | None = None,
-        payload: dict[str, Any] | None = None,
+        self, method: str, path: str, params: dict[str, str] | None = None, payload: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoBrokerError(f"端點不在白名單：{method} {path}")
+        if method == "GET" and self.read_preempt is not None:
+            self.read_preempt()
         target = path + ("?" + urlencode(params) if params else "")
         body = json.dumps(payload, separators=(",", ":")) if payload is not None else ""
         # HARD INVARIANT: x-simulated-trading: 1 is unconditionally set on every request!

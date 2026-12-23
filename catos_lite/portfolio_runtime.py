@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -164,6 +164,10 @@ def _parse_iso(ts: Any) -> datetime | None:
         return datetime.strptime(str(ts), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except ValueError:
         return None
+
+
+class KillSwitchPreempted(Exception):
+    """Kill-Switch engaged during a read-only scan. Not a ``DemoBrokerError``: per-coin handlers must not eat it."""
 
 
 class PortfolioRuntime:
@@ -533,7 +537,27 @@ class PortfolioRuntime:
             check_tail_guard=self.check_tail_guard,
         )
 
+    def _raise_if_kill_switch(self) -> None:
+        try:
+            engaged = is_kill_switch_engaged(self.resolve_ks())
+        except Exception as exc:  # unreadable switch reads as engaged (fail-closed, same as the scheduler)
+            raise KillSwitchPreempted from exc
+        if engaged:
+            raise KillSwitchPreempted
+
     def check_tail_guard(self, *, wait: float = SCHEDULER_LOCK_WAIT_S, now_utc: datetime | None = None) -> dict[str, Any]:
+        """Tail guard that yields to the Kill-Switch.
+
+        2026-12-22: the scan is a dozen paced GETs (3 s and up, more per altcoin short) and repeats every tick
+        while a 4H bar is missing. An engage during the scan used to wait for all of it; now the scan is
+        abandoned at the next GET, before anything is ordered or saved, and the scheduler flattens at once.
+        """
+        try:
+            return self._check_tail_guard(wait=wait, now_utc=now_utc)
+        except KillSwitchPreempted:
+            return {"ok": False, "actions": [], "all_boundary_ready": False, "halted": False, "preempted": True}
+
+    def _check_tail_guard(self, *, wait: float, now_utc: datetime | None) -> dict[str, Any]:
         """B1 spec 2.2: check altcoin directional shorts & previously restricted coins for TAIL_RESTRICTED & 4H stop-loss.
 
         Enforces under ``exec_lock``:
@@ -543,7 +567,8 @@ class PortfolioRuntime:
           - per-instrument readiness & boundary tracking so timeouts/partial fills retry (B09);
           - provisional mark-price entry upgrades from trustworthy ``avg_px`` (B10).
         """
-        with self.exec_section("tail_guard_4h", wait=wait):
+        with self.exec_section("tail_guard_4h", wait=wait), ExitStack() as cleanup:
+            self._raise_if_kill_switch()  # before the first request; the lock wait above can be long
             now_dt = now_utc or datetime.now(UTC)
             now_s = _iso(now_dt)
             expected_boundary_ms = latest_closed_4h_boundary_ms(now_dt)
@@ -630,6 +655,9 @@ class PortfolioRuntime:
                 if isinstance(prev_tg, dict)
                 else {}
             )
+            # Only GETs (and gap log events) from here to the end of the scan loop: safe to abandon at any GET.
+            cleanup.callback(setattr, broker, "read_preempt", None)  # every exit, a reused broker included
+            broker.read_preempt = self._raise_if_kill_switch
             snap = broker.get_snapshot()
             owned = store.get_owned_positions_qty()
             held_vis = engine_visible_positions(owned, snap.positions_qty)
@@ -752,6 +780,10 @@ class PortfolioRuntime:
                 else:
                     closed_4h[inst_id] = bars
                     inst_states[inst_id] = "evaluated"
+
+            # Last look before orders; past this point the run finishes and saves what it sent.
+            self._raise_if_kill_switch()
+            broker.read_preempt = None
 
             stops = evaluate_alt_short_4h_stops(
                 dir_alt_shorts,

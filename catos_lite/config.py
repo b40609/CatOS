@@ -240,7 +240,7 @@ class LitePortfolioConfig:
                     f"策略方向倍率須介於 0.00x 至 {self.max_directional_multiplier}x 之間。"
                 )
             if self.single_coin_dir_cap_pct < D("5") or self.single_coin_dir_cap_pct > D("50"):
-                errors.append("單幣方向淨名目上限須介於 5% 至 50% 之間（推薦 25% 防單幣翻倍軋空）。")
+                errors.append("單幣方向淨名目上限須介於 5% 至 50% 之間（預設 20%，防單幣翻倍軋空）。")
             if self.disaster_daily_loss_pct < D("10") or self.disaster_daily_loss_pct > D("40"):
                 errors.append("極端日損停新增防線須介於 10% 至 40%（推薦 20%，避免 -10% 過早割肉）。")
             if self.hard_daily_loss_pct < D("15") or self.hard_daily_loss_pct > D("50"):

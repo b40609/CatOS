@@ -1831,8 +1831,8 @@ class PortfolioScheduler:
                 )
             return f"emergency:{reason}:error"
 
-    def tick(self, now_utc: datetime | None = None) -> str | None:
-        """One scheduler step. Returns what it did (for tests)."""
+    def tick(self, now_utc: datetime | None = None, *, _preempt_retried: bool = False) -> str | None:
+        """One scheduler step. Returns what it did (for tests). ``_preempt_retried`` marks the single restart below."""
         now = now_utc or _now_utc()
         instances = self.get_instances()
         st = self.state()
@@ -2079,6 +2079,11 @@ class PortfolioScheduler:
                 did = self._run_emergency(
                     self.state(), now, "hard_daily_loss_latched", engage=bool(risk.get("newly_hard_latched"))
                 )
+        # The account read above takes seconds: look at the lock again before starting the tail guard scan.
+        preempted = False
+        if lock_reason is None:
+            lock_reason = self._lock_reason()
+            preempted = lock_reason is not None and not (did or "").startswith("emergency:")
         # B1 spec 2.2: run 4H closed-bar altcoin-short stop & delisting/funding-interval scan once per 4H close.
         if self.check_tail_guard is not None and lock_reason is None:
             alt_shorts = directional_alt_short_qty(instances, owned) if owned else {}
@@ -2092,29 +2097,38 @@ class PortfolioScheduler:
                         tg_res = self.check_tail_guard()
                         st = self.state()
                         res_d = tg_res if isinstance(tg_res, dict) else {}
-                        ready = bool(res_d.get("all_boundary_ready", True)) and not bool(res_d.get("halted"))
-                        if ready:
-                            st["last_tail_guard_4h_ms"] = boundary_ms
-                            st.pop("tail_guard_error", None)
-                        else:
-                            st["tail_guard_error"] = (
-                                f"retry_pending: halted={bool(res_d.get('halted'))}"
-                                f" states={res_d.get('inst_states') or {}}"
-                            )[:300]
-                        st["last_tail_guard_at"] = _iso(now)
-                        self._save(st)
-                        actions = list(res_d.get("actions") or [])
-                        if actions:
-                            self._notify(
-                                "CatOS 模擬盤：山寨空頭尾部防線觸發",
-                                f"已處理 {len(actions)} 筆（{', '.join(str(a.get('inst_id')) for a in actions[:4])}）。",
-                            )
-                        did = did or (f"tail_guard:{len(actions)}" if ready else "tail_guard:retry")
+                        preempted = bool(res_d.get("preempted"))
+                        if not preempted:
+                            ready = bool(res_d.get("all_boundary_ready", True)) and not bool(res_d.get("halted"))
+                            if ready:
+                                st["last_tail_guard_4h_ms"] = boundary_ms
+                                st.pop("tail_guard_error", None)
+                            else:
+                                st["tail_guard_error"] = (
+                                    f"retry_pending: halted={bool(res_d.get('halted'))}"
+                                    f" states={res_d.get('inst_states') or {}}"
+                                )[:300]
+                            st["last_tail_guard_at"] = _iso(now)
+                            self._save(st)
+                            actions = list(res_d.get("actions") or [])
+                            if actions:
+                                self._notify(
+                                    "CatOS 模擬盤：山寨空頭尾部防線觸發",
+                                    f"已處理 {len(actions)} 筆（{', '.join(str(a.get('inst_id')) for a in actions[:4])}）。",
+                                )
+                            did = did or (f"tail_guard:{len(actions)}" if ready else "tail_guard:retry")
                     except Exception as exc:
                         LOG.warning("portfolio tail guard check failed", exc_info=True)
                         st = self.state()
                         st["tail_guard_error"] = (str(exc) or type(exc).__name__)[:300]
                         self._save(st)
+        if preempted:
+            # Locked since the tick began: start it over so the flatten runs now, not after another tick interval
+            # (30 s embedded, 5 s daemon). Once only, and outside the ``try`` above so its errors reach the caller.
+            if not _preempt_retried:
+                return self.tick(now_utc, _preempt_retried=True) or did
+            LOG.warning("tail guard preempted again after a restart; leaving it to the next tick")
+            return did or "tail_guard:preempted"
         return did
 
     def public_status(self, instances: dict[str, dict[str, Any]], now_utc: datetime | None = None) -> dict[str, Any]:

@@ -4,7 +4,7 @@
  */
 
 export interface PresetProfile {
-  id: "steady" | "recommended" | "aggressive" | string;
+  id: "demo_first_1x" | "demo_step_1_5x" | "steady" | "recommended" | "aggressive" | string;
   label: string;
   summary: string;
   td_mode: "cross" | "isolated" | string;
