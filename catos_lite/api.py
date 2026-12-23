@@ -760,6 +760,8 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=500, detail=f"撤銷寫入失敗：{exc}") from exc
 
     @router.get("/demo/history")
     def portfolio_demo_history() -> dict[str, Any]:
@@ -1346,6 +1348,7 @@ def mount_portfolio_routes(
                         project_root=root,
                         work_dir=runtime.work_dir,
                         data_dir=runtime.data_dir,
+                        approval_ledger=StrategyApprovalLedger(runtime.resolve_approvals()),
                     )
                 )
             return shadow_engine_box[0]
@@ -1363,7 +1366,10 @@ def mount_portfolio_routes(
                 nav = D(req.base_nav_usdt)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="無效的 base_nav_usdt 數值。") from exc
-            eng.bootstrap_default_roster(base_nav_usdt=nav)
+            try:
+                eng.bootstrap_default_roster(base_nav_usdt=nav)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             return eng.public_status()
 
     @router.post("/shadow-follow/tick")

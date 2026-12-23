@@ -34,6 +34,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .risk import apply_total_short_cap
+from .shadow_data import check_bar_freshness
 from .strategies import ALL_10_SWAPS, TargetAllocation
 from .strategy_approval import StrategyApprovalLedger, _ast_static_audit
 from .tail_guard import apply_alt_short_cap, is_alt_swap
@@ -332,6 +333,23 @@ def verify_folder_slot_integrity(
     manifest_sha = _sha256_bytes(manifest_bytes)
     source_sha = _sha256_bytes(source_bytes)
 
+    # Compared before anything is parsed: whatever an edit did to the files, the answer is "not what was registered".
+    for name, pinned, actual, reason in (
+        ("strategy.py", slot.pinned_source_sha256, source_sha, "source_hash_mismatch"),
+        ("strategy.json", slot.pinned_manifest_sha256, manifest_sha, "manifest_hash_mismatch"),
+    ):
+        if pinned and actual != pinned:
+            return FolderIntegrityReport(
+                ok=False,
+                reason=reason,
+                folder=slot.folder,
+                source_sha256=source_sha,
+                manifest_sha256=manifest_sha,
+                source_path=source_path,
+                manifest_path=manifest_path,
+                issues=(f"{name} 雜湊已變動（預期 {pinned[:12]}，實際 {actual[:12]}）。",),
+            )
+
     try:
         manifest = json.loads(manifest_bytes.decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -390,39 +408,6 @@ def verify_folder_slot_integrity(
             source_path=source_path,
             manifest_path=manifest_path,
             issues=tuple(ast_issues),
-        )
-
-    if slot.pinned_source_sha256 and source_sha != slot.pinned_source_sha256:
-        return FolderIntegrityReport(
-            ok=False,
-            reason="source_hash_mismatch",
-            folder=slot.folder,
-            strategy_id=strategy_id,
-            version=version,
-            entry_class=entry_class,
-            lookback=lookback,
-            defaults=defaults,
-            source_sha256=source_sha,
-            manifest_sha256=manifest_sha,
-            source_path=source_path,
-            manifest_path=manifest_path,
-            issues=(f"strategy.py 雜湊已變動（預期 {slot.pinned_source_sha256[:12]}，實際 {source_sha[:12]}）。",),
-        )
-    if slot.pinned_manifest_sha256 and manifest_sha != slot.pinned_manifest_sha256:
-        return FolderIntegrityReport(
-            ok=False,
-            reason="manifest_hash_mismatch",
-            folder=slot.folder,
-            strategy_id=strategy_id,
-            version=version,
-            entry_class=entry_class,
-            lookback=lookback,
-            defaults=defaults,
-            source_sha256=source_sha,
-            manifest_sha256=manifest_sha,
-            source_path=source_path,
-            manifest_path=manifest_path,
-            issues=(f"strategy.json 雜湊已變動（預期 {slot.pinned_manifest_sha256[:12]}，實際 {manifest_sha[:12]}）。",),
         )
 
     approval_id: str | None = None
@@ -495,7 +480,7 @@ def validate_closed_candles(
     lookback: int,
     now_ms: int | None = None,
 ) -> tuple[bool, str, list[Candle]]:
-    """Enforce closed-bar filtering, monotonic no-gap continuity, and lookback depth."""
+    """Enforce closed-bar filtering, freshness, monotonic no-gap continuity, and lookback depth."""
     if timeframe not in TIMEFRAME_MS:
         return False, f"unsupported_timeframe:{timeframe}", []
     tf_ms = TIMEFRAME_MS[timeframe]
@@ -525,6 +510,10 @@ def validate_closed_candles(
     need = max(1, int(lookback))
     if len(dedup) < need:
         return False, f"insufficient_bars:{len(dedup)}<{need}", []
+
+    stale = check_bar_freshness(dedup[-1].open_time_ms + tf_ms, tf_ms, cutoff)
+    if stale is not None:
+        return False, stale, []
 
     # Trim to bounded window (at most MAX_LOOKBACK_BARS)
     window = dedup[-min(len(dedup), max(need, min(MAX_LOOKBACK_BARS, need + 24))):]

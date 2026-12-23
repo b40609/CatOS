@@ -412,7 +412,9 @@ class SchedulerModeTests(unittest.TestCase):
         self.assertIn("-MultipleInstances IgnoreNew", cmd)
         self.assertIn("-ExecutionTimeLimit ([TimeSpan]::Zero)", cmd)
         self.assertIn("-LogonType Interactive", cmd)
-        self.assertIn("-LogonType S4U", build_install_task_ps(REPO, logon_type="s4u"))
+        s4u = build_install_task_ps(REPO, logon_type="s4u")
+        self.assertIn("-LogonType S4U -RunLevel Limited", s4u)
+        self.assertNotIn("Highest", s4u)
         with self.assertRaises(ValueError):
             build_install_task_ps(REPO, logon_type="service")
         out = subprocess.run(

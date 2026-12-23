@@ -1171,7 +1171,9 @@ TASK_NAME = "CatOS-IntelRadar-Scan-5m"
 def build_install_task_ps(repo: Path, *, task_name: str = TASK_NAME, logon_type: str = "interactive",
                           interval_minutes: int = 5) -> str:
     """One-line PowerShell that registers the windowless scanner task (same pattern as the soak guard).
-    interactive = runs while the user is logged on (no admin needed); s4u = also when logged off (needs UAC)."""
+    interactive = runs while the user is logged on (no admin needed); s4u = also when logged off (needs UAC to
+    register). Both run at RunLevel Limited: the repo is writable without elevation, so an elevated task would
+    hand admin rights to anything that can edit these files."""
     if logon_type not in ("interactive", "s4u"):
         raise ValueError(f"unsupported logon_type: {logon_type}")
     mins = max(1, min(60, int(interval_minutes)))
@@ -1179,7 +1181,7 @@ def build_install_task_ps(repo: Path, *, task_name: str = TASK_NAME, logon_type:
     pyw = str(Path(repo).resolve() / ".venv" / "Scripts" / "pythonw.exe").replace("'", "''")
     tn = task_name.replace("'", "''")
     first = "New-ScheduledTaskTrigger -AtStartup" if logon_type == "s4u" else "New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME"
-    principal = ("-LogonType S4U -RunLevel Highest" if logon_type == "s4u" else "-LogonType Interactive -RunLevel Limited")
+    principal = ("-LogonType S4U -RunLevel Limited" if logon_type == "s4u" else "-LogonType Interactive -RunLevel Limited")
     return (
         "$ErrorActionPreference = 'Stop'; "
         f"$a = New-ScheduledTaskAction -Execute '{pyw}' "

@@ -57,6 +57,8 @@ SCHEDULER_MODE_ENV, DAEMON_TASK = "CATOS_PORTFOLIO_SCHEDULER_MODE", "CatOS-Portf
 TASKS = {
     "CatOS-Portfolio-SoakGuard-10m": r".venv\Scripts\python.exe tools\portfolio_soak_guard.py --install-task",
     "CatOS-IntelRadar-Scan-5m": r".venv\Scripts\python.exe -m catos.intel_radar install-task",
+    "CatOS-Shadow-ArchiveUpdate": r".venv\Scripts\python.exe tools\shadow_archive_update.py --install-task",
+    "CatOS-Shadow-DailyTick": r".venv\Scripts\python.exe tools\shadow_daily_tick.py --install-task",
     "CatOS-Portfolio-Daemon": r".venv\Scripts\python.exe -m catos_lite.portfolio_daemon install-task",
     "CatOS-DemoBot-Guardian-5m": "見 README「OKX 模擬盤」的排程表",
     "CatOS-DemoBot-Autostart-5m": "見 README「OKX 模擬盤」的排程表",

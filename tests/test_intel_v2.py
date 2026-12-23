@@ -420,7 +420,9 @@ class CardStateMachineTests(unittest.TestCase):
         self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 10)", cmd)
         self.assertIn("-LogonType Interactive", cmd)
         self.assertIn("-Minutes 5)", cmd)
-        self.assertIn("-LogonType S4U", ir.build_install_task_ps(Path("C:/dev/CatOS"), logon_type="s4u"))
+        s4u = ir.build_install_task_ps(Path("C:/dev/CatOS"), logon_type="s4u")
+        self.assertIn("-LogonType S4U -RunLevel Limited", s4u)
+        self.assertNotIn("Highest", s4u)
         with self.assertRaises(ValueError):
             ir.build_install_task_ps(Path("C:/x"), logon_type="system")
 
