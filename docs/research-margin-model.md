@@ -134,7 +134,7 @@
 - 位置：`data/okx/<instId>/position-tiers/okx-<instid>-position-tiers-cross-<UTC 時間>.json`（git 忽略），由 `tools/fetch_okx_candles.py --position-tiers` 抓取、`catos.research_datasets.write_position_tiers` 寫入，內容是 OKX 原始回應加上端點、參數與抓取時間。
 - 雜湊：整個檔案的 sha256。研究端每次載入都重新計算並核對欄位，有疑問就不用（fail-closed）。本機有多份快照時用抓取時間最新的一份。
 - 沒有放進既有資料集的 manifest：既有 manifest 的欄位與端點清單是固定的，改了會讓四份已抓的資料集全部驗證失敗；而且檔位是「現在」的快照，和 K 線區間無關，同一份快照適用該合約的所有資料集。
-- 授權：只限 BTC-USDT-SWAP（工具與資料層都寫死），沿用同一套節流、請求上限與存放規則（`AGENTS.md` 授權紀錄 2026-11-11）。
+- 授權：只限 BTC-USDT-SWAP（工具與資料層都寫死），沿用同一套節流、請求上限與存放規則（`docs/maintainer-authorizations.md` 2026-11-11）。
 
 ## 6. 實作、驗收與實測（2026-11-12）
 

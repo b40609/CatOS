@@ -2,6 +2,9 @@
 
 更新：2026-12-22。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **2026-12-23 上架文件草稿（分支 `t3/open-source-launch-docs`，草稿 PR，只改文件）**：新增風險說明、Builder Code 揭露、代理使用說明、版本與發布方案、`CHANGELOG.md`；維護者授權紀錄從 `AGENTS.md` 移到 `docs/maintainer-authorizations.md`，「先問再做」「紅線」「INVARIANTS」沒有改。
+  - 待維護者定案：Builder Code 的揭露文字、第一個公開版的版本號（建議 `v0.5.0-beta.1`）。
+  - 待辦（要改程式，這輪沒動）：介面補上分潤揭露（位置在 `docs/builder-code.md`）；`demo --help` 列出 `bot`、`rearm`、`protection-check`；`catos_lite/api.py:108` 的說明還寫「絕不於急跌底部市價全平」，和 30% 全平線不一致。
 - **2026-12-23 低風險策略研究（分支 `t3/low-risk-strategy-research`，草稿 PR；未合併、未經獨立驗收）**：11 個候選沒有一個完全過關。建議先做「活期／USDG／季度鎖利」的唯讀監看，不寫自動下單；三幣收租 9% 建議先擱著（待使用者決定）。結論與淘汰原因見 [`docs/reports/2026-12-23-低風險策略研究.md`](reports/2026-12-23-低風險策略研究.md)。
 
 - **2026-12-22 開源試用前修正（分支 `t3/open-source-demo-safety-fixes`，草稿 PR；未合併、未部署、未經獨立驗收）**：第一版範圍是模擬盤與 OKX 模擬盤，不含實盤。

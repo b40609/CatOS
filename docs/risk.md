@@ -6,7 +6,7 @@
 
 ## 啟用與資料來源
 
-建立 `LocalSupervisor` 時傳入 `risk_limits=risk.Limits()`，預設槓桿上限 `Decimal("3.0")`、單幣預算占比 `Decimal("0.50")`。參數只由 Supervisor 設定，不進入 Worker IPC。同一 DB 啟用後不得改回 fixture 模式；曝險 limits 仍固定。P5 新增 Soft／Hard 設定，預設 Decimal("0.10")／Decimal("0.20")，可透過下方 Supervisor 介面原子更新。
+建立 `LocalSupervisor` 時傳入 `risk_limits=risk.Limits()`，預設槓桿上限 `Decimal("1.0")`（2026-11-14 前是 `3.0`）、單幣預算占比 `Decimal("0.50")`。參數只由 Supervisor 設定，不進入 Worker IPC。同一 DB 啟用後不得改回 fixture 模式；曝險 limits 仍固定。P5 新增 Soft／Hard 設定，預設 Decimal("0.10")／Decimal("0.20")，可透過下方 Supervisor 介面原子更新。
 
 未傳入 `risk_limits` 保留 E 的離線 fixture 測試介面，預設仍拒絕有差額的目標。啟用 F 後拒絕任何非預設 `FixtureDecision`，裁決不採用 `fixture_budget`；該欄位只保留舊 DB 身分相容性。
 

@@ -2,6 +2,12 @@
 
 給用 AI Agent（Claude Code、Codex 等）輔助開發策略的量化交易者：在自己電腦上把交易想法做成策略，用回測與滾動驗證檢查它扣掉成本後還剩多少，再放進受風控約束的模擬執行裡跑。全程只連 `127.0.0.1`。
 
+> **使用前先知道**
+>
+> - **不保證獲利，可能賠光投入的資金。** 目前只能跑模擬，沒有實盤；模擬與回測的結果不代表未來績效。見[風險](#風險)與 [`docs/risk-disclosure.md`](docs/risk-disclosure.md)。
+> - **維護者有金錢利益。** 送到 OKX 的每張委託都帶維護者的 Builder Code，OKX 會依它把部分手續費分給維護者。見 [`docs/builder-code.md`](docs/builder-code.md)。
+> - **AI 代理要先問過你**才能核准、啟停、調倉、平倉、解鎖或 push。見 [`docs/using-ai-agents.md`](docs/using-ai-agents.md)。
+
 ![歷史回測頁：成本拆解與往返交易統計](docs/images/backtest.png)
 
 目前能做的：
@@ -10,9 +16,18 @@
 - **Agent 介面**：研究功能有 stdio MCP（`catos.research_mcp`），Agent 可以查策略目錄、送回測與優化、讀結果與報告。
 - **模擬執行**：Supervisor／Worker／風控／帳本在本機假交易所跑完整的「策略 → 意圖 → 風控 → 成交 → 帳務」流程。行情是固定的合成 K 線，用途是驗證這條管線，不是紙上交易。
 
-- **OKX 模擬盤**：核准過的策略在 OKX 模擬盤上逐根 K 線自己下單，Kill-Switch 與 Hard 日損會平倉（見「OKX 模擬盤」）。每張委託都帶維護者的 Builder Code，維護者會因此拿到 OKX 的分潤，說明在「[OKX 模擬盤](#okx-模擬盤)」一節開頭。
+- **OKX 模擬盤**：核准過的策略在 OKX 模擬盤上逐根 K 線自己下單，Kill-Switch 與 Hard 日損會平倉（見「OKX 模擬盤」）。每張委託都帶維護者的 Builder Code，說明在「[OKX 模擬盤](#okx-模擬盤)」一節開頭。
 
 還不能做的：實盤下單（維持程式層硬鎖）、在介面上直接編輯或上傳策略程式碼（請透過本機 `strategies/` 資料夾或 MCP 提交）。多策略多合約全倉組合（`catos_lite`）與本機介面核准並啟動模擬盤 Bot 均已上線；早期 v1 邊界說明見「[v1 不包含](#v1-不包含)」。
+
+## 風險
+
+完整說明見 [`docs/risk-disclosure.md`](docs/risk-disclosure.md)。最重要的幾點：
+
+- **合約會放大虧損**，不利的行情可能很快觸發強制平倉。停損觸發後以市價成交，實際虧損可能超過設定。
+- **倍率**：新安裝預設 `1.0x`。Paper 與組合設定最高可調到 `5.0x`，OKX 模擬盤的每個策略最高 `3.0x`。歷史回測的最大回撤在 `2.0x` 是 22.83%、`4.0x` 是 43.21%，未來可以更差。
+- **日損線兩套不同**：四大策略組合預設虧 20% 停止新增、虧 30% 全平；單幣 Bot 是 5% 與 10%。這些是觸發點，不是虧損上限。
+- **模擬盤不等於實盤**：成交、滑價、手續費與極端行情都不同，模擬盤賺錢不代表實盤也會賺。
 
 ## 快速開始
 
@@ -32,11 +47,11 @@ start.bat
 
 ### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
 
-啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）開箱即預設搭載經 4.92 年 OKX 真實歷史數據驗證的四大策略。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與滑桿；倍率越高，回檔也越大）：
+啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）開箱即預設搭載經 4.92 年 OKX 真實歷史數據驗證的四大策略。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與最高 `5.0x` 的滑桿，OKX 模擬盤的每個策略最高 `3.0x`；倍率越高，回檔也越大）：
 
 - **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：預設 `10%` 疊加、`Maker-Chase` 與跳漲成對縮倉保護。
 - **方向三核（共享全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
-- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`，與單幣模擬盤 Bot 完全隔離）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
 
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 
@@ -73,6 +88,8 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## v1 範圍
 
+這張表以 2026-11-04 驗收的單策略 v1 為主，後來補上了 OKX 模擬盤與研究的更新。四大策略組合不在表內，見上面的「開箱預設四大實證策略」。
+
 | 項目 | v1 實況 |
 | --- | --- |
 | 執行環境 | 僅 local-sim：`catos/fake_exchange.py` 合成撮合，固定模板 8 根＋2 根預熱的合成 15m K 線 |
@@ -86,7 +103,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## 平台與環境需求
 
-- **作業系統**：主要於 Windows 驗證。`catos/account_lock.py` 的 `AccountLock` 已支援 Windows `msvcrt` 與 POSIX `fcntl.flock`（Linux／macOS／WSL 沙箱亦已可執行 `local_sim_replay` 與 `LocalSupervisor` 隔離測試）；正式常駐與排程腳本（`start.bat`、Windows Task Scheduler）仍以 Windows 為主。
+- **作業系統**：主要於 Windows 驗證。`catos/account_lock.py` 的 `AccountLock` 已支援 Windows `msvcrt` 與 POSIX `fcntl.flock`（Linux／macOS／WSL 沙箱亦已可執行 `local_sim_replay` 與 `LocalSupervisor` 隔離測試）。但一鍵啟動（`start.bat`）、排程與安裝自檢只支援 Windows，整套安裝在 macOS、Linux 上沒有驗證過，請當作不支援。
 - **Python**：3.11 以上；本文件的驗證使用 `.venv`（2026-11-11：Python 3.14.6；2026-11-04：3.12.10）。執行與儲存底座只有 Python 與 SQLite（WAL），不使用 Docker、PostgreSQL、Redis。
 - **Node.js**：只用來建置與開發介面，執行時不需要。`frontend/cat-os-vite/package.json` 未宣告 `engines`；Vite 6 需要 Node 18 以上，本文件的驗證使用 Node 26.4.0（2026-11-04：24.19.0）。
 - **換行與策略雜湊**：策略製品的 sha256 直接算在檔案位元組上，`.gitattributes` 已固定所有文字檔為 LF。Windows 使用者請設 `git config core.autocrlf false`（本 repo 已含 `.gitattributes`，兩者擇一即可）；若工作樹被轉成 CRLF，`research_catalog`／`strategy_registry` 會以 `artifact_hash_mismatch` 拒絕載入策略，測試也會失敗。
@@ -121,7 +138,7 @@ npm --prefix frontend/cat-os-vite run build
 | --- | --- | --- |
 | CatOS（介面＋研究 API＋local-sim 控制面） | `127.0.0.1:8770` | `.venv/Scripts/python.exe -B -m catos.workspace_api` |
 | 前端 Vite 開發伺服器（改前端時用，熱更新，代理到 8770） | `127.0.0.1:8890` | `npm --prefix frontend/cat-os-vite run dev` |
-| 整合測試隔離埠 | `18870`／`18890` | 由 `tests/simulation_integration_test.mjs` 自行啟停，不碰 8770／8890 |
+| 整合測試隔離埠 | `18870`／`18890` | 由 `frontend/cat-os-vite/tests/simulation_integration_test.mjs` 自行啟停，不碰 8770／8890 |
 
 FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503 並說明怎麼建置，API 照常可用。`start-laptop-dev.bat`（呼叫 `scripts/start-laptop-dev.ps1`）是前端開發用：核對 8890 的前端身分並在未啟動時以 Vite 啟動後開瀏覽器，遇到不明 owner 不接管；該腳本本輪未執行驗證。
 
@@ -141,7 +158,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 
 1. 登入 OKX 網頁，切到「模擬交易」，在 API 管理裡建立一把新的 API 金鑰。
 2. 權限勾「讀取」和「交易」，**不要勾「提幣」**。密碼（passphrase）自己設一組記下來。
-3. 在模擬交易的設定裡，持倉模式選「單向持倉」，帳戶模式選「單幣種保證金」或「跨幣種保證金」。
+3. 在模擬交易的設定裡，持倉模式選「單向持倉」，帳戶模式選「單幣種保證金」。四大策略組合只接受這個模式；只跑單幣 Bot 時，「跨幣種保證金」也可以。
 4. 在 `C:\Users\<你的帳號>\.catos\` 建立 `okx-demo.json`（資料夾不存在就自己建），內容照下面填，存成 UTF-8：
 
 ```json
@@ -157,6 +174,18 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 ```
 
 會印出模擬盤的總權益、USDT 可用、部位與掛單，以及帳戶設定能不能下單；數字應和 OKX 網頁上的模擬盤一致。出現 `50101` 表示用到了實盤金鑰，`50111`／`50113` 表示金鑰或密碼填錯。
+
+**`demo` 的子指令**
+
+`demo --help` 目前只列出 `status` 和 `first-order`，另外三個也能用，各自加 `--help` 看參數：
+
+| 指令 | 做什麼 | 會不會送單 |
+| --- | --- | --- |
+| `demo status` | 讀餘額、部位與掛單 | 不會 |
+| `demo first-order` | 買進最小張數再平掉 | 會 |
+| `demo bot --profile <檔案> --disaster-stop 10%` | 啟動單幣 Bot | 會 |
+| `demo rearm --reason "原因"` | 解除單幣 Bot 的 Soft 日損鎖定 | 不會，但會恢復加倉 |
+| `demo protection-check` | 用最小單實測保底停損 | 會 |
 
 **第一張單**
 
@@ -179,7 +208,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 .venv/Scripts/python.exe -m catos.cli strategy approve --strategy core-tsmom-1d --version v1 --sha256 afabb68902fcdad88200cf1012b669e4f17f113106dd8b0482936b387061158c --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json
 ```
 
-2. 啟動（前景執行，視窗要開著；從 `C:\dev\CatOS` 執行，才會用到你的正式核准與 Kill-Switch）：
+2. 啟動（前景執行，視窗要開著；在你 `git clone` 下來的 CatOS 資料夾執行，才會用到你的正式核准與 Kill-Switch）：
 
 ```bash
 .venv/Scripts/python.exe -m catos.cli demo bot --profile catos/deployment_profiles/core-tsmom-1d-btc-5k.json --disaster-stop 10%
@@ -191,7 +220,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 - 每天（台北時間）第一次讀到的權益是當天的虧損基準，記在 `~/.catos/okx-demo-accounts/`（每個 OKX 帳戶一份，同一天重啟或換 `--output-root` 都沿用；這份紀錄不見或壞掉時 Bot 拒絕啟動，要重來只能由你本人連同旁邊的 `.lock` 一起刪掉）。有部位時每分鐘看一次帳戶，不必等 K 線收盤。
 - 虧 5%（Soft）：停止加倉，只能減倉；策略要反手時只平掉原部位、不開反向（保底停損還沒確認、曝險額度不夠時也一樣）。重啟、跨日都不會自己解除，要你本人執行 `.venv/Scripts/python.exe -m catos.cli demo rearm --reason "原因"` 並輸入「解除」。
 - 虧 10%（Hard）：自動清倉並停止，同時觸發 Kill-Switch（紀錄的來源是「模擬盤 Bot」），解除前任何 run 都不能啟動。
-- Kill-Switch（介面右上角或 `python -m catos.cli kill engage`）：Bot 在 1 秒內鎖住，用只減倉的市價單平倉到 0 再停止。清倉途中讀 OKX 失敗會重試約 2 分鐘；還是失敗就停下、結束碼 2，並提示你到 OKX 網頁手動平倉。清倉單送出時遇到網路錯誤：每張只減倉單都帶 OKX 的請求期限（`expTime`，伺服器時間 5 秒），過了期限再 10 秒還查不到，就證明 OKX 沒收到，Bot 再送一張新的只減倉單；讀不到 OKX 伺服器時間、或程式重啟後無法證明時，照舊停下、不重送。開倉與加倉的單狀態不明時一律停下、不重送。**Bot 停著時按 Kill 不會平倉**，要自己到 OKX 網頁平倉。
+- Kill-Switch（介面右上角或 `python -m catos.cli kill engage --reason "原因"`）：Bot 在 1 秒內鎖住，用只減倉的市價單平倉到 0 再停止。清倉途中讀 OKX 失敗會重試約 2 分鐘；還是失敗就停下、結束碼 2，並提示你到 OKX 網頁手動平倉。清倉單送出時遇到網路錯誤：每張只減倉單都帶 OKX 的請求期限（`expTime`，伺服器時間 5 秒），過了期限再 10 秒還查不到，就證明 OKX 沒收到，Bot 再送一張新的只減倉單；讀不到 OKX 伺服器時間、或程式重啟後無法證明時，照舊停下、不重送。開倉與加倉的單狀態不明時一律停下、不重送。**Bot 停著時按 Kill 不會平倉**，要自己到 OKX 網頁平倉。
 - 部位對不上、帳戶出現別的部位或掛單、委託狀態不明、K 線斷掉都會停下並寫明原因，不重送、不接管。讀 OKX 短暫失敗會先退避重試幾次。
 - Ctrl+C 或在紀錄資料夾建立 `stop.request`：停止，**部位留著不平**；用同一個指令重開會接續。
 - 紀錄在 `outputs/okx-demo-bot/<run_id>/`：`events.jsonl`（每根 K 線、成交、風控）、`status.json`、`fills.json`、帳本 `state.sqlite3`；接續的 run 寫在同一個資料夾，`manifest.json` 的 `resumes` 記每次接續。
@@ -199,7 +228,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 - 帳戶裡有不是 Bot 掛的條件單、止盈止損、計畫或追蹤委託，一律當成陌生委託：不啟動，或在跑的 Bot 停下。
 - 本機介面已提供「啟用模擬盤／停止 Bot／撤銷核准」流程，並與 CLI 共用同一份雜湊鏈核准檔（加併發檔案鎖）。
 
-**沒人看著的時候：監看、告警、自動接續**（Windows 工作排程器，三個排程都用你的帳號、登入後才會跑）
+**沒人看著的時候：監看、告警、自動接續**（Windows 工作排程器；排程用你的帳號，預設登入後才會跑）
 
 | 排程 | 做什麼 |
 | --- | --- |
@@ -232,7 +261,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 
 ## 研究資料
 
-抓取需要授權（AGENTS.md：採集不因工作包自動授權）。2026-11-04 已授權的範圍是 BTC-USDT-SWAP、15m、90 天，只呼叫三個公開端點。另一台機器要用同一份資料時，以 `--end-ms` 重抓同一區間；資料集 id 相同，`candles.csv` 與 `funding.csv` 的雜湊應一致（`instrument.json` 可能因 OKX 更新欄位而不同）：
+資料要自己抓，只呼叫 OKX 三個公開端點，不用金鑰。由 AI 代理代抓時，要先問過你（`AGENTS.md`「先問再做」）。下面以 BTC-USDT-SWAP、15m、90 天為例。另一台機器要用同一份資料時，以 `--end-ms` 重抓同一區間；資料集 id 相同，`candles.csv` 與 `funding.csv` 的雜湊應一致（`instrument.json` 可能因 OKX 更新欄位而不同）：
 
 ```bash
 .venv/Scripts/python.exe -B tools/fetch_okx_candles.py --inst-id BTC-USDT-SWAP --bar 15m --days 90 --end-ms 1793764800000
@@ -320,6 +349,8 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 
 ## v1 不包含
 
+這是 2026-11-04 v1 驗收當時的邊界，留作紀錄。之後已經做好的有：OKX 模擬盤下單與撤單、交易所端保底停損、模擬盤的 Kill-Switch 清倉、四大策略組合。現在仍然沒有的是實盤。
+
 - OKX Demo／Live 下單、撤單、帳戶修改與憑證載入；前端 demo／live 模式只回「未開放」。
 - 市場情報（Yaozi）：2026-11-11 拆成獨立專案，程式、測試與文件都不在本 repo；之後以獨立服務的方式接回來，不共用程式碼。
 - 策略覆盤：需要 Demo／實盤的成交與權益歷史；前端「策略覆盤」頁標示「v1 未啟用」，不顯示任何示範數字。
@@ -328,7 +359,11 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 
 ## 文件索引
 
-- `AGENTS.md`：專案規則、不變量、授權邊界與工作流程。
+- [`docs/risk-disclosure.md`](docs/risk-disclosure.md)：風險說明，使用前先讀。
+- [`docs/builder-code.md`](docs/builder-code.md)：Builder Code 與維護者分潤的揭露。
+- [`docs/using-ai-agents.md`](docs/using-ai-agents.md)：代理能做什麼、什麼要先問你、怎麼放寬。
+- [`CHANGELOG.md`](CHANGELOG.md)、[`docs/release-plan.md`](docs/release-plan.md)：更新紀錄，以及版本與發布方案（草案）。
+- `AGENTS.md`：給代理讀的專案規則、不變量與工作流程。維護者自己的授權紀錄在 `docs/maintainer-authorizations.md`，對其他人無效。
 - `docs/selfhost-install.md`：在自己的電腦安裝：需求、金鑰位置、組合歷史資料、排程與限制；`tools/selfhost_doctor.py` 是配套的唯讀自檢。
 - `docs/simulation-api-contract-draft.md`：local-sim 控制面投影 HTTP 契約與第 3／4 步、v1.1 實作紀錄。
 - `docs/next-steps.md`：v1 之後的候選工作包、建議順序與收尾雜項。
@@ -344,4 +379,4 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 
 ## 授權
 
-MIT License，見 `LICENSE`。本專案僅供研究與本機模擬，不構成投資建議，使用風險自負。
+MIT License，見 `LICENSE`。本專案僅供研究與模擬交易，不構成投資建議，不保證獲利，使用風險自負（[`docs/risk-disclosure.md`](docs/risk-disclosure.md)）。

@@ -1,12 +1,12 @@
 # 第 2 步：研究策略上 local-sim Bot 跑歷史重播（實作紀錄）
 
-2026-11-12 使用者對 `docs/step2-research-to-bot-proposal.md` 8 題回覆「完全同意建議」（授權原文見 `AGENTS.md` 授權紀錄）。本文件寫實作了什麼、怎麼用、限制與驗證。設計理由與業界比較見提案。
+2026-11-12 使用者對 `docs/step2-research-to-bot-proposal.md` 8 題回覆「完全同意建議」（授權原文見 `docs/maintainer-authorizations.md`）。本文件寫實作了什麼、怎麼用、限制與驗證。設計理由與業界比較見提案。
 
 > 一致性通過只證明部署路徑執行了和研究相同的決策；不證明成交模型接近真實交易所，不含資金費、保證金與強平，也不證明策略會獲利。
 
 ## 使用者要做的事：正式核准
 
-代理不得執行核准或撤銷（`AGENTS.md` 紅線）。在 `C:\dev\CatOS` 的終端機（要互動式終端機，管線輸入會被拒絕）：
+代理要先取得你的同意，才能代為核准或撤銷（`AGENTS.md`「先問再做」）。在 CatOS 資料夾的終端機（要互動式終端機，管線輸入會被拒絕）：
 
 ```
 .venv\Scripts\python.exe -m catos.cli strategy identity
