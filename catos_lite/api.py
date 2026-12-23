@@ -1273,8 +1273,11 @@ def mount_portfolio_routes(
             return {"ok": True, "health_monitor": updated}
 
     @router.get("/extensions")
-    def portfolio_extensions() -> dict[str, Any]:
+    def portfolio_extensions(request: Request) -> dict[str, Any]:
 
+        # The MCP client defaults to 8770; a service started on another port has to say so.
+        port = (request.scope.get("server") or (None, None))[1]
+        mcp_args = ["-B", "-m", "catos.research_mcp", *(["--port", str(port)] if port not in (None, 80, 8770) else [])]
         c = _ctx()
         demo_store = c["demo_store"]
         approval_ledger = c["approval_ledger"]
@@ -1318,7 +1321,7 @@ def mount_portfolio_routes(
             "approval_chain_ok": chain_ok,
             "agent_mcp": {
                 "strategies_dir": str(root / "strategies"),
-                "stdio_command": ".venv/Scripts/python.exe -B -m catos.research_mcp",
+                "stdio_command": " ".join([".venv/Scripts/python.exe", *mcp_args]),
                 "verify_cli_command": ".venv/Scripts/python.exe -m catos_lite verify-strategy <folder>",
                 "approval_gate_status": "operator_ui_enabled",
                 "approval_gate_note": "已開通「靜態 AST 檢核 → 雙跑冷重啟一致性驗證 → 本人輸入確認字核准／撤銷」完整流水線；候選策略與 OKX 憑證始終硬隔離，代理不得代按核准。",
@@ -1327,7 +1330,7 @@ def mount_portfolio_routes(
                         "mcpServers": {
                             "catos-research": {
                                 "command": ".venv/Scripts/python.exe",
-                                "args": ["-B", "-m", "catos.research_mcp"],
+                                "args": mcp_args,
                             }
                         }
                     },

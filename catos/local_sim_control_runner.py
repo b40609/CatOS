@@ -29,6 +29,10 @@ class KillLatchFailed(RuntimeError):
     """The switch fired but the ledger latch did not persist: a failure, not a clean stop."""
 
 
+def account_id(run_id):
+    return "sim-control-" + run_id
+
+
 def boundary(stop):
     if stop.is_set():
         raise Stopped()
@@ -84,10 +88,10 @@ async def run_case(directory, run_id, stop, emit, update, source_ok):
         bars = tuple(replace(bar, open_time_ms=anchor + i * config.timeframe_ms)
                      for i, bar in enumerate(raw[:BAR_COUNT + 3]))
         worker_config = ipc.WorkerConfig(config.contract, config.timeframe_ms, 2, STRATEGY_VERSION)
-        account_id = "sim-control-" + run_id
-        exchange = FakeExchange(account_id)
+        account = account_id(run_id)
+        exchange = FakeExchange(account)
         clock = FixtureClock(anchor)
-        supervisor = LocalSupervisor(directory / "state.sqlite3", account_id=account_id,
+        supervisor = LocalSupervisor(directory / "state.sqlite3", account_id=account,
             bot_id="sim-control-sma", config=worker_config, fixture_budget=Decimal("1000"),
             risk_limits=risk.Limits(), exchange=exchange, day_clock=clock,
             require_new_database=True)

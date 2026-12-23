@@ -655,7 +655,7 @@ export const researchApi = {
         } catch (err: any) {
           if (err instanceof ResearchApiError) throw err;
           if (err.name === 'AbortError') throw err;
-          throw new ResearchApiError(0, 'network_error', '無法連線至研究 API 服務 (127.0.0.1:8770)');
+          throw new ResearchApiError(0, 'network_error', '無法連線至本機研究 API 服務');
         }
       },
       { ttlMs: 30_000, force, signal },

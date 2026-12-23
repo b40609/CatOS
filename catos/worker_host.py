@@ -12,6 +12,7 @@ from catos import ipc
 
 STDERR_LIMIT = 8192
 STOP_TIMEOUT = 2
+STOP_ATTEMPTS = 5  # Up to 10 s in total; returns as soon as the exit is seen.
 
 
 class WorkerError(RuntimeError):
@@ -57,6 +58,7 @@ class WorkerHost:
         self._busy = False
         self._started = False
         self._closing = False
+        self._exit_unconfirmed = False
 
     async def _spawn(self):
         root = str(Path(__file__).resolve().parent.parent)
@@ -74,10 +76,13 @@ class WorkerHost:
         if self._pending is not None and not self._pending.done():
             self._pending.set_exception(WorkerError(self.failure))
         if self.process is not None and self.process.returncode is None:
-            try:
-                self.process.kill()
-            except ProcessLookupError:
-                pass
+            self._kill()
+
+    def _kill(self):
+        try:
+            self.process.kill()
+        except (ProcessLookupError, PermissionError):
+            pass  # Windows denies access to a child that is already exiting; _wait_exit decides.
 
     async def _stdout(self):
         try:
@@ -199,6 +204,21 @@ class WorkerHost:
         finally:
             self._busy = False
 
+    async def _wait_exit(self):
+        # Waiting in slices: when the event loop itself was stalled, the timer fires
+        # before the queued exit notification, although the child is already gone.
+        # The next slice lets the loop deliver it. Only an observed exit counts.
+        # After one full wait has failed, later closes of this worker check one slice.
+        for _ in range(1 if self._exit_unconfirmed else STOP_ATTEMPTS):
+            try:
+                await asyncio.wait_for(self.process.wait(), STOP_TIMEOUT)
+                return
+            except TimeoutError:
+                if self.process.returncode is not None:
+                    return
+        self._exit_unconfirmed = True
+        raise TimeoutError("worker exit not confirmed")
+
     async def close(self):
         self._closing = True
         if self._pending is not None and not self._pending.done():
@@ -206,11 +226,8 @@ class WorkerHost:
         try:
             if self.process is not None:
                 if self.process.returncode is None:
-                    try:
-                        self.process.kill()
-                    except ProcessLookupError:
-                        pass
-                await asyncio.wait_for(self.process.wait(), STOP_TIMEOUT)
+                    self._kill()
+                await self._wait_exit()
         finally:
             for task in self._tasks:
                 task.cancel()

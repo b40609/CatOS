@@ -6,12 +6,12 @@ looks; nothing is created, changed, started or stopped.
 
 - Credential files are checked for existence only. They are never opened.
 - The scheduled tasks are read with ``Get-ScheduledTask``; none is registered or run.
-- Port 8770 is probed with one GET of the version endpoint; nothing is bound.
+- The port (8770 unless ``--port``) is probed with one GET of the version endpoint; nothing is bound.
 
 Usage (repo root):
-    .venv/Scripts/python.exe -B tools/selfhost_doctor.py [--json] [--offline]
+    .venv/Scripts/python.exe -B tools/selfhost_doctor.py [--json] [--offline] [--port PORT]
 
-``--offline`` skips the two checks that leave this process (scheduled tasks, port 8770).
+``--offline`` skips the two checks that leave this process (scheduled tasks, port).
 
 Exit code: 0 nothing blocks a first start, 2 at least one check failed.
 
@@ -22,6 +22,7 @@ environment exists.
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
 import os
 import re
@@ -35,7 +36,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-BASE_URL = "http://127.0.0.1:8770"
+DEFAULT_PORT = 8770
 TAIPEI_OFFSET = timedelta(hours=8)
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
@@ -94,6 +95,7 @@ class Probe:
     which: object = shutil.which
     utc_offset: timedelta | None = None
     list_tasks: object = None   # () -> list[dict] | None (None: could not ask)
+    port: int = DEFAULT_PORT
     fetch_version: object = None  # (url) -> ("json", dict) | ("other", None) | ("closed", None)
 
     def env(self, name):
@@ -146,7 +148,7 @@ def check_platform(probe):
     if probe.platform == "win32":
         return Check("platform", OK, "作業系統", "Windows")
     return Check("platform", FAIL, "作業系統", f"{probe.platform}：目前只支援 Windows",
-                 "帳戶鎖用 Windows 的檔案鎖（catos/account_lock.py），一鍵啟動與排程也是 Windows 專用；"
+                 "一鍵啟動、排程與這支自檢只支援 Windows，整套安裝沒有在別的系統驗證過；"
                  "請在 Windows 10／11 上安裝。")
 
 
@@ -158,13 +160,47 @@ def check_python(probe):
                  "從 https://www.python.org/downloads/ 安裝 3.11 以上，再執行 start.bat。")
 
 
+def _missing_packages(repo):
+    """Pinned requirements the ``.venv`` lacks or has in another version; None when the list is unreadable.
+
+    Only package metadata is read; nothing is imported or run from the environment.
+    """
+    pins, files, seen = {}, ["requirements-http.txt"], set()
+    while files:
+        name = files.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            lines = (repo / name).read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            return None
+        for line in (raw.split("#", 1)[0].strip() for raw in lines):
+            if line.startswith("-r "):
+                files.append(line[3:].strip())
+            elif "==" in line:
+                package, _, version = line.partition("==")
+                pins[re.sub(r"[-_.]+", "-", package.strip()).lower()] = version.strip()
+    installed = {}
+    for found in importlib.metadata.distributions(path=[str(repo / ".venv" / "Lib" / "site-packages")]):
+        if found.metadata["Name"]:
+            installed[re.sub(r"[-_.]+", "-", found.metadata["Name"]).lower()] = found.version
+    return [f"{name} {'沒裝' if name not in installed else '版本是 ' + installed[name] + '，要 ' + version}"
+            for name, version in sorted(pins.items()) if installed.get(name) != version]
+
+
 def check_venv(probe):
     python = probe.repo / ".venv" / "Scripts" / "python.exe"
     stamp = probe.repo / ".venv" / ".catos-requirements"
     if not python.is_file():
         return Check("venv", WARN, "虛擬環境", "還沒有 .venv", "執行 start.bat，它會建立 .venv 並安裝套件。")
-    if not stamp.is_file():
-        return Check("venv", WARN, "虛擬環境", ".venv 在，但套件還沒裝完", "執行 start.bat 完成安裝。")
+    if not stamp.is_file():  # start.bat writes it; a manual `pip install` does not, so look at the packages
+        missing = _missing_packages(probe.repo)
+        if missing is None:
+            return Check("venv", WARN, "虛擬環境", "讀不到 requirements-http.txt，無法確認套件", "確認這是完整的 git checkout。")
+        if missing:
+            return Check("venv", WARN, "虛擬環境", f".venv 在，但套件還沒裝完（{'、'.join(missing)}）",
+                         r"執行 start.bat，或 .venv\Scripts\python.exe -m pip install -r requirements-http.txt。")
     return Check("venv", OK, "虛擬環境", ".venv 與套件已就緒")
 
 
@@ -341,17 +377,20 @@ def check_tasks(probe):
 
 
 def check_port(probe):
+    title = f"127.0.0.1:{probe.port}"
     if probe.fetch_version is None:
-        return Check("port", INFO, "127.0.0.1:8770", "未查詢")
-    kind, payload = probe.fetch_version(BASE_URL + "/api/research/version")
+        return Check("port", INFO, title, "未查詢")
+    kind, payload = probe.fetch_version(f"http://{title}/api/research/version")
     if kind == "closed":
-        return Check("port", OK, "127.0.0.1:8770", "沒有程式在用，可以啟動")
+        return Check("port", OK, title, "沒有程式在用，可以啟動")
     if kind == "json" and isinstance(payload, dict) and payload.get("workspace"):
         if _same_path(payload["workspace"], probe.repo):
-            return Check("port", OK, "127.0.0.1:8770", "CatOS 已經從這個資料夾啟動")
-        return Check("port", WARN, "127.0.0.1:8770", f"另一份 CatOS 正在用這個埠（{payload['workspace']}）",
+            return Check("port", OK, title, "CatOS 已經從這個資料夾啟動")
+        return Check("port", WARN, title, f"另一份 CatOS 正在用這個埠（{payload['workspace']}）",
                      "一台電腦只能跑一份；先到那個視窗按 Ctrl+C 停掉，再從這裡啟動。")
-    return Check("port", WARN, "127.0.0.1:8770", "被其他程式占用", "關掉占用 8770 的程式再啟動；CatOS 不會替你停掉它。")
+    other = probe.port + 1 if probe.port < 65535 else DEFAULT_PORT
+    return Check("port", WARN, title, "被其他程式占用",
+                 f"關掉占用它的程式，或換一個埠啟動：start.bat -Port {other}。CatOS 不會替你停掉它。")
 
 
 def check_timezone(probe):
@@ -426,10 +465,13 @@ def render(checks):
 def main(argv=None, *, probe=None):
     parser = argparse.ArgumentParser(description="Read-only first-run check for a self-hosted CatOS.")
     parser.add_argument("--json", action="store_true", help="print the checks as JSON")
-    parser.add_argument("--offline", action="store_true", help="skip the scheduled-task and port 8770 checks")
+    parser.add_argument("--offline", action="store_true", help="skip the scheduled-task and port checks")
+    parser.add_argument("--port", type=int, choices=range(1024, 65536), metavar="PORT", default=DEFAULT_PORT,
+                        help=f"port CatOS uses on this computer (default {DEFAULT_PORT})")
     args = parser.parse_args(argv)
     if probe is None:
-        probe = Probe() if args.offline else Probe(list_tasks=list_tasks_powershell, fetch_version=fetch_version)
+        probe = (Probe(port=args.port) if args.offline
+                 else Probe(port=args.port, list_tasks=list_tasks_powershell, fetch_version=fetch_version))
     checks = run_checks(probe)
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):

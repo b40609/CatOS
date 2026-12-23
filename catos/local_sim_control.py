@@ -11,9 +11,9 @@ import re
 import time
 import uuid
 
-from catos import kill_switch, risk
+from catos import account_lock, kill_switch, risk
 from catos import simulation_catalog as catalog
-from catos.local_sim_control_runner import run_case
+from catos.local_sim_control_runner import account_id, run_case
 from catos.local_sim_r4 import RUNTIME_FILES
 from catos.research_catalog import DEFAULT_REQUEST, files_hash, validate_request
 
@@ -212,7 +212,8 @@ class LocalSimControlService:
                     raise ValueError("invalid_timestamp")
             if run["control_state"] == "stopping" and run["stop_requested_at"] is None:
                 raise ValueError("missing_stop_timestamp")
-            for command in [run["request_id"], *run["stop_commands"]]:
+            recovered = run.get("recover_request_id")
+            for command in [run["request_id"], *run["stop_commands"], *([] if recovered is None else [recovered])]:
                 if not valid_id(command) or command in bindings:
                     raise ValueError("invalid_command_binding")
                 bindings.add(command)
@@ -282,6 +283,8 @@ class LocalSimControlService:
                 return "start", run["run_id"]
             if request_id in run["stop_commands"]:
                 return "stop", run["run_id"]
+            if request_id == run.get("recover_request_id"):
+                return "recover", run["run_id"]
         return None
 
     async def start(self, request_id, template_id):
@@ -360,6 +363,47 @@ class LocalSimControlService:
         self._save(runs, "service", "bots", "events")
         if self.active == run_id and self.stop_event is not None:
             self.stop_event.set()
+        return self.snapshot(run_id)
+
+    async def recover(self, run_id, request_id):
+        """The user releases a slot whose cleanup was never confirmed.
+
+        Never automatic, not even after a restart. The evidence is that nothing in
+        this process still runs the case and that its account lock is free, so no
+        Supervisor (this process or a leftover one) can still write that ledger. The
+        old ledger stays on disk untouched and the next run opens its own.
+        """
+        self._ready()
+        if not valid_id(request_id):
+            raise ControlError("invalid_command_contract", 422)
+        self.snapshot(run_id)
+        binding = self._binding(request_id)
+        if binding:
+            if binding != ("recover", run_id):
+                raise ControlError("request_id_conflict", 409)
+            return self.snapshot(run_id)
+        if self.runs[run_id]["control_state"] != "recovery_required":
+            raise ControlError("simulation_recovery_not_required", 409)
+        if self.active is not None or (self.task is not None and not self.task.done()):
+            raise ControlError("simulation_run_active", 409)
+        lock = account_lock.AccountLock(account_id(run_id))
+        try:
+            lock.acquire()
+        except account_lock.AccountBusy:
+            raise ControlError("simulation_ledger_in_use", 409) from None
+        except OSError:
+            raise ControlError("simulation_ledger_lock_unavailable") from None
+        try:
+            runs = deepcopy(self.runs)
+            record = runs[run_id]
+            record["recover_request_id"] = request_id
+            self._lifecycle(record, "recovery_confirmed", request_id=request_id, error=record["error"])
+            # "failed", never "completed": the original error stays as evidence.
+            self._transition(record, control_state="failed", cleanup_confirmed=True,
+                             finished_at=record["finished_at"] or now())
+            self._save(runs, "service", "bots", "events")
+        finally:
+            lock.close()
         return self.snapshot(run_id)
 
     def _lifecycle(self, record, kind, **values):

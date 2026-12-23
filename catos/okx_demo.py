@@ -820,8 +820,12 @@ def cli_main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_status = sub.add_parser("status", help="讀模擬盤的餘額、部位、掛單")
     p_status.add_argument("--inst", default=DEFAULT_INST)
-    p_first = sub.add_parser("first-order", help="下一張最小市價單再平掉，核對部位與餘額")
+    p_first = sub.add_parser("first-order", help="下一張最小市價單再平掉，核對部位與餘額（會送單）")
     p_first.add_argument("--inst", default=DEFAULT_INST, choices=[DEFAULT_INST])  # M1: one contract only
+    # Listed for --help only: these three were dispatched above, with their own options.
+    sub.add_parser("bot", add_help=False, help="在模擬盤上跑核准過的策略（會送單；參數見 demo bot --help）")
+    sub.add_parser("rearm", add_help=False, help="解除單幣 Bot 的 Soft 日損鎖定（只限你本人；見 demo rearm --help）")
+    sub.add_parser("protection-check", add_help=False, help="用最小單實測保底停損（會送單；見 demo protection-check --help）")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         # 輸出被導到檔案或管線時，Windows 預設用舊編碼，中文會變亂碼。

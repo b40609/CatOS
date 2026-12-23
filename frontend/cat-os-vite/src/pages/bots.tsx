@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useInspectorStore } from "@/state/inspectorStore";
 import { useCatStore } from "@/state/catStore";
 import { ACTIVE_STATES, type BotViewDTO } from "@/contracts";
-import { ACCOUNT_SOURCE_LABEL, BOT_STATE_LABEL, RISK_STATUS_META, useBotControls } from "@/components/catos/v0-bot-table";
+import { ACCOUNT_SOURCE_LABEL, BOT_STATE_LABEL, RECOVER_HINT, RISK_STATUS_META, useBotControls } from "@/components/catos/v0-bot-table";
 import { formatClock, formatDateTime, formatDecimal, formatRatioPct, formatTimeframe, shortId, toneOf } from "@/lib/format";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 
@@ -326,6 +326,14 @@ export function BotsContent() {
                           className="min-h-[36px] rounded-md border border-white/[0.12] bg-white/[0.04] hover:border-warn/50 hover:text-warn text-xs font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
                     {controls.busy ? "送出中…" : "停止 run（完成當前事件後停止）"}
                   </button>
+                ) : controls.canRecover(selectedBot) ? (
+                  <>
+                    <p className="text-t2 text-warn">{RECOVER_HINT}。</p>
+                    <button disabled={controls.busy !== null} onClick={() => void controls.recover(selectedBot)}
+                            className="min-h-[36px] rounded-md border border-white/[0.12] bg-white/[0.04] hover:border-warn/50 hover:text-warn text-xs font-semibold text-foreground transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                      {controls.busy ? "送出中…" : "確認釋放，之後可以重新啟動"}
+                    </button>
+                  </>
                 ) : (
                   <button disabled={!controls.canStart || controls.busy !== null} onClick={() => void controls.start(selectedBot)}
                           className="min-h-[36px] rounded-md border border-primary/50 bg-primary/10 hover:bg-primary/20 text-xs font-semibold text-primary transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">

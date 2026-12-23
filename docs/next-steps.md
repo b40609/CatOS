@@ -1,10 +1,15 @@
 # 下一步
 
-更新：2026-12-22。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
+更新：2026-12-23。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
+- **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：
+  - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認、或收尾本身被取消，都會先等進行中的寫入結束，再關帳本和帳戶鎖；停不掉的程序不重等一輪。
+  - 停在「待恢復」以前沒有出路，重開也一樣。新增 `POST /api/workspace/simulation/runs/{run_id}/recover` 與「策略中心 → 本機模擬盤」的「確認釋放」：只能由使用者觸發，先確認帳戶鎖沒人握著，再標成失敗並釋放。不自動恢復。
+  - `start.bat -Port`、`workspace_api --port`、`selfhost_doctor --port`；預設仍是 8770。新增 `~/.catos/workspace-service.lock`，同一個使用者只能跑一份 CatOS：以前靠固定埠擋住兩個資料夾同時對同一個 OKX 帳戶下單，現在靠這個鎖。
+  - 看門狗排程仍固定檢查 8770，換埠時不支援（寫在 `docs/selfhost-install.md`）。
 - **2026-12-23 上架文件草稿（分支 `t3/open-source-launch-docs`，草稿 PR，只改文件）**：新增風險說明、Builder Code 揭露、代理使用說明、版本與發布方案、`CHANGELOG.md`；維護者授權紀錄從 `AGENTS.md` 移到 `docs/maintainer-authorizations.md`，「先問再做」「紅線」「INVARIANTS」沒有改。
   - 待維護者定案：Builder Code 的揭露文字、第一個公開版的版本號（建議 `v0.5.0-beta.1`）。
-  - 待辦（要改程式，這輪沒動）：介面補上分潤揭露（位置在 `docs/builder-code.md`）；`demo --help` 列出 `bot`、`rearm`、`protection-check`；`catos_lite/api.py:108` 的說明還寫「絕不於急跌底部市價全平」，和 30% 全平線不一致。
+  - 待辦（要改程式，這輪沒動）：介面補上分潤揭露（位置在 `docs/builder-code.md`）與 `demo --help` 漏列子指令，兩項已在 12-23 試裝前修正補上；`catos_lite/api.py:108` 的說明還寫「絕不於急跌底部市價全平」，和 30% 全平線不一致。
 - **2026-12-23 低風險策略研究（分支 `t3/low-risk-strategy-research`，草稿 PR；未合併、未經獨立驗收）**：11 個候選沒有一個完全過關。建議先做「活期／USDG／季度鎖利」的唯讀監看，不寫自動下單；三幣收租 9% 建議先擱著（待使用者決定）。結論與淘汰原因見 [`docs/reports/2026-12-23-低風險策略研究.md`](reports/2026-12-23-低風險策略研究.md)。
 
 - **2026-12-22 開源試用前修正（分支 `t3/open-source-demo-safety-fixes`，草稿 PR；未合併、未部署、未經獨立驗收）**：第一版範圍是模擬盤與 OKX 模擬盤，不含實盤。
@@ -105,7 +110,7 @@
   - **M5／M6 文件紀錄如實更正**：更正下方兩處與事實不符之敘述（`b3ccdeb9` 曾改 `catos_lite/` 2 檔 `+4/-3` 事件呈現；00:37–00:40 重啟因 `dev-pause.lock` 未生效，SoakGuard 記錄到 1 次自動拉起與 1 次冷卻告警推播誤報）。
 
 - **CatOS v2（Swiss Noir）雙分支融合、正式扶正上線 `:8770` 與關閉臨時 `:18890`（2026-12-09，前端＋外圍唯讀／HTTP 傳輸層；註：合併提交 `418b501d` 自身未改 `catos_lite/`，但 12-08 範圍內 `b3ccdeb9` 曾改 `catos_lite/` 2 檔 `+4/-3` 僅事件呈現、未動下單與風控邏輯）**：
-  - **唯一正式前端定案**：將 `feat/ui-v2-swiss-noir`（`8f3bad11`，含 A2 浮島側欄預設、寶石語意色譜事件時間軸、頂欄去三橫桿＋「版面」文字標籤、通知告警中心對接 `/api/intel-v2/cards`、統一設定中心與唯讀 `/api/workspace/ops-status`）完整合併進 `main`（保留 `main` 的 GZip／`/assets/* immutable`／`/api/portfolio/instances` 弱 `ETag/304`、`sessionStorage` 0ms SWR、`G` 雙鍵與 `onPointerDown`）；`index.html` 與 `v2.html` 統一載入 `/src/v2/main.tsx`，正式扶正 v2 為 `http://127.0.0.1:8770/`（及 Tailscale `https://itri-pc.tailb1f9ce.ts.net:8770/`）唯一預設前端，並徹底關閉原臨時 `:18890` 唯讀預覽服。後續任何開發一律於 `main` 維護 v2，禁止再回頭修改舊版 v1 介面。
+  - **唯一正式前端定案**：將 `feat/ui-v2-swiss-noir`（`8f3bad11`，含 A2 浮島側欄預設、寶石語意色譜事件時間軸、頂欄去三橫桿＋「版面」文字標籤、通知告警中心對接 `/api/intel-v2/cards`、統一設定中心與唯讀 `/api/workspace/ops-status`）完整合併進 `main`（保留 `main` 的 GZip／`/assets/* immutable`／`/api/portfolio/instances` 弱 `ETag/304`、`sessionStorage` 0ms SWR、`G` 雙鍵與 `onPointerDown`）；`index.html` 與 `v2.html` 統一載入 `/src/v2/main.tsx`，正式扶正 v2 為 `http://127.0.0.1:8770/`唯一預設前端，並徹底關閉原臨時 `:18890` 唯讀預覽服。後續任何開發一律於 `main` 維護 v2，禁止再回頭修改舊版 v1 介面。
   - **V2 首屏深度瘦身與 CLS 打平**：將預設關閉的 `PersonalizationDrawer`、`V2CommandPalette`、`V2NotificationCenter`（抽離極輕量 `useNotificationAlertBadge.ts` 並動態載入次要守護 adapter）與 `V2AuditCard` 本機模擬分支全部改為按需 `lazy()`，`V2EnvDataScope` 動態載入 `showcase-instances`，並鎖定 `V2AllocationCard`（初值寬 490＋並排區 `min-h-[188px]`）與 `PortfolioActivityCard` 底欄（`min-h-[38px]`）高度，消除冷開跳動。
   - **切服實況與線上實證（更正：00:40 重啟非平滑）**：關閉 `:18890`（已驗未監聽），重啟常駐 `:8770` 至 PID `59200`（`restart_required: false`、`ui: "ready"`）；**如實註記**：00:37–00:40 重啟期間因 `outputs/core-portfolio/dev-pause.lock` 不存在（`--dev-pause` 未生效），SoakGuard 紀錄顯示於 00:37:37 自動拉起 1 次（PID `30796`，`autostart_history.jsonl:2`）、00:39:45 於 `--no-autostart` 下記錄 `server_unreachable`，並於 00:40:27 因 10 分鐘冷卻期觸發 1 次 `server_down_cooling_down` 冷卻告警（`notified=true` 推播手機誤報，`alerts.jsonl:11`），隨後 00:40:28 手動重啟為 PID `59200`（對交易無影響，權益曲線僅間隔 7 分 20 秒後恢復正常；**後續重啟必先執行 `--dev-pause 20` 並確認 `outputs/core-portfolio/dev-pause.lock` 檔案存在後再停服**）。實測 `/` 回傳 `v2-body` + CSP + `no-store`、`/assets/*` 回傳 `gzip` + `immutable`、`/api/workspace/ops-status` 回傳 `200 catos.ops-status.v1`、`/api/intel-v2/cards` 回傳 45 張異動卡、`/api/portfolio/instances` 由 `123,072 -> 28,503 bytes`（gzip）且帶 `If-None-Match` 回傳 `304`（0 bytes）；Tailscale 代理 `:18775` 正常轉發；`portfolio_soak_guard.py --once --no-notify --no-autostart` 回傳 `status: "ok"`、6/6 硬不變式全過（權益 `65,222 USDT`、三方向 `1.5x` 運行中、排程執行緒存活、`attestation_chain_ok: true`、`clean_streak_days: 3`、`findings: []`）。
   - **全套交付驗證**：全倉 Python `unittest` **`1,233 / 1,233 OK`**（0 fail；於含本機 `data/okx/` 之主倉 0 skip，不含 `data/okx/` 之 worktree 為 `skipped=1`）、`ruff check` 0 錯（註：合併提交 `418b501d` 自身未改 `catos_lite/`，但 12-08 全範圍 `98a84376..418b501d` 中 `b3ccdeb9` 曾改 `catos_lite/api.py` 與 `catos_lite/okx_demo_broker.py` 共 2 檔 `+4/-3` 僅事件呈現）；前端 `typecheck` 0 錯、`npm test`（含 `check:tokens` 與 12 支測試檔）**`73 / 73 PASS`**、`vite build` 成功（`dist/assets/main-Ca78RcDp.js` `327.85 kB` / gzip `101.79 kB`）、端到端隔離整合測試 `simulation_integration_test.mjs` **`14 / 14 PASS`**；正式 `:8770` 零負載 `perf:gate` **`7 / 7 PASS`**（首屏 JS `622 KB` / 傳輸 `189 KB` / 0 KB Recharts、FCP `216ms`、TBT `0ms`、CLS `0.0026`、F5 0ms SWR 瞬顯、外殼保留 `13/13`、側欄雙向 `60.0 fps`、`G->S`/`G->O` 通過、WebKit 5 頁與雙引擎 `0` 錯誤），並完成桌機 Chromium（`1536×864`）＋手機 WebKit（`390×844`）真機截圖目檢。未在 iPhone 真機實測。
@@ -148,7 +153,7 @@
   - **單鍵隔離完整流程驗收束（`tools/catos_e2e_accept.py`）**：全隔離暫存根＋隨機埠＋磁碟持久化 Fake OKX 實跑 `--notify-live` 通過 **`8/8 PASS`**（`outputs/catos-e2e-accept/latest.json`）：研究目錄、回測、參數高原優化、啟用兩策略與三方對帳 0 差、暫停／繼續／保留隔離、**硬殺進程冷重啟接續＋平倉對帳 0 差**、收租疊加回歸、以及真實 OmniKeep 手機告警送達（`telegram=1, web_push=2`）。
   - **外部自癒看門狗＋不可變日結憑證（`tools/portfolio_soak_guard.py`）**：零改金流核心，註冊並實測啟用 Windows 排程 `CatOS-Portfolio-SoakGuard-10m`（每 10 分鐘＋登入檢查，實機觸發退出碼 `0`）；支援 `outputs/core-portfolio/dev-pause.lock`（`--dev-pause N` / `--dev-resume`）防止前端微調重啟搶埠，避開 08:10–09:05 重試寬限窗並如實記錄休眠補跑延遲；每日核證 6 條硬不變式（含執行缺口 `avg_fee_bps <= 15 bps` 與追單率）寫入雜湊鏈 `outputs/core-portfolio/soak_attestations.jsonl`（今日 `2026-12-06` 6/6 PASS、`avg_fee_bps=5.00`、`delay_min=0.2`），達 12-08 連穩 3 日／1.5x 連穩 4 日／14 天達標時一次性推播手機（絕不自動升槓桿）。單元測試 `tests/test_portfolio_soak_guard.py` 7/7 PASS。
   - **進實盤（Live）前必做架構升級（走法 2，依 `pysystemtrade` / `Freqtrade` 業界實務）**：將 `PortfolioScheduler` 與 `:8770` Web UI 進程徹底解耦並加上跨進程單一寫入者交易鎖（含跨家獨立驗收）；若前端微調期間發生 `> 2` 次看門狗搶埠則提前執行。
-**2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 [8888-migration-button-audit.md](design/8888-migration-button-audit.md)。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
+**2026-12-04 8888 候選版整套搬上 8770 並逐頁逐鈕驗收**：巡檢清單與「無反應」逐項說明見 `8888-migration-button-audit.md`（已於整理文件時移除，git 歷史 `6da584b8` 之前可查）。總覽、帳戶頁與策略卡接上四大策略的真實組合帳本（`/api/portfolio/instances`），卡片標明「OKX 模擬盤 · 四大策略」。展示資料只出現在 `?preview=pick`，預覽模式下寫入防護會在本地擋下所有寫入，不送出網路。
 - **帳本份額漂移＋執行層 E1／E2／R4-1／R4-2／R5-1／B6-1 修正（2026-12-06 第 7 輪跨家獨立驗收 PASS，已合併 `main` 並上線 `127.0.0.1:8770`）**：
   - 完成 E1（`frozen_targets` 全精度、`align_carry_pair_orders` 雙腿名目對齊、既有小倉保留）、E2（`no_buffer_insts` 停止平倉豁免緩衝帶、帳本納入停止平倉策略且未清零保留 `pending_run`）、R4-1（`execute_demo_rebalance` 回傳合約最小步長 `lot_steps`，`_shares_after_run` 以最大餘數法將策略份額整口化）、R4-2／S2／S3（`PortfolioScheduler` 分離 `daily_attempts`／`pending_attempts`、升級當天即時遷移舊計數器、同步故障退避 15 分鐘）、R5-1／B6-1（新增 `_incomplete_instruments` 並比對 `owned_total == expected_total` 判定 `pure_rounding`，僅於完整達成整口目標且有非平倉策略時將純取整殘差交給非平倉策略，部分成交／拒單／跳過則由平倉策略優先保留未成交缺口，場上僅剩平倉策略時不丟棄殘差）。
   - **跨家獨立驗收（Claude Opus 5.5 xhigh，第 7 輪極窄範圍 `27a4efa3` 唯讀 `fs_guard` 0 變動）**：**PASS（0 阻擋缺陷）**，62/62 實例測試、B6-1（P1–P4 與多餘數變體）、Maker-Chase 追價、多平倉策略、內部對沖 vs 真實 `below_min_trade`、真實引擎端到端 `r7_same_dir_e2e.py` 與 `r5_stuck_e2e`／`r5_fuzz_cnt` 全數通過。非阻擋觀察：① 舊版小數份額且全組合無運行策略時，平倉策略保留同號不足 1 口零頭以守住總和不變式（目前正式組合三方向策略均運行中）；② 未來重開收租（`carry_spot_pct > 0`）且與方向策略疊加同一永續時，carry 與方向各自截斷 vs 總和截斷之 1 口差異待驗證。
@@ -157,11 +162,11 @@
 - GET /instances 新增唯讀欄位：當日基準、台北日、當日回撤、日損門檻、手續費合計、委託筆數。
 - 已知未做：7777／8888／9999 舊建置仍轉發 `/api` 到 8770，而且沒有寫入防護（依指示保留）；手機上小於 44px 的既有共用元件沒改。
 
-8770 正式介面已套用[候選版用詞與狀態修正](design/8888-ui-copy-review.md)。總覽的持倉頁籤、卡片和明細共用同一批非零持倉，包含永續與現貨。永續顯示 Long／Short 與 USDT 持倉價值，現貨顯示 Spot 與帳戶提供的 USD 折值。本機 Bot 缺少估值時顯示「—」。個人化帳戶切換的互動原型另見下方。
+8770 正式介面已套用候選版用詞與狀態修正（`8888-ui-copy-review.md`）（已於整理文件時移除，git 歷史 `6da584b8` 之前可查）。總覽的持倉頁籤、卡片和明細共用同一批非零持倉，包含永續與現貨。永續顯示 Long／Short 與 USDT 持倉價值，現貨顯示 Spot 與帳戶提供的 USD 折值。本機 Bot 缺少估值時顯示「—」。個人化帳戶切換的互動原型另見下方。
 
 ## 現況
 
-2026-12-04 帳戶切換與工作區的[互動預覽](design/account-workspace-preview.html)可直接用瀏覽器開啟。以虛構帳戶核對總覽、策略中心、交易紀錄、回測研究與設定的切換行為；正式入口與三個版本備份各自保留。
+2026-12-04 帳戶切換與工作區的互動預覽（`account-workspace-preview.html`）（已於整理文件時移除，git 歷史 `6da584b8` 之前可查）可直接用瀏覽器開啟。以虛構帳戶核對總覽、策略中心、交易紀錄、回測研究與設定的切換行為；正式入口與三個版本備份各自保留。
 
 - **模擬盤階段（2026-12-03 使用者定案）**：四大策略組合 OKX Demo 首輪 48h 用 `demo_first_1x`（1.0x），無異常升 `demo_step_1_5x`（1.5x）、`steady`（2.0x）；完成條件是連續 14 天穩定運行、演練一次重啟接續與一次告警送達、成交逐筆與 OKX 對帳一致。啟動仍由使用者在介面確認；沒有組合專用金鑰檔時改用主線 Bot 的金鑰（12-03 使用者指示），主線 Bot 執行中才擋。介面沿用現有 `:8770`，不再做新入口候選稿。1.0x／1.5x 的組合回測數字未重算。
 - **策略獨立啟停與自動調倉（2026-12-03，使用者「每個策略要視為獨立的策略」「按一次啟用就自動持續運行」）**：`catos_lite/demo_instances.py` 讓每個策略各自啟用、暫停、停止（停止可選保留或平掉該策略的份額），排程器每天台北 08:05 自動調倉，失敗每 15 分鐘重試、當日最多 4 次並告警；三幣收租預設關閉。介面依使用者「沿用 CatOS 原本的圖表與互動按鈕，不要全是字」改成總覽的「我的策略」區、帳戶頁與策略詳情頁（權益面積圖、各策略損益圖、曝險環圈、部位與活動卡、啟用／停止對話框）。

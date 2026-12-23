@@ -16,6 +16,7 @@ import {
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { invalidateInstancesCache } from "@/state/instancesStore";
 import { toPlotNumber } from "@/lib/format";
+import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
 import { cn } from "@/lib/utils";
 
 function fmtUsd(n: number, digits = 0): string {
@@ -278,6 +279,7 @@ export function EnableDialog({
                 <div className="text-t2 text-muted-foreground">
                   OKX 模擬盤 · 資金 {alloc}%{isCarry ? "" : ` · ${mult}x`}。按下後立刻建立部位，之後每天自動調倉，直到你按停止。
                 </div>
+                <div className="text-t2 text-muted-foreground">{BUILDER_CODE_NOTICE}</div>
                 <div className="flex gap-2">
                   <button type="button" onClick={() => setConfirming(false)} className="h-9 flex-1 cursor-pointer rounded-full border border-white/[0.12] text-t3 hover:bg-white/[0.05]">
                     返回修改

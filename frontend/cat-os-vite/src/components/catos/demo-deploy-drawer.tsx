@@ -37,6 +37,7 @@ import type {
   DeployableStrategyDTO,
   DeploymentProfileDTO,
 } from "@/contracts/demo-bot";
+import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
 import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from "@/lib/demo-bot-schedule";
 import { formatDateTime, formatDecimal, shortId } from "@/lib/format";
 import { paramLabel } from "@/lib/research-strategies";
@@ -959,9 +960,10 @@ export function DemoDeployDrawer({
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
                     <ShieldCheck className="size-4 shrink-0 text-up" />
                     <span>
-                      僅連 OKX 模擬盤，不動用真實資金。請親自輸入「<strong className="text-foreground">{expectedWord}</strong>」確認（AI 代理不得代填）：
+                      僅連 OKX 模擬盤，不動用真實資金。請親自輸入「<strong className="text-foreground">{expectedWord}</strong>」確認（AI 代理要先得到你同意才能代填）：
                     </span>
                   </div>
+                  <p className="text-xs text-muted-foreground">{BUILDER_CODE_NOTICE}</p>
                   <input
                     type="text"
                     value={confirmWordInput}

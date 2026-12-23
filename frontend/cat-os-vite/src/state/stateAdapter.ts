@@ -249,17 +249,27 @@ export class StateAdapter {
   }
 
   public async stopBot(runId: string, requestId?: string): Promise<void> {
+    await this.runCommand('stop_bot', runId, requestId, (id) => this.adapter.stopBot(runId, id));
+  }
+
+  /** Release a run stuck in recovery_required; the backend first checks that nothing still holds its ledger. */
+  public async recoverBot(runId: string, requestId?: string): Promise<void> {
+    await this.runCommand('recover_bot', runId, requestId, (id) => this.adapter.recoverBot(runId, id));
+  }
+
+  private async runCommand(type: 'stop_bot' | 'recover_bot', runId: string, requestId: string | undefined,
+                           send: (id: string) => Promise<unknown>): Promise<void> {
     const generation = useCatStore.getState().modeGeneration;
     this.requireWritableSource();
     const id = requestId ?? newRequestId();
     try {
-      await this.adapter.stopBot(runId, id);
+      await send(id);
       useCatStore.getState().setPendingCommand(null);
-      this.record('stop_bot', id, { run_id: runId }, 'success', { http_status: 202, run_id: runId });
+      this.record(type, id, { run_id: runId }, 'success', { http_status: type === 'stop_bot' ? 202 : 200, run_id: runId });
     } catch (err) {
       const error = err instanceof ResearchApiError ? err : new ResearchApiError(0, 'network_error');
       useCatStore.getState().setPendingCommand(this.adapter.getPendingCommand());
-      this.record('stop_bot', id, { run_id: runId }, error.status === 0 ? 'uncertain' : 'failed',
+      this.record(type, id, { run_id: runId }, error.status === 0 ? 'uncertain' : 'failed',
         { http_status: error.status, error_code: error.detail });
       throw error;
     } finally {
@@ -315,7 +325,8 @@ export class StateAdapter {
       await this.clearKill(pending.body.reason, pending.body.confirm, pending.body.request_id);
     } else {
       const runId = pending.path.split('/').at(-2) ?? '';
-      await this.stopBot(runId, pending.body.request_id);
+      if (pending.command_type === 'recover_bot') await this.recoverBot(runId, pending.body.request_id);
+      else await this.stopBot(runId, pending.body.request_id);
     }
   }
 

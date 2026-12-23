@@ -175,6 +175,34 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkerError, "single-use"):
             await host.start()
 
+    async def test_unconfirmed_exit_is_not_waited_for_in_full_again(self):
+        host = await self.started(PeerHost("hang"))
+        slices = []
+
+        async def never():
+            slices.append(1)
+            await asyncio.Event().wait()
+
+        with patch.object(worker_host, "STOP_TIMEOUT", 0.02), patch.object(host.process, "wait", never), \
+                patch.object(type(host.process), "returncode", None):
+            for expected in (worker_host.STOP_ATTEMPTS, worker_host.STOP_ATTEMPTS + 1):
+                with self.assertRaises(TimeoutError):
+                    await host.close()
+                self.assertEqual(len(slices), expected)
+        await self.assert_stopped(host)
+
+    async def test_windows_access_denied_on_an_exiting_child_is_decided_by_the_exit(self):
+        host = await self.started(PeerHost("hang"))
+        kill = host.process.kill
+
+        def denied():
+            kill()
+            raise PermissionError(5, "synthetic access denied")
+
+        with patch.object(host.process, "kill", denied):
+            await host.close()
+        await self.assert_stopped(host)
+
     async def test_duplicate_output_is_a_protocol_failure(self):
         host = await self.started(PeerHost("duplicate"))
         try:

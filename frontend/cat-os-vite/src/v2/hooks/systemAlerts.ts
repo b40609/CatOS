@@ -8,6 +8,7 @@ import type {
 } from "@/adapters/ops-status-adapter";
 import type { DemoBotOverviewDTO } from "@/contracts/demo-bot";
 import { formatDateTime } from "@/lib/format";
+import { serviceHost } from "@/lib/service-host";
 import type { V2SettingsTab } from "@/v2/store/v2WorkspaceStore";
 
 export interface SystemAlertItem {
@@ -68,7 +69,7 @@ export function buildSystemAlerts(
       severity: "critical",
       source: "本機服務",
       title: `本機後端連線異常（${conn.status}）`,
-      detail: conn.detail || "請檢查 127.0.0.1:8770 服務是否正在執行。",
+      detail: conn.detail || `請檢查 ${serviceHost()} 服務是否正在執行。`,
       actionLabel: "檢查連線設定",
       actionSettingsTab: "connection",
     });

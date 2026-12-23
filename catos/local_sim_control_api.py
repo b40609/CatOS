@@ -110,6 +110,11 @@ def mount_simulation(app, output_root, *, service=None):
         value = await command(request, ("request_id",))
         return await service.stop(run_id, **value)
 
+    @app.post(PREFIX + "/runs/{run_id}/recover", status_code=200)
+    async def recover(run_id: str, request: Request):
+        value = await command(request, ("request_id",))
+        return await service.recover(run_id, **value)
+
     # v1 workspace projections: read-only, idempotent, control-plane memory only.
 
     @app.get(PREFIX + "/state")

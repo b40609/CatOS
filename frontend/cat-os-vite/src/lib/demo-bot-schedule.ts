@@ -93,7 +93,7 @@ const ERROR_GUIDANCE: Record<string, string> = {
   kill_switch_engaged: 'Kill-Switch 目前處於觸發狀態，請先至風險頁解除後再啟動。',
   demo_bot_start_failed: '模擬盤 Bot 啟動時中止，請檢視下方原因與紀錄排除後重試。',
   demo_bot_origin_mismatch: '僅允許從本機 127.0.0.1 CatOS 介面送出此請求。',
-  network_error: '無法連線到本機 CatOS 服務（127.0.0.1:8770），請確認服務是否仍在運行。',
+  network_error: '無法連線到本機 CatOS 服務，請確認服務是否仍在運行。',
 };
 
 export function describeDemoControlError(

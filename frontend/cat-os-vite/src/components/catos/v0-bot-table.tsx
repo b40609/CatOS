@@ -32,6 +32,8 @@ export const ACCOUNT_SOURCE_LABEL: Record<string, string> = {
   final_account: "最終帳戶", signal: "決策前視圖", signal_fill: "含同根成交",
 };
 
+export const RECOVER_HINT = "上次模擬沒有確認收尾。系統會先確認沒有程序還握著那份帳本，再標成「失敗」並釋放；舊帳本保留";
+
 /** 由 Bot 狀態與服務能力決定可用的控制動作；demo/live 一律停用。 */
 export function useBotControls() {
   const service = useCatStore((s) => s.service);
@@ -58,6 +60,10 @@ export function useBotControls() {
     start: (bot: BotViewDTO) => run(`start:${bot.bot_id}`, () => stateAdapter.startBot(bot.bot_id)),
     stop: (bot: BotViewDTO) => bot.current_run_id
       ? run(`stop:${bot.bot_id}`, () => stateAdapter.stopBot(bot.current_run_id as string))
+      : Promise.resolve(),
+    canRecover: (bot: BotViewDTO) => mode === "local" && bot.state === "recovery_required" && !bot.active && !!bot.current_run_id,
+    recover: (bot: BotViewDTO) => bot.current_run_id
+      ? run(`recover:${bot.bot_id}`, () => stateAdapter.recoverBot(bot.current_run_id as string))
       : Promise.resolve(),
   };
 }
@@ -242,6 +248,14 @@ export function V0BotTable({ className, showHeader = true }: V0BotTableProps) {
                             onClick={(e) => { e.stopPropagation(); void controls.stop(bot); }}
                             className="px-2 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/60 text-muted-foreground hover:text-foreground hover:bg-secondary transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
                             {busyKey === `stop:${bot.bot_id}` ? "送出中" : "暫停"}
+                          </button>
+                        </V2Tooltip>
+                      ) : controls.canRecover(bot) ? (
+                        <V2Tooltip label={RECOVER_HINT} side="top">
+                          <button type="button" disabled={busyKey !== null}
+                            onClick={(e) => { e.stopPropagation(); void controls.recover(bot); }}
+                            className="px-2 py-0.5 rounded text-t2 font-mono border border-border/80 bg-background/60 text-warn hover:bg-secondary transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap">
+                            {busyKey === `recover:${bot.bot_id}` ? "送出中" : "確認釋放"}
                           </button>
                         </V2Tooltip>
                       ) : (

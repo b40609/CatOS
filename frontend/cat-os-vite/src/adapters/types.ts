@@ -44,6 +44,8 @@ export interface WorkspaceAdapter {
   startBot(botId: string, requestId?: string): Promise<StartBotResponseDTO>;
   /** POST /runs/{run_id}/stop; stop completes the current accounting event first. */
   stopBot(runId: string, requestId?: string): Promise<RunDTO>;
+  /** POST /runs/{run_id}/recover; the user releases a run whose cleanup was never confirmed. */
+  recoverBot(runId: string, requestId?: string): Promise<RunDTO>;
 
   /** POST /kill-switch/engage; anyone may engage (the safe direction). */
   engageKill(reason: string, requestId?: string): Promise<KillSwitchCommandResponseDTO>;
