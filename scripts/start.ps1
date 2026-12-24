@@ -16,7 +16,11 @@ $url = "http://127.0.0.1:$Port"
 $server = $null
 
 function Get-Json($path, $base = $url) {
-    try { Invoke-RestMethod -Uri "$base$path" -TimeoutSec 2 } catch { $null }
+    try {
+        # Windows PowerShell 5.1 may decode application/json without a charset as Latin-1.
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "$base$path" -TimeoutSec 2
+        [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+    } catch { $null }
 }
 
 # Runs one slow setup step with its own output visible, then says how long it took.

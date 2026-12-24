@@ -33,7 +33,8 @@ import selfhost_doctor as doctor  # noqa: E402
 
 
 def _make_json_server(payload: dict[str, object]) -> tuple[HTTPServer, int]:
-    body = json.dumps(payload).encode("utf-8")
+    # Match the real API: literal UTF-8 JSON with no charset parameter.
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -145,7 +146,7 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.fake_repo = self.tmp / "catos"
+        self.fake_repo = self.tmp / getattr(self, "checkout_name", "catos")
         (self.fake_repo / "scripts").mkdir(parents=True)
         shutil.copy2(REPO / "scripts" / "start.ps1", self.fake_repo / "scripts" / "start.ps1")
         (self.fake_repo / "requirements-http.txt").write_text("fastapi==0.141.1\n", encoding="utf-8")
@@ -192,8 +193,8 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         res = self._run_start_ps1(port)
         self.assertEqual(res.returncode, 1, msg=res.stdout + res.stderr)
-        output = re.sub(r"\s+", " ", res.stdout + res.stderr)
-        self.assertIn("serving another CatOS checkout", output)
+        output = re.sub(r"\s+", "", res.stdout + res.stderr)
+        self.assertIn("servinganotherCatOScheckout", output)
         self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created when another CatOS owns the port")
 
     def test_occupied_non_catos_port_exits_1_without_creating_venv(self):
@@ -207,6 +208,21 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, msg=res.stdout + res.stderr)
         self.assertIn("in use by another program", res.stdout + res.stderr)
         self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created when port is occupied")
+
+
+class Fix2UnicodeCheckoutTests(Fix2StartPs1EarlyPortCheckTests):
+    checkout_name = "\u4e2d\u6587 \u8def\u5f91"
+
+    def test_already_running_other_unicode_checkout_exits_1_without_creating_venv(self):
+        other = self.tmp / "\u53e6\u4e00 \u8def\u5f91"
+        other.mkdir()
+        server, port = _make_json_server({"workspace": str(other), "restart_required": False})
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        res = self._run_start_ps1(port)
+        self.assertEqual(res.returncode, 1, msg=res.stdout + res.stderr)
+        self.assertIn("servinganotherCatOScheckout", re.sub(r"\s+", "", res.stdout + res.stderr))
+        self.assertFalse((self.fake_repo / ".venv").exists())
 
 
 class Fix3ManualInstallSkipReinstallTests(unittest.TestCase):
