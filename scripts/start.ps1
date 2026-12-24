@@ -45,11 +45,45 @@ function Find-Python {
     throw 'Python 3.11 or newer was not found. Install it from https://www.python.org/downloads/ and run this again.'
 }
 
+function Test-SameWorkspace($left, $right) {
+    if (-not $left -or -not $right) { return $false }
+    function ConvertTo-CanonicalPath($p) {
+        $text = [string]$p
+        try {
+            if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $text)) {
+                if (-not ('CatOsWinPath' -as [type])) {
+                    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class CatOsWinPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetLongPathNameW(string shortPath, StringBuilder longPath, int bufferLength);
+    public static string GetLongPath(string path) {
+        var sb = new StringBuilder(1024);
+        int len = GetLongPathNameW(path, sb, sb.Capacity);
+        if (len > sb.Capacity) {
+            sb = new StringBuilder(len + 1);
+            len = GetLongPathNameW(path, sb, sb.Capacity);
+        }
+        return len > 0 ? sb.ToString() : path;
+    }
+}
+'@
+                }
+                $text = [CatOsWinPath]::GetLongPath($text)
+            }
+        } catch { }
+        try { return [IO.Path]::GetFullPath($text).TrimEnd('\', '/') } catch { return $text.TrimEnd('\', '/') }
+    }
+    return [string]::Equals((ConvertTo-CanonicalPath $left), (ConvertTo-CanonicalPath $right), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Test-ExistingInstance {
     # 1. Check the requested port first.
     $running = Get-Json '/api/research/version'
     if ($running) {
-        if (-not [string]::Equals([string]$running.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
+        if (-not (Test-SameWorkspace $running.workspace $root)) {
             throw "$url is serving another CatOS checkout ($($running.workspace)). It was not stopped."
         }
         Write-Host "CatOS is already running: $url/"
@@ -66,7 +100,7 @@ function Test-ExistingInstance {
         $defaultUrl = 'http://127.0.0.1:8770'
         $defaultRunning = Get-Json '/api/research/version' $defaultUrl
         if ($defaultRunning -and $defaultRunning.workspace) {
-            if (-not [string]::Equals([string]$defaultRunning.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
+            if (-not (Test-SameWorkspace $defaultRunning.workspace $root)) {
                 throw "$defaultUrl is serving another CatOS checkout ($($defaultRunning.workspace)). It was not stopped."
             }
             Write-Host "CatOS is already running: $defaultUrl/"
