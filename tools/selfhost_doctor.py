@@ -160,11 +160,100 @@ def check_python(probe):
                  "從 https://www.python.org/downloads/ 安裝 3.11 以上，再執行 start.bat。")
 
 
-def _missing_packages(repo):
-    """Pinned requirements the ``.venv`` lacks or has in another version; None when the list is unreadable.
+_LOCK_PIN_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)(?:\s*;\s*(.+))?$")
 
+
+def _load_packaging_helpers():
+    """Return (Marker, Version) from packaging or pip's vendored copy; (None, None) if unavailable."""
+    try:
+        from packaging.markers import Marker
+        from packaging.version import Version
+        return Marker, Version
+    except Exception:
+        try:
+            from pip._vendor.packaging.markers import Marker
+            from pip._vendor.packaging.version import Version
+            return Marker, Version
+        except Exception:
+            return None, None
+
+
+def _norm_pkg_name(name):
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def lockfile_missing_packages(lockfile, *, site_packages=None):
+    """Exact ``name==version`` lockfile check with PEP 508 markers; fail closed (None) on any doubt.
+
+    Returns ``[]`` only when every applicable line is strictly pinned and matches installed metadata.
+    Returns ``None`` when unreadable, containing non-pinned syntax, conflicting duplicate pins, or
+    an unevaluable environment marker so callers fall back to reinstalling.
+    """
+    try:
+        lines = Path(lockfile).read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    marker_cls, version_cls = _load_packaging_helpers()
+    pins = {}
+    for raw in lines:
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        match = _LOCK_PIN_RE.match(line)
+        if not match:
+            return None
+        name, version, marker_text = match.group(1), match.group(2).strip(), match.group(3)
+        if marker_text:
+            if marker_cls is None:
+                return None
+            try:
+                if not marker_cls(marker_text).evaluate():
+                    continue
+            except Exception:
+                return None
+        norm = _norm_pkg_name(name)
+        if norm in pins and pins[norm] != version:
+            return None
+        pins[norm] = version
+    if site_packages is not None:
+        dists = importlib.metadata.distributions(path=[str(p) for p in site_packages])
+    else:
+        dists = importlib.metadata.distributions()
+    installed = {}
+    for found in dists:
+        if found.metadata["Name"]:
+            installed[_norm_pkg_name(found.metadata["Name"])] = found.version
+
+    def _same_version(got, want):
+        if got == want:
+            return True
+        if version_cls is not None:
+            try:
+                return version_cls(got) == version_cls(want)
+            except Exception:
+                return False
+        return False
+
+    missing = []
+    for name, version in sorted(pins.items()):
+        got = installed.get(name)
+        if got is None:
+            missing.append(f"{name} 沒裝")
+        elif not _same_version(got, version):
+            missing.append(f"{name} 版本是 {got}，要 {version}")
+    return missing
+
+
+def _missing_packages(repo):
+    """Pinned requirements the ``.venv`` lacks or has in another version; None when unreadable.
+
+    Prefers ``requirements-lock.txt`` when present (full pinned graph with markers). Falls back
+    to ``requirements-http.txt`` traversal when only the top-level files are present.
     Only package metadata is read; nothing is imported or run from the environment.
     """
+    lockfile = repo / "requirements-lock.txt"
+    if lockfile.is_file():
+        return lockfile_missing_packages(lockfile, site_packages=[repo / ".venv" / "Lib" / "site-packages"])
     pins, files, seen = {}, ["requirements-http.txt"], set()
     while files:
         name = files.pop()
@@ -180,11 +269,11 @@ def _missing_packages(repo):
                 files.append(line[3:].strip())
             elif "==" in line:
                 package, _, version = line.partition("==")
-                pins[re.sub(r"[-_.]+", "-", package.strip()).lower()] = version.strip()
+                pins[_norm_pkg_name(package)] = version.strip()
     installed = {}
     for found in importlib.metadata.distributions(path=[str(repo / ".venv" / "Lib" / "site-packages")]):
         if found.metadata["Name"]:
-            installed[re.sub(r"[-_.]+", "-", found.metadata["Name"]).lower()] = found.version
+            installed[_norm_pkg_name(found.metadata["Name"])] = found.version
     return [f"{name} {'沒裝' if name not in installed else '版本是 ' + installed[name] + '，要 ' + version}"
             for name, version in sorted(pins.items()) if installed.get(name) != version]
 
@@ -192,15 +281,17 @@ def _missing_packages(repo):
 def check_venv(probe):
     python = probe.repo / ".venv" / "Scripts" / "python.exe"
     stamp = probe.repo / ".venv" / ".catos-requirements"
+    req_name = "requirements-lock.txt" if (probe.repo / "requirements-lock.txt").is_file() else "requirements-http.txt"
     if not python.is_file():
         return Check("venv", WARN, "虛擬環境", "還沒有 .venv", "執行 start.bat，它會建立 .venv 並安裝套件。")
     if not stamp.is_file():  # start.bat writes it; a manual `pip install` does not, so look at the packages
         missing = _missing_packages(probe.repo)
         if missing is None:
-            return Check("venv", WARN, "虛擬環境", "讀不到 requirements-http.txt，無法確認套件", "確認這是完整的 git checkout。")
+            return Check("venv", WARN, "虛擬環境", f"讀不到或無法驗證 {req_name}，無法確認套件",
+                         "確認這是完整的 git checkout。")
         if missing:
             return Check("venv", WARN, "虛擬環境", f".venv 在，但套件還沒裝完（{'、'.join(missing)}）",
-                         r"執行 start.bat，或 .venv\Scripts\python.exe -m pip install -r requirements-http.txt。")
+                         rf"執行 start.bat，或 .venv\Scripts\python.exe -m pip install -r {req_name}。")
     return Check("venv", OK, "虛擬環境", ".venv 與套件已就緒")
 
 

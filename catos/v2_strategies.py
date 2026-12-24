@@ -31,7 +31,7 @@ from tools.strategy_robustness_audit import (
     build_dataset,
 )
 
-FALLBACK_MAIN_ARCHIVE = Path(r"C:\dev\CatOS\data\okx\btcdom-research")
+# Default archive lives inside this checkout (REPO / "data" / "okx" / "btcdom-research").
 
 # Rob Carver (Systematic Trading / pysystemtrade) canonical forecast scalars so E[|forecast|] ~= 10
 CARVER_EWMAC_SCALARS: dict[tuple[int, int], float] = {
@@ -73,7 +73,7 @@ class V2Dataset:
 
 
 def resolve_okx_archive_dir(data_dir: Path | str | None = None) -> Path:
-    """Resolve read-only local 5-year OKX archive path without writing anything outside worktree."""
+    """Resolve read-only local 5-year OKX archive path from explicit arg, env var, or repo data/."""
     candidates: list[Path] = []
     if data_dir is not None:
         candidates.append(Path(data_dir))
@@ -81,11 +81,18 @@ def resolve_okx_archive_dir(data_dir: Path | str | None = None) -> Path:
     if env_dir:
         candidates.append(Path(env_dir))
     candidates.append(REPO / "data" / "okx" / "btcdom-research")
-    candidates.append(FALLBACK_MAIN_ARCHIVE)
     for cand in candidates:
         if (cand / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
             return cand
-    raise RuntimeError("找不到本機 5 年 OKX 歷史資料目錄（btcdom-research）")
+    checked = "、".join(str(c) for c in candidates)
+    raise RuntimeError(
+        f"找不到本機 OKX 歷史資料目錄（btcdom-research，已檢查：{checked}）。"
+        "請先執行 "
+        r".venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py "
+        r"--output-dir data\okx\btcdom-research --days 1825 "
+        "--spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume "
+        "抓齊公開歷史資料，或設環境變數 CATOS_OKX_ARCHIVE_DIR 指向既有資料夾（詳見 docs/selfhost-install.md）。"
+    )
 
 
 def load_v2_dataset(data_dir: Path | str | None = None) -> V2Dataset:

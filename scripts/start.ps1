@@ -45,7 +45,67 @@ function Find-Python {
     throw 'Python 3.11 or newer was not found. Install it from https://www.python.org/downloads/ and run this again.'
 }
 
+function Test-ExistingInstance {
+    # 1. Check the requested port first.
+    $running = Get-Json '/api/research/version'
+    if ($running) {
+        if (-not [string]::Equals([string]$running.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "$url is serving another CatOS checkout ($($running.workspace)). It was not stopped."
+        }
+        Write-Host "CatOS is already running: $url/"
+        if ($running.restart_required) { Write-Warning 'Its source changed since it started; stop it and run this again to load the update.' }
+        if (-not $NoBrowser) { Start-Process "$url/" }
+        return $true
+    }
+    # 2. Fail fast if the requested port is busy with another program (avoids touching .venv or probing 8770).
+    if (Test-PortOccupied) {
+        throw "Port $Port is in use by another program. It was not stopped. To use another port: start.bat -Port $(if ($Port -lt 65535) { $Port + 1 } else { 8770 })"
+    }
+    # 3. Only one CatOS may run on this computer, so a custom port also looks at the default port (8770).
+    if ($Port -ne 8770) {
+        $defaultUrl = 'http://127.0.0.1:8770'
+        $defaultRunning = Get-Json '/api/research/version' $defaultUrl
+        if ($defaultRunning -and $defaultRunning.workspace) {
+            if (-not [string]::Equals([string]$defaultRunning.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "$defaultUrl is serving another CatOS checkout ($($defaultRunning.workspace)). It was not stopped."
+            }
+            Write-Host "CatOS is already running: $defaultUrl/"
+            if ($defaultRunning.restart_required) { Write-Warning 'Its source changed since it started; stop it and run this again to load the update.' }
+            if (-not $NoBrowser) { Start-Process "$defaultUrl/" }
+            return $true
+        }
+        $defaultWorkspace = Get-Json '/api/workspace/version' $defaultUrl
+        if ($defaultWorkspace -and $defaultWorkspace.contract -eq 'catos.workspace.v1') {
+            throw "$defaultUrl is already running CatOS; only one CatOS may run on this computer. It was not stopped."
+        }
+    }
+    return $false
+}
+
+function Test-PythonPackagesMatch($venvPython, $lockFile) {
+    $doctorScript = Join-Path $root 'tools\selfhost_doctor.py'
+    if (-not (Test-Path -LiteralPath $doctorScript)) { return $false }
+    $probe = "import sys; sys.path.insert(0, sys.argv[1]); import selfhost_doctor as d; m = d.lockfile_missing_packages(sys.argv[2]); sys.exit(0 if m == [] else 1)"
+    try {
+        & $venvPython -B -c $probe (Join-Path $root 'tools') $lockFile 2>$null
+        return $LASTEXITCODE -eq 0
+    } catch { return $false }
+}
+
+function Test-UiPackagesMatch($uiDir) {
+    $checker = Join-Path $root 'scripts\check_ui_lock.mjs'
+    if (-not (Test-Path -LiteralPath $checker)) { return $false }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $false }
+    try {
+        & node $checker $uiDir 2>$null
+        return $LASTEXITCODE -eq 0
+    } catch { return $false }
+}
+
 try {
+    # 0. Check for an already-running CatOS or occupied port before creating .venv or installing packages.
+    if (Test-ExistingInstance) { exit 0 }
+
     $venvPython = Join-Path $root '.venv\Scripts\python.exe'
     if (-not (Test-Path -LiteralPath $venvPython)) {
         Write-Host 'First run: setting up CatOS. This took about 7 minutes on the test computer and can take longer'
@@ -61,13 +121,17 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "python -m venv failed: $LASTEXITCODE" }
         }
     }
+    $lockFile = Join-Path $root 'requirements-lock.txt'
     $stamp = Join-Path $root '.venv\.catos-requirements'
-    $wanted = ((Get-FileHash (Join-Path $root 'requirements-http.txt')).Hash +
-        (Get-FileHash (Join-Path $root 'requirements-research.txt')).Hash)
-    if (-not (Test-Path -LiteralPath $stamp) -or (Get-Content -LiteralPath $stamp -Raw).Trim() -ne $wanted) {
-        Invoke-Step 'Installing Python packages (pip; "Installing collected packages" can stay still for minutes)' {
-            & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $root 'requirements-http.txt')
-            if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE" }
+    $wanted = (Get-FileHash -LiteralPath $lockFile).Hash
+    if (-not (Test-Path -LiteralPath $stamp) -or ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -ne $wanted) {
+        if (Test-PythonPackagesMatch $venvPython $lockFile) {
+            Write-Host '== Python packages already match requirements-lock.txt; skipping pip install.'
+        } else {
+            Invoke-Step 'Installing Python packages (pip; "Installing collected packages" can stay still for minutes)' {
+                & $venvPython -m pip install --disable-pip-version-check -r $lockFile
+                if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE" }
+            }
         }
         Set-Content -LiteralPath $stamp -Value $wanted -Encoding ascii
     }
@@ -95,9 +159,13 @@ try {
             $uiWanted = (Get-FileHash -LiteralPath (Join-Path $ui 'package-lock.json')).Hash
             if (-not (Test-Path -LiteralPath $uiStamp) -or
                 ([string](Get-Content -LiteralPath $uiStamp -Raw)).Trim() -ne $uiWanted) {
-                Invoke-Step 'Installing UI packages (npm ci)' {
-                    & npm.cmd ci
-                    if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                if (Test-UiPackagesMatch $ui) {
+                    Write-Host '== UI packages already match package-lock.json; skipping npm ci.'
+                } else {
+                    Invoke-Step 'Installing UI packages (npm ci)' {
+                        & npm.cmd ci
+                        if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                    }
                 }
                 Set-Content -LiteralPath $uiStamp -Value $uiWanted -Encoding ascii
             }
@@ -108,24 +176,8 @@ try {
         } finally { Pop-Location }
     }
 
-    # 3. Server: reuse a CatOS from this checkout, never stop an unknown port owner
-    # Only one CatOS may run on this computer, so a custom port also looks at the default one.
-    $running = Get-Json '/api/research/version'
-    if (-not $running -and $Port -ne 8770) {
-        $running = Get-Json '/api/research/version' 'http://127.0.0.1:8770'
-        if ($running -and $running.workspace) { $url = 'http://127.0.0.1:8770' }
-        else { $running = $null }
-    }
-    if ($running) {
-        if (-not [string]::Equals([string]$running.workspace, $root, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$url is serving another CatOS checkout ($($running.workspace)). It was not stopped."
-        }
-        Write-Host "CatOS is already running: $url/"
-        if ($running.restart_required) { Write-Warning 'Its source changed since it started; stop it and run this again to load the update.' }
-        if (-not $NoBrowser) { Start-Process "$url/" }
-        exit 0
-    }
-    if (Test-PortOccupied) { throw "Port $Port is in use by another program. It was not stopped. To use another port: start.bat -Port $(if ($Port -lt 65535) { $Port + 1 } else { 8770 })" }
+    # 3. Server: re-check right before starting in case another instance grabbed the port during setup.
+    if (Test-ExistingInstance) { exit 0 }
 
     $server = Start-Process -FilePath $venvPython -ArgumentList @('-B', '-m', 'catos.workspace_api', '--port', $Port) `
         -WorkingDirectory $root -NoNewWindow -PassThru

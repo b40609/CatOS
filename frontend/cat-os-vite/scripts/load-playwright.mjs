@@ -7,8 +7,7 @@ export function loadPlaywright() {
   const candidates = [
     process.env.PW_PATH,
     "playwright",
-    path.join(process.env.APPDATA || "", "npm", "node_modules", "playwright"),
-    "C:\\Users\\user\\AppData\\Roaming\\npm\\node_modules\\playwright",
+    process.env.APPDATA ? path.join(process.env.APPDATA, "npm", "node_modules", "playwright") : null,
   ].filter(Boolean);
 
   for (const modPath of candidates) {

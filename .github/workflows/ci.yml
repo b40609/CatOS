@@ -36,7 +36,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: "requirements-*.txt"
+          cache-dependency-path: "requirements-lock.txt"
 
       - name: Install Python runtime & lint dependencies
         shell: pwsh
@@ -44,7 +44,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install -r requirements-http.txt ruff
+          python -m pip install -r requirements-lock.txt ruff
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Ruff checks (repo-wide safety + full rules on changed Python files)
@@ -123,7 +123,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: "requirements-*.txt"
+          cache-dependency-path: "requirements-lock.txt"
 
       - name: Install Python dependencies & coverage
         shell: pwsh
@@ -131,7 +131,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --upgrade pip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install -r requirements-http.txt coverage
+          python -m pip install -r requirements-lock.txt coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run full unittest discover with coverage (offline, zero credentials)
