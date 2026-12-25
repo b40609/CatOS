@@ -2,7 +2,7 @@
 
 更新：2026-12-25。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
-- **試裝修正 B（草稿 PR #23，待獨立複驗）**。預覽只檢查本機行情完整性；啟用、繼續與排程恢復共用同一閘門，先唯讀驗證金鑰與帳戶模式／權限（`acctLv=2`、`net_mode`、含 `trade`、不含 `withdraw`），再線上補齊已收盤日線並檢驗新鮮度與 XSMOM 單調性；資金費毫秒重複固定擇一，單檔現貨落後不拖垮永續影子跟跑；0-byte Paper 帳本檔容錯且保留原檔；`docs/selfhost-install.md` 同步 `.\start.bat` 與重載說明。隔離回歸測試 `tests/test_portfolio_activation.py`（12 項）與 `tests/test_portfolio_activation_r2.py`（9 項；在 `58ae7490` 上 10 失敗 1 錯誤、修正後 9/9 通過）全過；快測 97 檔 1,347 支、相關 7 支慢測 177 支、前端 138 項、typecheck、build 與 Chromium／WebKit 通過。未動阻擋第 1 項（待 PR #22）、未連真實 OKX。
+- **試裝修正 B（草稿 PR #23，待獨立複驗）**。共用風控設定改為固定存於既有 `lite_demo.sqlite3`（`portfolio_config_v1`），分檔 `lite_paper_<source>.sqlite3` 僅存行情相關部位、現金與損益，切換或滾動新檔不看 mtime、零跨檔交易；多份舊帳本設定分歧逐欄取較嚴，完全讀不到原值時套用 10%／15%、收租關閉、暫停新增並要求使用者確認後才恢復。預覽只檢本機行情完整性，啟用／繼續／恢復先驗金鑰與帳戶模式再線上補齊日線；資金費毫秒重複固定擇一，單檔現貨落後不拖垮永續影子跟跑；0-byte Paper 帳本容錯保留原檔；同步 `docs/selfhost-install.md` 與 PR #25 的午夜測試 2 行修正。隔離回歸測試 `test_portfolio_activation.py`（12）、`test_portfolio_activation_r2.py`（9）、`test_portfolio_config_persistence.py`（4，在 `bd5d1b37` 全敗 5 failures、修正後 4/4 通過）、快測 98 檔 1,351 支與相關 7 支慢測 177 支全過。未連真實 OKX。
 
 - **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：
   - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認、或收尾本身被取消，都會先等進行中的寫入結束，再關帳本和帳戶鎖；停不掉的程序不重等一輪。

@@ -369,3 +369,73 @@ class LitePortfolioConfig:
             rebalance_buffer_pct=_d(merged.get("rebalance_buffer_pct", ref.rebalance_buffer_pct)),
             min_trade_usdt=_d(merged.get("min_trade_usdt", ref.min_trade_usdt)),
         )
+
+
+UNREADABLE_CONFIG_NOTICE = (
+    "無法讀取既有風控設定，已改用保守預設（日損 10%／15%、收租關閉、暫停新增）；請確認風控設定後再解除暫停。"
+)
+
+
+def conservative_recovery_config() -> LitePortfolioConfig:
+    """Fail-closed settings when existing ledgers are unreadable: 10%/15%, carry off, entries paused."""
+    return LitePortfolioConfig(
+        preset_id="custom",
+        carry_spot_pct=ZERO,
+        directional_multiplier=ONE,
+        pause_new_entries=True,
+        strategy_enabled={
+            "carry_3_spot_swap": False,
+            "core_tsmom_1d": True,
+            "donchian_ens_9": True,
+            "xsmom_14d_stagger7": True,
+        },
+        disaster_daily_loss_pct=D("10.0"),
+        hard_daily_loss_pct=D("15.0"),
+    )
+
+
+def merge_stricter_configs(configs: list[LitePortfolioConfig]) -> LitePortfolioConfig:
+    """Combine divergent configs without relying on file mtime: take the stricter value per field."""
+    if not configs:
+        return conservative_recovery_config()
+    if len(configs) == 1 or all(c.to_dict() == configs[0].to_dict() for c in configs[1:]):
+        return configs[0]
+    carry_pct = min(c.carry_spot_pct for c in configs)
+    reserve_pct = min(max(c.reserve_pct for c in configs), D("70") - carry_pct)
+    soft = min(c.disaster_daily_loss_pct for c in configs)
+    hard = max(soft, min(c.hard_daily_loss_pct for c in configs))
+    common_coins = tuple(coin for coin in configs[0].carry_coins if all(coin in c.carry_coins for c in configs[1:]))
+    td_mode = "isolated" if all(c.td_mode == "isolated" for c in configs) else "cross"
+    weights = (
+        dict(configs[0].directional_weights)
+        if all(c.directional_weights == configs[0].directional_weights for c in configs[1:])
+        else {sid: min(c.directional_weights.get(sid, ZERO) for c in configs) for sid in DIRECTIONAL_STRATEGY_IDS}
+    )
+    if sum(weights.values(), ZERO) <= ZERO:
+        weights = dict(configs[0].directional_weights)
+    return LitePortfolioConfig(
+        total_capital_usdt=min(c.total_capital_usdt for c in configs),
+        preset_id="custom",
+        carry_spot_pct=carry_pct,
+        reserve_pct=reserve_pct,
+        carry_coins=common_coins or configs[0].carry_coins,
+        carry_rebalance_drift_pct=min(c.carry_rebalance_drift_pct for c in configs),
+        carry_jump_reduce_pct=min(c.carry_jump_reduce_pct for c in configs),
+        acct_lv=2,
+        td_mode=td_mode,
+        contract_leverage=min(c.contract_leverage for c in configs),
+        directional_multiplier=min(c.directional_multiplier for c in configs),
+        single_coin_dir_cap_pct=min(c.single_coin_dir_cap_pct for c in configs),
+        pause_new_entries=any(c.pause_new_entries for c in configs),
+        directional_weights=weights,
+        strategy_enabled={sid: all(bool(c.strategy_enabled.get(sid, True)) for c in configs) for sid in STRATEGY_IDS},
+        disaster_daily_loss_pct=soft,
+        hard_daily_loss_pct=hard,
+        max_total_short_pct=min(c.max_total_short_pct for c in configs),
+        alt_short_single_coin_cap_pct=min(c.alt_short_single_coin_cap_pct for c in configs),
+        alt_short_4h_stop_pct=min(c.alt_short_4h_stop_pct for c in configs),
+        alt_short_neg_funding_alert_pct=max(c.alt_short_neg_funding_alert_pct for c in configs),
+        health_red_mdd_factor=min(c.health_red_mdd_factor for c in configs),
+        rebalance_buffer_pct=min(c.rebalance_buffer_pct for c in configs),
+        min_trade_usdt=max(c.min_trade_usdt for c in configs),
+    )

@@ -20,7 +20,6 @@ from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_HA
 import hashlib
 import json
 from pathlib import Path
-import re
 import sqlite3
 from typing import Any
 
@@ -28,7 +27,9 @@ from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
     STRATEGY_IDS,
     STRATEGY_LABELS,
+    UNREADABLE_CONFIG_NOTICE,
     LitePortfolioConfig,
+    conservative_recovery_config,
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -308,15 +309,75 @@ class LitePaperEngine:
         work_dir: Path,
         market_store: MarketSeriesStore,
         external_kill_switch_path: Path | None = None,
+        config_store: Any | None = None,
     ):
         assert_mode_authorized(self.mode)
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.market_store = market_store
-        self.db_path = self._paper_path()
         self.external_kill_switch_path = external_kill_switch_path
+        self._fallback_cfg: LitePortfolioConfig | None = None
+        self._fallback_meta: dict[str, Any] = {
+            "needs_confirmation": False, "reason": "", "notice": "", "source": "default",
+        }
+        self._config_store = self._resolve_config_store(config_store)
+        self.db_path = self._paper_path()
+        # Bootstrap/lock authoritative config BEFORE creating or mutating a new Paper book file.
+        exclude = None if self.db_path.exists() else self.db_path
+        self._ensure_authoritative_config(exclude_paper=exclude)
         self._init_db()
         self._ensure_initialized()
+
+    def _resolve_config_store(self, explicit: Any | None) -> Any | None:
+        if explicit is not None:
+            return explicit
+        demo_path = self.work_dir / "lite_demo.sqlite3"
+        try:
+            # Never clobber a pre-existing 0-byte or corrupt lite_demo.sqlite3 file.
+            if demo_path.exists() and demo_path.stat().st_size == 0:
+                return None
+            from .okx_demo_store import DemoExecutionStore
+
+            return DemoExecutionStore(self.work_dir)
+        except (sqlite3.Error, OSError):
+            return None
+
+    def _ensure_authoritative_config(self, *, exclude_paper: Path | None = None) -> tuple[LitePortfolioConfig, dict[str, Any]]:
+        if self._config_store is not None:
+            try:
+                return self._config_store.ensure_portfolio_config(exclude_paper=exclude_paper)
+            except (sqlite3.Error, OSError):
+                self._config_store = None
+        if self._fallback_cfg is None:
+            self._fallback_cfg = conservative_recovery_config()
+            self._fallback_meta = {
+                "needs_confirmation": True,
+                "reason": "unreadable_demo_store",
+                "notice": UNREADABLE_CONFIG_NOTICE,
+                "source": "conservative_recovery",
+            }
+        return self._fallback_cfg, dict(self._fallback_meta)
+
+    def _save_authoritative_config(self, cfg: LitePortfolioConfig, *, confirm_recovery: bool = False) -> dict[str, Any]:
+        if self._config_store is not None:
+            try:
+                return self._config_store.save_portfolio_config(cfg, confirm_recovery=confirm_recovery)
+            except (sqlite3.Error, OSError):
+                self._config_store = None
+        self._fallback_cfg = cfg
+        still_locked = bool(self._fallback_meta.get("needs_confirmation")) and not (
+            confirm_recovery and not cfg.pause_new_entries
+        )
+        if not still_locked:
+            self._fallback_meta = {"needs_confirmation": False, "reason": "", "notice": "", "source": "user"}
+        return dict(self._fallback_meta)
+
+    def get_config_state(self) -> dict[str, Any]:
+        if self._config_store is not None:
+            _, meta = self._config_store.get_portfolio_config()
+            return meta
+        _, meta = self._ensure_authoritative_config()
+        return meta
 
     def _paper_path(self) -> Path:
         """Never open an unbound, incompatible or out-of-window ledger for writing."""
@@ -487,24 +548,8 @@ class LitePaperEngine:
                     rec,
                 )
                 return
-            # Config is shared with Demo. Seed only the settings, never balances, positions
-            # or a numeric cursor from a previous source or the unbound legacy book.
-            previous = [
-                p for p in self.work_dir.glob("lite_paper*.sqlite3")
-                if p != self.db_path and not p.is_symlink()
-                and re.fullmatch(r"lite_paper(?:_(?:synthetic_fallback|okx_local_archive)(?:_\d+)?)?\.sqlite3", p.name)
-            ]
-            cfg = LitePortfolioConfig()
-            for old in sorted(previous, key=lambda p: p.stat().st_mtime_ns, reverse=True):
-                try:
-                    with closing(sqlite3.connect(old.resolve().as_uri() + "?mode=ro", uri=True)) as src:
-                        src.row_factory = sqlite3.Row
-                        raw_cfg = self._kv_get(src, "config", None)
-                        if isinstance(raw_cfg, dict) and raw_cfg:
-                            cfg = LitePortfolioConfig.from_dict(raw_cfg)
-                            break
-                except (sqlite3.Error, OSError, ValueError, TypeError):
-                    continue
+            # Authoritative risk settings live in lite_demo.sqlite3 (never chosen by file mtime).
+            cfg = self.get_config()
             self._reset_conn(conn, cfg)
 
     def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
@@ -570,17 +615,31 @@ class LitePaperEngine:
         )
 
     def get_config(self) -> LitePortfolioConfig:
-        with self._connect() as conn:
-            return LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+        if self._config_store is not None:
+            cfg, _ = self._config_store.get_portfolio_config()
+            return cfg
+        cfg, _ = self._ensure_authoritative_config()
+        return cfg
+
+    def _is_unstarted_empty_book(self, conn: sqlite3.Connection) -> bool:
+        return (
+            int(self._kv_get(conn, "step_count", 0)) == 0
+            and conn.execute("SELECT 1 FROM exchange_positions LIMIT 1").fetchone() is None
+            and conn.execute("SELECT 1 FROM virtual_positions LIMIT 1").fetchone() is None
+        )
 
     def _compute_pool_equities(
         self, conn: sqlite3.Connection, prices: dict[str, Decimal]
     ) -> dict[str, Decimal]:
         """Mark-to-market unified USDT cross pool, spot carry holdings, and optional locked reserve."""
         with localcontext(ACCOUNTING_CTX):
-            usdt_cash = D(self._kv_get(conn, "usdt_cash_usdt", "1000"))
-            reserve_cash = D(self._kv_get(conn, "reserve_cash_usdt", "0"))
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self.get_config()
+            if self._is_unstarted_empty_book(conn):
+                reserve_cash = cfg.reserve_budget_usdt
+                usdt_cash = cfg.total_capital_usdt - reserve_cash
+            else:
+                usdt_cash = D(self._kv_get(conn, "usdt_cash_usdt", "1000"))
+                reserve_cash = D(self._kv_get(conn, "reserve_cash_usdt", "0"))
 
             spot_val = ZERO
             swap_margin_total = ZERO
@@ -672,8 +731,8 @@ class LitePaperEngine:
             }
 
     def preview_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
+        cur_cfg = self.get_config()
         with self._connect() as conn:
-            cur_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             cand_cfg = LitePortfolioConfig.from_dict(raw_patch, base=cur_cfg)
             idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
@@ -707,11 +766,12 @@ class LitePaperEngine:
         if not preview["approved"]:
             return {"applied": False, **preview}
 
+        old_cfg = self.get_config()
+        new_cfg = LitePortfolioConfig.from_dict(preview["candidate_config"])
+        confirm = "pause_new_entries" in raw_patch and not new_cfg.pause_new_entries
+        meta = self._save_authoritative_config(new_cfg, confirm_recovery=confirm)
         with self._connect() as conn:
-            old_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            new_cfg = LitePortfolioConfig.from_dict(preview["candidate_config"])
-            step_count = int(self._kv_get(conn, "step_count", 0))
-            if step_count == 0 and not conn.execute("SELECT 1 FROM exchange_positions LIMIT 1").fetchone():
+            if self._is_unstarted_empty_book(conn):
                 reserve_cash = new_cfg.reserve_budget_usdt
                 usdt_cash = new_cfg.total_capital_usdt - reserve_cash
                 self._kv_set(conn, "usdt_cash_usdt", str(usdt_cash))
@@ -732,7 +792,12 @@ class LitePaperEngine:
                     "zone": preview["zone"],
                 },
             )
-        return {"applied": True, **preview}
+        return {
+            "applied": True,
+            "config_needs_confirmation": bool(meta.get("needs_confirmation")),
+            "config_recovery_notice": str(meta.get("notice") or ""),
+            **preview,
+        }
 
     def _apply_single_writer_deltas(
         self,
@@ -1150,7 +1215,12 @@ class LitePaperEngine:
                     "reconcile": rec_before,
                 }
 
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self.get_config()
+            if self._is_unstarted_empty_book(conn):
+                reserve_cash = cfg.reserve_budget_usdt
+                self._kv_set(conn, "usdt_cash_usdt", str(cfg.total_capital_usdt - reserve_cash))
+                self._kv_set(conn, "reserve_cash_usdt", str(reserve_cash))
+                self._kv_set(conn, "day_baseline_equity", str(cfg.total_capital_usdt))
             step_count = int(self._kv_get(conn, "step_count", 0))
             cur_idx = self._paper_index(conn)
             max_idx = len(self.market_store.common_days) - 1
@@ -1310,9 +1380,10 @@ class LitePaperEngine:
             }
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
+        cfg = self.get_config()
+        updated = LitePortfolioConfig.from_dict({"pause_new_entries": bool(paused)}, base=cfg)
+        meta = self._save_authoritative_config(updated, confirm_recovery=not bool(paused))
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            updated = LitePortfolioConfig.from_dict({"pause_new_entries": bool(paused)}, base=cfg)
             self._kv_set(conn, "config", updated.to_dict())
             disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
             if not paused and disaster_latched:
@@ -1340,6 +1411,8 @@ class LitePaperEngine:
                 "pause_new_entries": bool(paused),
                 "disaster_latched": disaster_latched,
                 "run_state": self._kv_get(conn, "run_state"),
+                "config_needs_confirmation": bool(meta.get("needs_confirmation")),
+                "config_recovery_notice": str(meta.get("notice") or ""),
             }
 
     def cancel_all_open_orders(self) -> dict[str, Any]:
@@ -1360,8 +1433,8 @@ class LitePaperEngine:
     def exit_single_strategy(self, strategy_id: str) -> dict[str, Any]:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
+        cfg = self.get_config()
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
@@ -1413,6 +1486,7 @@ class LitePaperEngine:
             new_en = dict(cfg.strategy_enabled)
             new_en[strategy_id] = False
             new_cfg = LitePortfolioConfig.from_dict({"strategy_enabled": new_en}, base=cfg)
+            self._save_authoritative_config(new_cfg)
             self._kv_set(conn, "config", new_cfg.to_dict())
 
             step_c = int(self._kv_get(conn, "step_count", 0))
@@ -1450,8 +1524,8 @@ class LitePaperEngine:
             }
 
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
+        cfg = self.get_config()
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
@@ -1507,23 +1581,29 @@ class LitePaperEngine:
 
     def reset_paper(self, total_capital_usdt: Decimal = D("1000"), preset_id: str | None = None) -> dict[str, Any]:
         """Reset Paper account to ANY starting capital (>= 100 U) preserving current or selected preset."""
+        cur = self.get_config()
+        patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
+        if preset_id:
+            patch["preset_id"] = preset_id
+        cfg = LitePortfolioConfig.from_dict(patch, base=cur)
+        self._save_authoritative_config(cfg, confirm_recovery=not cfg.pause_new_entries)
         with self._connect() as conn:
-            cur = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
-            if preset_id:
-                patch["preset_id"] = preset_id
-            cfg = LitePortfolioConfig.from_dict(patch, base=cur)
             self._reset_conn(conn, cfg)
         return {"ok": True, "config": cfg.to_dict()}
 
     def get_overview(self) -> dict[str, Any]:
+        cfg = self.get_config()
+        cfg_meta = self.get_config_state()
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
-            baseline = D(self._kv_get(conn, "day_baseline_equity", str(cfg.total_capital_usdt)))
+            baseline = (
+                cfg.total_capital_usdt
+                if self._is_unstarted_empty_book(conn)
+                else D(self._kv_get(conn, "day_baseline_equity", str(cfg.total_capital_usdt)))
+            )
             day_pnl = pools["total_equity"] - baseline
             day_pnl_pct = (day_pnl / baseline * HUNDRED) if baseline > ZERO else ZERO
             total_pnl = pools["total_equity"] - cfg.total_capital_usdt
@@ -1593,10 +1673,15 @@ class LitePaperEngine:
                 for r in conn.execute("SELECT * FROM audit_events ORDER BY id DESC LIMIT 12").fetchall()
             ]
 
+            killed = bool(self._kv_get(conn, "killed", False))
+            disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
+            run_state = "killed" if killed else ("paused" if (cfg.pause_new_entries or disaster_latched) else self._kv_get(conn, "run_state", "ready"))
             return {
                 "mode": "paper",
                 "zero_key_ready": True,
-                "run_state": self._kv_get(conn, "run_state", "ready"),
+                "run_state": run_state,
+                "config_needs_confirmation": bool(cfg_meta.get("needs_confirmation")),
+                "config_recovery_notice": str(cfg_meta.get("notice") or ""),
                 "step_count": int(self._kv_get(conn, "step_count", 0)),
                 "as_of_utc": snap["as_of_utc"],
                 "bar_index": idx,
@@ -1651,8 +1736,9 @@ class LitePaperEngine:
             }
 
     def get_trading_view(self) -> dict[str, Any]:
+        cfg = self.get_config()
+        cfg_meta = self.get_config_state()
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
@@ -1753,11 +1839,16 @@ class LitePaperEngine:
                 for r in conn.execute("SELECT * FROM audit_events ORDER BY id DESC LIMIT 40").fetchall()
             ]
 
+            killed = bool(self._kv_get(conn, "killed", False))
+            disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
+            run_state = "killed" if killed else ("paused" if (cfg.pause_new_entries or disaster_latched) else self._kv_get(conn, "run_state", "ready"))
             return {
                 "as_of_utc": snap["as_of_utc"],
-                "run_state": self._kv_get(conn, "run_state", "ready"),
+                "run_state": run_state,
                 "pause_new_entries": cfg.pause_new_entries,
-                "killed": bool(self._kv_get(conn, "killed", False)),
+                "config_needs_confirmation": bool(cfg_meta.get("needs_confirmation")),
+                "config_recovery_notice": str(cfg_meta.get("notice") or ""),
+                "killed": killed,
                 "open_orders_count": int(self._kv_get(conn, "open_orders_count", 0)),
                 "reconcile": rec,
                 "reconcile_rows": reconcile_rows,

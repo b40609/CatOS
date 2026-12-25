@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import Any
 
 from .broker import CATOS_ORDER_TAG, OrderResult
+from .config import (
+    UNREADABLE_CONFIG_NOTICE,
+    LitePortfolioConfig,
+    conservative_recovery_config,
+    merge_stricter_configs,
+)
 from .okx_demo_types import (
     ACCOUNT_REV_KV,
     ACCOUNTING_CTX,
@@ -22,6 +29,44 @@ from .okx_demo_types import (
     _fmt_dec,
     _taipei_today,
 )
+
+
+PORTFOLIO_CONFIG_KV = "portfolio_config_v1"
+PORTFOLIO_CONFIG_META_KV = "portfolio_config_meta_v1"
+_LEGACY_PAPER_RE = re.compile(r"lite_paper(?:_(?:synthetic_fallback|okx_local_archive)(?:_\d+)?)?\.sqlite3")
+DIVERGENT_CONFIG_NOTICE = "偵測到多份既有帳本風控設定不一致，已逐欄套用較嚴格的設定；如需調整請至設定頁確認。"
+
+
+def _default_config_meta(source: str = "default", *, needs_confirmation: bool = False, reason: str = "", notice: str = "") -> dict[str, Any]:
+    return {
+        "needs_confirmation": bool(needs_confirmation),
+        "reason": reason,
+        "notice": notice,
+        "source": source,
+        "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _parse_config_meta(row: sqlite3.Row | None) -> dict[str, Any]:
+    meta = _default_config_meta()
+    if row is not None:
+        try:
+            parsed = json.loads(row["v"])
+            if isinstance(parsed, dict):
+                meta.update(parsed)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+    return meta
+
+
+def _parse_valid_config(raw: Any) -> LitePortfolioConfig | None:
+    if not isinstance(raw, dict) or not raw:
+        return None
+    try:
+        cfg = LitePortfolioConfig.from_dict(raw)
+    except (ValueError, TypeError, KeyError, InvalidOperation):
+        return None
+    return cfg if not cfg.validate() else None
 
 
 class DemoExecutionStore:
@@ -787,3 +832,153 @@ class DemoExecutionStore:
                 "total_orders_count": len(all_fees),
                 "events": events,
             }
+
+    # --- Single-file authoritative portfolio risk config (stored in lite_demo.sqlite3) ---
+
+    def _read_legacy_paper_configs(self, *, exclude: Path | None = None) -> tuple[list[LitePortfolioConfig], int]:
+        """Read-only scan of existing lite_paper*.sqlite3 books; never modifies files or uses mtime."""
+        exclude_res = exclude.resolve() if exclude is not None else None
+        candidates = sorted(
+            p for p in self.work_dir.glob("lite_paper*.sqlite3")
+            if not p.is_symlink() and _LEGACY_PAPER_RE.fullmatch(p.name)
+            and (exclude_res is None or p.resolve() != exclude_res)
+        )
+        valid: list[LitePortfolioConfig] = []
+        for path in candidates:
+            try:
+                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    row = conn.execute("SELECT v FROM kv_state WHERE k = 'config'").fetchone()
+                    if row is None:
+                        continue
+                    cfg = _parse_valid_config(json.loads(row["v"]))
+                    if cfg is not None:
+                        valid.append(cfg)
+            except (sqlite3.Error, OSError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+        return valid, len(candidates)
+
+    def ensure_portfolio_config(
+        self, *, exclude_paper: Path | None = None
+    ) -> tuple[LitePortfolioConfig, dict[str, Any]]:
+        """Return the single authoritative risk config, bootstrapping once in one SQLite transaction."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (PORTFOLIO_CONFIG_KV,)).fetchone()
+            meta = _parse_config_meta(conn.execute("SELECT v FROM demo_kv WHERE k = ?", (PORTFOLIO_CONFIG_META_KV,)).fetchone())
+            corrupt_primary = False
+            if row is not None:
+                try:
+                    existing = _parse_valid_config(json.loads(row["v"]))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    existing = None
+                if existing is not None:
+                    return existing, meta
+                corrupt_primary = True
+
+            has_demo_data = (
+                conn.execute("SELECT 1 FROM demo_orders LIMIT 1").fetchone() is not None
+                or conn.execute("SELECT 1 FROM demo_kv LIMIT 1").fetchone() is not None
+            )
+            valid_legacy, legacy_count = self._read_legacy_paper_configs(exclude=exclude_paper)
+            if not corrupt_primary and not has_demo_data and legacy_count == 0:
+                cfg = LitePortfolioConfig()
+                meta = _default_config_meta("default")
+            elif corrupt_primary:
+                cfg = (
+                    merge_stricter_configs([*valid_legacy, conservative_recovery_config()])
+                    if valid_legacy
+                    else conservative_recovery_config()
+                )
+                meta = _default_config_meta(
+                    "conservative_recovery",
+                    needs_confirmation=True,
+                    reason="corrupt_primary_config",
+                    notice=UNREADABLE_CONFIG_NOTICE,
+                )
+            elif not valid_legacy:
+                cfg = conservative_recovery_config()
+                meta = _default_config_meta(
+                    "conservative_recovery",
+                    needs_confirmation=True,
+                    reason="unreadable_existing_config",
+                    notice=UNREADABLE_CONFIG_NOTICE,
+                )
+            else:
+                distinct = {json.dumps(c.to_dict(), sort_keys=True) for c in valid_legacy}
+                if len(distinct) == 1:
+                    cfg = valid_legacy[0]
+                    meta = _default_config_meta("migrated_legacy_paper")
+                else:
+                    cfg = merge_stricter_configs(valid_legacy)
+                    meta = _default_config_meta(
+                        "stricter_merge",
+                        needs_confirmation=False,
+                        reason="divergent_legacy_configs",
+                        notice=DIVERGENT_CONFIG_NOTICE,
+                    )
+
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (PORTFOLIO_CONFIG_KV, json.dumps(cfg.to_dict(), ensure_ascii=False)),
+            )
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (PORTFOLIO_CONFIG_META_KV, json.dumps(meta, ensure_ascii=False)),
+            )
+            if meta.get("notice"):
+                ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                conn.execute(
+                    "INSERT INTO demo_events (ts_utc, level, title, detail_json) VALUES (?, ?, ?, ?)",
+                    (ts, "error" if meta.get("needs_confirmation") else "warn", meta["notice"], json.dumps(meta, ensure_ascii=False)),
+                )
+            return cfg, meta
+
+    def get_portfolio_config(self) -> tuple[LitePortfolioConfig, dict[str, Any]]:
+        """Read-only fetch of authoritative risk config; falls back safely without loosening."""
+        try:
+            with self._connect() as conn:
+                row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (PORTFOLIO_CONFIG_KV,)).fetchone()
+                meta_row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (PORTFOLIO_CONFIG_META_KV,)).fetchone()
+            if row is not None:
+                try:
+                    cfg = _parse_valid_config(json.loads(row["v"]))
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    cfg = None
+                if cfg is not None:
+                    return cfg, _parse_config_meta(meta_row)
+            return self.ensure_portfolio_config()
+        except (sqlite3.Error, OSError):
+            return conservative_recovery_config(), _default_config_meta(
+                "conservative_recovery",
+                needs_confirmation=True,
+                reason="unreadable_demo_store",
+                notice=UNREADABLE_CONFIG_NOTICE,
+            )
+
+    def save_portfolio_config(
+        self, cfg: LitePortfolioConfig, *, confirm_recovery: bool = False
+    ) -> dict[str, Any]:
+        """Atomically persist authoritative risk config in lite_demo.sqlite3 (single SQLite transaction)."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            prev_meta = _parse_config_meta(conn.execute("SELECT v FROM demo_kv WHERE k = ?", (PORTFOLIO_CONFIG_META_KV,)).fetchone())
+
+            still_locked = bool(prev_meta.get("needs_confirmation")) and not (
+                confirm_recovery and not cfg.pause_new_entries
+            )
+            meta = _default_config_meta(
+                prev_meta.get("source", "user") if still_locked else "user",
+                needs_confirmation=still_locked,
+                reason=prev_meta.get("reason", "") if still_locked else "",
+                notice=prev_meta.get("notice", "") if still_locked else "",
+            )
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (PORTFOLIO_CONFIG_KV, json.dumps(cfg.to_dict(), ensure_ascii=False)),
+            )
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (PORTFOLIO_CONFIG_META_KV, json.dumps(meta, ensure_ascii=False)),
+            )
+            return meta

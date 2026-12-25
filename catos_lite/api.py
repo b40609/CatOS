@@ -608,9 +608,12 @@ def mount_portfolio_routes(
         with paper_lock:
             eng = _ctx()["engine"]
             cfg = eng.get_config()
+            cfg_state = eng.get_config_state()
             preview = eng.preview_config({})
             return {
                 "config": cfg.to_dict(),
+                "config_needs_confirmation": bool(cfg_state.get("needs_confirmation")),
+                "config_recovery_notice": str(cfg_state.get("notice") or ""),
                 "preview": preview,
                 "presets": list(PRESET_PROFILES.values()),
                 "history_cards": load_strategy_history_cards(root),
@@ -936,6 +939,7 @@ def mount_portfolio_routes(
         c = _ctx()
         store = c["demo_store"]
         cfg = c["engine"].get_config()
+        cfg_state = c["engine"].get_config_state()
         instances = runtime.peek_instances()
         account = store.kv_get(ACCOUNT_KV)
         hist = store.get_history(limit=40)
@@ -979,6 +983,9 @@ def mount_portfolio_routes(
             "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
             "alt_short_single_coin_cap_pct": str(cfg.alt_short_single_coin_cap_pct),
             "alt_short_4h_stop_pct": str(cfg.alt_short_4h_stop_pct),
+            "pause_new_entries": bool(cfg.pause_new_entries),
+            "config_needs_confirmation": bool(cfg_state.get("needs_confirmation")),
+            "config_recovery_notice": str(cfg_state.get("notice") or ""),
             "health_monitor": store.kv_get(HEALTH_MONITOR_KV),
             "tail_guard": store.kv_get(TAIL_GUARD_STATUS_KV),
             "alt_short_entries": store.kv_get(ALT_SHORT_ENTRIES_KV),
