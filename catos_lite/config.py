@@ -20,7 +20,7 @@ cross-model audit (Codex Astra xhigh + fs_guard):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
@@ -51,6 +51,10 @@ REQUIRED_CONFIG_KEYS: frozenset[str] = frozenset(
         "disaster_daily_loss_pct",
         "hard_daily_loss_pct",
         "max_total_short_pct",
+        "alt_short_single_coin_cap_pct",
+        "alt_short_4h_stop_pct",
+        "alt_short_neg_funding_alert_pct",
+        "health_red_mdd_factor",
     }
 )
 # Pre-2026-12-25 legacy defaults for existing installations (before new installs were tightened to
@@ -654,6 +658,24 @@ class LitePortfolioConfig:
         else:
             hard = max(ref.hard_daily_loss_pct, soft)
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
+
+
+def pending_limits(old: LitePortfolioConfig, requested: LitePortfolioConfig) -> LitePortfolioConfig:
+    """未確認時保留原配置，只納入收緊的限制。兩條日損線各自比較，避免混合更新放寬其中一條。"""
+    limits = {
+        name: min(getattr(old, name), getattr(requested, name))
+        for name in (
+            "disaster_daily_loss_pct", "hard_daily_loss_pct", "directional_multiplier",
+            "contract_leverage", "single_coin_dir_cap_pct", "max_total_short_pct",
+            "alt_short_single_coin_cap_pct", "alt_short_4h_stop_pct", "health_red_mdd_factor",
+            "carry_spot_pct",
+        )
+    }
+    return replace(
+        old, **limits,
+        pause_new_entries=old.pause_new_entries or requested.pause_new_entries,
+        strategy_enabled={sid: old.strategy_enabled[sid] and requested.strategy_enabled[sid] for sid in STRATEGY_IDS},
+    )
 
 
 def build_install_meta_payload(config: LitePortfolioConfig, *, config_rev: int = 0) -> dict[str, Any]:

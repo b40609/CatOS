@@ -17,6 +17,7 @@ import tempfile
 import threading
 import unittest
 import warnings
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -1169,8 +1170,11 @@ class DefaultMultiplierTests(unittest.TestCase):
                 )
                 rt.ctx()
 
-            expected = rt.config()
-            self.assertEqual(expected.validate(), [])
+            expected = LitePortfolioConfig() if seed % 2 == 0 else replace(
+                LitePortfolioConfig.legacy_defaults(), preset_id="steady", directional_multiplier=D("2.00"),
+                disaster_daily_loss_pct=D("22"), hard_daily_loss_pct=D("33"), max_total_short_pct=D("35"),
+            )
+            self.assertEqual(rt.config(), expected)
 
             for step in range(14):
                 op = rng.choice((
@@ -1191,7 +1195,7 @@ class DefaultMultiplierTests(unittest.TestCase):
                     hard = soft + rng.choice((5, 8, 10))
                     ap = eng.apply_config({"disaster_daily_loss_pct": str(soft), "hard_daily_loss_pct": str(hard)})
                     self.assertTrue(ap["applied"], (seed, step, ap))
-                    expected = eng.get_config()
+                    expected = replace(expected, disaster_daily_loss_pct=D(soft), hard_daily_loss_pct=D(hard))
 
                 elif op == "switch_preset":
                     pid = rng.choice(presets)
@@ -1201,7 +1205,19 @@ class DefaultMultiplierTests(unittest.TestCase):
                     got = eng.get_config()
                     if not was_carry:
                         self.assertFalse(got.carry_effective_enabled, "switched preset re-enabled inactive carry")
-                    expected = got
+                    # 重選目前檔位要保留自訂值與原始精度，只有換檔才套用檔位數值。
+                    if pid != expected.preset_id:
+                        profile = PRESET_PROFILES[pid]
+                        carry = D(profile["carry_spot_pct"]) if was_carry else expected.carry_spot_pct
+                        expected = replace(
+                            expected, preset_id=pid, carry_spot_pct=carry,
+                            strategy_enabled={**expected.strategy_enabled, "carry_3_spot_swap": was_carry and carry > 0},
+                            directional_multiplier=D(profile["directional_multiplier"]),
+                            single_coin_dir_cap_pct=D(profile["single_coin_dir_cap_pct"]),
+                            max_total_short_pct=D(profile["max_total_short_pct"]),
+                            disaster_daily_loss_pct=D(profile["disaster_daily_loss_pct"]),
+                            hard_daily_loss_pct=D(profile["hard_daily_loss_pct"]),
+                        )
 
                 elif op == "reset_same":
                     cap = D(str(rng.choice((500, 1000, 2500))))
@@ -1212,14 +1228,14 @@ class DefaultMultiplierTests(unittest.TestCase):
                         (got.disaster_daily_loss_pct, got.hard_daily_loss_pct),
                         (expected.disaster_daily_loss_pct, expected.hard_daily_loss_pct),
                     )
-                    expected = got
+                    expected = replace(expected, total_capital_usdt=cap)
 
                 elif op == "pause_toggle":
                     new_p = not expected.pause_new_entries
                     r_p = eng.set_pause_new_entries(new_p)
                     self.assertTrue(r_p["ok"], (seed, step, r_p))
-                    expected = eng.get_config()
-                    self.assertEqual(expected.pause_new_entries, new_p)
+                    expected = replace(expected, pause_new_entries=new_p)
+                    self.assertEqual(eng.get_config().pause_new_entries, new_p)
 
                 elif op == "locked_write":
                     with contextlib.closing(sqlite3.connect(str(wdir / "lite_demo.sqlite3"), isolation_level=None)) as wc:

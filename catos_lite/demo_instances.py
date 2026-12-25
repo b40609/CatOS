@@ -222,8 +222,6 @@ def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
     if not isinstance(raw, dict) or not raw:
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
-        if hasattr(store, "sync_install_meta"):
-            store.sync_install_meta(config, only_if_missing=True)
         return inst
     for sid in STRATEGY_IDS:
         if sid not in raw:

@@ -25,7 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import DEMO_INSTALL_META_KV, DIRECTIONAL_STRATEGY_IDS, build_install_meta_payload
+from .config import DEMO_INSTALL_META_KV, DIRECTIONAL_STRATEGY_IDS
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -220,13 +220,8 @@ class PortfolioRuntime:
             if not self._ctx:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
                 eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
-                init_cfg = eng.get_config()
-                init_rev = eng.get_config_rev()
-                d_store = DemoExecutionStore(
-                    self.work_dir,
-                    initial_config=init_cfg if not init_cfg.validate() else None,
-                    config_rev=init_rev,
-                )
+                d_store = DemoExecutionStore(self.work_dir)
+                eng.initialize_replica()
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
                 built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
                 if self._on_ctx is not None:
@@ -300,20 +295,30 @@ class PortfolioRuntime:
                 if store.account_rev() != rev_before:
                     last_stale = view
                     continue
-                self._write_account(store, view, rev_before)
-            return view
+                # A config change does not invalidate the equity observation. Re-evaluate that
+                # exact observation instead of fetching a later price that could hide a breach.
+                for _ in range(REFRESH_ATTEMPTS):
+                    candidate = dict(view)
+                    if self._write_account(store, candidate, rev_before):
+                        return candidate
+                    if store.account_rev() != rev_before:
+                        last_stale = view
+                        break
+                else:
+                    raise DemoBrokerError("設定持續變動，帳戶快照未寫入，請重試。")
         # Every attempt raced a newer write: keep the newest committed view (already newer than ours).
         newest = self.demo_store.kv_get(ACCOUNT_KV)
         out = dict(newest) if isinstance(newest, dict) else dict(last_stale or {})
         out["stale_snapshot_discarded"] = True
         return out
 
-    def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
+    def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> bool:
         """Caller holds the exec lock and has checked ``rev`` is current.
 
         Daily-loss monitoring depends ONLY on ``validate_daily_loss_thresholds()`` so an invalid
         non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
         """
+        marker = store.kv_get(DEMO_INSTALL_META_KV, {})
         cfg = self.config()
         loss_errors = cfg.validate_daily_loss_thresholds()
         if loss_errors:
@@ -354,16 +359,6 @@ class PortfolioRuntime:
             EQUITY_CURVE_KV: curve,
             INSTANCE_KV: instances,
         }
-        if not other_errors:
-            paper_rev = self.ctx()["engine"].get_config_rev()
-            existing_meta = store.kv_get(DEMO_INSTALL_META_KV)
-            existing_rev = (
-                int(existing_meta.get("config_rev") or 0)
-                if isinstance(existing_meta, dict) and isinstance(existing_meta.get("config_rev"), int)
-                else -1
-            )
-            if existing_meta is None or paper_rev >= existing_rev:
-                kv_updates[DEMO_INSTALL_META_KV] = build_install_meta_payload(cfg, config_rev=paper_rev)
         # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
         if eq > ZERO:
             daily_hist = update_daily_equity_history(
@@ -413,8 +408,9 @@ class PortfolioRuntime:
             mark_prices=mark_prices,
         )
         # One transaction, conditional on the revision: view, equity curve, health monitor, entries & marks together.
-        if not store.kv_set_if_rev(kv_updates, rev):
-            raise DemoBrokerError("account_state_rev_changed_inside_exec_lock")
+        # A concurrent reset may have tightened thresholds after this risk calculation.
+        # Retry the observation with the new config instead of publishing a stale risk view.
+        return store.kv_set_if_rev(kv_updates, rev, expected_config=marker)
 
     def _refresh_after_trade(self) -> None:
         try:

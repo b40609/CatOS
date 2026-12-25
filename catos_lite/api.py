@@ -125,6 +125,7 @@ DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
 
 class ConfigPatchRequest(BaseModel):
     patch: dict[str, Any] = Field(default_factory=dict)
+    base_config_rev: int | None = Field(default=None, ge=0, strict=True)
 
 
 class PaperStepRequest(BaseModel):
@@ -612,10 +613,12 @@ def mount_portfolio_routes(
     def portfolio_config_apply(req: ConfigPatchRequest) -> dict[str, Any]:
         with paper_lock:
             try:
-                res = _ctx()["engine"].apply_config(req.patch)
+                res = _ctx()["engine"].apply_config(req.patch, base_config_rev=req.base_config_rev)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"配置套用失敗：{exc}") from exc
             if not res["applied"]:
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content=res)
                 status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
                 return JSONResponse(status_code=status_code, content=res)
             return res

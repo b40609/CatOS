@@ -13,15 +13,17 @@ Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
+import logging
 from pathlib import Path
 import sqlite3
 from typing import Any
+from uuid import uuid4
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
@@ -32,6 +34,7 @@ from .config import (
     STRATEGY_LABELS,
     LitePortfolioConfig,
     build_install_meta_payload,
+    pending_limits,
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -251,7 +254,7 @@ class LedgerInitError(RuntimeError):
 
 
 class ConfigSyncError(RuntimeError):
-    """Raised when syncing the Demo config replica fails; Paper transaction must roll back."""
+    """A configuration update could not be confirmed on both ledgers."""
 
 
 # State transition table for config/install resolution (single source of truth = Paper; Demo = replica):
@@ -260,7 +263,7 @@ class ConfigSyncError(RuntimeError):
 #   2. Paper initialized, config_schema_version == 2, all required keys present
 #        -> v2 install; strict key/type decode (numeric inversion preserved for inspection, blocked by validate()).
 #   3. Paper initialized, config_schema_version == 2, missing required key(s)
-#        -> restore ONLY from a valid v2 Demo replica with config_rev >= paper_rev; else raise LedgerInitError.
+#        -> restore ONLY from a valid v2 Demo replica with config_rev == paper_rev; else raise LedgerInitError.
 #   4. Paper initialized, unsupported config_schema_version (> 2 or invalid)
 #        -> raise LedgerInitError (never write defaults).
 #   5. Paper uninitialized + Demo absent / 0-byte / empty tables / transient heartbeat only
@@ -501,71 +504,180 @@ class LitePaperEngine:
             if conn is not None:
                 conn.close()
 
-    def _write_demo_replica_or_raise(self, cfg: LitePortfolioConfig, *, config_rev: int) -> None:
-        """Strictly sync Demo ``install_meta_v1`` replica before Paper commits; raises ConfigSyncError on failure."""
-        if cfg.validate():
+    @contextmanager
+    def _demo_config_tx(self):
+        """Lock order is always Paper then Demo. Only config commits need a full WAL sync."""
+        db = self.work_dir / "lite_demo.sqlite3"
+        try:
+            with closing(sqlite3.connect(str(db), timeout=self._DEMO_REPLICA_SYNC_TIMEOUT_S)) as demo:
+                demo.execute("PRAGMA synchronous=FULL")
+                demo.execute("BEGIN IMMEDIATE")
+                yield demo
+                demo.commit()
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            raise ConfigSyncError(f"Demo 設定副本未確認（{exc}），請核對目前設定後重試。") from exc
+
+    @staticmethod
+    def _read_marker(demo: sqlite3.Connection) -> dict[str, Any] | None:
+        row = demo.execute("SELECT v FROM demo_kv WHERE k=?", (DEMO_INSTALL_META_KV,)).fetchone()
+        if row is None:
+            return None
+        meta = json.loads(row[0])
+        LitePortfolioConfig.parse_v2_install_meta(meta)
+        return meta
+
+    @staticmethod
+    def _write_marker(demo: sqlite3.Connection, payload: dict[str, Any]) -> None:
+        demo.execute(
+            "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            (DEMO_INSTALL_META_KV, json.dumps(payload, ensure_ascii=False)),
+        )
+
+    def initialize_replica(self) -> None:
+        """Bind a newly created Demo before any heartbeat, reading Paper config and rev under one lock."""
+        if self._replica_marker() is not None:
             return
-        demo_db = self.work_dir / "lite_demo.sqlite3"
-        try:
-            if not demo_db.exists() or demo_db.stat().st_size == 0:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cfg = self._load_config(conn)
+            if cfg.validate():
                 return
-        except OSError as exc:
-            raise ConfigSyncError(f"無法檢查 Demo 副本帳本（{demo_db}）：{exc}") from exc
+            rev = self._config_rev(conn)
+            with self._demo_config_tx() as demo:
+                if self._read_marker(demo) is None:
+                    self._write_marker(demo, build_install_meta_payload(cfg, config_rev=rev))
 
-        timeout_s = max(0.05, float(self._DEMO_REPLICA_SYNC_TIMEOUT_S))
-        busy_ms = int(timeout_s * 1000)
-        conn: sqlite3.Connection | None = None
+    def _replica_marker(self) -> dict[str, Any] | None:
+        """Read-only. A missing or unavailable receipt cannot authorize an increase."""
+        db = self.work_dir / "lite_demo.sqlite3"
         try:
-            conn = sqlite3.connect(str(demo_db), timeout=timeout_s)
-            conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
-            has_kv = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_kv'"
-            ).fetchone()
-            if has_kv is None:
-                return
-            payload = build_install_meta_payload(cfg, config_rev=config_rev)
-            conn.execute(
-                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
-                (DEMO_INSTALL_META_KV, json.dumps(payload, ensure_ascii=False)),
-            )
+            if not db.is_file():
+                return None
+            with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as demo:
+                return self._read_marker(demo)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _confirmed(meta: dict[str, Any] | None, pending: dict[str, Any]) -> bool:
+        return bool(meta and meta.get("confirmed_id") == pending["id"]
+                    and meta.get("config_rev") == pending["rev"]
+                    and meta["effective_config"] == pending["candidate"])
+
+    @contextmanager
+    def _config_transaction(self):
+        """The sole update path. WAL commits are atomic per file, never assumed atomic across files.
+
+        Boundary          Paper                             Demo
+        prepare           previous                          stricter limits + pending id
+        Paper commit      stricter limits + sealed request  stricter limits + pending id
+        confirmation      request with matching receipt     confirmed request + receipt
+        checkpoint        confirmed request                 confirmed request + receipt
+
+        Only confirmation permits relaxation. A crash before checkpoint leaves a standalone
+        Paper backup conservative. No recovery or account reader can confirm an abandoned request.
+        """
+        with self._connect() as conn:
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("BEGIN IMMEDIATE")
+            old = self._load_config(conn)
+            base = self._config_rev(conn)
+            yield conn, old
+            rev = self._config_rev(conn)
+            if rev == base:
+                return  # rejected before changing config
+            requested = LitePortfolioConfig.from_strict_v2_dict(self._kv_get(conn, "config"))
+            try:
+                if (self.work_dir / "lite_demo.sqlite3").stat().st_size == 0:
+                    return
+            except FileNotFoundError:
+                return  # standalone Paper
+            except OSError as exc:
+                raise ConfigSyncError(f"無法確認 Demo 帳本：{exc}") from exc
+
+            pending = {"id": uuid4().hex, "rev": rev, "candidate": requested.to_dict()}
+            with self._demo_config_tx() as demo:
+                previous = self._read_marker(demo)
+                if previous is not None:
+                    replica, demo_rev = LitePortfolioConfig.parse_v2_install_meta(previous)
+                    if demo_rev > base or (
+                        demo_rev == base and not previous.get("pending_id")
+                        and not old.validate() and replica != old
+                    ):
+                        raise ConfigSyncError("Demo 設定版次較新或同版內容不同，拒絕覆寫。")
+                    if old.validate():  # explicitly repairing an invalid Paper config
+                        old = replica
+                guard = pending_limits(requested, old) if old.validate() else pending_limits(old, requested)
+                if guard.validate():
+                    raise ConfigSyncError("無法由原設定建立安全的待確認限制，已中止更新。")
+                marker = build_install_meta_payload(guard, config_rev=base)
+                marker["pending_id"] = pending["id"]
+                self._write_marker(demo, marker)
+
+            self._kv_set(conn, "config", guard.to_dict())
+            self._kv_set(conn, "config_pending", pending)
             conn.commit()
-        except (OSError, sqlite3.Error) as exc:
-            if conn is not None:
-                try:
-                    conn.rollback()
-                except sqlite3.Error:
-                    pass
-            raise ConfigSyncError(
-                f"同步設定至 Demo 副本失敗（{exc}）；主帳變更已回滾，請待 Demo 解除寫鎖後重試。"
-            ) from exc
-        finally:
-            if conn is not None:
-                conn.close()
 
-    def _persist_config_in_tx(
-        self,
-        conn: sqlite3.Connection,
-        cfg: LitePortfolioConfig,
-        *,
-        schema_version: int = CONFIG_SCHEMA_VERSION,
-        sync_replica: bool = True,
-    ) -> int:
-        """Write config + monotonic config_rev into Paper tx, syncing Demo replica BEFORE Paper commits."""
-        new_rev = int(self._kv_get(conn, "config_rev", 0) or 0) + 1
+            # Reacquire the writer lock and compare both identities. An intervening writer may
+            # supersede this operation between the Paper commit and reacquiring the lock.
+            conn.execute("BEGIN IMMEDIATE")
+            if self._config_rev(conn) != rev or self._kv_get(conn, "config_pending") != pending:
+                raise ConfigSyncError("設定已由另一筆更新取代，拒絕確認舊版。")
+            try:
+                with self._demo_config_tx() as demo:
+                    if self._read_marker(demo) != marker:
+                        raise ConfigSyncError("Demo 待確認版本已變更，拒絕覆寫。")
+                    confirmed = build_install_meta_payload(requested, config_rev=rev)
+                    confirmed["confirmed_id"] = pending["id"]
+                    self._write_marker(demo, confirmed)
+            except ConfigSyncError:
+                if not self._confirmed(self._replica_marker(), pending):  # lost reply or failed commit?
+                    raise
+
+            # The decision is durable on both sides. Compact the receipt for Paper-only backups.
+            try:
+                self._kv_set(conn, "config", requested.to_dict())
+                self._kv_set(conn, "config_pending", None)
+                conn.commit()
+            except sqlite3.Error:
+                conn.rollback()
+                logging.getLogger(__name__).exception("設定已確認，Paper 單本備份仍須保留較嚴限制")
+
+    def _config_rev(self, conn: sqlite3.Connection) -> int:
+        rev = self._kv_get(conn, "config_rev", 0)
+        if type(rev) is not int or rev < 0:
+            raise LedgerInitError("Paper 設定版次無效。")
+        return rev
+
+    def _persist_config_in_tx(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
         self._kv_set(conn, "config", cfg.to_dict())
-        self._kv_set(conn, "config_schema_version", int(schema_version))
-        self._kv_set(conn, "config_rev", new_rev)
-        if sync_replica:
-            self._write_demo_replica_or_raise(cfg, config_rev=new_rev)
-        return new_rev
+        self._kv_set(conn, "config_pending", None)
+        self._kv_set(conn, "config_schema_version", CONFIG_SCHEMA_VERSION)
+        self._kv_set(conn, "config_rev", self._config_rev(conn) + 1)
 
     def get_config_rev(self) -> int:
         with self._connect() as conn:
-            return int(self._kv_get(conn, "config_rev", 0) or 0)
+            return self._config_rev(conn)
 
     def _load_config(self, conn: sqlite3.Connection) -> LitePortfolioConfig:
-        schema_ver = self._kv_get(conn, "config_schema_version", None)
-        raw = self._kv_get(conn, "config", {})
+        # One SQLite snapshot, including for callers without an explicit read transaction.
+        rows = conn.execute("SELECT k,v FROM kv_state WHERE k IN "
+                            "('config_schema_version','config','config_pending','config_rev')")
+        state = {k: json.loads(v) for k, v in rows}
+        schema_ver = state.get("config_schema_version")
+        raw = state.get("config", {})
+        pending = state.get("config_pending")
+        marker = self._replica_marker()
+        if pending and pending["rev"] == state.get("config_rev") and self._confirmed(marker, pending):
+            raw = pending["candidate"]
+        cfg = self._decode_config(schema_ver, raw, state.get("config_rev", 0))
+        # A failed Paper commit can leave only the prepared Demo guard. Keep it on the next
+        # unrelated edit as well, without ever taking an unconfirmed increase from Demo.
+        if marker and (marker.get("pending_id") or marker.get("config_rev", 0) > state.get("config_rev", 0)) and not cfg.validate():
+            return pending_limits(cfg, LitePortfolioConfig.from_v2_meta(marker))
+        return cfg
+
+    def _decode_config(self, schema_ver: Any, raw: Any, paper_rev: int) -> LitePortfolioConfig:
         if schema_ver is None or (type(schema_ver) is int and schema_ver == 1):
             return LitePortfolioConfig.from_stored_dict(raw)
         if type(schema_ver) is not int or schema_ver != CONFIG_SCHEMA_VERSION:
@@ -575,14 +687,13 @@ class LitePaperEngine:
         try:
             return LitePortfolioConfig.from_strict_v2_dict(raw, require_valid=False)
         except (TypeError, ValueError) as exc:
-            paper_rev = int(self._kv_get(conn, "config_rev", 0) or 0)
             probe_status, probe_payload = self._probe_existing_demo_install()
             if probe_status == "v2_meta" and probe_payload is not None:
                 demo_cfg, demo_rev = probe_payload
-                if demo_rev >= paper_rev:
+                if demo_rev == paper_rev:
                     return demo_cfg
             raise LedgerInitError(
-                f"新版 Paper 設定殘缺（{exc}）且缺少可驗證同版次（rev >= {paper_rev}）之 Demo 副本，"
+                f"新版 Paper 設定殘缺（{exc}）且缺少可驗證同版次（rev == {paper_rev}）之 Demo 副本，"
                 "已中止載入以避免誤補舊預設。"
             ) from exc
 
@@ -639,7 +750,6 @@ class LitePaperEngine:
         *,
         schema_version: int = CONFIG_SCHEMA_VERSION,
         config_rev: int | None = None,
-        sync_replica: bool = False,
     ) -> None:
         for tbl in (
             "virtual_positions",
@@ -658,13 +768,11 @@ class LitePaperEngine:
 
         self._kv_set(conn, "initialized", True)
         if config_rev is None:
-            self._persist_config_in_tx(conn, cfg, schema_version=schema_version, sync_replica=sync_replica)
+            self._persist_config_in_tx(conn, cfg)
         else:
             self._kv_set(conn, "config", cfg.to_dict())
             self._kv_set(conn, "config_schema_version", int(schema_version))
             self._kv_set(conn, "config_rev", int(config_rev))
-            if sync_replica:
-                self._write_demo_replica_or_raise(cfg, config_rev=int(config_rev))
         self._kv_set(conn, "bar_index", start_idx)
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
@@ -813,6 +921,7 @@ class LitePaperEngine:
 
     def preview_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
         with self._connect() as conn:
+            conn.execute("BEGIN")
             cur_cfg = self._load_config(conn)
             cand_cfg = LitePortfolioConfig.apply_patch(raw_patch, base=cur_cfg)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
@@ -859,6 +968,7 @@ class LitePaperEngine:
                     )
             return {
                 "approved": ev.approved,
+                "base_config_rev": self._config_rev(conn),
                 "zone": ev.zone,
                 "reject_reasons": ev.reject_reasons,
                 "warnings": warnings,
@@ -870,14 +980,20 @@ class LitePaperEngine:
                 "current_total_equity_usdt": str(round(pools["total_equity"], 2)),
             }
 
-    def apply_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
+    def apply_config(self, raw_patch: dict[str, Any], *, base_config_rev: int | None = None) -> dict[str, Any]:
         preview = self.preview_config(raw_patch)
         if not preview["approved"]:
             return {"applied": False, **preview}
 
         try:
-            with self._connect() as conn:
-                old_cfg = self._load_config(conn)
+            with self._config_transaction() as (conn, old_cfg):
+                if (
+                    self._config_rev(conn) != preview["base_config_rev"]
+                    or (base_config_rev is not None and base_config_rev != preview["base_config_rev"])
+                    or LitePortfolioConfig.apply_patch(raw_patch, base=old_cfg).to_dict() != preview["candidate_config"]
+                ):
+                    return {**preview, "applied": False, "reason": "stale_config",
+                            "reject_reasons": ["設定已更新，請重新預覽。"]}
                 new_cfg = LitePortfolioConfig.from_strict_v2_dict(preview["candidate_config"], require_valid=True)
                 step_count = int(self._kv_get(conn, "step_count", 0))
                 if step_count == 0 and not conn.execute("SELECT 1 FROM exchange_positions LIMIT 1").fetchone():
@@ -887,7 +1003,7 @@ class LitePaperEngine:
                     self._kv_set(conn, "reserve_cash_usdt", str(reserve_cash))
                     self._kv_set(conn, "day_baseline_equity", str(new_cfg.total_capital_usdt))
 
-                self._persist_config_in_tx(conn, new_cfg, schema_version=CONFIG_SCHEMA_VERSION, sync_replica=True)
+                self._persist_config_in_tx(conn, new_cfg)
                 self._log_event(
                     conn,
                     "info",
@@ -1495,10 +1611,9 @@ class LitePaperEngine:
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
         try:
-            with self._connect() as conn:
-                cfg = self._load_config(conn)
+            with self._config_transaction() as (conn, cfg):
                 updated = LitePortfolioConfig.apply_patch({"pause_new_entries": bool(paused)}, base=cfg)
-                self._persist_config_in_tx(conn, updated, schema_version=CONFIG_SCHEMA_VERSION, sync_replica=True)
+                self._persist_config_in_tx(conn, updated)
                 disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
                 if not paused and disaster_latched:
                     idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
@@ -1548,8 +1663,7 @@ class LitePaperEngine:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         try:
-            with self._connect() as conn:
-                cfg = self._load_config(conn)
+            with self._config_transaction() as (conn, cfg):
                 idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
                 snap = self.market_store.snapshot_at(idx)
                 prices = snap["latest_prices"]
@@ -1601,7 +1715,7 @@ class LitePaperEngine:
                 new_en = dict(cfg.strategy_enabled)
                 new_en[strategy_id] = False
                 new_cfg = LitePortfolioConfig.apply_patch({"strategy_enabled": new_en}, base=cfg)
-                self._persist_config_in_tx(conn, new_cfg, schema_version=CONFIG_SCHEMA_VERSION, sync_replica=True)
+                self._persist_config_in_tx(conn, new_cfg)
 
                 step_c = int(self._kv_get(conn, "step_count", 0))
                 run_key = f"exit_{strategy_id}_{step_c}_{int(datetime.now(timezone.utc).timestamp())}"
@@ -1698,8 +1812,7 @@ class LitePaperEngine:
     def reset_paper(self, total_capital_usdt: Decimal = D("1000"), preset_id: str | None = None) -> dict[str, Any]:
         """Reset Paper account to ANY starting capital (>= 100 U) preserving current or selected preset."""
         try:
-            with self._connect() as conn:
-                cur = self._load_config(conn)
+            with self._config_transaction() as (conn, cur):
                 patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
                 if preset_id:
                     patch["preset_id"] = preset_id
@@ -1713,7 +1826,7 @@ class LitePaperEngine:
                         "message": "目前設定無效，拒絕重設（原始資料已保留，請先修正設定或指定合法檔位）：" + "；".join(errors),
                         "config": cur.to_dict(),
                     }
-                self._reset_conn(conn, cfg, schema_version=CONFIG_SCHEMA_VERSION, sync_replica=True)
+                self._reset_conn(conn, cfg)
         except ConfigSyncError as exc:
             return {
                 "ok": False,
