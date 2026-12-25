@@ -25,10 +25,15 @@ from typing import Any
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
+    CONFIG_SCHEMA_VERSION,
+    DEMO_INSTALL_META_KV,
+    INSTALL_DEFAULTS_FIELD,
+    INSTALL_MARKER_FIELD,
     PRESET_PROFILES,
     STRATEGY_IDS,
     STRATEGY_LABELS,
     LitePortfolioConfig,
+    build_install_meta_payload,
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -243,10 +248,15 @@ class MarketSeriesStore:
         }
 
 
+class LedgerInitError(RuntimeError):
+    """Raised when initialization cannot safely determine whether an existing Demo ledger is present."""
+
+
 class LitePaperEngine:
     """Persistent SQLite WAL single-account cross/isolated Paper engine with exact virtual/exchange reconciliation."""
 
     mode = "paper"
+    _DEMO_PROBE_TIMEOUT_S: float = 5.0
 
     def __init__(
         self,
@@ -383,39 +393,148 @@ class LitePaperEngine:
             (_now_utc_iso(), level, category, title, json.dumps(detail or {}, ensure_ascii=False)),
         )
 
-    def _has_existing_demo_install(self) -> bool:
-        """Detect an existing Demo ledger in this work_dir when lite_paper.sqlite3 is absent/uninitialized."""
+    def _probe_existing_demo_install(self) -> tuple[str, dict[str, Any] | None]:
+        """Classify an existing lite_demo.sqlite3 when lite_paper.sqlite3 is uninitialized.
+
+        Returns one of:
+          - ``("absent_or_empty", None)``: definitely absent, 0-byte file, or all known Demo tables are empty.
+          - ``("v2_meta", meta_dict)``: v2 installation metadata found in ``demo_kv["install_meta_v1"]``.
+          - ``("v2_instances", defaults_dict | None)``: v2 marker found inside ``strategy_instances_v1``.
+          - ``("legacy_existing", None)``: unmarked pre-v2 Demo rows present; preserve legacy defaults.
+
+        Raises ``LedgerInitError`` on lock timeout, corruption, I/O or decode failure so initialization
+        NEVER writes defaults over an unreadable installation.
+        """
         demo_db = self.work_dir / "lite_demo.sqlite3"
         try:
-            if not demo_db.is_file() or demo_db.stat().st_size == 0:
-                return False
-        except OSError:
-            return False
+            if not demo_db.exists():
+                return "absent_or_empty", None
+            if not demo_db.is_file():
+                raise LedgerInitError(f"既有 Demo 帳本路徑不是一般檔案（{demo_db}），已中止初始化。")
+            if demo_db.stat().st_size == 0:
+                return "absent_or_empty", None
+        except LedgerInitError:
+            raise
+        except OSError as exc:
+            raise LedgerInitError(f"無法檢查既有 Demo 帳本（{demo_db}）：{exc}；為免覆蓋原設定已中止初始化。") from exc
+
         uri = f"{demo_db.resolve().as_uri()}?mode=ro"
+        timeout_s = max(0.05, float(self._DEMO_PROBE_TIMEOUT_S))
+        busy_ms = int(timeout_s * 1000)
         conn: sqlite3.Connection | None = None
+        target_tables = (
+            "demo_kv",
+            "demo_orders",
+            "demo_funding_bills",
+            "demo_events",
+            "demo_external_adjustments",
+        )
         try:
-            conn = sqlite3.connect(uri, uri=True, timeout=5)
-            for tbl in (
-                "demo_kv",
-                "demo_orders",
-                "demo_funding_bills",
-                "demo_events",
-                "demo_external_adjustments",
-            ):
-                try:
-                    if conn.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone() is not None:
-                        return True
-                except sqlite3.OperationalError:
-                    continue
-        except sqlite3.Error:
-            return False
+            conn = sqlite3.connect(uri, uri=True, timeout=timeout_s)
+            conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
+            existing_tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            present = [tbl for tbl in target_tables if tbl in existing_tables]
+            if not present:
+                return "absent_or_empty", None
+
+            if "demo_kv" in present:
+                meta_row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (DEMO_INSTALL_META_KV,)).fetchone()
+                if meta_row is not None:
+                    try:
+                        meta = json.loads(meta_row[0])
+                    except (TypeError, ValueError) as exc:
+                        raise LedgerInitError(f"Demo 帳本版本標記毀損：{exc}；已中止初始化。") from exc
+                    if isinstance(meta, dict) and int(meta.get("schema_version") or 0) >= CONFIG_SCHEMA_VERSION:
+                        return "v2_meta", meta
+
+                inst_row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", ("strategy_instances_v1",)).fetchone()
+                if inst_row is not None:
+                    try:
+                        inst_map = json.loads(inst_row[0])
+                    except (TypeError, ValueError) as exc:
+                        raise LedgerInitError(f"Demo 實例紀錄毀損：{exc}；已中止初始化。") from exc
+                    if isinstance(inst_map, dict):
+                        v2_defaults: dict[str, Any] | None = None
+                        saw_v2 = False
+                        for rec in inst_map.values():
+                            if isinstance(rec, dict) and int(rec.get(INSTALL_MARKER_FIELD) or 0) >= CONFIG_SCHEMA_VERSION:
+                                saw_v2 = True
+                                dflt = rec.get(INSTALL_DEFAULTS_FIELD)
+                                if isinstance(dflt, dict) and v2_defaults is None:
+                                    v2_defaults = dflt
+                        if saw_v2:
+                            return "v2_instances", v2_defaults
+
+            for tbl in present:
+                if conn.execute(f"SELECT 1 FROM {tbl} LIMIT 1").fetchone() is not None:
+                    return "legacy_existing", None
+            return "absent_or_empty", None
+        except LedgerInitError:
+            raise
+        except (sqlite3.Error, OSError) as exc:
+            raise LedgerInitError(
+                f"無法讀取既有 Demo 帳本（{demo_db}：{exc}），為避免覆蓋既有設定已中止初始化；"
+                "請確認無其他程序鎖定或修復檔案後重試。"
+            ) from exc
         finally:
             if conn is not None:
                 conn.close()
-        return False
+
+    def _sync_demo_install_meta_if_present(self, cfg: LitePortfolioConfig) -> None:
+        """Keep lite_demo.sqlite3's v2 install metadata synced when a Demo DB already exists."""
+        if cfg.validate():
+            return
+        demo_db = self.work_dir / "lite_demo.sqlite3"
+        try:
+            if not demo_db.is_file() or demo_db.stat().st_size == 0:
+                return
+            conn = sqlite3.connect(str(demo_db), timeout=1.0)
+            try:
+                has_kv = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='demo_kv'"
+                ).fetchone()
+                if has_kv is None:
+                    return
+                payload = build_install_meta_payload(cfg)
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    (DEMO_INSTALL_META_KV, json.dumps(payload, ensure_ascii=False)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error):
+            return
 
     def _load_config(self, conn: sqlite3.Connection) -> LitePortfolioConfig:
         return LitePortfolioConfig.from_stored_dict(self._kv_get(conn, "config", {}))
+
+    @staticmethod
+    def _restore_v2_from_instance_defaults(defaults: dict[str, Any] | None) -> LitePortfolioConfig:
+        base = LitePortfolioConfig()
+        if not isinstance(defaults, dict):
+            return base
+        try:
+            se = dict(base.strategy_enabled)
+            if isinstance(defaults.get("carry_enabled"), bool):
+                se["carry_3_spot_swap"] = defaults["carry_enabled"]
+            cand = LitePortfolioConfig.from_v2_meta(
+                {
+                    "effective_config": {
+                        "preset_id": defaults.get("preset_id", base.preset_id),
+                        "disaster_daily_loss_pct": defaults.get("disaster_daily_loss_pct", str(base.disaster_daily_loss_pct)),
+                        "hard_daily_loss_pct": defaults.get("hard_daily_loss_pct", str(base.hard_daily_loss_pct)),
+                        "carry_spot_pct": defaults.get("carry_spot_pct", str(base.carry_spot_pct)),
+                        "strategy_enabled": se,
+                    }
+                }
+            )
+            return cand if not cand.validate() else base
+        except (TypeError, ValueError):
+            return base
 
     def _ensure_initialized(self) -> None:
         with self._connect() as conn:
@@ -435,19 +554,48 @@ class LitePaperEngine:
                     rec,
                 )
                 return
-            if self._has_existing_demo_install():
-                self._reset_conn(conn, LitePortfolioConfig.legacy_defaults())
+            probe_status, probe_meta = self._probe_existing_demo_install()
+            if probe_status == "v2_meta":
+                restored = LitePortfolioConfig.from_v2_meta(probe_meta)
+                self._reset_conn(conn, restored, schema_version=CONFIG_SCHEMA_VERSION)
                 self._log_event(
                     conn,
                     "warn",
                     "init",
-                    "偵測到既有 Demo 帳本但缺少 Paper 設定，已沿用舊版預設（日損 20%／30%、收租 10%）以避免覆蓋既有安裝",
+                    "偵測到新版 Demo 帳本但缺少 Paper 設定，已由 Demo 版本標記還原有效風控設定",
+                    {"demo_db": str(self.work_dir / "lite_demo.sqlite3"), "schema_version": CONFIG_SCHEMA_VERSION},
+                )
+                return
+            if probe_status == "v2_instances":
+                restored = self._restore_v2_from_instance_defaults(probe_meta)
+                self._reset_conn(conn, restored, schema_version=CONFIG_SCHEMA_VERSION)
+                self._log_event(
+                    conn,
+                    "warn",
+                    "init",
+                    "偵測到新版 Demo 實例紀錄但缺少 Paper 設定，已依新版實例標記還原設定",
+                    {"demo_db": str(self.work_dir / "lite_demo.sqlite3"), "schema_version": CONFIG_SCHEMA_VERSION},
+                )
+                return
+            if probe_status == "legacy_existing":
+                self._reset_conn(conn, LitePortfolioConfig.legacy_defaults(), schema_version=1)
+                self._log_event(
+                    conn,
+                    "warn",
+                    "init",
+                    "偵測到舊版 Demo 帳本但缺少 Paper 設定（無法還原原自訂值），已沿用舊版預設（日損 20%／30%、收租 10%）以避免覆蓋既有安裝",
                     {"demo_db": str(self.work_dir / "lite_demo.sqlite3")},
                 )
                 return
-            self._reset_conn(conn, LitePortfolioConfig())
+            self._reset_conn(conn, LitePortfolioConfig(), schema_version=CONFIG_SCHEMA_VERSION)
 
-    def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
+    def _reset_conn(
+        self,
+        conn: sqlite3.Connection,
+        cfg: LitePortfolioConfig,
+        *,
+        schema_version: int = CONFIG_SCHEMA_VERSION,
+    ) -> None:
         for tbl in (
             "virtual_positions",
             "exchange_positions",
@@ -464,6 +612,7 @@ class LitePaperEngine:
         usdt_cash = cfg.total_capital_usdt - reserve_cash
 
         self._kv_set(conn, "initialized", True)
+        self._kv_set(conn, "config_schema_version", int(schema_version))
         self._kv_set(conn, "config", cfg.to_dict())
         self._kv_set(conn, "bar_index", start_idx)
         self._kv_set(conn, "run_state", "ready")
@@ -639,20 +788,23 @@ class LitePaperEngine:
                         f"切換檔位會將日損線由 {cur_cfg.disaster_daily_loss_pct}%／{cur_cfg.hard_daily_loss_pct}% "
                         f"改為 {cand_cfg.disaster_daily_loss_pct}%／{cand_cfg.hard_daily_loss_pct}%（停新增／全平）。"
                     )
-                cur_carry_on = bool(cur_cfg.strategy_enabled.get("carry_3_spot_swap", False))
-                cand_carry_on = bool(cand_cfg.strategy_enabled.get("carry_3_spot_swap", False))
+                cur_carry_active = cur_cfg.carry_effective_enabled
+                cand_carry_active = cand_cfg.carry_effective_enabled
                 preset_carry = D(str(PRESET_PROFILES.get(cand_cfg.preset_id, {}).get("carry_spot_pct", "0")))
-                if not cur_carry_on and not cand_carry_on and preset_carry > ZERO:
+                if not cur_carry_active and not cand_carry_active and preset_carry > ZERO:
                     warnings.append(
-                        f"收租策略目前為關閉，切換檔位不會自動重新開啟（維持關閉，現貨目標 {cand_cfg.carry_spot_pct}%；"
-                        "如需啟用請另行開啟收租）。"
+                        f"收租策略目前未啟用（生效占比 {cand_cfg.effective_carry_spot_pct}%），切換檔位不會自動重新開啟或調高；"
+                        "如需啟用請另行開啟收租並設定占比。"
                     )
-                elif cand_carry_on != cur_carry_on or cand_cfg.carry_spot_pct != cur_cfg.carry_spot_pct:
-                    before_s = "開啟" if cur_carry_on else "關閉"
-                    after_s = "開啟" if cand_carry_on else "關閉"
+                elif (
+                    cand_carry_active != cur_carry_active
+                    or cand_cfg.effective_carry_spot_pct != cur_cfg.effective_carry_spot_pct
+                ):
+                    before_s = "開啟" if cur_carry_active else "關閉"
+                    after_s = "開啟" if cand_carry_active else "關閉"
                     warnings.append(
-                        f"切換檔位會將收租策略由「{before_s}（{cur_cfg.carry_spot_pct}%）」"
-                        f"改為「{after_s}（{cand_cfg.carry_spot_pct}%）」。"
+                        f"切換檔位會將收租策略由「{before_s}（{cur_cfg.effective_carry_spot_pct}%）」"
+                        f"改為「{after_s}（{cand_cfg.effective_carry_spot_pct}%）」。"
                     )
             return {
                 "approved": ev.approved,
@@ -684,11 +836,12 @@ class LitePaperEngine:
                 self._kv_set(conn, "day_baseline_equity", str(new_cfg.total_capital_usdt))
 
             self._kv_set(conn, "config", new_cfg.to_dict())
+            self._kv_set(conn, "config_schema_version", CONFIG_SCHEMA_VERSION)
             self._log_event(
                 conn,
                 "info",
                 "config",
-                f"更新配置（{new_cfg.td_mode} · 套利 {new_cfg.carry_spot_pct}% · 方向倍率 {new_cfg.directional_multiplier}x · 單幣上限 {new_cfg.single_coin_dir_cap_pct}%）",
+                f"更新配置（{new_cfg.td_mode} · 套利 {new_cfg.effective_carry_spot_pct}% · 方向倍率 {new_cfg.directional_multiplier}x · 單幣上限 {new_cfg.single_coin_dir_cap_pct}%）",
                 {
                     "old_multiplier": str(old_cfg.directional_multiplier),
                     "new_multiplier": str(new_cfg.directional_multiplier),
@@ -697,6 +850,7 @@ class LitePaperEngine:
                     "zone": preview["zone"],
                 },
             )
+        self._sync_demo_install_meta_if_present(new_cfg)
         return {"applied": True, **preview}
 
     def _apply_single_writer_deltas(
@@ -1116,6 +1270,14 @@ class LitePaperEngine:
                 }
 
             cfg = self._load_config(conn)
+            cfg_errors = cfg.validate()
+            if cfg_errors:
+                return {
+                    "ok": False,
+                    "reason": "invalid_config",
+                    "reject_reasons": cfg_errors,
+                    "message": "目前組合設定無效，已拒絕推進調倉：" + "；".join(cfg_errors),
+                }
             step_count = int(self._kv_get(conn, "step_count", 0))
             cur_idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             max_idx = len(self.market_store.common_days) - 1
@@ -1478,12 +1640,23 @@ class LitePaperEngine:
             if preset_id:
                 patch["preset_id"] = preset_id
             cfg = LitePortfolioConfig.apply_patch(patch, base=cur)
+            errors = cfg.validate()
+            if errors:
+                return {
+                    "ok": False,
+                    "reason": "invalid_config",
+                    "reject_reasons": errors,
+                    "message": "目前設定無效，拒絕重設（原始資料已保留，請先修正設定或指定合法檔位）：" + "；".join(errors),
+                    "config": cur.to_dict(),
+                }
             self._reset_conn(conn, cfg)
+        self._sync_demo_install_meta_if_present(cfg)
         return {"ok": True, "config": cfg.to_dict()}
 
     def get_overview(self) -> dict[str, Any]:
         with self._connect() as conn:
             cfg = self._load_config(conn)
+            cfg_errors = cfg.validate()
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
@@ -1592,11 +1765,14 @@ class LitePaperEngine:
                     "contract_leverage": str(cfg.contract_leverage),
                     "directional_multiplier": str(cfg.directional_multiplier),
                     "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+                    "config_valid": len(cfg_errors) == 0,
+                    "config_errors": cfg_errors,
                 },
                 "pools": {
-                    "carry_spot_pct": str(cfg.carry_spot_pct),
+                    "carry_spot_pct": str(cfg.effective_carry_spot_pct),
+                    "configured_carry_spot_pct": str(cfg.carry_spot_pct),
                     "reserve_pct": str(cfg.reserve_pct),
-                    "usdt_pool_pct": str(HUNDRED - cfg.carry_spot_pct - cfg.reserve_pct),
+                    "usdt_pool_pct": str(HUNDRED - cfg.effective_carry_spot_pct - cfg.reserve_pct),
                     "carry_equity_usdt": str(round(pools["carry_equity"], 2)),
                     "carry_budget_usdt": str(cfg.carry_budget_usdt),
                     "carry_free_cash_usdt": str(round(pools["usdt_free_cash"], 2)),

@@ -25,7 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import DIRECTIONAL_STRATEGY_IDS
+from .config import DEMO_INSTALL_META_KV, DIRECTIONAL_STRATEGY_IDS, build_install_meta_payload
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -235,6 +235,15 @@ class PortfolioRuntime:
     def config(self):
         return self.ctx()["engine"].get_config()
 
+    def require_valid_config(self):
+        cfg = self.config()
+        errors = cfg.validate()
+        if errors:
+            raise DemoBrokerError(
+                "組合設定無效，拒絕帶著無效風控門檻執行（原始帳本已保留，請先修正設定）：" + "；".join(errors)
+            )
+        return cfg
+
     def peek_instances(self) -> dict[str, dict[str, Any]]:
         """Lock-free, write-free view of the strategy instances."""
         return peek_instances(self.demo_store, self.config())
@@ -295,7 +304,7 @@ class PortfolioRuntime:
 
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
         """Caller holds the exec lock and has checked ``rev`` is current."""
-        cfg = self.config()
+        cfg = self.require_valid_config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -321,7 +330,12 @@ class PortfolioRuntime:
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
         curve = _equity_curve_with(store, eq_exact_s)
-        kv_updates: dict[str, Any] = {ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}
+        kv_updates: dict[str, Any] = {
+            ACCOUNT_KV: view,
+            EQUITY_CURVE_KV: curve,
+            INSTANCE_KV: instances,
+            DEMO_INSTALL_META_KV: build_install_meta_payload(cfg),
+        }
         # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
         if eq > ZERO:
             daily_hist = update_daily_equity_history(
@@ -415,7 +429,7 @@ class PortfolioRuntime:
         otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.require_valid_config()
             instances = load_instances(store, cfg)
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
@@ -573,7 +587,7 @@ class PortfolioRuntime:
             now_s = _iso(now_dt)
             expected_boundary_ms = latest_closed_4h_boundary_ms(now_dt)
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.require_valid_config()
             broker, _ = self.connect_demo()
             broker.bind_store(store)
             instances = load_instances(store, cfg)

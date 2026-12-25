@@ -637,6 +637,8 @@ def mount_portfolio_routes(
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="無效的起始本金數字。") from exc
             res = eng.reset_paper(total_capital_usdt=cap, preset_id=req.preset_id)
+            if not res.get("ok"):
+                return JSONResponse(status_code=422, content={"reset": res, "overview": eng.get_overview()})
             return {"reset": res, "overview": eng.get_overview()}
 
     @router.get("/trading")

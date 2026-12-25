@@ -613,6 +613,7 @@ def preflight_demo_account(
     sync_adjustments: bool = False,
     dry_run: bool = False,
     cancel_resting: bool = False,
+    use_instances: bool | None = None,
 ) -> dict[str, Any]:
     """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
     the read-only status view only previews them (``owned_extra``) and writes nothing new.
@@ -653,6 +654,9 @@ def preflight_demo_account(
 
         blockers: list[str] = []
         warnings: list[str] = []
+        cfg_errors = config.validate_daily_loss_thresholds()
+        if cfg_errors:
+            blockers.extend(f"組合日損門檻無效：{err}" for err in cfg_errors)
         if adl.get("error"):
             warnings.append(f"讀不到 OKX ADL 帳單（{adl['error']}），本次無法自動對帳交易所端減倉。")
 
@@ -723,13 +727,16 @@ def preflight_demo_account(
 
         feasibility: list[dict[str, Any]] = []
         effective_carry_pct = ZERO
-        inst_map = store.kv_get("strategy_instances_v1") if store is not None else None
-        if isinstance(inst_map, dict) and isinstance(inst_map.get("carry_3_spot_swap"), dict):
-            carry_rec = inst_map["carry_3_spot_swap"]
+        in_instance_mode = (use_instances is True) or (use_instances is None and store is not None)
+        if in_instance_mode and store is not None:
+            from .demo_instances import peek_instances
+
+            insts = peek_instances(store, config)
+            carry_rec = insts.get("carry_3_spot_swap") or {}
             if carry_rec.get("state") == "running":
                 effective_carry_pct = max(ZERO, _dec(carry_rec.get("alloc_pct"), ZERO))
-        elif config.strategy_enabled.get("carry_3_spot_swap", True) and config.carry_spot_pct > ZERO:
-            effective_carry_pct = config.carry_spot_pct
+        else:
+            effective_carry_pct = config.effective_carry_spot_pct
 
         if effective_carry_pct > ZERO:
             carry_per_coin = (snap.equity_usdt * (effective_carry_pct / HUNDRED)) / D(max(1, len(config.carry_coins)))

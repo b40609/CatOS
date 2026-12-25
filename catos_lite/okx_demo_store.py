@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .broker import CATOS_ORDER_TAG, OrderResult
+from .config import DEMO_INSTALL_META_KV, LitePortfolioConfig, build_install_meta_payload
 from .okx_demo_types import (
     ACCOUNT_REV_KV,
     ACCOUNTING_CTX,
@@ -132,6 +133,13 @@ class DemoExecutionStore:
                     "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                     (key, json.dumps(value, ensure_ascii=False)),
                 )
+
+    def sync_install_meta(self, config: LitePortfolioConfig) -> bool:
+        """Persist v2 installation version & valid effective config snapshot into demo_kv without bumping account_rev."""
+        if config.validate():
+            return False
+        self.kv_set(DEMO_INSTALL_META_KV, build_install_meta_payload(config))
+        return True
 
     # --- 2026-12-08 R1 B1: monotonic account-state revision ------------------------------------------
     # Bumped in the same transaction as every write that changes what this engine holds (order intent,

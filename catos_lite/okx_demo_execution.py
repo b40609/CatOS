@@ -195,13 +195,9 @@ def execute_demo_rebalance(
         raise DemoBrokerError(fresh_msg)
 
     pf = preflight_demo_account(
-        broker,
-        config,
-        store=store,
-        main_bot_accounts_dir=main_bot_accounts_dir,
-        sync_adjustments=not dry_run,
-        dry_run=dry_run,
-        cancel_resting=not dry_run,
+        broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir,
+        sync_adjustments=not dry_run, dry_run=dry_run, cancel_resting=not dry_run,
+        use_instances=(virtual_targets_builder is not None),
     )
     order_extra_preview: dict[str, Decimal] = (
         {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}

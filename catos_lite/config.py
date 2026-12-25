@@ -21,6 +21,7 @@ cross-model audit (Codex Astra xhigh + fs_guard):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
@@ -28,9 +29,17 @@ D = Decimal
 ZERO = D("0")
 ONE = D("1")
 HUNDRED = D("100")
+# Schema version for installation defaults:
+#   v1 (pre-2026-12-25, unmarked): 20%/30% daily loss, carry 10% enabled.
+#   v2 (2026-12-25+ public beta):  10%/15% daily loss, carry 0% disabled.
+CONFIG_SCHEMA_VERSION = 2
+DEMO_INSTALL_META_KV = "install_meta_v1"
+INSTALL_MARKER_FIELD = "install_schema_version"
+INSTALL_DEFAULTS_FIELD = "install_defaults"
 # Pre-2026-12-25 legacy defaults for existing installations (before new installs were tightened to
 # 10%/15% daily loss and carry off). Used when decoding legacy/partial stored ledgers or a directory
-# that already has Demo state without lite_paper.sqlite3, so existing installs never silently change.
+# that already has unmarked legacy Demo state without lite_paper.sqlite3, so existing installs never
+# silently change.
 LEGACY_HARD_DAILY_LOSS_PCT = D("30.0")
 LEGACY_DISASTER_DAILY_LOSS_PCT = D("20.0")
 LEGACY_CARRY_SPOT_PCT = D("10")
@@ -152,6 +161,12 @@ def _d(val: Any) -> Decimal:
     return D(str(val))
 
 
+def _strict_bool(val: Any, field_name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    raise ValueError(f"{field_name} 須為布林值（true/false），收到：{val!r}")
+
+
 @dataclass(frozen=True)
 class LitePortfolioConfig:
     # Any starting capital (>= 100 USDT); Paper uses this, Demo reads real OKX equity
@@ -212,9 +227,19 @@ class LitePortfolioConfig:
     min_trade_usdt: Decimal = D("5")
 
     @property
+    def carry_effective_enabled(self) -> bool:
+        """True only when carry is both toggled on and allocated > 0%."""
+        return bool(self.strategy_enabled.get("carry_3_spot_swap", False)) and self.carry_spot_pct > ZERO
+
+    @property
+    def effective_carry_spot_pct(self) -> Decimal:
+        """Currently effective carry spot allocation % (0% when carry is disabled)."""
+        return self.carry_spot_pct if self.carry_effective_enabled else ZERO
+
+    @property
     def carry_budget_usdt(self) -> Decimal:
         with localcontext(ACCOUNTING_CTX):
-            return round(self.total_capital_usdt * (self.carry_spot_pct / HUNDRED), 2)
+            return round(self.total_capital_usdt * (self.effective_carry_spot_pct / HUNDRED), 2)
 
     @property
     def reserve_budget_usdt(self) -> Decimal:
@@ -237,6 +262,21 @@ class LitePortfolioConfig:
             if total <= ZERO:
                 return {sid: ZERO for sid in DIRECTIONAL_STRATEGY_IDS}
             return {sid: (active.get(sid, ZERO) / total) for sid in DIRECTIONAL_STRATEGY_IDS}
+
+    def validate_daily_loss_thresholds(self) -> list[str]:
+        """Validate layered daily-loss guard invariants (used by full validate() and Demo preflight)."""
+        errors: list[str] = []
+        with localcontext(ACCOUNTING_CTX):
+            if self.disaster_daily_loss_pct < D("10") or self.disaster_daily_loss_pct > D("40"):
+                errors.append("極端日損停新增防線須介於 10% 至 40%（預設 10%）。")
+            if self.hard_daily_loss_pct < D("15") or self.hard_daily_loss_pct > D("50"):
+                errors.append("硬日損全平線須介於 15% 至 50%（預設 15%）。")
+            if self.hard_daily_loss_pct < self.disaster_daily_loss_pct:
+                errors.append(
+                    f"硬日損全平線（{self.hard_daily_loss_pct}%）不得低於停新增防線（{self.disaster_daily_loss_pct}%），"
+                    "否則會先全平才停新增，分層倒掛。"
+                )
+        return errors
 
     def validate(self) -> list[str]:
         errors: list[str] = []
@@ -261,15 +301,7 @@ class LitePortfolioConfig:
                 )
             if self.single_coin_dir_cap_pct < D("5") or self.single_coin_dir_cap_pct > D("50"):
                 errors.append("單幣方向淨名目上限須介於 5% 至 50% 之間（預設 20%，防單幣翻倍軋空）。")
-            if self.disaster_daily_loss_pct < D("10") or self.disaster_daily_loss_pct > D("40"):
-                errors.append("極端日損停新增防線須介於 10% 至 40%（預設 10%）。")
-            if self.hard_daily_loss_pct < D("15") or self.hard_daily_loss_pct > D("50"):
-                errors.append("硬日損全平線須介於 15% 至 50%（預設 15%）。")
-            if self.hard_daily_loss_pct < self.disaster_daily_loss_pct:
-                errors.append(
-                    f"硬日損全平線（{self.hard_daily_loss_pct}%）不得低於停新增防線（{self.disaster_daily_loss_pct}%），"
-                    "否則會先全平才停新增，分層倒掛。"
-                )
+            errors.extend(self.validate_daily_loss_thresholds())
             if self.max_total_short_pct < D("5") or self.max_total_short_pct > D("200"):
                 errors.append("全組合總空頭名目上限須介於 5% 至 200%（預設 35%）。")
             if self.alt_short_single_coin_cap_pct < D("1") or self.alt_short_single_coin_cap_pct > D("10"):
@@ -287,8 +319,9 @@ class LitePortfolioConfig:
             "total_capital_usdt": str(round(self.total_capital_usdt, 2)),
             "preset_id": self.preset_id,
             "carry_spot_pct": str(round(self.carry_spot_pct, 2)),
+            "effective_carry_spot_pct": str(round(self.effective_carry_spot_pct, 2)),
             "reserve_pct": str(round(self.reserve_pct, 2)),
-            "usdt_pool_pct": str(round(HUNDRED - self.carry_spot_pct - self.reserve_pct, 2)),
+            "usdt_pool_pct": str(round(HUNDRED - self.effective_carry_spot_pct - self.reserve_pct, 2)),
             "carry_budget_usdt": str(self.carry_budget_usdt),
             "directional_budget_usdt": str(self.directional_budget_usdt),
             "reserve_budget_usdt": str(self.reserve_budget_usdt),
@@ -359,7 +392,11 @@ class LitePortfolioConfig:
             red_zone_multiplier=ref.red_zone_multiplier,
             max_directional_multiplier=ref.max_directional_multiplier,
             single_coin_dir_cap_pct=_d(merged.get("single_coin_dir_cap_pct", ref.single_coin_dir_cap_pct)),
-            pause_new_entries=bool(merged.get("pause_new_entries", ref.pause_new_entries)),
+            pause_new_entries=(
+                _strict_bool(merged["pause_new_entries"], "pause_new_entries")
+                if "pause_new_entries" in merged
+                else ref.pause_new_entries
+            ),
             directional_weights=dw,
             strategy_enabled=se,
             disaster_daily_loss_pct=soft,
@@ -403,7 +440,7 @@ class LitePortfolioConfig:
         if isinstance(merged.get("strategy_enabled"), dict):
             for sid in STRATEGY_IDS:
                 if sid in merged["strategy_enabled"]:
-                    se[sid] = bool(merged["strategy_enabled"][sid])
+                    se[sid] = _strict_bool(merged["strategy_enabled"][sid], f"strategy_enabled.{sid}")
 
         soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
         if "hard_daily_loss_pct" in data:
@@ -416,13 +453,37 @@ class LitePortfolioConfig:
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
 
     @classmethod
+    def from_v2_meta(cls, meta: dict[str, Any] | None) -> LitePortfolioConfig:
+        """Restore effective config from v2 Demo install metadata, falling back to fresh v2 defaults."""
+        if not isinstance(meta, dict):
+            return cls()
+        raw_cfg = meta.get("effective_config")
+        if not isinstance(raw_cfg, dict) or not raw_cfg:
+            return cls()
+        ref = cls()
+        merged = dict(raw_cfg)
+        dw = dict(ref.directional_weights)
+        if isinstance(merged.get("directional_weights"), dict):
+            for sid in DIRECTIONAL_STRATEGY_IDS:
+                if sid in merged["directional_weights"]:
+                    dw[sid] = _d(merged["directional_weights"][sid])
+        se = dict(ref.strategy_enabled)
+        if isinstance(merged.get("strategy_enabled"), dict):
+            for sid in STRATEGY_IDS:
+                if sid in merged["strategy_enabled"]:
+                    se[sid] = _strict_bool(merged["strategy_enabled"][sid], f"strategy_enabled.{sid}")
+        soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
+        hard = _d(merged.get("hard_daily_loss_pct", ref.hard_daily_loss_pct))
+        restored = cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
+        return restored if not restored.validate() else ref
+
+    @classmethod
     def apply_patch(cls, raw_patch: dict[str, Any], *, base: LitePortfolioConfig) -> LitePortfolioConfig:
         """Apply a partial update or preset switch on top of an existing ``base`` config.
 
         Switching ``preset_id`` updates the preset's numeric parameters, but NEVER re-enables a carry
-        strategy that is currently disabled unless the caller explicitly enables it in ``raw_patch``
-        (and when carry stays disabled and ``carry_spot_pct`` is omitted, ``carry_spot_pct`` is left
-        untouched instead of jumping to the preset's carry ratio).
+        strategy that is currently inactive (either boolean False or ``carry_spot_pct == 0``) unless
+        the caller explicitly enables it or supplies ``carry_spot_pct`` in ``raw_patch``.
         """
         ref = base
         merged = dict(raw_patch)
@@ -438,20 +499,30 @@ class LitePortfolioConfig:
 
         se = dict(ref.strategy_enabled)
         raw_se = merged.get("strategy_enabled")
+        if raw_se is not None and not isinstance(raw_se, dict):
+            raise ValueError("strategy_enabled 須為對應表（dict）。")
         explicit_carry_toggle = isinstance(raw_se, dict) and "carry_3_spot_swap" in raw_se
         if isinstance(raw_se, dict):
             for sid in STRATEGY_IDS:
                 if sid in raw_se:
-                    se[sid] = bool(raw_se[sid])
+                    se[sid] = _strict_bool(raw_se[sid], f"strategy_enabled.{sid}")
+
+        was_carry_active = ref.carry_effective_enabled
+        explicit_enable_carry = (
+            explicit_carry_toggle
+            and se.get("carry_3_spot_swap", False)
+            and not bool(ref.strategy_enabled.get("carry_3_spot_swap", False))
+        )
 
         if preset_vals is not None:
             for k in _PRESET_NUMERIC_KEYS:
                 if k not in preset_vals:
                     continue
                 if k == "carry_spot_pct":
-                    # Never overwrite carry_spot_pct on a preset switch when carry remains disabled
-                    # and the caller did not explicitly pass carry_spot_pct.
-                    if se.get("carry_3_spot_swap", False):
+                    # Only apply the new preset's carry_spot_pct when carry was already active (both
+                    # toggled on and > 0%) and remains enabled, or when the caller explicitly flipped
+                    # carry from False to True in this patch. Inactive carry (False or 0%) stays off/0%.
+                    if (was_carry_active and se.get("carry_3_spot_swap", False)) or explicit_enable_carry:
                         merged.setdefault(k, preset_vals[k])
                 else:
                     merged.setdefault(k, preset_vals[k])
@@ -471,7 +542,11 @@ class LitePortfolioConfig:
 
     @classmethod
     def from_preset(cls, preset_id: str, overrides: dict[str, Any] | None = None) -> LitePortfolioConfig:
-        """Construct a fresh config from a named preset profile plus optional explicit overrides."""
+        """Construct a fresh config from a named preset profile plus optional explicit overrides.
+
+        Never injects pre-2026-12-25 legacy 30% hard-loss fallbacks; legacy stored ledgers must go
+        through ``from_stored_dict()``.
+        """
         raw = dict(overrides) if isinstance(overrides, dict) else {}
         raw.setdefault("preset_id", preset_id)
         ref = cls()
@@ -489,21 +564,17 @@ class LitePortfolioConfig:
                     dw[sid] = _d(merged["directional_weights"][sid])
         se = dict(ref.strategy_enabled)
         raw_se = raw.get("strategy_enabled")
+        if raw_se is not None and not isinstance(raw_se, dict):
+            raise ValueError("strategy_enabled 須為對應表（dict）。")
         if preset_vals is not None and not (isinstance(raw_se, dict) and "carry_3_spot_swap" in raw_se):
             se["carry_3_spot_swap"] = _d(merged.get("carry_spot_pct", ref.carry_spot_pct)) > ZERO
         if isinstance(raw_se, dict):
             for sid in STRATEGY_IDS:
                 if sid in raw_se:
-                    se[sid] = bool(raw_se[sid])
+                    se[sid] = _strict_bool(raw_se[sid], f"strategy_enabled.{sid}")
 
         soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
-        if "hard_daily_loss_pct" in raw:
-            hard = _d(raw["hard_daily_loss_pct"])
-        else:
-            base_hard = _d(merged.get("hard_daily_loss_pct", ref.hard_daily_loss_pct))
-            if preset_id == "demo_first_1x" and "disaster_daily_loss_pct" in raw:
-                base_hard = max(base_hard, LEGACY_HARD_DAILY_LOSS_PCT)
-            hard = max(base_hard, soft)
+        hard = _d(merged.get("hard_daily_loss_pct", ref.hard_daily_loss_pct))
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
 
     @classmethod
@@ -514,6 +585,14 @@ class LitePortfolioConfig:
             return cls()
         pid = raw.get("preset_id")
         if isinstance(pid, str) and pid in PRESET_PROFILES:
+            # Backward-compatible decoding for pre-Phase-A dicts passed to from_dict() without
+            # hard_daily_loss_pct (e.g. legacy soft=20 on demo_first_1x or soft=40 on recommended).
+            if "hard_daily_loss_pct" not in raw and "disaster_daily_loss_pct" in raw:
+                soft = _d(raw["disaster_daily_loss_pct"])
+                preset_hard = _d(PRESET_PROFILES[pid]["hard_daily_loss_pct"])
+                if soft > preset_hard:
+                    base_hard = max(preset_hard, LEGACY_HARD_DAILY_LOSS_PCT) if pid == "demo_first_1x" else preset_hard
+                    return cls.from_preset(pid, {**raw, "hard_daily_loss_pct": str(max(base_hard, soft))})
             return cls.from_preset(pid, raw)
         # Standalone dict without preset_id (e.g. legacy pre-Phase-A snippet with only soft loss):
         # preserve pre-2026-12-07 30% hard fallback when soft is explicitly supplied without hard.
@@ -528,7 +607,7 @@ class LitePortfolioConfig:
         if isinstance(merged.get("strategy_enabled"), dict):
             for sid in STRATEGY_IDS:
                 if sid in merged["strategy_enabled"]:
-                    se[sid] = bool(merged["strategy_enabled"][sid])
+                    se[sid] = _strict_bool(merged["strategy_enabled"][sid], f"strategy_enabled.{sid}")
         soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
         if "hard_daily_loss_pct" in raw:
             hard = _d(raw["hard_daily_loss_pct"])
@@ -537,3 +616,12 @@ class LitePortfolioConfig:
         else:
             hard = max(ref.hard_daily_loss_pct, soft)
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
+
+
+def build_install_meta_payload(config: LitePortfolioConfig) -> dict[str, Any]:
+    """Structured v2 installation metadata persisted into lite_demo.sqlite3 (no DB schema change)."""
+    return {
+        "schema_version": CONFIG_SCHEMA_VERSION,
+        "effective_config": config.to_dict(),
+        "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
