@@ -468,7 +468,7 @@ class DemoExecutionStore:
         values = {"disaster_latched": True, "risk_latch_pending": None}
         if hard_triggered:
             values["hard_latched"] = True
-        action = "硬日損全平" if hard_triggered else "停止新增曝險"
+        action = "硬日損全平線" if hard_triggered else "極端日損防線（停止新增曝險）"
         event = ("error", f"OKX Demo 觸發{action}（日損 {round(dd_pct, 2)}%）", {
             "taipei_day": taipei_day, "baseline": str(baseline_equity),
             "equity": str(snapshot_equity), "run_key": run_key,
