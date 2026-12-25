@@ -160,6 +160,23 @@ def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = 
                     },
                 ],
             },
+            {
+                "tag": "r7_p0_persistent_omit_spot_4_retries_with_restart",
+                "init_spot": "2000", "init_swap": "-2000", "foreign_spot": "0", "foreign_swap": "0",
+                "use_scheduler": True,
+                "steps": [
+                    {
+                        "mode": "rebalance_hard", "restart": False, "adl_contracts": 0,
+                        "equity_seq": ["10000", "10000"] + ["7000"] * 12,
+                        "snap_faults": ["ok", "ok", "ok"] + ["omit_spot"] * 12,
+                        "order_faults": [],
+                    },
+                    {"mode": "flatten", "restart": True, "adl_contracts": 0, "snap_faults": ["omit_spot"] * 8, "order_faults": []},
+                    {"mode": "flatten", "restart": False, "adl_contracts": 0, "snap_faults": ["omit_spot"] * 8, "order_faults": []},
+                    {"mode": "flatten", "restart": True, "adl_contracts": 0, "snap_faults": ["omit_spot"] * 8, "order_faults": []},
+                    {"mode": "flatten", "restart": False, "adl_contracts": 0, "snap_faults": ["omit_spot"] * 8, "order_faults": []},
+                ],
+            },
         ]
         for item in targeted[:count]:
             scenarios.append({"id": f"{seed}_{idx}", "seed": seed, **item})
@@ -186,7 +203,42 @@ def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = 
             f_sp = "0"
             f_sw = rng.choice(["0", "-1000" if init_sw.startswith("-") else "1000"])
 
-        # Fault profile: "single" (1 fault per step), "double" (back-to-back 2 faults + persistent omit), "mixed" (both).
+        # Fault profile: "single", "double", "persistent" (omit from hard breach across 4 retries + restart), "mixed".
+        if fault_profile == "persistent":
+            init_sp = rng.choice(["1000", "2000", "3000"])
+            init_sw = rng.choice(["0", f"-{init_sp}"])
+            f_sp, f_sw = "0", "0"
+            omit_fault = rng.choice(["omit_spot", "omit_swap", "empty_snap", "stale_spot_low"])
+            if init_sw == "0" and omit_fault == "omit_swap":
+                omit_fault = "omit_spot"
+            rebal_step = {
+                "mode": "rebalance_hard", "restart": False, "adl_contracts": 0,
+                "equity_seq": ["10000", "10000"] + ["7000"] * 16,
+                "snap_faults": ["ok", "ok", "ok"] + [omit_fault] * 16,
+                "order_faults": [rng.choice(["ok", "ok", "partial_buyback", "reject_buyback"])],
+            }
+            retry_steps = [
+                {
+                    "mode": "flatten",
+                    "restart": (r in (0, 2)),
+                    "adl_contracts": 0,
+                    "equity_seq": [],
+                    "snap_faults": [omit_fault] * 8,
+                    "order_faults": [rng.choice(["ok", "ok", "reject_buyback", "reject_spot"])],
+                }
+                for r in range(4)
+            ]
+            scenarios.append({
+                "id": f"{seed}_{idx}",
+                "seed": seed,
+                "tag": f"persist_{omit_fault}_{seed}_{idx}",
+                "init_spot": init_sp, "init_swap": init_sw, "foreign_spot": f_sp, "foreign_swap": f_sw,
+                "use_scheduler": True,
+                "steps": [rebal_step, *retry_steps],
+            })
+            idx += 1
+            continue
+
         if fault_profile == "single":
             double_fault = False
         elif fault_profile == "double":
@@ -436,16 +488,36 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                 store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
 
                 use_sched = bool(sc.get("use_scheduler"))
-                if use_sched:
+                if use_sched and not any(ev["mode"] == "rebalance_hard" for ev in sc["steps"]):
                     ks.write_text(json.dumps({"action": "engage", "reason": "fuzz_ks", "actor": "operator"}) + "\n", encoding="utf-8")
 
                 def _make_sched(cur_store, cur_broker):
+                    def _mon_refresh():
+                        s = cur_broker.get_snapshot()
+                        try:
+                            from catos_lite.risk_gate import FLATTEN_NEEDS_RECONCILE_KV, FLATTEN_SEEN_KV, merge_account_view_seen
+
+                            view = {
+                                "equity_usdt_exact": str(s.equity_usdt), "equity_known": True,
+                                "positions": [{"inst_id": k, "qty": str(v)} for k, v in s.positions_qty.items() if k.endswith("-SWAP")],
+                                "spot": [{"ccy": k.split("-")[0], "qty": str(v)} for k, v in s.positions_qty.items() if not k.endswith("-SWAP")],
+                                "marks": {},
+                            }
+                            seen_next, nr_next = merge_account_view_seen(cur_store, view, cur_store.get_owned_positions_qty())
+                            upd = {FLATTEN_SEEN_KV: seen_next}
+                            if nr_next is not None:
+                                upd[FLATTEN_NEEDS_RECONCILE_KV] = nr_next
+                            cur_store.kv_set_many(upd)
+                            return view
+                        except ImportError:
+                            return {}
+
                     return PortfolioScheduler(
                         work_dir=root,
                         get_store=lambda: cur_store,
                         get_instances=lambda: demo_instances.load_instances(cur_store, cfg),
                         run_rebalance=lambda _t: {"ok": False},
-                        refresh_account=dict,
+                        refresh_account=_mon_refresh,
                         kill_switch_engaged=lambda: odb.is_kill_switch_engaged(ks),
                         emergency_flatten=lambda reason, engage: emergency_flatten_instances(
                             cur_broker, cur_store, config=cfg, reason=reason,
@@ -485,6 +557,7 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                         fail_notes.append(f"{step_label}:premature_settle(sp={t_sp},sw={t_sw})")
 
                 adl_counter = 0
+                already_flat_ok = False
                 for step_i, ev in enumerate(sc["steps"]):
                     if ev.get("restart"):
                         store = DemoExecutionStore(store_dir)
@@ -527,9 +600,9 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                             fl = res.get("emergency_flatten")
                             ok_flag = bool(fl.get("ok")) if isinstance(fl, dict) else (not res.get("halted"))
                         elif sched is not None:
-                            tick_t += timedelta(minutes=2)
+                            tick_t += timedelta(minutes=6)
                             did = sched.tick(now_utc=tick_t) or ""
-                            ok_flag = did.endswith(":ok")
+                            ok_flag = did.startswith("emergency:") and did.endswith(":ok")
                         else:
                             store.get_or_update_risk_state(
                                 D("7000"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"),
@@ -537,6 +610,11 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                             fl = flatten_demo_account(broker, store, reason="hard_daily_loss_latched")
                             ok_flag = bool(fl.get("ok"))
                         _check_step(f"step{step_i}", ok_flag, list(sender.snaps_seen_in_step))
+                        t_sp_s, t_sw_s = sender.true_own(f_sp, f_sw)
+                        if ok_flag and t_sp_s == ZERO and t_sw_s == ZERO and not store.get_owned_positions_qty() and not store.get_unresolved_orders():
+                            already_flat_ok = True
+                        elif t_sp_s != ZERO or t_sw_s != ZERO or store.get_owned_positions_qty():
+                            already_flat_ok = False
                     except Exception as exc:
                         t_sp, t_sw = sender.true_own(f_sp, f_sw)
                         if max(ZERO, -t_sw - t_sp) > max_uncovered:
@@ -548,8 +626,16 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                 sender.order_faults = []
                 sender.equity_seq = []
                 sender.equity_usdt = "7000"
-                converged = False
-                for r_i in range(6):
+                t_sp_pre, t_sw_pre = sender.true_own(f_sp, f_sw)
+                converged = (
+                    already_flat_ok
+                    and t_sp_pre == ZERO
+                    and t_sw_pre == ZERO
+                    and not store.get_owned_positions_qty()
+                    and not store.get_unresolved_orders()
+                    and not (store.kv_get("flatten_needs_reconcile_v1") or {}).get("active")
+                )
+                for r_i in range(0 if converged else 6):
                     if r_i == 2:
                         store = DemoExecutionStore(store_dir)
                         broker = odb.OkxDemoBroker(
@@ -561,13 +647,16 @@ def _run_suite_worker(code_root: Path, scenarios_json: str) -> dict:
                             sched = _make_sched(store, broker)
                     sender.snaps_seen_in_step = []
                     if sched is not None:
-                        tick_t += timedelta(minutes=2)
+                        tick_t += timedelta(minutes=6)
                         if r_i >= 4:
                             with mock.patch("catos_lite.okx_demo_reconcile.FILLS_CONFIRM_MIN_AGE_S", 0):
                                 did = sched.tick(now_utc=tick_t) or ""
                         else:
                             did = sched.tick(now_utc=tick_t) or ""
-                        ok_flag = did.endswith(":ok") or (not did.startswith("emergency") and bool(sched.state().get("emergency_settled")))
+                        ok_flag = (
+                            (did.startswith("emergency:") and did.endswith(":ok"))
+                            or (not did.startswith("emergency") and bool(sched.state().get("emergency_settled")))
+                        )
                     else:
                         if r_i >= 4:
                             with mock.patch("catos_lite.okx_demo_reconcile.FILLS_CONFIRM_MIN_AGE_S", 0):
@@ -715,7 +804,7 @@ def main() -> int:
     ap.add_argument("--per-seed", type=int, default=DEFAULT_PER_SEED, help="Scenarios per seed.")
     ap.add_argument("--base-ref", default=DEFAULT_BASE_REF, help="Git ref of baseline main.")
     ap.add_argument("--shards", type=int, default=4, help="Parallel worker shards per side.")
-    ap.add_argument("--fault-profile", choices=("mixed", "single", "double"), default="mixed", help="Fault injection profile.")
+    ap.add_argument("--fault-profile", choices=("mixed", "single", "double", "persistent"), default="mixed", help="Fault injection profile.")
     args = ap.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]

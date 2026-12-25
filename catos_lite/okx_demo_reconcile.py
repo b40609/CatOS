@@ -34,7 +34,7 @@ from .okx_demo_types import (
     align_carry_pair_orders,
     resolve_main_bot_accounts_dir,
 )
-from .risk_gate import DemoEntryRiskGate
+from .risk_gate import DemoEntryRiskGate, clear_reconciled_flatten_state
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 
@@ -770,6 +770,8 @@ def preflight_demo_account(
         ]
 
         gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
+        if not dry_run and store is not None and not blockers:
+            clear_reconciled_flatten_state(store, snap=snap, actor="preflight_reconciled")
         return {
             "ready_to_trade": len(blockers) == 0,
             "blockers": blockers,

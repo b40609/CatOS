@@ -1961,6 +1961,13 @@ class PortfolioScheduler:
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             return {}
 
+    def _has_unresolved_orders(self) -> bool:
+        """Any own order of unknown outcome (sell or reduce-only buyback) still requires emergency reconcile."""
+        try:
+            return bool(self.get_store().get_unresolved_orders())
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            return False
+
     def _has_unresolved_sells(self) -> bool:
         """2026-12-22: an own SWAP sell of unknown outcome may be a short the ledger does not show yet."""
         try:
@@ -1997,6 +2004,17 @@ class PortfolioScheduler:
         done = st.get("emergency_settled")
         return isinstance(done, dict) and done.get("reason") == reason and done.get("owned") == self._owned_fingerprint(owned)
 
+    def _needs_reconcile(self) -> dict[str, Any] | None:
+        try:
+            from .risk_gate import FLATTEN_NEEDS_RECONCILE_KV
+
+            nr = self.get_store().kv_get(FLATTEN_NEEDS_RECONCILE_KV)
+            if isinstance(nr, dict) and nr.get("active"):
+                return nr
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            pass
+        return None
+
     def _run_emergency(self, st: dict[str, Any], now: datetime, reason: str, *, engage: bool) -> str:
         nxt = st.get("emergency_next_at")
         if nxt:
@@ -2005,18 +2023,34 @@ class PortfolioScheduler:
                     return f"emergency:{reason}:waiting"
             except ValueError:
                 pass
+        st["trading_locked"] = reason
         st["emergency_next_at"] = _iso(now + timedelta(seconds=EMERGENCY_RETRY_S))
         st["last_emergency_at"] = _iso(now)
         self._save(st)
         try:
             res = self.emergency_flatten(reason, engage) if self.emergency_flatten is not None else {"ok": False}
             ok = bool(res.get("ok"))
+            needs_rec = bool(res.get("needs_reconcile"))
             st = self.state()
             prev = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else {}
-            st["last_emergency"] = {"ts": _iso(now), "reason": reason, "ok": ok, "halt_reason": res.get("halt_reason")}
+            st["last_emergency"] = {
+                "ts": _iso(now), "reason": reason, "ok": ok, "needs_reconcile": needs_rec,
+                "halt_reason": res.get("halt_reason"), "remaining_positions": res.get("remaining_positions") or {},
+            }
             if ok:
                 st["emergency_settled"] = {"reason": reason, "owned": self._owned_fingerprint(self._owned_positions())}
-            notify = ok or prev.get("ok") is not False or prev.get("reason") != reason
+                st.pop("emergency_needs_reconcile", None)
+            elif needs_rec:
+                st.pop("emergency_settled", None)
+                st["emergency_needs_reconcile"] = {
+                    "active": True, "ts": _iso(now), "reason": reason,
+                    "halt_reason": res.get("halt_reason"),
+                    "remaining_positions": res.get("remaining_positions") or {},
+                    "message": (self._needs_reconcile() or {}).get("message") or "剩餘部位連續重試未獲清空證據，已轉為待核對。",
+                }
+            else:
+                st.pop("emergency_needs_reconcile", None)
+            notify = ok or needs_rec or prev.get("ok") is not False or prev.get("reason") != reason
             last_n = st.get("emergency_notified_at")
             if not notify and last_n:
                 try:
@@ -2030,14 +2064,19 @@ class PortfolioScheduler:
             self._save(st)
             if notify:
                 held = "、".join(f"{k} {v}" for k, v in sorted((res.get("hedge_spot_held") or {}).items()))
-                left = "仍有部位未平，每分鐘重試（30 分鐘提醒一次）。" + (
-                    f"現貨 {held} 先留著，用來對沖還沒買回的永續空單。" if held else ""
-                )
-                self._notify(
-                    "CatOS 模擬盤：緊急只減倉全平" + ("完成" if ok else "未完成"),
-                    f"原因：{reason}。{'本引擎部位已清空，禁止新開倉直到你解除。' if ok else left}",
-                )
-            return f"emergency:{reason}:{'ok' if ok else 'incomplete'}"
+                rem_s = "、".join(f"{k} {v}" for k, v in sorted((res.get("remaining_positions") or {}).items()))
+                if ok:
+                    title, body = "CatOS 模擬盤：緊急只減倉全平完成", f"原因：{reason}。本引擎部位已清空，禁止新開倉直到你解除。"
+                elif needs_rec:
+                    title = "CatOS 模擬盤：緊急全平轉為待核對"
+                    body = f"原因：{reason}。剩餘紀錄（{rem_s or '未明'}）達重試上限仍無清空證據，已停止反覆下單並維持鎖定，監控照常；請於 OKX 核對後手動全平或解除。"
+                else:
+                    left = "仍有部位未平，每分鐘重試（30 分鐘提醒一次）。" + (
+                        f"現貨 {held} 先留著，用來對沖還沒買回的永續空單。" if held else ""
+                    )
+                    title, body = "CatOS 模擬盤：緊急只減倉全平未完成", f"原因：{reason}。{left}"
+                self._notify(title, body)
+            return f"emergency:{reason}:{'ok' if ok else ('needs_reconcile' if needs_rec else 'incomplete')}"
         except Exception as exc:
             LOG.warning("portfolio emergency flatten failed", exc_info=True)
             st = self.state()
@@ -2082,19 +2121,32 @@ class PortfolioScheduler:
         # them reduce-only (retry every minute); while locked, no daily or pending rebalance is started.
         lock_reason = self._lock_reason()
         owned = self._owned_positions()
+        nr_before = self._needs_reconcile()
+        last_em = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else None
+        unfinished_em = bool(st.get("trading_locked")) and last_em is not None and last_em.get("ok") is False
         if (
             lock_reason is not None
-            and (owned or self._has_unresolved_sells())
+            and (owned or self._has_unresolved_orders() or unfinished_em)
             and self.emergency_flatten is not None
             and not self._emergency_settled(st, lock_reason, owned)
+            and nr_before is None
         ):
             return self._run_emergency(st, now, lock_reason, engage=False)
         if lock_reason is not None:
+            dirty_lock = False
             if st.get("trading_locked") != lock_reason:
                 st["trading_locked"] = lock_reason
+                dirty_lock = True
+            if nr_before is not None and st.get("emergency_needs_reconcile") != nr_before:
+                st["emergency_needs_reconcile"] = nr_before
+                dirty_lock = True
+            elif nr_before is None and st.get("emergency_needs_reconcile"):
+                st.pop("emergency_needs_reconcile", None)
+                dirty_lock = True
+            if dirty_lock:
                 self._save(st)
-        elif st.get("trading_locked") or st.get("emergency_settled"):
-            for k in ("trading_locked", "emergency_next_at", "emergency_settled", "emergency_notified_at"):
+        elif st.get("trading_locked") or st.get("emergency_settled") or st.get("emergency_needs_reconcile"):
+            for k in ("trading_locked", "emergency_next_at", "emergency_settled", "emergency_needs_reconcile", "emergency_notified_at"):
                 st.pop(k, None)
             self._save(st)
 
@@ -2301,9 +2353,14 @@ class PortfolioScheduler:
             self._save(st)
             # P0-2: the monitor read the live equity and updated the Taipei-day risk state; a hard-line
             # breach flattens this engine's positions now (not at the next 08:05) and engages the switch.
+            # When in needs_reconcile, keep monitor running; if monitor sees positions again (clearing nr), resume flatten!
             risk = (view or {}).get("risk") if isinstance(view, dict) else None
-            if (
-                isinstance(risk, dict)
+            nr_after = self._needs_reconcile()
+            if nr_before is not None and nr_after is None and lock_reason is not None and self.emergency_flatten is not None and self._owned_positions():
+                did = self._run_emergency(self.state(), now, lock_reason, engage=False)
+            elif (
+                nr_after is None
+                and isinstance(risk, dict)
                 and risk.get("hard_latched")
                 and self.emergency_flatten is not None
                 and (self._owned_positions() or risk.get("newly_hard_latched"))
@@ -2421,6 +2478,7 @@ def scheduler_public_status(
         "monitor_error": st.get("monitor_error"),
         "tick_error": tick_error,
         "last_emergency": st.get("last_emergency"),
+        "emergency_needs_reconcile": st.get("emergency_needs_reconcile"),
         "trading_locked": st.get("trading_locked"),
     }
 

@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DIRECTIONAL_STRATEGY_IDS
-from .risk_gate import FLATTEN_SEEN_KV, merge_account_view_seen
+from .risk_gate import FLATTEN_NEEDS_RECONCILE_KV, FLATTEN_SEEN_KV, merge_account_view_seen
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -378,7 +378,10 @@ class PortfolioRuntime:
         mark_prices = {k: D(v) for k, v in (view.get("marks") or {}).items() if D(v) > ZERO}
         dir_alt_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
         owned_live = store.get_owned_positions_qty()
-        kv_updates[FLATTEN_SEEN_KV] = merge_account_view_seen(store, view, owned_live)
+        seen_next, nr_next = merge_account_view_seen(store, view, owned_live)
+        kv_updates[FLATTEN_SEEN_KV] = seen_next
+        if nr_next is not None:
+            kv_updates[FLATTEN_NEEDS_RECONCILE_KV] = nr_next
         kv_updates[ALT_SHORT_ENTRIES_KV] = sync_alt_short_entries(
             store.kv_get(ALT_SHORT_ENTRIES_KV),
             dir_alt_shorts,

@@ -902,6 +902,9 @@ def mount_portfolio_routes(
                     snap.equity_usdt,
                     disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 )
+                from .risk_gate import clear_reconciled_flatten_state
+
+                clear_reconciled_flatten_state(demo_store, snap=snap, actor="operator_rearm")
                 return {
                     "ok": True,
                     "account_rev": rearm_res.get("account_rev"),

@@ -218,6 +218,9 @@ class DemoEntryRiskGate:
             flags = self.store.effective_risk_flags()
             if self.store.kv_get("share_sync_mismatch"):
                 self.add_block_reason("share_sync_mismatch")
+            nr = self.store.kv_get(FLATTEN_NEEDS_RECONCILE_KV)
+            if isinstance(nr, dict) and nr.get("active"):
+                self.add_block_reason("flatten_needs_reconcile")
             soft = bool(flags.get("soft_latched", False))
             hard = bool(flags.get("hard_latched", False))
             pfail = bool(flags.get("persist_failed", False))
@@ -504,7 +507,45 @@ def evaluate_paper_entry_gate(
 
 
 FLATTEN_SEEN_KV = "flatten_seen_v1"
-FLATTEN_SETTLE_EMPTY_ROUNDS = 3
+FLATTEN_NEEDS_RECONCILE_KV = "flatten_needs_reconcile_v1"
+FLATTEN_RECONCILE_RETRY_LIMIT = 3
+_NO_POS_REDUCE_CODES = ("51169", "51170")
+
+
+def is_no_position_reduce_reject(orders: list[Any]) -> bool:
+    """True when the exchange explicitly rejected a reduce-only SWAP order because no position exists."""
+    if not orders:
+        return False
+    if any((getattr(o, "filled_qty", ZERO) or ZERO) > ZERO for o in orders):
+        return False
+    for o in orders:
+        if str(getattr(o, "state", "") or "").upper() != "REJECTED":
+            continue
+        reason = str(getattr(o, "reason", "") or "")
+        low = reason.lower()
+        if any(code in reason for code in _NO_POS_REDUCE_CODES) or "no position" in low or "any positions" in low:
+            return True
+    return False
+
+
+def query_spot_available_qty(broker: Any, inst_id: str) -> Decimal:
+    """Query live available spot balance for ``inst_id`` (never exceeds actual balance; 0 if unavailable)."""
+    getter = getattr(broker, "get_balance_summary", None)
+    if not callable(getter) or inst_id.endswith("-SWAP") or "-" not in inst_id:
+        return ZERO
+    coin = inst_id.split("-", 1)[0]
+    try:
+        bal = getter()
+    except Exception:
+        return ZERO
+    det = (bal.get("details") or {}).get(coin) if isinstance(bal, dict) else None
+    if not isinstance(det, dict):
+        return ZERO
+    avail = parse_optional_decimal(det.get("avail_bal")) or ZERO
+    cash = parse_optional_decimal(det.get("cash_bal")) or ZERO
+    if avail > ZERO and cash > ZERO:
+        return min(avail, cash)
+    return max(avail, cash, ZERO)
 
 
 def _extract_positions_map(source: Any) -> dict[str, Decimal]:
@@ -606,13 +647,13 @@ def load_persisted_flatten_seen(store: Any, owned: dict[str, Decimal]) -> dict[s
             qty = parse_optional_decimal(entry.get("qty"))
             if qty is None or qty == ZERO or (qty > ZERO) != (own_q > ZERO):
                 continue
-            empty_rounds = max(0, int(entry.get("empty_rounds") or 0))
-            out[str(iid)] = (min(qty, own_q, key=abs), empty_rounds)
+            no_prog = max(0, int(entry.get("no_progress_rounds", entry.get("empty_rounds", 0)) or 0))
+            out[str(iid)] = (min(qty, own_q, key=abs), no_prog)
     return out
 
 
-def merge_account_view_seen(store: Any, view: dict[str, Any], owned: dict[str, Decimal]) -> dict[str, Any]:
-    """Compute updated ``FLATTEN_SEEN_KV`` dict from a read-only monitor account view for atomic write-back."""
+def merge_account_view_seen(store: Any, view: dict[str, Any], owned: dict[str, Decimal]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Compute updated ``FLATTEN_SEEN_KV`` (and optional cleared ``FLATTEN_NEEDS_RECONCILE_KV``) from monitor view."""
     persisted = load_persisted_flatten_seen(store, owned)
     pos_map: dict[str, Decimal] = {}
     for row in view.get("positions") or ():
@@ -632,16 +673,66 @@ def merge_account_view_seen(store: Any, view: dict[str, Any], owned: dict[str, D
         if own_q == ZERO:
             continue
         if iid in seen_now:
-            out[iid] = {"qty": _fmt_dec(seen_map[iid]), "empty_rounds": 0}
+            out[iid] = {"qty": _fmt_dec(seen_map[iid]), "no_progress_rounds": 0}
         elif iid in persisted:
-            out[iid] = {"qty": _fmt_dec(persisted[iid][0]), "empty_rounds": persisted[iid][1]}
-    return out
-
-
-def _save_flatten_seen_best_effort(store: Any, payload: dict[str, Any]) -> None:
+            out[iid] = {"qty": _fmt_dec(persisted[iid][0]), "no_progress_rounds": persisted[iid][1]}
+    next_nr: dict[str, Any] | None = None
     try:
+        cur_nr = store.kv_get(FLATTEN_NEEDS_RECONCILE_KV)
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        cur_nr = None
+    if isinstance(cur_nr, dict) and cur_nr.get("active"):
+        if seen_now or not out:
+            # Monitor saw live positions again (or ledger ownership is now empty): resume flattening / clear hold.
+            next_nr = {}
+    return out, next_nr
+
+
+def clear_reconciled_flatten_state(store: Any, *, snap: AccountSnapshot, actor: str = "reconcile") -> bool:
+    """Clear ``FLATTEN_SEEN_KV`` / ``FLATTEN_NEEDS_RECONCILE_KV`` entries confirmed flat on a valid snapshot."""
+    if not getattr(snap, "equity_known", True):
+        return False
+    try:
+        raw_seen = store.kv_get(FLATTEN_SEEN_KV)
+        raw_nr = store.kv_get(FLATTEN_NEEDS_RECONCILE_KV)
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        return False
+    seen_dict = dict(raw_seen) if isinstance(raw_seen, dict) else {}
+    nr_active = isinstance(raw_nr, dict) and bool(raw_nr.get("active"))
+    if not seen_dict and not nr_active:
+        return False
+    kept: dict[str, Any] = {}
+    cleared: list[str] = []
+    for iid, entry in seen_dict.items():
+        if snap.positions_qty.get(str(iid), ZERO) != ZERO:
+            kept[str(iid)] = entry
+        else:
+            cleared.append(str(iid))
+    next_nr: dict[str, Any] = {} if not kept else (dict(raw_nr) if isinstance(raw_nr, dict) else {})
+    if next_nr.get("active"):
+        next_nr["remaining_positions"] = {k: str(v.get("qty", "0")) for k, v in kept.items() if isinstance(v, dict)}
+    try:
+        store.kv_set_many({FLATTEN_SEEN_KV: kept, FLATTEN_NEEDS_RECONCILE_KV: next_nr})
+        if cleared or (nr_active and not next_nr):
+            store.log_event(
+                "info",
+                f"已核對並解除全平待核對殘留紀錄（{actor}：{', '.join(cleared) or 'all'}）",
+                {"kind": "flatten_reconcile_cleared", "actor": actor, "cleared": cleared, "kept": sorted(kept)},
+            )
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        return False
+    return not next_nr
+
+
+def _save_flatten_seen_best_effort(store: Any, payload: dict[str, Any], needs_reconcile: dict[str, Any] | None = None) -> None:
+    try:
+        updates: dict[str, Any] = {}
         if store.kv_get(FLATTEN_SEEN_KV) != payload:
-            store.kv_set(FLATTEN_SEEN_KV, payload)
+            updates[FLATTEN_SEEN_KV] = payload
+        if needs_reconcile is not None and store.kv_get(FLATTEN_NEEDS_RECONCILE_KV) != needs_reconcile:
+            updates[FLATTEN_NEEDS_RECONCILE_KV] = needs_reconcile
+        if updates:
+            store.kv_set_many(updates)
     except (OSError, sqlite3.Error, ValueError, AttributeError):
         pass
 
@@ -669,7 +760,9 @@ def reconcile_flatten_remaining(
             if actual_rem == ZERO and act_after != ZERO and own_after != ZERO and (act_after > ZERO) == (own_after > ZERO):
                 actual_rem = min(act_after, own_after, key=abs)
             vis_rem = visible_before.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
-            if actual_rem != ZERO:
+            if actual_rem != ZERO and vis_rem != ZERO and (actual_rem > ZERO) == (vis_rem > ZERO):
+                rem_owned[iid] = _fmt_dec(max(actual_rem, vis_rem, key=abs))
+            elif actual_rem != ZERO:
                 rem_owned[iid] = _fmt_dec(actual_rem)
             elif vis_rem != ZERO:
                 rem_owned[iid] = _fmt_dec(vis_rem)
@@ -699,10 +792,19 @@ def finalize_flatten_remaining(
     pre_equity_known: bool,
     hedge_spot_held: dict[str, str],
     unresolved_before: list[dict[str, Any]],
+    no_position_proven: set[str] | None = None,
     empty_confirm_reads: int = 2,
-) -> tuple[AccountSnapshot, dict[str, str], list[str], str | None]:
-    """Evaluate remaining positions across in-run snapshots and persisted cross-round sightings."""
+) -> tuple[AccountSnapshot, dict[str, str], list[str], str | None, bool]:
+    """Evidence-driven remaining position verdict: empty snapshots never erase prior sightings.
+
+    Only confirmed fills, reconciled ADL bills, or an explicit exchange reduce-only no-position reject
+    can reduce/clear a seen position. Reaching ``FLATTEN_RECONCILE_RETRY_LIMIT`` without proof enters
+    ``needs_reconcile`` (still ``ok=False``, locked, stops blind retries, monitor keeps running).
+    """
+    proven_flat = set(no_position_proven or ())
     owned_after = store.get_owned_positions_qty()
+    for iid in proven_flat:
+        visible_before.pop(iid, None)
     cur_snap = snap_after
     for attempt in range(empty_confirm_reads + 1):
         if attempt > 0:
@@ -712,6 +814,9 @@ def finalize_flatten_remaining(
                 visible_before, owned=owned_before, positions=cur_snap, confirmed_delta=confirmed_delta, foreign=foreign,
             )
         )
+        for iid in proven_flat:
+            if cur_snap.positions_qty.get(iid, ZERO) == ZERO:
+                visible_before.pop(iid, None)
         rem_owned, stuck, halt_reason = reconcile_flatten_remaining(
             owned_before=owned_before, owned_after=owned_after, visible_before=visible_before, foreign=foreign,
             confirmed_delta=confirmed_delta, snap_after=cur_snap, pre_equity_known=pre_equity_known,
@@ -721,39 +826,60 @@ def finalize_flatten_remaining(
             break
 
     next_persisted: dict[str, Any] = {}
+    all_stalled_unproven = True
+    has_unproven_rem = False
     with localcontext(ACCOUNTING_CTX):
         for iid in sorted(set(owned_before) | set(owned_after)):
+            if iid in proven_flat and cur_snap.positions_qty.get(iid, ZERO) == ZERO:
+                rem_owned.pop(iid, None)
+                continue
             own_after = owned_after.get(iid, ZERO)
             if own_after == ZERO:
                 continue
-            if iid in seen_this_run:
-                vis_rem = visible_before.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
-                cand = min(vis_rem, own_after, key=abs) if (vis_rem != ZERO and (vis_rem > ZERO) == (own_after > ZERO)) else ZERO
-                if cand != ZERO:
-                    rem_owned.setdefault(iid, _fmt_dec(cand))
-                    next_persisted[iid] = {"qty": _fmt_dec(cand), "empty_rounds": 0}
-                elif iid in rem_owned:
-                    next_persisted[iid] = {"qty": _fmt_dec(own_after), "empty_rounds": 0}
-            elif iid in persisted_prev:
-                prev_q, prev_empty = persisted_prev[iid]
-                rem_q = min(prev_q, own_after, key=abs) if (prev_q > ZERO) == (own_after > ZERO) else ZERO
-                if rem_q != ZERO:
-                    new_empty = prev_empty + 1
-                    if new_empty < FLATTEN_SETTLE_EMPTY_ROUNDS:
-                        rem_owned.setdefault(iid, _fmt_dec(rem_q))
-                        next_persisted[iid] = {"qty": _fmt_dec(rem_q), "empty_rounds": new_empty}
+            made_fill = confirmed_delta.get(iid, ZERO) != ZERO
+            seen_live_now = iid in seen_this_run
+            vis_rem = visible_before.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
+            rem_cand = min(vis_rem, own_after, key=abs) if (vis_rem != ZERO and (vis_rem > ZERO) == (own_after > ZERO)) else ZERO
+            if rem_cand != ZERO:
+                rem_owned.setdefault(iid, _fmt_dec(rem_cand))
+                prev_np = persisted_prev[iid][1] if iid in persisted_prev else 0
+                if made_fill or seen_live_now:
+                    new_np = 0
+                else:
+                    new_np = prev_np + 1
+                next_persisted[iid] = {"qty": _fmt_dec(rem_cand), "no_progress_rounds": new_np}
+                has_unproven_rem = True
+                if new_np < FLATTEN_RECONCILE_RETRY_LIMIT:
+                    all_stalled_unproven = False
             elif iid in rem_owned:
                 rem_d = parse_optional_decimal(rem_owned[iid]) or ZERO
                 if rem_d != ZERO and (rem_d > ZERO) == (own_after > ZERO):
-                    next_persisted[iid] = {"qty": _fmt_dec(min(rem_d, own_after, key=abs)), "empty_rounds": 0}
-    _save_flatten_seen_best_effort(store, next_persisted)
+                    next_persisted[iid] = {"qty": _fmt_dec(min(rem_d, own_after, key=abs)), "no_progress_rounds": 0}
+                    all_stalled_unproven = False
 
+    unresolved_all = unresolved_before + store.get_unresolved_orders()
     extra_stuck = set()
     if not pre_equity_known or not getattr(cur_snap, "equity_known", True):
         extra_stuck.add("snapshot_incomplete")
-    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in (unresolved_before + store.get_unresolved_orders())} | extra_stuck)
-    halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
-    return cur_snap, rem_owned, stuck, halt_reason
+    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved_all} | extra_stuck)
+    needs_reconcile = bool(stuck and has_unproven_rem and all_stalled_unproven and not unresolved_all and not extra_stuck)
+    if needs_reconcile:
+        halt_reason = "flatten_needs_reconcile:" + ",".join(stuck)
+        nr_payload: dict[str, Any] = {
+            "active": True,
+            "halt_reason": halt_reason,
+            "remaining_positions": dict(rem_owned),
+            "message": (
+                f"緊急全平連續重試 {FLATTEN_RECONCILE_RETRY_LIMIT} 次仍無法取得剩餘部位（"
+                f"{', '.join(f'{k} {v}' for k, v in sorted(rem_owned.items()))}）清空證據，"
+                "已轉為待核對並停止反覆下單（維持鎖定、監控照常）；請至 OKX 核對後手動全平或解除鎖定。"
+            ),
+        }
+    else:
+        halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
+        nr_payload = {}
+    _save_flatten_seen_best_effort(store, next_persisted, nr_payload)
+    return cur_snap, rem_owned, stuck, halt_reason, needs_reconcile
 
 
 def reverify_flatten_with_snapshot(
@@ -789,15 +915,18 @@ def reverify_flatten_with_snapshot(
     fl["equity_after_usdt"] = str(round(snap_after.equity_usdt, 2))
     if seen_now or rem_final:
         persisted = load_persisted_flatten_seen(store, owned_after)
-        upd: dict[str, Any] = {k: {"qty": _fmt_dec(v[0]), "empty_rounds": v[1]} for k, v in persisted.items()}
+        upd: dict[str, Any] = {k: {"qty": _fmt_dec(v[0]), "no_progress_rounds": v[1]} for k, v in persisted.items()}
         for iid in sorted(seen_now | set(rem_final)):
             own_q = owned_after.get(iid, ZERO)
             if own_q == ZERO:
                 continue
             rem_d = parse_optional_decimal(rem_final.get(iid)) or ZERO
             q = min(rem_d, own_q, key=abs) if (rem_d != ZERO and (rem_d > ZERO) == (own_q > ZERO)) else own_q
-            upd[iid] = {"qty": _fmt_dec(q), "empty_rounds": 0}
-        _save_flatten_seen_best_effort(store, upd)
+            prev_q = persisted[iid][0] if iid in persisted else ZERO
+            if prev_q != ZERO and (prev_q > ZERO) == (own_q > ZERO):
+                q = max(q, min(prev_q, own_q, key=abs), key=abs)
+            upd[iid] = {"qty": _fmt_dec(q), "no_progress_rounds": 0}
+        _save_flatten_seen_best_effort(store, upd, {})
     if not stuck_final:
         return
     was_ok = bool(fl.get("ok"))
