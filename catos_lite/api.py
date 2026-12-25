@@ -81,7 +81,7 @@ from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
 ZERO = D("0")
-LITE_VERSION = "0.4.0-demo-cut2"
+LITE_VERSION = "0.5.0-beta.1"
 
 DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
     {
@@ -104,8 +104,8 @@ DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
     },
     {
         "id": "D4",
-        "title": "帳戶模式核對與極端日損防線（不盲目低點割肉）",
-        "detail": "核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；日損達 -20% 僅告警並暫停新增，絕不於急跌底部市價全平。",
+        "title": "帳戶模式核對與分層日損防線（10% 停新增／15% 全平）",
+        "detail": "核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；新安裝預設日損達 -10% 告警並暫停新增，達 -15% 只減倉全平並觸發共用 Kill-Switch（既有安裝維持原設定）。",
         "status": "paper_verified",
     },
     {
@@ -125,6 +125,7 @@ DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
 
 class ConfigPatchRequest(BaseModel):
     patch: dict[str, Any] = Field(default_factory=dict)
+    base_config_rev: int | None = Field(default=None, ge=0, strict=True)
 
 
 class PaperStepRequest(BaseModel):
@@ -612,11 +613,14 @@ def mount_portfolio_routes(
     def portfolio_config_apply(req: ConfigPatchRequest) -> dict[str, Any]:
         with paper_lock:
             try:
-                res = _ctx()["engine"].apply_config(req.patch)
+                res = _ctx()["engine"].apply_config(req.patch, base_config_rev=req.base_config_rev)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"配置套用失敗：{exc}") from exc
             if not res["applied"]:
-                return JSONResponse(status_code=422, content=res)
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content=res)
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
+                return JSONResponse(status_code=status_code, content=res)
             return res
 
     @router.post("/paper/step")
@@ -637,6 +641,11 @@ def mount_portfolio_routes(
             except Exception as exc:
                 raise HTTPException(status_code=400, detail="無效的起始本金數字。") from exc
             res = eng.reset_paper(total_capital_usdt=cap, preset_id=req.preset_id)
+            if not res.get("ok"):
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content={"reset": res, "overview": eng.get_overview()})
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
+                return JSONResponse(status_code=status_code, content={"reset": res, "overview": eng.get_overview()})
             return {"reset": res, "overview": eng.get_overview()}
 
     @router.get("/trading")
@@ -649,6 +658,11 @@ def mount_portfolio_routes(
         with paper_lock:
             eng = _ctx()["engine"]
             res = eng.set_pause_new_entries(req.paused)
+            if not res.get("ok"):
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content={"action": res, "trading": eng.get_trading_view()})
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
+                return JSONResponse(status_code=status_code, content={"action": res, "trading": eng.get_trading_view()})
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/cancel-orders")
@@ -664,7 +678,10 @@ def mount_portfolio_routes(
             eng = _ctx()["engine"]
             res = eng.exit_single_strategy(req.strategy_id)
             if not res.get("ok"):
-                return JSONResponse(status_code=422, content=res)
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content=res)
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
+                return JSONResponse(status_code=status_code, content=res)
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/flatten-all")

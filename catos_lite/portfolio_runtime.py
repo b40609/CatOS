@@ -25,7 +25,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import DIRECTIONAL_STRATEGY_IDS
+from .config import CONFIG_SCHEMA_VERSION, DIRECTIONAL_STRATEGY_IDS
+from .config_store import CONFIG_MIGRATED_MARKER, PortfolioConfigStore
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -219,21 +220,53 @@ class PortfolioRuntime:
         with self._init_lock:
             if not self._ctx:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
-                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
+                c_store = PortfolioConfigStore(self.work_dir)
+                eng = LitePaperEngine(
+                    work_dir=self.work_dir,
+                    market_store=m_store,
+                    external_kill_switch_path=self.resolve_ks(),
+                    config_store=c_store,
+                )
                 d_store = DemoExecutionStore(self.work_dir)
+                if d_store.kv_get(CONFIG_MIGRATED_MARKER) is None:
+                    d_store.kv_set(
+                        CONFIG_MIGRATED_MARKER,
+                        {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")},
+                    )
+                if c_store.recovery_warning:
+                    d_store.log_event("warn", c_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
-                built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
+                built = {
+                    "market_store": m_store,
+                    "config_store": c_store,
+                    "engine": eng,
+                    "demo_store": d_store,
+                    "approval_ledger": a_ledger,
+                }
                 if self._on_ctx is not None:
                     self._on_ctx(built)
                 self._ctx.update(built)
             return self._ctx
 
     @property
+    def config_store(self) -> PortfolioConfigStore:
+        return self.ctx()["config_store"]
+
+    @property
     def demo_store(self) -> DemoExecutionStore:
         return self.ctx()["demo_store"]
 
     def config(self):
-        return self.ctx()["engine"].get_config()
+        return self.config_store.get_config()
+
+    def require_valid_config(self):
+        cfg = self.config()
+        errors = cfg.validate()
+        if errors:
+            raise DemoBrokerError(
+                "組合設定無效，拒絕帶著無效風控門檻執行（原始帳本已保留，請先修正設定）：" + "；".join(errors)
+            )
+        return cfg
 
     def peek_instances(self) -> dict[str, dict[str, Any]]:
         """Lock-free, write-free view of the strategy instances."""
@@ -285,17 +318,36 @@ class PortfolioRuntime:
                 if store.account_rev() != rev_before:
                     last_stale = view
                     continue
-                self._write_account(store, view, rev_before)
-            return view
+                # A config change does not invalidate the equity observation. Re-evaluate that
+                # exact observation instead of fetching a later price that could hide a breach.
+                for _ in range(REFRESH_ATTEMPTS + 2):
+                    candidate = dict(view)
+                    if self._write_account(store, candidate, rev_before):
+                        return candidate
+                    if store.account_rev() != rev_before:
+                        last_stale = view
+                        break
+                else:
+                    raise DemoBrokerError("設定持續變動，帳戶快照未寫入，請重試。")
         # Every attempt raced a newer write: keep the newest committed view (already newer than ours).
         newest = self.demo_store.kv_get(ACCOUNT_KV)
         out = dict(newest) if isinstance(newest, dict) else dict(last_stale or {})
         out["stale_snapshot_discarded"] = True
         return out
 
-    def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
-        """Caller holds the exec lock and has checked ``rev`` is current."""
-        cfg = self.config()
+    def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> bool:
+        """Caller holds the exec lock and has checked ``rev`` is current.
+
+        Daily-loss monitoring depends ONLY on ``validate_daily_loss_thresholds()`` so an invalid
+        non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
+        """
+        cfg, cfg_rev = self.config_store.load()
+        loss_errors = cfg.validate_daily_loss_thresholds()
+        if loss_errors:
+            raise DemoBrokerError(
+                "組合日損門檻無效，無法執行日損判斷（原始帳本已保留，請先修正日損門檻）：" + "；".join(loss_errors)
+            )
+        other_errors = [err for err in cfg.validate() if err not in loss_errors]
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -317,11 +369,20 @@ class PortfolioRuntime:
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
                 view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        if other_errors:
+            view["config_warnings"] = list(other_errors)
+            view["new_exposure_blocked"] = True
+        if self.config_store.recovery_warning:
+            view["config_warnings"] = [*view.get("config_warnings", []), self.config_store.recovery_warning]
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
         curve = _equity_curve_with(store, eq_exact_s)
-        kv_updates: dict[str, Any] = {ACCOUNT_KV: view, EQUITY_CURVE_KV: curve, INSTANCE_KV: instances}
+        kv_updates: dict[str, Any] = {
+            ACCOUNT_KV: view,
+            EQUITY_CURVE_KV: curve,
+            INSTANCE_KV: instances,
+        }
         # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
         if eq > ZERO:
             daily_hist = update_daily_equity_history(
@@ -370,9 +431,10 @@ class PortfolioRuntime:
             avg_prices=avg_prices,
             mark_prices=mark_prices,
         )
-        # One transaction, conditional on the revision: view, equity curve, health monitor, entries & marks together.
-        if not store.kv_set_if_rev(kv_updates, rev):
-            raise DemoBrokerError("account_state_rev_changed_inside_exec_lock")
+        # One transaction, conditional on the revision and current config_rev: view, equity curve,
+        # health monitor, entries & marks together. A concurrent reset may have tightened thresholds
+        # after this risk calculation; retry the observation with the new config instead of publishing stale risk.
+        return store.kv_set_if_rev(kv_updates, rev, precondition=lambda: self.config_store.get_rev() == cfg_rev)
 
     def _refresh_after_trade(self) -> None:
         try:
@@ -415,7 +477,7 @@ class PortfolioRuntime:
         otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.require_valid_config()
             instances = load_instances(store, cfg)
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
@@ -573,7 +635,7 @@ class PortfolioRuntime:
             now_s = _iso(now_dt)
             expected_boundary_ms = latest_closed_4h_boundary_ms(now_dt)
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.require_valid_config()
             broker, _ = self.connect_demo()
             broker.bind_store(store)
             instances = load_instances(store, cfg)

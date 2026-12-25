@@ -3,11 +3,11 @@
 Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
   - Any capital supported (>= 100 USDT); percentage-based allocation across all sizes.
   - Default OKX acctLv=2 single-currency USDT cross-margin (`td_mode="cross"`) with Capital Stacking:
-      * spot carry (BTC/DOGE/LINK, default 10%) + equal SWAP shorts
+      * spot carry (BTC/DOGE/LINK, default 0% / disabled on fresh installs) + equal SWAP shorts
       * 0% idle reserve silo (entire remaining USDT sits in unified live cross-margin cushion)
       * user-set directional multiplier (default 1.0x) + single-coin directional net cap (default 20%)
   - Wired `rebalance_buffer_pct` in single-writer execution to cut churn & fees.
-  - Replaces counter-productive -10% Hard dump with -20% disaster alert + pause-new-entries.
+  - Uses configurable daily-loss alert + pause-new-entries (fresh-install default -10% soft; -15% hard on Demo).
   - Preserves exact virtual == exchange zero-drift reconciliation across cold restarts.
 """
 
@@ -25,9 +25,19 @@ from typing import Any
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
+    CONFIG_SCHEMA_VERSION,
+    PRESET_PROFILES,
     STRATEGY_IDS,
     STRATEGY_LABELS,
     LitePortfolioConfig,
+)
+from .config_store import (
+    CONFIG_MIGRATED_MARKER,
+    ConfigSyncError as ConfigSyncError,
+    LedgerInitError as LedgerInitError,
+    PortfolioConfigStore,
+    StaleConfigError as StaleConfigError,
+    classify_config_change,
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -253,6 +263,7 @@ class LitePaperEngine:
         work_dir: Path,
         market_store: MarketSeriesStore,
         external_kill_switch_path: Path | None = None,
+        config_store: PortfolioConfigStore | None = None,
     ):
         assert_mode_authorized(self.mode)
         self.work_dir = work_dir
@@ -260,6 +271,7 @@ class LitePaperEngine:
         self.db_path = self.work_dir / "lite_paper.sqlite3"
         self.market_store = market_store
         self.external_kill_switch_path = external_kill_switch_path
+        self.config_store = config_store if config_store is not None else PortfolioConfigStore(self.work_dir)
         self._init_db()
         self._ensure_initialized()
 
@@ -382,6 +394,77 @@ class LitePaperEngine:
             (_now_utc_iso(), level, category, title, json.dumps(detail or {}, ensure_ascii=False)),
         )
 
+    @contextmanager
+    def _paper_and_config_tx(self):
+        """Rule A direction-safe commit order under one lock order (Paper -> ConfigStore):
+          - Tighten only: commit ConfigStore first, then Paper.
+          - Relax / neutral: acquire & stage ConfigStore first, commit Paper, finally commit ConfigStore.
+          - Mixed: commit per-field stricter guard -> commit Paper -> commit final relax.
+        """
+        try:
+            with self._connect() as conn:
+                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("BEGIN IMMEDIATE")
+                old_cfg, base_rev = self.config_store.load(wait_writer=True)
+                pending: list[tuple[LitePortfolioConfig, bool]] = []
+
+                def stage(cfg: LitePortfolioConfig, *, require_valid: bool = True) -> None:
+                    pending.append((cfg, require_valid))
+
+                yield conn, old_cfg, base_rev, stage
+                if not pending:
+                    return
+                new_cfg, require_valid = pending[-1]
+                if require_valid:
+                    errors = new_cfg.validate()
+                    if errors:
+                        raise ValueError("組合設定無效：" + "；".join(errors))
+                has_tighten, has_relax, guard_cfg = classify_config_change(old_cfg, new_cfg)
+                if has_tighten and has_relax:
+                    with self.config_store.open_write_tx(guard_cfg, expected_rev=base_rev, require_valid=False) as commit_guard:
+                        guard_rev = commit_guard()
+                    conn.commit()
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=guard_rev, require_valid=require_valid) as commit_final:
+                        commit_final()
+                elif has_tighten:
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=base_rev, require_valid=require_valid) as commit_cfg:
+                        commit_cfg()
+                        conn.commit()
+                else:
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=base_rev, require_valid=require_valid) as commit_cfg:
+                        conn.commit()
+                        commit_cfg()
+        except (ConfigSyncError, StaleConfigError):
+            raise
+        except sqlite3.Error as exc:
+            raise ConfigSyncError(f"帳本寫入失敗（{exc}），請重試。") from exc
+
+    def get_config_rev(self) -> int:
+        return self.config_store.get_rev()
+
+    def _load_config(self, _conn: sqlite3.Connection | None = None) -> LitePortfolioConfig:
+        return self.config_store.get_config()
+
+    def _resolve_legacy_initial_capital(self, conn: sqlite3.Connection) -> Decimal:
+        """Fix original Paper initial capital on upgrade so future capital-config patches never fake PnL."""
+        raw_cfg = self._kv_get(conn, "config")
+        if isinstance(raw_cfg, dict) and raw_cfg.get("total_capital_usdt") is not None:
+            try:
+                val = D(str(raw_cfg["total_capital_usdt"]))
+                if val > ZERO:
+                    return val
+            except Exception:
+                pass
+        first_eq = conn.execute("SELECT total_equity FROM equity_curve ORDER BY id ASC LIMIT 1").fetchone()
+        if first_eq is not None:
+            try:
+                val = D(str(first_eq["total_equity"]))
+                if val > ZERO:
+                    return val
+            except Exception:
+                pass
+        return self.config_store.get_config().total_capital_usdt
+
     def _ensure_initialized(self) -> None:
         with self._connect() as conn:
             if self._kv_get(conn, "initialized"):
@@ -390,6 +473,12 @@ class LitePaperEngine:
                     c = D(self._kv_get(conn, "carry_cash_usdt", "0"))
                     d = D(self._kv_get(conn, "directional_cash_usdt", "1000"))
                     self._kv_set(conn, "usdt_cash_usdt", str(c + d))
+                if self._kv_get(conn, "paper_initial_capital_usdt") is None:
+                    self._kv_set(conn, "paper_initial_capital_usdt", str(self._resolve_legacy_initial_capital(conn)))
+                if self._kv_get(conn, CONFIG_MIGRATED_MARKER) is None:
+                    self._kv_set(conn, CONFIG_MIGRATED_MARKER, {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": _now_utc_iso()})
+                if self.config_store.recovery_warning:
+                    self._log_event(conn, "warn", "config", self.config_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
                 rec = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec)
                 self._log_event(
@@ -400,7 +489,9 @@ class LitePaperEngine:
                     rec,
                 )
                 return
-            self._reset_conn(conn, LitePortfolioConfig())
+            self._reset_conn(conn, self.config_store.get_config())
+            if self.config_store.recovery_warning:
+                self._log_event(conn, "warn", "config", self.config_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
 
     def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
         for tbl in (
@@ -419,13 +510,14 @@ class LitePaperEngine:
         usdt_cash = cfg.total_capital_usdt - reserve_cash
 
         self._kv_set(conn, "initialized", True)
-        self._kv_set(conn, "config", cfg.to_dict())
+        self._kv_set(conn, CONFIG_MIGRATED_MARKER, {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": _now_utc_iso()})
         self._kv_set(conn, "bar_index", start_idx)
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
         self._kv_set(conn, "xsmom_tranches", [])
         self._kv_set(conn, "usdt_cash_usdt", str(usdt_cash))
         self._kv_set(conn, "reserve_cash_usdt", str(reserve_cash))
+        self._kv_set(conn, "paper_initial_capital_usdt", str(cfg.total_capital_usdt))
         self._kv_set(conn, "taipei_day", _taipei_today())
         self._kv_set(conn, "day_baseline_equity", str(cfg.total_capital_usdt))
         self._kv_set(conn, "disaster_latched", False)
@@ -465,8 +557,7 @@ class LitePaperEngine:
         )
 
     def get_config(self) -> LitePortfolioConfig:
-        with self._connect() as conn:
-            return LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+        return self.config_store.get_config()
 
     def _compute_pool_equities(
         self, conn: sqlite3.Connection, prices: dict[str, Decimal]
@@ -475,7 +566,7 @@ class LitePaperEngine:
         with localcontext(ACCOUNTING_CTX):
             usdt_cash = D(self._kv_get(conn, "usdt_cash_usdt", "1000"))
             reserve_cash = D(self._kv_get(conn, "reserve_cash_usdt", "0"))
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self._load_config(conn)
 
             spot_val = ZERO
             swap_margin_total = ZERO
@@ -568,8 +659,9 @@ class LitePaperEngine:
 
     def preview_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
         with self._connect() as conn:
-            cur_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            cand_cfg = LitePortfolioConfig.from_dict(raw_patch, base=cur_cfg)
+            conn.execute("BEGIN")
+            cur_cfg, base_rev = self.config_store.load()
+            cand_cfg = LitePortfolioConfig.apply_patch(raw_patch, base=cur_cfg)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             pools = self._compute_pool_equities(conn, snap["latest_prices"])
@@ -584,11 +676,40 @@ class LitePaperEngine:
                 total_equity_usdt=eval_eq,
                 prev_xsmom_tranches=tranches,
             )
+            warnings = list(ev.warnings)
+            if cand_cfg.preset_id != cur_cfg.preset_id:
+                if (
+                    cand_cfg.disaster_daily_loss_pct != cur_cfg.disaster_daily_loss_pct
+                    or cand_cfg.hard_daily_loss_pct != cur_cfg.hard_daily_loss_pct
+                ):
+                    warnings.append(
+                        f"切換檔位會將日損線由 {cur_cfg.disaster_daily_loss_pct}%／{cur_cfg.hard_daily_loss_pct}% "
+                        f"改為 {cand_cfg.disaster_daily_loss_pct}%／{cand_cfg.hard_daily_loss_pct}%（停新增／全平）。"
+                    )
+                cur_carry_active = cur_cfg.carry_effective_enabled
+                cand_carry_active = cand_cfg.carry_effective_enabled
+                preset_carry = D(str(PRESET_PROFILES.get(cand_cfg.preset_id, {}).get("carry_spot_pct", "0")))
+                if not cur_carry_active and not cand_carry_active and preset_carry > ZERO:
+                    warnings.append(
+                        f"收租策略目前未啟用（生效占比 {cand_cfg.effective_carry_spot_pct}%），切換檔位不會自動重新開啟或調高；"
+                        "如需啟用請另行開啟收租並設定占比。"
+                    )
+                elif (
+                    cand_carry_active != cur_carry_active
+                    or cand_cfg.effective_carry_spot_pct != cur_cfg.effective_carry_spot_pct
+                ):
+                    before_s = "開啟" if cur_carry_active else "關閉"
+                    after_s = "開啟" if cand_carry_active else "關閉"
+                    warnings.append(
+                        f"切換檔位會將收租策略由「{before_s}（{cur_cfg.effective_carry_spot_pct}%）」"
+                        f"改為「{after_s}（{cand_cfg.effective_carry_spot_pct}%）」。"
+                    )
             return {
                 "approved": ev.approved,
+                "base_config_rev": base_rev,
                 "zone": ev.zone,
                 "reject_reasons": ev.reject_reasons,
-                "warnings": ev.warnings,
+                "warnings": warnings,
                 "candidate_config": cand_cfg.to_dict(),
                 "summary": ev.summary,
                 "per_instrument": ev.per_instrument,
@@ -597,36 +718,58 @@ class LitePaperEngine:
                 "current_total_equity_usdt": str(round(pools["total_equity"], 2)),
             }
 
-    def apply_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
+    def apply_config(self, raw_patch: dict[str, Any], *, base_config_rev: int | None = None) -> dict[str, Any]:
         preview = self.preview_config(raw_patch)
         if not preview["approved"]:
             return {"applied": False, **preview}
 
-        with self._connect() as conn:
-            old_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            new_cfg = LitePortfolioConfig.from_dict(preview["candidate_config"])
-            step_count = int(self._kv_get(conn, "step_count", 0))
-            if step_count == 0 and not conn.execute("SELECT 1 FROM exchange_positions LIMIT 1").fetchone():
-                reserve_cash = new_cfg.reserve_budget_usdt
-                usdt_cash = new_cfg.total_capital_usdt - reserve_cash
-                self._kv_set(conn, "usdt_cash_usdt", str(usdt_cash))
-                self._kv_set(conn, "reserve_cash_usdt", str(reserve_cash))
-                self._kv_set(conn, "day_baseline_equity", str(new_cfg.total_capital_usdt))
+        try:
+            with self._paper_and_config_tx() as (conn, old_cfg, cur_rev, stage_cfg):
+                if (
+                    cur_rev != preview["base_config_rev"]
+                    or (base_config_rev is not None and base_config_rev != preview["base_config_rev"])
+                    or LitePortfolioConfig.apply_patch(raw_patch, base=old_cfg).to_dict() != preview["candidate_config"]
+                ):
+                    return {**preview, "applied": False, "reason": "stale_config",
+                            "reject_reasons": ["設定已更新，請重新預覽。"]}
+                new_cfg = LitePortfolioConfig.from_strict_v2_dict(preview["candidate_config"], require_valid=True)
+                step_count = int(self._kv_get(conn, "step_count", 0))
+                if step_count == 0 and not conn.execute("SELECT 1 FROM exchange_positions LIMIT 1").fetchone():
+                    reserve_cash = new_cfg.reserve_budget_usdt
+                    usdt_cash = new_cfg.total_capital_usdt - reserve_cash
+                    self._kv_set(conn, "usdt_cash_usdt", str(usdt_cash))
+                    self._kv_set(conn, "reserve_cash_usdt", str(reserve_cash))
+                    self._kv_set(conn, "paper_initial_capital_usdt", str(new_cfg.total_capital_usdt))
+                    self._kv_set(conn, "day_baseline_equity", str(new_cfg.total_capital_usdt))
 
-            self._kv_set(conn, "config", new_cfg.to_dict())
-            self._log_event(
-                conn,
-                "info",
-                "config",
-                f"更新配置（{new_cfg.td_mode} · 套利 {new_cfg.carry_spot_pct}% · 方向倍率 {new_cfg.directional_multiplier}x · 單幣上限 {new_cfg.single_coin_dir_cap_pct}%）",
-                {
-                    "old_multiplier": str(old_cfg.directional_multiplier),
-                    "new_multiplier": str(new_cfg.directional_multiplier),
-                    "td_mode": new_cfg.td_mode,
-                    "preset_id": new_cfg.preset_id,
-                    "zone": preview["zone"],
-                },
-            )
+                stage_cfg(new_cfg, require_valid=True)
+                self._log_event(
+                    conn,
+                    "info",
+                    "config",
+                    f"更新配置（{new_cfg.td_mode} · 套利 {new_cfg.effective_carry_spot_pct}% · 方向倍率 {new_cfg.directional_multiplier}x · 單幣上限 {new_cfg.single_coin_dir_cap_pct}%）",
+                    {
+                        "old_multiplier": str(old_cfg.directional_multiplier),
+                        "new_multiplier": str(new_cfg.directional_multiplier),
+                        "td_mode": new_cfg.td_mode,
+                        "preset_id": new_cfg.preset_id,
+                        "zone": preview["zone"],
+                    },
+                )
+        except StaleConfigError as exc:
+            return {
+                **preview,
+                "applied": False,
+                "reason": "stale_config",
+                "reject_reasons": [str(exc)],
+            }
+        except ConfigSyncError as exc:
+            return {
+                "applied": False,
+                "reason": "config_store_sync_failed",
+                "message": str(exc),
+                **{**preview, "reject_reasons": [*preview.get("reject_reasons", []), str(exc)]},
+            }
         return {"applied": True, **preview}
 
     def _apply_single_writer_deltas(
@@ -1045,7 +1188,15 @@ class LitePaperEngine:
                     "reconcile": rec_before,
                 }
 
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self._load_config(conn)
+            cfg_errors = cfg.validate()
+            if cfg_errors:
+                return {
+                    "ok": False,
+                    "reason": "invalid_config",
+                    "reject_reasons": cfg_errors,
+                    "message": "目前組合設定無效，已拒絕推進調倉：" + "；".join(cfg_errors),
+                }
             step_count = int(self._kv_get(conn, "step_count", 0))
             cur_idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             max_idx = len(self.market_store.common_days) - 1
@@ -1076,7 +1227,7 @@ class LitePaperEngine:
                     baseline = pools["total_equity"]
                     self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
 
-                # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
+                # Soft daily-loss alert + pause new entries (fresh-install default -10%)
                 if baseline > ZERO:
                     dd_pct = ((baseline - pools["total_equity"]) / baseline) * HUNDRED
                     if dd_pct >= cfg.disaster_daily_loss_pct and not disaster_latched:
@@ -1205,37 +1356,42 @@ class LitePaperEngine:
             }
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
-        with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            updated = LitePortfolioConfig.from_dict({"pause_new_entries": bool(paused)}, base=cfg)
-            self._kv_set(conn, "config", updated.to_dict())
-            disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
-            if not paused and disaster_latched:
-                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-                snap = self.market_store.snapshot_at(idx)
-                pools = self._compute_pool_equities(conn, snap["latest_prices"])
-                today = _taipei_today()
-                saved_day = self._kv_get(conn, "taipei_day", today)
-                baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
-                dd_pct = ((baseline - pools["total_equity"]) / baseline * HUNDRED) if baseline > ZERO else ZERO
-                if saved_day != today or dd_pct < cfg.disaster_daily_loss_pct:
-                    disaster_latched = False
-                    self._kv_set(conn, "disaster_latched", False)
-            if not self._kv_get(conn, "killed", False):
-                self._kv_set(conn, "run_state", "paused" if (paused or disaster_latched) else "running")
-            self._log_event(
-                conn,
-                "warn" if paused else "info",
-                "action",
-                "已暫停所有新增部位（既有倉位保留，合法減倉照常）" if paused else "已恢復策略新增部位",
-                {"pause_new_entries": bool(paused), "disaster_latched": disaster_latched},
-            )
+        try:
+            with self._paper_and_config_tx() as (conn, cfg, _cur_rev, stage_cfg):
+                updated = LitePortfolioConfig.apply_patch({"pause_new_entries": bool(paused)}, base=cfg)
+                stage_cfg(updated, require_valid=not bool(paused))
+                disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
+                if not paused and disaster_latched:
+                    idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                    snap = self.market_store.snapshot_at(idx)
+                    pools = self._compute_pool_equities(conn, snap["latest_prices"])
+                    today = _taipei_today()
+                    saved_day = self._kv_get(conn, "taipei_day", today)
+                    baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
+                    dd_pct = ((baseline - pools["total_equity"]) / baseline * HUNDRED) if baseline > ZERO else ZERO
+                    if saved_day != today or dd_pct < cfg.disaster_daily_loss_pct:
+                        disaster_latched = False
+                        self._kv_set(conn, "disaster_latched", False)
+                if not self._kv_get(conn, "killed", False):
+                    self._kv_set(conn, "run_state", "paused" if (paused or disaster_latched) else "running")
+                run_state = self._kv_get(conn, "run_state")
+                self._log_event(
+                    conn,
+                    "warn" if paused else "info",
+                    "action",
+                    "已暫停所有新增部位（既有倉位保留，合法減倉照常）" if paused else "已恢復策略新增部位",
+                    {"pause_new_entries": bool(paused), "disaster_latched": disaster_latched},
+                )
             return {
                 "ok": True,
                 "pause_new_entries": bool(paused),
                 "disaster_latched": disaster_latched,
-                "run_state": self._kv_get(conn, "run_state"),
+                "run_state": run_state,
             }
+        except StaleConfigError as exc:
+            return {"ok": False, "reason": "stale_config", "message": str(exc)}
+        except ConfigSyncError as exc:
+            return {"ok": False, "reason": "config_store_sync_failed", "message": str(exc)}
 
     def cancel_all_open_orders(self) -> dict[str, Any]:
         with self._connect() as conn:
@@ -1255,87 +1411,87 @@ class LitePaperEngine:
     def exit_single_strategy(self, strategy_id: str) -> dict[str, Any]:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
-        with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
-            prices = snap["latest_prices"]
-            pools = self._compute_pool_equities(conn, prices)
+        try:
+            with self._paper_and_config_tx() as (conn, cfg, _cur_rev, stage_cfg):
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                snap = self.market_store.snapshot_at(idx)
+                prices = snap["latest_prices"]
+                pools = self._compute_pool_equities(conn, prices)
 
-            cur_virtual_qty: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
-            cur_ex_qty: dict[str, Decimal] = {}
-            for r in conn.execute("SELECT strategy_id, inst_id, qty FROM virtual_positions").fetchall():
-                q = D(r["qty"])
-                if q != ZERO:
-                    cur_virtual_qty[r["strategy_id"]][r["inst_id"]] = q
-                    cur_ex_qty[r["inst_id"]] = cur_ex_qty.get(r["inst_id"], ZERO) + q
+                cur_virtual_qty: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
+                cur_ex_qty: dict[str, Decimal] = {}
+                for r in conn.execute("SELECT strategy_id, inst_id, qty FROM virtual_positions").fetchall():
+                    q = D(r["qty"])
+                    if q != ZERO:
+                        cur_virtual_qty[r["strategy_id"]][r["inst_id"]] = q
+                        cur_ex_qty[r["inst_id"]] = cur_ex_qty.get(r["inst_id"], ZERO) + q
 
-            target_qty = {sid: dict(m) for sid, m in cur_virtual_qty.items()}
-            target_qty[strategy_id] = {}
+                target_qty = {sid: dict(m) for sid, m in cur_virtual_qty.items()}
+                target_qty[strategy_id] = {}
 
-            increases_net_syms: list[str] = []
-            target_virtual_notional: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
-            new_ex_qty: dict[str, Decimal] = {}
-            for sid in STRATEGY_IDS:
-                for inst_id, q in target_qty[sid].items():
-                    new_ex_qty[inst_id] = new_ex_qty.get(inst_id, ZERO) + q
-                    target_virtual_notional[sid][inst_id] = round(q * prices.get(inst_id, ZERO), 2)
-            for inst_id in set(cur_ex_qty) | set(new_ex_qty):
-                if abs(new_ex_qty.get(inst_id, ZERO)) > abs(cur_ex_qty.get(inst_id, ZERO)) + D("0.000001"):
-                    increases_net_syms.append(inst_id)
+                increases_net_syms: list[str] = []
+                target_virtual_notional: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
+                new_ex_qty: dict[str, Decimal] = {}
+                for sid in STRATEGY_IDS:
+                    for inst_id, q in target_qty[sid].items():
+                        new_ex_qty[inst_id] = new_ex_qty.get(inst_id, ZERO) + q
+                        target_virtual_notional[sid][inst_id] = round(q * prices.get(inst_id, ZERO), 2)
+                for inst_id in set(cur_ex_qty) | set(new_ex_qty):
+                    if abs(new_ex_qty.get(inst_id, ZERO)) > abs(cur_ex_qty.get(inst_id, ZERO)) + D("0.000001"):
+                        increases_net_syms.append(inst_id)
 
-            if increases_net_syms:
-                ev = evaluate_config_and_stress(
-                    cfg,
-                    snap,
-                    total_equity_usdt=pools["total_equity"],
-                    forced_virtual_targets=target_virtual_notional,
-                )
-                if not ev.approved:
-                    self._log_event(
-                        conn,
-                        "warn",
-                        "action",
-                        f"單策略退出 {STRATEGY_LABELS[strategy_id]} 因擴大重疊實倉遭壓測擋下",
-                        {"expanded_instruments": increases_net_syms, "reject_reasons": ev.reject_reasons},
+                if increases_net_syms:
+                    ev = evaluate_config_and_stress(
+                        cfg,
+                        snap,
+                        total_equity_usdt=pools["total_equity"],
+                        forced_virtual_targets=target_virtual_notional,
                     )
-                    return {
-                        "ok": False,
-                        "message": f"退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_net_syms)}）實倉淨額擴大並違反壓測底線。",
-                        "reject_reasons": ev.reject_reasons,
-                    }
+                    if not ev.approved:
+                        self._log_event(
+                            conn,
+                            "warn",
+                            "action",
+                            f"單策略退出 {STRATEGY_LABELS[strategy_id]} 因擴大重疊實倉遭壓測擋下",
+                            {"expanded_instruments": increases_net_syms, "reject_reasons": ev.reject_reasons},
+                        )
+                        return {
+                            "ok": False,
+                            "message": f"退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_net_syms)}）實倉淨額擴大並違反壓測底線。",
+                            "reject_reasons": ev.reject_reasons,
+                        }
 
-            new_en = dict(cfg.strategy_enabled)
-            new_en[strategy_id] = False
-            new_cfg = LitePortfolioConfig.from_dict({"strategy_enabled": new_en}, base=cfg)
-            self._kv_set(conn, "config", new_cfg.to_dict())
+                new_en = dict(cfg.strategy_enabled)
+                new_en[strategy_id] = False
+                new_cfg = LitePortfolioConfig.apply_patch({"strategy_enabled": new_en}, base=cfg)
+                stage_cfg(new_cfg, require_valid=False)
 
-            step_c = int(self._kv_get(conn, "step_count", 0))
-            run_key = f"exit_{strategy_id}_{step_c}_{int(datetime.now(timezone.utc).timestamp())}"
-            res = self._apply_single_writer_deltas(
-                conn,
-                cfg=new_cfg,
-                prices=prices,
-                target_virtual=target_qty,
-                exec_modes={inst: "TAKER" for inst in set(cur_ex_qty) | set(new_ex_qty)},
-                run_key=run_key,
-                reason=f"exit_{strategy_id}",
-                block_increase=False,
-            )
-            rec = self._reconcile_conn(conn)
-            self._kv_set(conn, "reconcile_status", rec)
-            self._log_event(
-                conn,
-                "warn",
-                "action",
-                f"已完成單策略退出：{STRATEGY_LABELS[strategy_id]}（其他策略倉位不受影響）",
-                {
-                    "strategy_id": strategy_id,
-                    "executed_orders": len(res["executed_orders"]),
-                    "expanded_checked": increases_net_syms,
-                    "reconciled": rec["reconciled"],
-                },
-            )
+                step_c = int(self._kv_get(conn, "step_count", 0))
+                run_key = f"exit_{strategy_id}_{step_c}_{int(datetime.now(timezone.utc).timestamp())}"
+                res = self._apply_single_writer_deltas(
+                    conn,
+                    cfg=new_cfg,
+                    prices=prices,
+                    target_virtual=target_qty,
+                    exec_modes={inst: "TAKER" for inst in set(cur_ex_qty) | set(new_ex_qty)},
+                    run_key=run_key,
+                    reason=f"exit_{strategy_id}",
+                    block_increase=False,
+                )
+                rec = self._reconcile_conn(conn)
+                self._kv_set(conn, "reconcile_status", rec)
+                self._log_event(
+                    conn,
+                    "warn",
+                    "action",
+                    f"已完成單策略退出：{STRATEGY_LABELS[strategy_id]}（其他策略倉位不受影響）",
+                    {
+                        "strategy_id": strategy_id,
+                        "executed_orders": len(res["executed_orders"]),
+                        "expanded_checked": increases_net_syms,
+                        "reconciled": rec["reconciled"],
+                    },
+                )
             return {
                 "ok": True,
                 "strategy_id": strategy_id,
@@ -1343,10 +1499,14 @@ class LitePaperEngine:
                 "expanded_checked": increases_net_syms,
                 "reconcile": rec,
             }
+        except StaleConfigError as exc:
+            return {"ok": False, "reason": "stale_config", "message": str(exc)}
+        except ConfigSyncError as exc:
+            return {"ok": False, "reason": "config_store_sync_failed", "message": str(exc)}
 
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self._load_config(conn)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
@@ -1402,27 +1562,53 @@ class LitePaperEngine:
 
     def reset_paper(self, total_capital_usdt: Decimal = D("1000"), preset_id: str | None = None) -> dict[str, Any]:
         """Reset Paper account to ANY starting capital (>= 100 U) preserving current or selected preset."""
-        with self._connect() as conn:
-            cur = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
-            if preset_id:
-                patch["preset_id"] = preset_id
-            cfg = LitePortfolioConfig.from_dict(patch, base=cur)
-            self._reset_conn(conn, cfg)
+        try:
+            with self._paper_and_config_tx() as (conn, cur, _cur_rev, stage_cfg):
+                patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
+                if preset_id:
+                    patch["preset_id"] = preset_id
+                cfg = LitePortfolioConfig.apply_patch(patch, base=cur)
+                errors = cfg.validate()
+                if errors:
+                    return {
+                        "ok": False,
+                        "reason": "invalid_config",
+                        "reject_reasons": errors,
+                        "message": "目前設定無效，拒絕重設（原始資料已保留，請先修正設定或指定合法檔位）：" + "；".join(errors),
+                        "config": cur.to_dict(),
+                    }
+                stage_cfg(cfg, require_valid=True)
+                self._reset_conn(conn, cfg)
+        except StaleConfigError as exc:
+            return {
+                "ok": False,
+                "reason": "stale_config",
+                "message": str(exc),
+                "config": self.get_config().to_dict(),
+            }
+        except ConfigSyncError as exc:
+            return {
+                "ok": False,
+                "reason": "config_store_sync_failed",
+                "message": str(exc),
+                "config": self.get_config().to_dict(),
+            }
         return {"ok": True, "config": cfg.to_dict()}
 
     def get_overview(self) -> dict[str, Any]:
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self._load_config(conn)
+            cfg_errors = cfg.validate()
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
-            baseline = D(self._kv_get(conn, "day_baseline_equity", str(cfg.total_capital_usdt)))
+            init_cap = D(self._kv_get(conn, "paper_initial_capital_usdt", str(cfg.total_capital_usdt)))
+            baseline = D(self._kv_get(conn, "day_baseline_equity", str(init_cap)))
             day_pnl = pools["total_equity"] - baseline
             day_pnl_pct = (day_pnl / baseline * HUNDRED) if baseline > ZERO else ZERO
-            total_pnl = pools["total_equity"] - cfg.total_capital_usdt
-            total_pnl_pct = (total_pnl / cfg.total_capital_usdt * HUNDRED) if cfg.total_capital_usdt > ZERO else ZERO
+            total_pnl = pools["total_equity"] - init_cap
+            total_pnl_pct = (total_pnl / init_cap * HUNDRED) if init_cap > ZERO else ZERO
             rec = self._reconcile_conn(conn)
             ext_kill = is_kill_switch_engaged(self.external_kill_switch_path)
 
@@ -1504,7 +1690,7 @@ class LitePaperEngine:
                     "td_mode": cfg.td_mode,
                     "preset_id": cfg.preset_id,
                     "total_equity_usdt": str(round(pools["total_equity"], 2)),
-                    "initial_capital_usdt": str(round(cfg.total_capital_usdt, 2)),
+                    "initial_capital_usdt": str(round(init_cap, 2)),
                     "total_pnl_usdt": str(round(total_pnl, 2)),
                     "total_pnl_pct": str(round(total_pnl_pct, 2)),
                     "day_baseline_usdt": str(round(baseline, 2)),
@@ -1522,11 +1708,15 @@ class LitePaperEngine:
                     "contract_leverage": str(cfg.contract_leverage),
                     "directional_multiplier": str(cfg.directional_multiplier),
                     "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+                    "config_valid": len(cfg_errors) == 0,
+                    "config_errors": cfg_errors,
+                    "config_recovery_warning": self.config_store.recovery_warning,
                 },
                 "pools": {
-                    "carry_spot_pct": str(cfg.carry_spot_pct),
+                    "carry_spot_pct": str(cfg.effective_carry_spot_pct),
+                    "configured_carry_spot_pct": str(cfg.carry_spot_pct),
                     "reserve_pct": str(cfg.reserve_pct),
-                    "usdt_pool_pct": str(HUNDRED - cfg.carry_spot_pct - cfg.reserve_pct),
+                    "usdt_pool_pct": str(HUNDRED - cfg.effective_carry_spot_pct - cfg.reserve_pct),
                     "carry_equity_usdt": str(round(pools["carry_equity"], 2)),
                     "carry_budget_usdt": str(cfg.carry_budget_usdt),
                     "carry_free_cash_usdt": str(round(pools["usdt_free_cash"], 2)),
@@ -1547,7 +1737,7 @@ class LitePaperEngine:
 
     def get_trading_view(self) -> dict[str, Any]:
         with self._connect() as conn:
-            cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
+            cfg = self._load_config(conn)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]

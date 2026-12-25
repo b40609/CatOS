@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .broker import CATOS_ORDER_TAG, OrderResult
 from .okx_demo_types import (
@@ -186,14 +186,18 @@ class DemoExecutionStore:
             row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
             return int(json.loads(row["v"]))
 
-    def kv_set_if_rev(self, values: dict[str, Any], expected_rev: int) -> bool:
+    def kv_set_if_rev(
+        self, values: dict[str, Any], expected_rev: int, *, precondition: Callable[[], bool] | None = None,
+    ) -> bool:
         """Write ``values`` and bump the revision in ONE transaction, only if the revision is still
-        ``expected_rev`` (compare-and-set; False = a newer write landed first, nothing written)."""
+        ``expected_rev`` and optional ``precondition()`` holds (False = nothing written)."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()
             cur = int(json.loads(row["v"])) if row is not None else 0
             if cur != int(expected_rev):
+                return False
+            if precondition is not None and not precondition():
                 return False
             for key, value in values.items():
                 conn.execute(
@@ -390,7 +394,7 @@ class DemoExecutionStore:
         self,
         current_equity_usdt: Decimal,
         *,
-        disaster_daily_loss_pct: Decimal = D("20.0"),  # noqa: B008
+        disaster_daily_loss_pct: Decimal = D("10.0"),  # noqa: B008
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Clear disaster latch WITHOUT resetting same-day baseline; refuse if same-day loss still >= threshold.

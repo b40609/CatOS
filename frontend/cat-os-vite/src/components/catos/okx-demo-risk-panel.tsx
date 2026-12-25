@@ -161,8 +161,8 @@ export function OkxDemoPortfolioRiskPanel() {
                     : undefined,
                 sub:
                   Number.isFinite(dayDd)
-                    ? `當日回撤 ${dayDd.toFixed(2)}% / 防線 -${data.disaster_daily_loss_pct}%`
-                    : `極端日損防線 -${data.disaster_daily_loss_pct}%`,
+                    ? `當日回撤 ${dayDd.toFixed(2)}% / 防線 -${data.disaster_daily_loss_pct}%${data.hard_daily_loss_pct ? ` · 全平 -${data.hard_daily_loss_pct}%` : ""}`
+                    : `停新增 -${data.disaster_daily_loss_pct}%${data.hard_daily_loss_pct ? ` / 全平 -${data.hard_daily_loss_pct}%` : ""}`,
               },
               {
                 label: "保證金使用率 / 槓桿上限",

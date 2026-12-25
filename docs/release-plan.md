@@ -1,16 +1,17 @@
-# 版本與發布方案（草案，待維護者定案）
+# 版本與發布方案（已定案 `v0.5.0-beta.1`）
 
-2026-12-23 撰寫。**這一頁沒有打標籤，也沒有建立 Release**；下面的指令由維護者自己執行。
+2026-12-23 撰寫、2026-12-25 維護者定案第一個公開試用版使用 `v0.5.0-beta.1`。**這一頁沒有打標籤，也沒有建立 Release**；下面的指令由維護者自己執行。
 
 ## 現況
 
-- 唯一的標籤是 `v0.2-simulation-base`（2026-09-12），不是完整的語意化版本，落後 `main` 446 個 commit（到 `ccadd594`）。沒有 GitHub Release。
-- 專案裡有三種互不相干的「版本」：
+- 唯一的標籤是 `v0.2-simulation-base`（2026-09-12），不是完整的語意化版本。沒有 GitHub Release。
+- 專案版本值已對齊 `0.5.0-beta.1`（標籤格式 `v0.5.0-beta.1`）：
 
-| 位置 | 目前的值 | 問題 |
+| 位置 | 目前的值 | 說明 |
 | --- | --- | --- |
-| `catos_lite/api.py:84` | `0.4.0-demo-cut2` | 系統設定頁顯示的就是它，但只代表組合引擎 |
-| `frontend/cat-os-vite/package.json:4` | `1.0.0` | 套件預設值，會讓人以為是正式版 |
+| `catos_lite/api.py:84`（`LITE_VERSION`） | `0.5.0-beta.1` | 系統設定頁顯示 `版本 v0.5.0-beta.1` |
+| `frontend/cat-os-vite/package.json:4`（與 `package-lock.json`） | `0.5.0-beta.1` | 前端套件 SemVer（不含 `v` 前綴） |
+| `CHANGELOG.md:5` | `## [v0.5.0-beta.1]` | 第一個公開試用版更新紀錄（尚未打標籤） |
 | 文件裡的「v1」「CatOS v2」 | — | 內部里程碑和介面名稱，不是發布版本 |
 
 ## 建議：第一個公開版用 `v0.5.0-beta.1`
@@ -50,7 +51,7 @@
 - [ ] 介面補上分潤揭露（[`builder-code.md`](builder-code.md) 的待辦）。
 - [ ] 找一台沒裝過的 Windows，照 README 從 `git clone` 走到模擬盤第一張單。
 - [ ] 掃過 git 歷史，沒有金鑰、帳戶識別碼或個人資料。repo 已經公開，掃到金鑰就先作廢再處理歷史。
-- [ ] 三個版本值對齊：`LITE_VERSION`、`package.json` 與標籤。
+- [x] 三個版本值對齊：`LITE_VERSION`、`package.json`（與 `package-lock.json`）及 `CHANGELOG.md` 已對齊 `0.5.0-beta.1`（標籤由維護者發布時建立）。
 
 要做但不擋：
 

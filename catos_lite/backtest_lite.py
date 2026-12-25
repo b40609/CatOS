@@ -62,10 +62,10 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
         {
             "strategy_id": "carry_3_spot_swap",
             "title": STRATEGY_LABELS["carry_3_spot_swap"],
-            "pool": "套利疊加腿（預設 20% 總資金）",
+            "pool": "套利疊加腿（新安裝預設關閉；歷史回測以 20% 總資金計）",
             "exec_mode": "MAKER_CHASE",
             "period": "2022-01 至 2026-11（4.92 年 1,795 天實證；含 LUNA / 3AC / FTX / XRP 暴漲日）",
-            "backtest_capital": "任意本金百分比制（20% 買現貨＋等額全倉永續空單，與 80% USDT 全倉活水池疊加）",
+            "backtest_capital": "任意本金百分比制（新安裝預設關閉，留 100% 在 USDT 池；此歷史實證以 20% 買現貨＋等額全倉永續空單試算）",
             "cost_model": "OKX LV1 現貨 Maker 8 bps / 合約 Maker 2 bps / Taker 追單 5 bps + 2 bps 滑價 + 真實歷史資金費",
             "return_4y": carry_4y,
             "cagr_4y": "+7.50%（全倉疊加模式無需為空單額外鎖死 40% 資金，直接替組合添穩定現金流）",
