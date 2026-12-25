@@ -15,7 +15,7 @@ from .health_monitor import DAILY_EQUITY_KV, HEALTH_MONITOR_KV, compute_health_s
 from .tail_guard import collect_incomplete_cap_reduces, is_alt_swap, live_check_tail_restrictions
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import (
-    merge_visible_positions, preflight_demo_account, reconcile_flatten_remaining,
+    finalize_flatten_remaining, preflight_demo_account, record_flatten_snapshot,
     reconcile_unresolved_demo_orders, reverify_flatten_with_snapshot, sync_position_adjustments,
 )
 from .okx_demo_store import DemoExecutionStore
@@ -995,12 +995,13 @@ def flatten_demo_account(
         except (DemoBrokerError, OSError):
             pass
     visible = engine_visible_positions(owned, snap.positions_qty)
-    visible_before = merge_visible_positions(owned, snap, pre_snapshot)
     # Preserve foreign balances even when the same instrument is shared.
     foreign = {s: snap.positions_qty[s] - qty for s, qty in visible.items()}
+    visible_before = dict(visible)
+    confirmed_delta: dict[str, Decimal] = {}
+    record_flatten_snapshot(visible_before, owned_before=owned, confirmed_delta=confirmed_delta, snap=pre_snapshot)
     run_key = _next_run_key("fl")
     executed: list[dict[str, Any]] = []
-    confirmed_delta: dict[str, Decimal] = {}
     skipped_foreign_positions: dict[str, str] = {}
     hedge_spot_held: dict[str, str] = {}
     report: dict[str, Any] = {
@@ -1033,8 +1034,11 @@ def flatten_demo_account(
             ledger_short = max(ZERO, -store.get_owned_positions_qty().get(swap, ZERO)) + unresolved_sell_short.get(swap, ZERO)
             still_short = ZERO
             if visible.get(swap, ZERO) < ZERO:
-                live = broker.get_snapshot().positions_qty.get(swap, ZERO)
-                still_short = max(ZERO, foreign[swap] - live)
+                live_snap = broker.get_snapshot()
+                record_flatten_snapshot(
+                    visible_before, owned_before=owned, confirmed_delta=confirmed_delta, snap=live_snap, foreign=foreign,
+                )
+                still_short = max(ZERO, foreign[swap] - live_snap.positions_qty.get(swap, ZERO))
             open_short[swap] = max(open_short.get(swap, ZERO), ledger_short, still_short)
             safe_qty = hedge_safe_spot_sell_qty(close_qty, open_short.get(swap, ZERO))
             if safe_qty < close_qty:
@@ -1060,13 +1064,11 @@ def flatten_demo_account(
         if halted:
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
-    snap_after = broker.get_snapshot()
-    owned_after = store.get_owned_positions_qty()
-    rem_owned, stuck, halt_reason = reconcile_flatten_remaining(
-        owned_before=owned, owned_after=owned_after, visible_before=visible_before, foreign=foreign,
-        confirmed_delta=confirmed_delta, snap_after=snap_after,
+    snap_after, rem_owned, stuck, halt_reason = finalize_flatten_remaining(
+        broker, store, owned_before=owned, visible_before=visible_before, foreign=foreign,
+        confirmed_delta=confirmed_delta, snap_after=broker.get_snapshot(),
         pre_equity_known=bool(getattr(snap, "equity_known", True)),
-        hedge_spot_held=hedge_spot_held, unresolved=unresolved + store.get_unresolved_orders(),
+        hedge_spot_held=hedge_spot_held, unresolved_before=unresolved,
     )
     if audit_out is not None:
         audit_out.update(

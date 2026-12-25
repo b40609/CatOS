@@ -918,23 +918,34 @@ def run_demo_min_roundtrip_test(
     }
 
 
-def merge_visible_positions(
-    owned: dict[str, Decimal],
-    *snapshots: AccountSnapshot | None,
-) -> dict[str, Decimal]:
-    """Max same-sign owned-capped position observed across pre-flatten snapshots."""
-    merged: dict[str, Decimal] = {}
-    for s in snapshots:
-        if s is None:
-            continue
-        for iid, own_q in owned.items():
-            act_q = s.positions_qty.get(iid, ZERO)
-            if own_q == ZERO or act_q == ZERO or (own_q > ZERO) != (act_q > ZERO):
+def record_flatten_snapshot(
+    max_seen: dict[str, Decimal],
+    *,
+    owned_before: dict[str, Decimal],
+    confirmed_delta: dict[str, Decimal],
+    snap: AccountSnapshot | None,
+    foreign: dict[str, Decimal] | None = None,
+) -> None:
+    """Update per-instrument max pre-flatten equivalent qty seen across every snapshot in the run."""
+    if snap is None:
+        return
+    with localcontext(ACCOUNTING_CTX):
+        for iid, own0 in owned_before.items():
+            if own0 == ZERO:
                 continue
-            cap = min(own_q, act_q, key=abs)
-            if abs(cap) > abs(merged.get(iid, ZERO)):
-                merged[iid] = cap
-    return merged
+            act = snap.positions_qty.get(iid, ZERO)
+            if act == ZERO:
+                continue
+            own_cur = own0 + confirmed_delta.get(iid, ZERO)
+            if own_cur == ZERO or (own_cur > ZERO) != (own0 > ZERO):
+                continue
+            f_q = (foreign or {}).get(iid, ZERO)
+            vis_cur = (act - f_q) if (foreign is not None and f_q != ZERO) else act
+            if vis_cur == ZERO or (vis_cur > ZERO) != (own0 > ZERO):
+                continue
+            equiv0 = min(vis_cur, own_cur, key=abs) - confirmed_delta.get(iid, ZERO)
+            if (equiv0 > ZERO) == (own0 > ZERO) and abs(equiv0) > abs(max_seen.get(iid, ZERO)):
+                max_seen[iid] = min(equiv0, own0, key=abs)
 
 
 def reconcile_flatten_remaining(
@@ -976,6 +987,39 @@ def reconcile_flatten_remaining(
     return rem_owned, stuck, halt_reason
 
 
+def finalize_flatten_remaining(
+    broker: OkxDemoBroker,
+    store: DemoExecutionStore,
+    *,
+    owned_before: dict[str, Decimal],
+    visible_before: dict[str, Decimal],
+    foreign: dict[str, Decimal],
+    confirmed_delta: dict[str, Decimal],
+    snap_after: AccountSnapshot,
+    pre_equity_known: bool,
+    hedge_spot_held: dict[str, str],
+    unresolved_before: list[dict[str, Any]],
+    empty_confirm_reads: int = 2,
+) -> tuple[AccountSnapshot, dict[str, str], list[str], str | None]:
+    """Evaluate remaining positions and require consecutive empty confirmations when ledger still has residue."""
+    owned_after = store.get_owned_positions_qty()
+    cur_snap = snap_after
+    for attempt in range(empty_confirm_reads + 1):
+        if attempt > 0:
+            cur_snap = broker.get_snapshot()
+        record_flatten_snapshot(
+            visible_before, owned_before=owned_before, confirmed_delta=confirmed_delta, snap=cur_snap, foreign=foreign,
+        )
+        rem_owned, stuck, halt_reason = reconcile_flatten_remaining(
+            owned_before=owned_before, owned_after=owned_after, visible_before=visible_before, foreign=foreign,
+            confirmed_delta=confirmed_delta, snap_after=cur_snap, pre_equity_known=pre_equity_known,
+            hedge_spot_held=hedge_spot_held, unresolved=unresolved_before + store.get_unresolved_orders(),
+        )
+        if stuck or not owned_after:
+            break
+    return cur_snap, rem_owned, stuck, halt_reason
+
+
 def reverify_flatten_with_snapshot(
     fl: dict[str, Any],
     *,
@@ -986,10 +1030,15 @@ def reverify_flatten_with_snapshot(
     """Monotonically re-verify a flatten result against a newer snapshot using the shared remaining check."""
     if not audit:
         return
+    vis_copy = dict(audit["visible_before"])
+    record_flatten_snapshot(
+        vis_copy, owned_before=audit["owned_before"], confirmed_delta=audit["confirmed_delta"],
+        snap=snap_after, foreign=audit["foreign"],
+    )
     rem_final, stuck_final, _ = reconcile_flatten_remaining(
         owned_before=audit["owned_before"],
         owned_after=store.get_owned_positions_qty(),
-        visible_before=audit["visible_before"],
+        visible_before=vis_copy,
         foreign=audit["foreign"],
         confirmed_delta=audit["confirmed_delta"],
         snap_after=snap_after,

@@ -930,3 +930,201 @@ class StopLossR4(unittest.TestCase):
                     converged = True
                     break
             self.assertTrue(converged, f"sc={idx} did not converge: book={sender.true_book()} owned={store.get_owned_positions_qty()}")
+
+
+class StopLossR5(unittest.TestCase):
+    """PR #25 第五輪複核回歸：單一最大見倉＋帳本連續確認規則，杜絕現貨/永續低報與雙異常誤結案。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ks = self.root / "kill.jsonl"
+        self.ks.write_text(json.dumps({"action": "engage", "reason": "r5_ks", "actor": "operator"}) + "\n", encoding="utf-8")
+        self.store = DemoExecutionStore(self.root / "demo")
+        self.cfg = LitePortfolioConfig(disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"))
+        self.enterContext(mock.patch("catos_lite.okx_demo_client.MIN_INTERVAL_S", 0))
+        self.enterContext(mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")))
+        self.enterContext(mock.patch("catos_lite.okx_demo_reconcile.SUBMITTING_NOT_FOUND_MIN_AGE_S", 0))
+
+    def _new_broker(self, sender: _R4FaultSender, store: DemoExecutionStore | None = None) -> odb.OkxDemoBroker:
+        b = odb.OkxDemoBroker(odb.DemoCredentials("K", "S", "P"), sender=sender, post_only_wait_s=0.0, sleep=lambda _s: None)
+        b.bind_store(store or self.store)
+        return b
+
+    def _new_sched(self, broker: odb.OkxDemoBroker, store: DemoExecutionStore | None = None, root: Path | None = None) -> PortfolioScheduler:
+        s = store or self.store
+        r = root or self.root
+        return PortfolioScheduler(
+            work_dir=r,
+            get_store=lambda: s,
+            get_instances=lambda: demo_instances.load_instances(s, self.cfg),
+            run_rebalance=self.fail,
+            refresh_account=dict,
+            kill_switch_engaged=lambda: odb.is_kill_switch_engaged(self.ks),
+            emergency_flatten=lambda reason, engage: emergency_flatten_instances(
+                broker, s, config=self.cfg, reason=reason, kill_switch_path=self.ks, engage_kill_switch=engage,
+            ),
+        )
+
+    def test_r5_p0_spot_low_then_mid_snapshot_recovers_then_final_omits_scheduler_must_not_settle(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r5sp1")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r5sw1")
+        # Snap 1 low-reports spot 1000, mid live_snap recovers to 2000, snap 3 omits spot (0).
+        sender.snap_faults = ["stale_spot_low", "ok", "omit_spot"]
+        sched = self._new_sched(broker)
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:kill_switch_engaged:incomplete")
+        self.assertEqual(sender.true_book(), (D("1000"), D("0")), "must have closed SWAP and 1000 spot with no naked short")
+        self.assertNotIn("emergency_settled", sched.state(), "scheduler must NOT settle while 1000 spot remains")
+        # Next healthy tick flattens the remaining 1000 spot and settles cleanly.
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertEqual(did2, "emergency:kill_switch_engaged:ok")
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+        self.assertTrue(sched.state().get("emergency_settled"))
+
+    def test_r5_p0_double_fault_spot_low_then_omit_without_mid_snapshot_recovers(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r5sp2")
+        # No SWAP -> no mid live_snap. Snap 1 low-reports 1000, snap 2 omits spot (0), confirmation snap sees 1000.
+        sender.snap_faults = ["stale_spot_low", "omit_spot"]
+        sched = self._new_sched(broker)
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:kill_switch_engaged:incomplete")
+        self.assertEqual(sender.true_book(), (D("1000"), D("0")))
+        self.assertNotIn("emergency_settled", sched.state())
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertEqual(did2, "emergency:kill_switch_engaged:ok")
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+
+    def test_r5_p0_double_fault_swap_low_then_omit_no_naked_short_and_recovers(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r5sp3")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r5sw3")
+        # Snap 1 low-reports SWAP (-1000), mid live_snap omits SWAP, post snap omits SWAP.
+        sender.snap_faults = ["stale_swap_low", "omit_swap", "omit_swap"]
+        sched = self._new_sched(broker)
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:kill_switch_engaged:incomplete")
+        sp, sw = sender.true_book()
+        self.assertGreaterEqual(sp + sw, D("0"), f"naked short: sp={sp}, sw={sw}")
+        self.assertEqual((sp, sw), (D("1000"), D("-1000")))
+        self.assertNotIn("emergency_settled", sched.state())
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertEqual(did2, "emergency:kill_switch_engaged:ok")
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+
+    def test_r5_p0_continuous_empty_confirms_ghost_can_settle_after_confirmation(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        # Ledger thinks +2000 spot exists, exchange genuinely flat (closed manually on exchange).
+        self.store.record_order(OrderResult("r5ghost", SPOT, "buy", "market", D("2000"), D("2000"), D("0.2"), D("0"), "FILLED"))
+        sched = self._new_sched(broker)
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:kill_switch_engaged:ok")
+        self.assertTrue(sched.state().get("emergency_settled"))
+        self.assertFalse(str(sched.tick(now_utc=t0 + timedelta(minutes=2)) or "").startswith("emergency"))
+
+    def test_r5_p0_final_reverify_snapshot_catches_remaining_even_after_repeated_omits(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        ks = self.root / "rebal_ks.jsonl"
+        store = DemoExecutionStore(self.root / "rebal_demo")
+        broker = self._new_broker(sender, store)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r5sp4")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r5sw4")
+        store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        # preflight(10000), pre_reconcile(10000), reconcile_start(7000->hard), post_trade(omit_spot),
+        # flatten_pre(omit_spot), flatten_post(omit_spot), confirm1(omit_spot), confirm2(omit_spot),
+        # exec_final(ok -> sees 2000 DOGE!).
+        sender.equity_seq = ["10000", "10000"] + ["7000"] * 7
+        sender.snap_faults = ["ok", "ok", "ok", "omit_spot", "omit_spot", "omit_spot", "omit_spot", "omit_spot", "ok"]
+        res = execute_demo_rebalance(
+            broker, store, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=ks,
+            virtual_targets_builder=lambda *_: ({sid: {} for sid in _instances()}, {}, []),
+        )
+        fl = res["emergency_flatten"]
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(D(fl["remaining_positions"][SPOT]), D("2000"))
+        self.assertEqual(sender.true_book(), (D("2000"), D("0")))
+
+    def test_r5_randomized_multi_seed_double_fault_and_scheduler_invariants(self):
+        snap_pool = ["omit_spot", "omit_swap", "empty_snap", "stale_spot_low", "stale_swap_low", "stale_swap_high", "stale_after_fill"]
+        ord_pool = ["ok", "ok", "partial_buyback", "reject_buyback", "reject_spot", "timeout_filled", "timeout_unfilled"]
+        for seed in (2602, 2701, 2702):
+            rng = random.Random(seed)
+            for idx in range(10):
+                sc_root = self.root / f"r5_{seed}_{idx}"
+                sc_root.mkdir()
+                ks = sc_root / "ks.jsonl"
+                ks.write_text(json.dumps({"action": "engage", "reason": "r5_fuzz", "actor": "operator"}) + "\n", encoding="utf-8")
+                sdir = sc_root / "store"
+                store = DemoExecutionStore(sdir)
+                sender = _R4FaultSender(equity_usdt="10000")
+                broker = self._new_broker(sender, store)
+                init_sp = D(rng.choice(["2000", "3000"]))
+                init_sw = D("0") if idx % 4 == 0 else -init_sp
+                broker.place_market(inst_id=SPOT, side="buy", qty=init_sp, cl_ord_id=f"sp{seed}x{idx}")
+                if init_sw < D("0"):
+                    broker.place_market(inst_id=SWAP, side="sell", qty=-init_sw, cl_ord_id=f"sw{seed}x{idx}")
+                if init_sw < D("0") and rng.random() < 0.35:
+                    adl_ct = min(rng.choice([1, 2]), int((-init_sw) / _R4FaultSender.CT))
+                    sender.positions_contracts[SWAP] += D(str(adl_ct))
+                    sender.adl_bills.append({
+                        "billId": f"adl_{seed}_{idx}", "type": "9", "subType": "126",
+                        "ts": str(int(time.time() * 1000) + 5000),
+                        "instId": SWAP, "sz": str(adl_ct), "px": "0.2001", "balChg": "0", "pnl": "0", "fee": "0",
+                    })
+                sched = PortfolioScheduler(
+                    work_dir=sc_root, get_store=lambda s=store: s,
+                    get_instances=lambda s=store: demo_instances.load_instances(s, self.cfg),
+                    run_rebalance=self.fail, refresh_account=dict,
+                    kill_switch_engaged=lambda p=ks: odb.is_kill_switch_engaged(p),
+                    emergency_flatten=lambda reason, engage, b=broker, s=store, p=ks: emergency_flatten_instances(
+                        b, s, config=self.cfg, reason=reason, kill_switch_path=p, engage_kill_switch=engage,
+                    ),
+                )
+                f1, f2 = rng.choice(snap_pool), rng.choice(snap_pool)
+                sender.snap_faults = [f1, "ok", f2] if idx % 2 == 0 else [f1, f2]
+                sender.order_faults = [rng.choice(ord_pool)]
+                sender.snaps_seen = []
+                t = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+                did1 = sched.tick(now_utc=t) or ""
+                sp, sw = sender.true_book()
+                self.assertGreaterEqual(sp + sw, D("0"), f"seed={seed} idx={idx} naked short sp={sp} sw={sw}")
+                if sp != D("0") or sw != D("0"):
+                    self.assertFalse(did1.endswith(":ok"), f"seed={seed} idx={idx} false ok sp={sp} sw={sw} faults={[f1, f2]}")
+                    self.assertFalse(sched.state().get("emergency_settled"), f"seed={seed} idx={idx} premature settle sp={sp} sw={sw}")
+                # Recovery across restart must converge to zero and settle cleanly.
+                sender.snap_faults, sender.order_faults = [], []
+                converged = False
+                for r_i in range(6):
+                    if r_i == 2:
+                        store = DemoExecutionStore(sdir)
+                        broker = self._new_broker(sender, store)
+                        sched = PortfolioScheduler(
+                            work_dir=sc_root, get_store=lambda s=store: s,
+                            get_instances=lambda s=store: demo_instances.load_instances(s, self.cfg),
+                            run_rebalance=self.fail, refresh_account=dict,
+                            kill_switch_engaged=lambda p=ks: odb.is_kill_switch_engaged(p),
+                            emergency_flatten=lambda reason, engage, b=broker, s=store, p=ks: emergency_flatten_instances(
+                                b, s, config=self.cfg, reason=reason, kill_switch_path=p, engage_kill_switch=engage,
+                            ),
+                        )
+                    t += timedelta(minutes=2)
+                    if r_i >= 4:
+                        with mock.patch("catos_lite.okx_demo_reconcile.FILLS_CONFIRM_MIN_AGE_S", 0):
+                            did = sched.tick(now_utc=t) or ""
+                    else:
+                        did = sched.tick(now_utc=t) or ""
+                    sp, sw = sender.true_book()
+                    self.assertGreaterEqual(sp + sw, D("0"), f"seed={seed} idx={idx} rec={r_i} naked short sp={sp} sw={sw}")
+                    if sp == D("0") and sw == D("0") and (did.endswith(":ok") or sched.state().get("emergency_settled")):
+                        converged = True
+                        break
+                self.assertTrue(converged, f"seed={seed} idx={idx} did not converge: book={sender.true_book()}")
