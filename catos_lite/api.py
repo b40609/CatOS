@@ -619,7 +619,7 @@ def mount_portfolio_routes(
             if not res["applied"]:
                 if res.get("reason") == "stale_config":
                     return JSONResponse(status_code=409, content=res)
-                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
                 return JSONResponse(status_code=status_code, content=res)
             return res
 
@@ -642,7 +642,9 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=400, detail="無效的起始本金數字。") from exc
             res = eng.reset_paper(total_capital_usdt=cap, preset_id=req.preset_id)
             if not res.get("ok"):
-                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content={"reset": res, "overview": eng.get_overview()})
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
                 return JSONResponse(status_code=status_code, content={"reset": res, "overview": eng.get_overview()})
             return {"reset": res, "overview": eng.get_overview()}
 
@@ -657,7 +659,9 @@ def mount_portfolio_routes(
             eng = _ctx()["engine"]
             res = eng.set_pause_new_entries(req.paused)
             if not res.get("ok"):
-                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content={"action": res, "trading": eng.get_trading_view()})
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
                 return JSONResponse(status_code=status_code, content={"action": res, "trading": eng.get_trading_view()})
             return {"action": res, "trading": eng.get_trading_view()}
 
@@ -674,7 +678,9 @@ def mount_portfolio_routes(
             eng = _ctx()["engine"]
             res = eng.exit_single_strategy(req.strategy_id)
             if not res.get("ok"):
-                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                if res.get("reason") == "stale_config":
+                    return JSONResponse(status_code=409, content=res)
+                status_code = 503 if res.get("reason") in ("config_store_sync_failed", "demo_replica_sync_failed") else 422
                 return JSONResponse(status_code=status_code, content=res)
             return {"action": res, "trading": eng.get_trading_view()}
 

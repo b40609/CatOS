@@ -125,7 +125,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
 
             # Verify rebalance_buffer_pct actually skips small same-direction drift (< 12%)
             with eng1._connect() as conn:
-                cfg = LitePortfolioConfig.from_dict(eng1._kv_get(conn, "config", {}))
+                cfg = eng1.get_config()
                 idx = int(eng1._kv_get(conn, "bar_index", 0))
                 snap = self.synth_store.snapshot_at(idx)
                 cur_v = {}

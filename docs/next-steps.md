@@ -2,7 +2,7 @@
 
 更新：2026-12-25。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
-- **組合預設與風控同步（草稿 [PR #22](https://github.com/b40609/CatOS/pull/22)，待獨立驗收）**。新裝維持 1 倍、日損 10% 停新增、15% 全平、收租關閉。帳戶刷新只寫帳戶資料，設定由 Paper 統一更新，兩本帳確認前不套用放寬值。備份 Demo 要保留整本帳與安裝標記。交錯寫入和提交失敗的 7 項回歸測試見 [test_lite_config_commit.py](../tests/test_lite_config_commit.py)。未實測斷電。
+- **組合預設與風控同步（草稿 [PR #22](https://github.com/b40609/CatOS/pull/22)，待獨立驗收）**。新裝維持 1 倍、日損 10% 停新增、15% 全平、收租關閉。組合風控設定改存獨立單一來源 `lite_config.sqlite3`（Paper 與 Demo 共讀，取消雙帳兩階段同步；舊安裝首次啟動一次性遷移、雙帳不同取較嚴、原檔保留不動；換掉 `lite_paper.sqlite3` 不再退回 20%／30%）。存檔失敗全狀態不變、交錯寫入與亂序故障回歸測試見 [test_lite_config_commit.py](../tests/test_lite_config_commit.py)。未實測實體斷電。
 
 - **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：
   - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認、或收尾本身被取消，都會先等進行中的寫入結束，再關帳本和帳戶鎖；停不掉的程序不重等一輪。

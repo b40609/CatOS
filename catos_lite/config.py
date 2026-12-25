@@ -21,7 +21,6 @@ cross-model audit (Codex Astra xhigh + fs_guard):
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
@@ -676,13 +675,3 @@ def pending_limits(old: LitePortfolioConfig, requested: LitePortfolioConfig) -> 
         pause_new_entries=old.pause_new_entries or requested.pause_new_entries,
         strategy_enabled={sid: old.strategy_enabled[sid] and requested.strategy_enabled[sid] for sid in STRATEGY_IDS},
     )
-
-
-def build_install_meta_payload(config: LitePortfolioConfig, *, config_rev: int = 0) -> dict[str, Any]:
-    """Structured v2 installation metadata persisted into lite_demo.sqlite3 (no DB schema change)."""
-    return {
-        "schema_version": CONFIG_SCHEMA_VERSION,
-        "config_rev": int(max(0, config_rev)),
-        "effective_config": config.to_dict(),
-        "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }

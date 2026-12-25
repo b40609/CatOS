@@ -25,7 +25,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import DEMO_INSTALL_META_KV, DIRECTIONAL_STRATEGY_IDS
+from .config import DIRECTIONAL_STRATEGY_IDS
+from .config_store import PortfolioConfigStore
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -219,22 +220,37 @@ class PortfolioRuntime:
         with self._init_lock:
             if not self._ctx:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
-                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
+                c_store = PortfolioConfigStore(self.work_dir)
+                eng = LitePaperEngine(
+                    work_dir=self.work_dir,
+                    market_store=m_store,
+                    external_kill_switch_path=self.resolve_ks(),
+                    config_store=c_store,
+                )
                 d_store = DemoExecutionStore(self.work_dir)
-                eng.initialize_replica()
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
-                built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
+                built = {
+                    "market_store": m_store,
+                    "config_store": c_store,
+                    "engine": eng,
+                    "demo_store": d_store,
+                    "approval_ledger": a_ledger,
+                }
                 if self._on_ctx is not None:
                     self._on_ctx(built)
                 self._ctx.update(built)
             return self._ctx
 
     @property
+    def config_store(self) -> PortfolioConfigStore:
+        return self.ctx()["config_store"]
+
+    @property
     def demo_store(self) -> DemoExecutionStore:
         return self.ctx()["demo_store"]
 
     def config(self):
-        return self.ctx()["engine"].get_config()
+        return self.config_store.get_config()
 
     def require_valid_config(self):
         cfg = self.config()
@@ -297,7 +313,7 @@ class PortfolioRuntime:
                     continue
                 # A config change does not invalidate the equity observation. Re-evaluate that
                 # exact observation instead of fetching a later price that could hide a breach.
-                for _ in range(REFRESH_ATTEMPTS):
+                for _ in range(REFRESH_ATTEMPTS + 2):
                     candidate = dict(view)
                     if self._write_account(store, candidate, rev_before):
                         return candidate
@@ -318,8 +334,7 @@ class PortfolioRuntime:
         Daily-loss monitoring depends ONLY on ``validate_daily_loss_thresholds()`` so an invalid
         non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
         """
-        marker = store.kv_get(DEMO_INSTALL_META_KV, {})
-        cfg = self.config()
+        cfg, cfg_rev = self.config_store.load()
         loss_errors = cfg.validate_daily_loss_thresholds()
         if loss_errors:
             raise DemoBrokerError(
@@ -407,10 +422,10 @@ class PortfolioRuntime:
             avg_prices=avg_prices,
             mark_prices=mark_prices,
         )
-        # One transaction, conditional on the revision: view, equity curve, health monitor, entries & marks together.
-        # A concurrent reset may have tightened thresholds after this risk calculation.
-        # Retry the observation with the new config instead of publishing a stale risk view.
-        return store.kv_set_if_rev(kv_updates, rev, expected_config=marker)
+        # One transaction, conditional on the revision and current config_rev: view, equity curve,
+        # health monitor, entries & marks together. A concurrent reset may have tightened thresholds
+        # after this risk calculation; retry the observation with the new config instead of publishing stale risk.
+        return store.kv_set_if_rev(kv_updates, rev, precondition=lambda: self.config_store.get_rev() == cfg_rev)
 
     def _refresh_after_trade(self) -> None:
         try:
