@@ -5,14 +5,16 @@ cross-model audit (Codex Astra xhigh + fs_guard):
   - Any capital supported (>= 100 USDT); allocations are strictly percentage-based.
   - Default mode: OKX acctLv=2 single-currency USDT cross-margin (`td_mode="cross"`)
     with Capital Stacking (spot carry + directional 3-core sharing the unified USDT margin pool).
-  - Out-of-box default ("demo_first_1x", 2026-12-22 for the open-source trial; the user raises it):
+  - Out-of-box default ("demo_first_1x", tightened 2026-12-25 for the public beta trial; the user raises it):
       * directional_multiplier = 1.00x (the 3-core averages ~0.42x gross at 1x)
-      * carry_spot_pct = 10% (spot BTC/DOGE/LINK + equal SWAP shorts)
+      * carry_spot_pct = 0% (carry_3_spot_swap disabled by default; full 100% stays in USDT cross pool)
       * reserve_pct = 0% (no idle cash silo; USDT cross pool acts as live cushion)
       * single_coin_dir_cap_pct = 20% (caps single-coin squeeze impact, e.g. XRP +101.7%)
   - The dataclass defaults below must equal PRESET_PROFILES["demo_first_1x"]: ledgers saved before a
-    field existed fall back to them.
-      * disaster_daily_loss_pct = 20% (replaces counter-productive -10% Hard flatten lockout)
+    field existed fall back to them (except pre-2026-12-07 configs without hard_daily_loss_pct, which
+    preserve LEGACY_HARD_DAILY_LOSS_PCT = 30.0% so existing installs are never silently tightened).
+      * disaster_daily_loss_pct = 10% (soft daily loss: alert + pause new entries)
+      * hard_daily_loss_pct = 15% (hard daily loss: reduce-only flatten + shared Kill-Switch)
 """
 
 from __future__ import annotations
@@ -25,6 +27,9 @@ D = Decimal
 ZERO = D("0")
 ONE = D("1")
 HUNDRED = D("100")
+# Pre-2026-12-07 saved configs had no hard_daily_loss_pct field; preserve their historical 30% hard line
+# when loading existing installations after new-install defaults were tightened to 10%/15% on 2026-12-25.
+LEGACY_HARD_DAILY_LOSS_PCT = D("30.0")
 
 ACCOUNTING_CTX = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 ACCOUNTING_CTX.traps[FloatOperation] = True
@@ -54,15 +59,15 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
     "demo_first_1x": {
         "id": "demo_first_1x",
         "label": "預設（1.0x 全倉）",
-        "summary": "新安裝的預設 · 先驗執行、對帳與告警，要不要升 1.5x／2.0x 由你決定 · 組合回測數字未重算",
+        "summary": "新安裝的預設 · 收租預設關閉（100% 留 USDT 全倉池）、日損 10% 停新增／15% 全平 · 組合回測數字未重算",
         "td_mode": "cross",
-        "carry_spot_pct": "10",
+        "carry_spot_pct": "0",
         "reserve_pct": "0",
         "directional_multiplier": "1.00",
         "single_coin_dir_cap_pct": "20",
         "contract_leverage": "3",
-        "disaster_daily_loss_pct": "20",
-        "hard_daily_loss_pct": "30",
+        "disaster_daily_loss_pct": "10",
+        "hard_daily_loss_pct": "15",
         "max_total_short_pct": "35",
     },
     "demo_step_1_5x": {
@@ -139,7 +144,7 @@ class LitePortfolioConfig:
     preset_id: str = "demo_first_1x"
 
     # Percentage-based allocation (0..100%) — no hardcoded 1,000 U silos!
-    carry_spot_pct: Decimal = D("10")       # % of total equity held as BTC/DOGE/LINK spot (+ equal SWAP shorts)
+    carry_spot_pct: Decimal = D("0")        # % of total equity held as BTC/DOGE/LINK spot (0% default: carry off)
     reserve_pct: Decimal = D("0")           # Optional locked cash reserve % (0% in cross mode so no capital sleeps)
     carry_coins: tuple[str, ...] = ("BTC", "DOGE", "LINK")
     carry_rebalance_drift_pct: Decimal = D("15")  # Rebalance spot <-> USDT when spot drifts > 15% from target
@@ -165,19 +170,19 @@ class LitePortfolioConfig:
     )
     strategy_enabled: dict[str, bool] = field(
         default_factory=lambda: {
-            "carry_3_spot_swap": True,
+            "carry_3_spot_swap": False,
             "core_tsmom_1d": True,
             "donchian_ens_9": True,
             "xsmom_14d_stagger7": True,
         }
     )
 
-    # Disaster guardrail (replaces counter-productive -10% Hard flatten lockout)
-    disaster_daily_loss_pct: Decimal = D("20.0")  # Alert + pause new entries on extreme daily drop (no blind market dump)
+    # Layered daily-loss guard (tightened 2026-12-25 for fresh installs: 10% soft / 15% hard).
+    disaster_daily_loss_pct: Decimal = D("10.0")  # Soft daily loss: alert + pause new entries (reductions allowed)
     # 2026-12-07 Phase A (P0-2): layered daily-loss guard. Soft (disaster_daily_loss_pct) stops new risk;
     # Hard flattens this engine's own positions reduce-only, engages the shared Kill-Switch and stays latched
     # across midnight until the user clears it. Always soft <= hard (validated), replacing the old 99% dummy.
-    hard_daily_loss_pct: Decimal = D("30.0")  # noqa: RUF009 - same Decimal default style as the fields above
+    hard_daily_loss_pct: Decimal = D("15.0")  # noqa: RUF009 - same Decimal default style as the fields above
     # 2026-12-07 Phase A (P0-3): merged directional short book cap (sum of |net short| per coin, % of equity).
     # Carry SWAP shorts are excluded (hedged 1:1 by spot). Shorts are scaled pro rata; longs untouched.
     max_total_short_pct: Decimal = D("35.0")  # noqa: RUF009
@@ -242,9 +247,9 @@ class LitePortfolioConfig:
             if self.single_coin_dir_cap_pct < D("5") or self.single_coin_dir_cap_pct > D("50"):
                 errors.append("單幣方向淨名目上限須介於 5% 至 50% 之間（預設 20%，防單幣翻倍軋空）。")
             if self.disaster_daily_loss_pct < D("10") or self.disaster_daily_loss_pct > D("40"):
-                errors.append("極端日損停新增防線須介於 10% 至 40%（推薦 20%，避免 -10% 過早割肉）。")
+                errors.append("極端日損停新增防線須介於 10% 至 40%（預設 10%）。")
             if self.hard_daily_loss_pct < D("15") or self.hard_daily_loss_pct > D("50"):
-                errors.append("硬日損全平線須介於 15% 至 50%（預設 30%）。")
+                errors.append("硬日損全平線須介於 15% 至 50%（預設 15%）。")
             if self.hard_daily_loss_pct < self.disaster_daily_loss_pct:
                 errors.append(
                     f"硬日損全平線（{self.hard_daily_loss_pct}%）不得低於停新增防線（{self.disaster_daily_loss_pct}%），"
@@ -303,7 +308,8 @@ class LitePortfolioConfig:
         merged = dict(raw)
         # If caller selects a preset_id, apply preset defaults first (explicit overrides in raw still win)
         pid = merged.get("preset_id")
-        if isinstance(pid, str) and pid in PRESET_PROFILES and pid != ref.preset_id:
+        switched_preset = isinstance(pid, str) and pid in PRESET_PROFILES and pid != ref.preset_id
+        if switched_preset:
             preset_vals = PRESET_PROFILES[pid]
             for k in (
                 "td_mode",
@@ -325,6 +331,8 @@ class LitePortfolioConfig:
                 if sid in merged["directional_weights"]:
                     dw[sid] = _d(merged["directional_weights"][sid])
         se = dict(ref.strategy_enabled)
+        if switched_preset and "strategy_enabled" not in raw:
+            se["carry_3_spot_swap"] = _d(merged.get("carry_spot_pct", ref.carry_spot_pct)) > ZERO
         if isinstance(merged.get("strategy_enabled"), dict):
             for sid in STRATEGY_IDS:
                 if sid in merged["strategy_enabled"]:
@@ -337,8 +345,12 @@ class LitePortfolioConfig:
         soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
         if "hard_daily_loss_pct" in merged:
             hard = _d(merged["hard_daily_loss_pct"])
+        elif base is None and "disaster_daily_loss_pct" in raw:
+            # Configs saved before 2026-12-07 had no hard_daily_loss_pct key; preserve the historical 30%
+            # default (and never below their saved soft line) so existing installations are not tightened.
+            hard = max(LEGACY_HARD_DAILY_LOSS_PCT, soft)
         else:
-            # Configs saved before 2026-12-07 have no hard line: never let the default fall below their soft line.
+            # Patch against an existing config (or fresh empty dict): keep hard >= soft.
             hard = max(ref.hard_daily_loss_pct, soft)
         return cls(
             total_capital_usdt=_d(merged.get("total_capital_usdt", ref.total_capital_usdt)),

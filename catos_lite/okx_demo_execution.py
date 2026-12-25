@@ -230,7 +230,7 @@ def execute_demo_rebalance(
     # R2-B2: a dry run only counts the bills a real run would insert.
     new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
 
-    # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & -20% disaster latch!
+    # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & layered daily-loss latch (fresh-install default -10%/-15%).
     # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
     # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
     if dry_run:

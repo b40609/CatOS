@@ -3,11 +3,11 @@
 Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
   - Any capital supported (>= 100 USDT); percentage-based allocation across all sizes.
   - Default OKX acctLv=2 single-currency USDT cross-margin (`td_mode="cross"`) with Capital Stacking:
-      * spot carry (BTC/DOGE/LINK, default 10%) + equal SWAP shorts
+      * spot carry (BTC/DOGE/LINK, default 0% / disabled on fresh installs) + equal SWAP shorts
       * 0% idle reserve silo (entire remaining USDT sits in unified live cross-margin cushion)
       * user-set directional multiplier (default 1.0x) + single-coin directional net cap (default 20%)
   - Wired `rebalance_buffer_pct` in single-writer execution to cut churn & fees.
-  - Replaces counter-productive -10% Hard dump with -20% disaster alert + pause-new-entries.
+  - Uses configurable daily-loss alert + pause-new-entries (fresh-install default -10% soft; -15% hard on Demo).
   - Preserves exact virtual == exchange zero-drift reconciliation across cold restarts.
 """
 
@@ -1076,7 +1076,7 @@ class LitePaperEngine:
                     baseline = pools["total_equity"]
                     self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
 
-                # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
+                # Soft daily-loss alert + pause new entries (fresh-install default -10%)
                 if baseline > ZERO:
                     dd_pct = ((baseline - pools["total_equity"]) / baseline) * HUNDRED
                     if dd_pct >= cfg.disaster_daily_loss_pct and not disaster_latched:

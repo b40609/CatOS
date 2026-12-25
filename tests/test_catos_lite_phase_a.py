@@ -337,8 +337,8 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
     def test_intraday_1400_hard_breach_flattens_and_engages_kill_switch(self):
         sender = FakeOkxDemoSender(equity_usdt="10000")
         broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
-        cfg = LitePortfolioConfig()  # soft 20%, hard 30%
-        self.assertEqual((cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        cfg = LitePortfolioConfig()  # soft 10%, hard 15%
+        self.assertEqual((cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct), (D("10.0"), D("15.0")))
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             store = DemoExecutionStore(root / "w")
@@ -394,8 +394,8 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
             kw = {"disaster_daily_loss_pct": cfg.disaster_daily_loss_pct, "hard_daily_loss_pct": cfg.hard_daily_loss_pct}
             d1_0805 = datetime(2026, 12, 7, 8, 5, tzinfo=TPE).astimezone(UTC)
             store.get_or_update_risk_state(D("10000"), now_utc=d1_0805, **kw)
-            # 23:00 Taipei crash -25%: the 5-minute monitor latches the soft line right away
-            r_2300 = store.get_or_update_risk_state(D("7500"), now_utc=datetime(2026, 12, 7, 23, 0, tzinfo=TPE).astimezone(UTC), **kw)
+            # 23:00 Taipei crash -12% (between 10% soft and 15% hard): the 5-minute monitor latches the soft line right away
+            r_2300 = store.get_or_update_risk_state(D("8800"), now_utc=datetime(2026, 12, 7, 23, 0, tzinfo=TPE).astimezone(UTC), **kw)
             self.assertTrue(r_2300["disaster_latched"])
             self.assertFalse(r_2300["hard_latched"])
 
@@ -407,17 +407,17 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
                 get_instances=lambda: _instances(core_tsmom_1d={"state": "running"}),
                 run_rebalance=lambda t: {"ok": True},
                 refresh_account=lambda: store_calls.append(
-                    store.get_or_update_risk_state(D("7500"), now_utc=datetime(2026, 12, 8, 0, 3, tzinfo=TPE).astimezone(UTC), **kw)
+                    store.get_or_update_risk_state(D("8800"), now_utc=datetime(2026, 12, 8, 0, 3, tzinfo=TPE).astimezone(UTC), **kw)
                 )
                 or {},
             )
             self.assertEqual(sched.tick(now_utc=datetime(2026, 12, 8, 0, 3, tzinfo=TPE).astimezone(UTC)), "monitor:ok")
             self.assertEqual(store.kv_get("taipei_day"), "2026-12-08")
-            self.assertEqual(D(store.kv_get("day_baseline_equity")), D("7500"))
+            self.assertEqual(D(store.kv_get("day_baseline_equity")), D("8800"))
             self.assertTrue(store.kv_get("disaster_latched"), "yesterday's 23:00 latch is not washed out by midnight")
 
             # 08:05 run: increases stay blocked (soft latch), only the user re-arm clears it
-            sender = FakeOkxDemoSender(equity_usdt="7500")
+            sender = FakeOkxDemoSender(equity_usdt="8800")
             broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
             with mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")):
                 inst = _instances(xsmom_14d_stagger7={"state": "running", "alloc_pct": "50", "multiplier": "1"})
@@ -854,7 +854,7 @@ class AccountRefreshApiTests(unittest.TestCase):
             body = client.get("/api/portfolio/instances").json()
             flat = json.dumps(body)
             self.assertIn('"hard_latched": true', flat)
-            self.assertIn('"hard_daily_loss_pct": "30.0"', flat)
+            self.assertIn('"hard_daily_loss_pct": "15.0"', flat)
             self.assertIn('"max_total_short_pct": "35.0"', flat)
 
 

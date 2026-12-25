@@ -81,7 +81,7 @@ from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
 ZERO = D("0")
-LITE_VERSION = "0.4.0-demo-cut2"
+LITE_VERSION = "0.5.0-beta.1"
 
 DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
     {
@@ -104,8 +104,8 @@ DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
     },
     {
         "id": "D4",
-        "title": "帳戶模式核對與極端日損防線（不盲目低點割肉）",
-        "detail": "核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；日損達 -20% 僅告警並暫停新增，絕不於急跌底部市價全平。",
+        "title": "帳戶模式核對與分層日損防線（10% 停新增／15% 全平）",
+        "detail": "核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；新安裝預設日損達 -10% 告警並暫停新增，達 -15% 只減倉全平並觸發共用 Kill-Switch（既有安裝維持原設定）。",
         "status": "paper_verified",
     },
     {

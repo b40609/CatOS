@@ -323,7 +323,7 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
   const [busy, setBusy] = useState(false);
 
   const [tdMode, setTdMode] = useState<"cross" | "isolated">("cross");
-  const [carryPct, setCarryPct] = useState("10");
+  const [carryPct, setCarryPct] = useState("0");
   const [dirMult, setDirMult] = useState("1.00");
   const [coinCapPct, setCoinCapPct] = useState("20");
   const [contractLev, setContractLev] = useState("3");

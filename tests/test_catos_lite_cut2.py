@@ -457,6 +457,9 @@ class CatOSLiteCut2Tests(unittest.TestCase):
         pf = preflight_demo_account(broker, LitePortfolioConfig())
         self.assertTrue(pf["ready_to_trade"], msg=str(pf["blockers"]))
         self.assertEqual(pf["equity_usdt"], "4961.14")
+        # Default carry is off (0%): preflight must not emit bogus carry min-lot warnings.
+        self.assertEqual(pf["carry_feasibility"], [])
+        self.assertFalse(any("無法滿足雙腿最小張數" in w for w in pf["warnings"]), pf["warnings"])
 
         bad_sender = FakeOkxDemoSender(acct_lv="1", perm="read_only,trade,withdraw")
         bad_broker = OkxDemoBroker(creds, sender=bad_sender, post_only_wait_s=0.0)
@@ -876,37 +879,37 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             self.assertEqual(rt_ok.status_code, 200)
             self.assertTrue(rt_ok.json()["result"]["ok"])
 
-            # P1-3 & P1-4: Seed baseline 1000 -> drop to 790 (-21% >= 20%) -> latch!
+            # P1-3 & P1-4: Seed baseline 1000 -> drop to 890 (-11% >= 10% default) -> latch!
             api_store: DemoExecutionStore = app.state.demo_store
             now_same_day = datetime.now(timezone.utc)
-            api_store.get_or_update_risk_state(D("1000.00"), disaster_daily_loss_pct=D("20.0"), now_utc=now_same_day)
-            r_drop = api_store.get_or_update_risk_state(D("790.00"), disaster_daily_loss_pct=D("20.0"), now_utc=now_same_day)
+            api_store.get_or_update_risk_state(D("1000.00"), disaster_daily_loss_pct=D("10.0"), now_utc=now_same_day)
+            r_drop = api_store.get_or_update_risk_state(D("890.00"), disaster_daily_loss_pct=D("10.0"), now_utc=now_same_day)
             self.assertTrue(r_drop["disaster_latched"])
 
-            # While equity is still 790 (-21%), POST /demo/rearm MUST return 409 (NOT 500, and NOT clear/reset baseline!)
-            sender_clean.equity_usdt = "790.00"
+            # While equity is still 890 (-11%), POST /demo/rearm MUST return 409 (NOT 500, and NOT clear/reset baseline!)
+            sender_clean.equity_usdt = "890.00"
             rearm_still_down = client.post("/api/portfolio/demo/rearm", json={"confirm_text": "解除日損鎖定"})
             self.assertEqual(rearm_still_down.status_code, 409)
             self.assertTrue(api_store.kv_get("disaster_latched"))
             self.assertEqual(D(api_store.kv_get("day_baseline_equity")), D("1000"))
 
-            # When equity recovers to 850 (-15% < 20%), POST /demo/rearm succeeds AND preserves baseline 1000.00!
-            sender_clean.equity_usdt = "850.00"
+            # When equity recovers to 920 (-8% < 10%), POST /demo/rearm succeeds AND preserves baseline 1000.00!
+            sender_clean.equity_usdt = "920.00"
             rearm_ok = client.post("/api/portfolio/demo/rearm", json={"confirm_text": "解除日損鎖定"})
             self.assertEqual(rearm_ok.status_code, 200, msg=rearm_ok.text)
             self.assertEqual(rearm_ok.json()["day_baseline_usdt"], "1000.00")
             self.assertFalse(rearm_ok.json()["disaster_latched"])
 
-            # Subsequent drop to 795 (-20.5% vs preserved 1000 baseline, NOT vs 850!) MUST immediately re-latch!
-            r_relatch = api_store.get_or_update_risk_state(D("795.00"), disaster_daily_loss_pct=D("20.0"), now_utc=now_same_day)
+            # Subsequent drop to 895 (-10.5% vs preserved 1000 baseline, NOT vs 920!) MUST immediately re-latch!
+            r_relatch = api_store.get_or_update_risk_state(D("895.00"), disaster_daily_loss_pct=D("10.0"), now_utc=now_same_day)
             self.assertTrue(r_relatch["disaster_latched"])
 
             # Next Taipei day: rearm establishes new day baseline cleanly
             next_day_res = api_store.clear_disaster_latch(
-                D("795.00"), disaster_daily_loss_pct=D("20.0"), now_utc=now_same_day + timedelta(days=1)
+                D("895.00"), disaster_daily_loss_pct=D("10.0"), now_utc=now_same_day + timedelta(days=1)
             )
             self.assertFalse(next_day_res["disaster_latched"])
-            self.assertEqual(next_day_res["day_baseline_usdt"], "795.00")
+            self.assertEqual(next_day_res["day_baseline_usdt"], "895.00")
 
     def test_r3_p1_1r_isolated_credentials_uid_guard_and_unknown_fill_preservation(self):
         """Credential fallback to main Bot key (2026-12-03), block shared uid while main Bot runs, preserve partial fill on UNKNOWN."""
