@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 import warnings
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
@@ -24,9 +25,10 @@ from catos_lite.config import (
     LitePortfolioConfig,
 )
 from catos_lite.demo_instances import INSTANCE_KV, load_instances
-from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+from catos_lite.ledger import DAY_MS, LitePaperEngine, MarketSeriesStore
 from catos_lite.okx_demo_store import DemoExecutionStore
 from catos_lite.okx_demo_types import PORTFOLIO_CREDENTIALS_ENV, resolve_credentials_path
+from catos_lite.strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 REPO = Path(__file__).resolve().parents[1]
 D = Decimal
@@ -36,8 +38,29 @@ class DefaultMultiplierTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
 
-    def _engine(self) -> LitePaperEngine:
-        return LitePaperEngine(work_dir=self.root / "paper", market_store=MarketSeriesStore(data_dir=self.root / "none"))
+    def _engine(self, *, data_dir: Path | None = None) -> LitePaperEngine:
+        return LitePaperEngine(
+            work_dir=self.root / "paper",
+            market_store=MarketSeriesStore(data_dir=data_dir or (self.root / "none"), require_portfolio=True),
+        )
+
+    def _seed_archive(self) -> Path:
+        arch = self.root / "archive"
+        end = int(datetime.now(UTC).timestamp()) // 86400 * DAY_MS
+        start = end - 390 * DAY_MS
+        candles = "open_time_ms,open,high,low,close\n" + "".join(
+            f"{ts},100,101,99,100\n" for ts in range(start, end, DAY_MS // 6)
+        )
+        fees = "funding_time_ms,funding_rate,source\n" + "".join(
+            f"{ts},0.0001,test\n" for ts in range(start, end, DAY_MS // 3)
+        )
+        for sym in [*ALL_10_SWAPS, *(f"{c}-USDT" for c in CARRY_3_COINS)]:
+            dest = arch / sym
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "candles_4h.csv").write_text(candles, encoding="utf-8")
+            if sym.endswith("-SWAP"):
+                (dest / "funding_full.csv").write_text(fees, encoding="utf-8")
+        return arch
 
     def test_fresh_install_starts_at_one_x_everywhere(self):
         cfg = self._engine().get_config()
@@ -63,9 +86,10 @@ class DefaultMultiplierTests(unittest.TestCase):
                 self.assertNotIn("預設", preset["label"], pid)
 
     def test_user_can_raise_the_multiplier(self):
-        eng = self._engine()
+        arch = self._seed_archive()
+        eng = self._engine(data_dir=arch)
         eng.apply_config({"directional_multiplier": "2.00"})
-        self.assertEqual(self._engine().get_config().directional_multiplier, D(2))
+        self.assertEqual(self._engine(data_dir=arch).get_config().directional_multiplier, D(2))
 
     def test_saved_configs_and_running_instances_keep_their_values(self):
         for pid, preset in PRESET_PROFILES.items():

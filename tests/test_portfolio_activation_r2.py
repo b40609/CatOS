@@ -343,34 +343,28 @@ class PortfolioActivationR2Tests(unittest.TestCase):
                 rec2 = client2.app.state.portfolio_runtime.peek_instances()[SID]
                 self.assertEqual((rec2["state"], rec2["pending_run"]), ("stopped", False))
 
-    def test_zero_byte_paper_sqlite_files_do_not_crash_startup_and_are_preserved(self):
+    def test_zero_byte_paper_sqlite_files_do_not_crash_startup(self):
+        # Without real archive: a 0-byte lite_paper.sqlite3 must not crash startup or get overwritten.
+        w_empty = self.root / "zero_no_data"
+        w_empty.mkdir()
+        zero_file = w_empty / "lite_paper.sqlite3"
+        zero_file.write_bytes(b"")
+        eng_wait = LitePaperEngine(work_dir=w_empty, market_store=MarketSeriesStore(self.root / "no-data", require_portfolio=True))
+        self.assertTrue(eng_wait.needs_market_data)
+        self.assertEqual(zero_file.read_bytes(), b"")
+        self.assertTrue(eng_wait.get_overview()["needs_market_data"])
+
+        # With real archive: SQLite initializes the 0-byte single lite_paper.sqlite3 cleanly without crashing.
         _write_trending_archive(self.data, end=TODAY)
         w = self.root / "zero_work"
         w.mkdir()
-        empty_target = w / "lite_paper_okx_local_archive.sqlite3"
         empty_legacy = w / "lite_paper.sqlite3"
-        empty_target.write_bytes(b"")
         empty_legacy.write_bytes(b"")
 
         eng = LitePaperEngine(work_dir=w, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        self.assertNotEqual(eng.db_path, empty_target)
-        self.assertEqual(empty_target.read_bytes(), b"")
-        self.assertEqual(empty_legacy.read_bytes(), b"")
+        self.assertEqual(eng.db_path, empty_legacy)
+        self.assertEqual(list(w.glob("lite_paper*.sqlite3")), [empty_legacy])
         self.assertEqual(eng.get_overview()["account"]["total_equity_usdt"], "1000.00")
-
-        # Also verify a valid previous book's config is still readable when a newer 0-byte file exists
-        w2 = self.root / "zero_work_inherit"
-        w2.mkdir()
-        synth_eng = LitePaperEngine(work_dir=w2, market_store=MarketSeriesStore(self.root / "no-data", require_portfolio=True))
-        synth_eng.apply_config({"total_capital_usdt": "2500"})
-        synth_orig = synth_eng.db_path.read_bytes()
-        zero_newer = w2 / "lite_paper_okx_local_archive.sqlite3"
-        zero_newer.write_bytes(b"")
-        eng2 = LitePaperEngine(work_dir=w2, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        self.assertNotEqual(eng2.db_path, zero_newer)
-        self.assertEqual(zero_newer.read_bytes(), b"")
-        self.assertEqual(synth_eng.db_path.read_bytes(), synth_orig)
-        self.assertEqual(eng2.get_overview()["account"]["total_equity_usdt"], "2500.00")
 
     def test_selfhost_install_synced_with_powershell_start_bat_and_reload(self):
         text = (REPO / "docs" / "selfhost-install.md").read_text(encoding="utf-8")

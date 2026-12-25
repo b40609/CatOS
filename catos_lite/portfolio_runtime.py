@@ -17,6 +17,7 @@ Locking model (replaces the single ``threading.RLock`` that made every read wait
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
@@ -47,6 +48,7 @@ from .demo_instances import (
     record_failure,
     request_still_valid,
     save_instances,
+    is_flattening,
     scheduler_public_status,
     spot_permission_missing,
     stale_signal_reason,
@@ -219,6 +221,8 @@ class PortfolioRuntime:
         self._on_ctx = on_ctx
         self._init_lock = threading.Lock()
         self._ctx: dict[str, Any] = {}
+        self._demo_store: DemoExecutionStore | None = None
+        self._last_valid_config: Any = None
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.exec_lock: ExecLock = exec_lock_for(self.work_dir / EXEC_LOCK_NAME)
 
@@ -233,6 +237,13 @@ class PortfolioRuntime:
             return Path(os.environ["CATOS_PORTFOLIO_STRATEGY_APPROVALS"])
         return self.work_dir / "strategy-approvals" / "approvals.jsonl"
 
+    def _get_demo_store(self) -> DemoExecutionStore:
+        if self._demo_store is None:
+            with self._init_lock:
+                if self._demo_store is None:
+                    self._demo_store = DemoExecutionStore(self.work_dir)
+        return self._demo_store
+
     def ctx(self) -> dict[str, Any]:
         current = self._ctx
         if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
@@ -242,12 +253,20 @@ class PortfolioRuntime:
             if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
                 return current
             market = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir, require_portfolio=True)
-            engine = LitePaperEngine(work_dir=self.work_dir, market_store=market, external_kill_switch_path=self.resolve_ks())
-            # Replace the pair atomically. In-flight readers keep their original market and book.
-            built = dict(current, market_store=market, engine=engine)
-            if not current:
-                built["demo_store"] = DemoExecutionStore(self.work_dir)
-                built["approval_ledger"] = StrategyApprovalLedger(self.resolve_approvals())
+            if current:
+                # Single-file lite_paper.sqlite3: hot-reload only swaps market_store (never creates/renames a second book).
+                current["engine"].refresh_market_store(market)
+                built = dict(current, market_store=market)
+            else:
+                engine = LitePaperEngine(work_dir=self.work_dir, market_store=market, external_kill_switch_path=self.resolve_ks())
+                if self._demo_store is None:
+                    self._demo_store = DemoExecutionStore(self.work_dir)
+                built = {
+                    "market_store": market,
+                    "engine": engine,
+                    "demo_store": self._demo_store,
+                    "approval_ledger": StrategyApprovalLedger(self.resolve_approvals()),
+                }
             if self._on_ctx is not None:
                 self._on_ctx(built)
             self._ctx = built
@@ -255,10 +274,27 @@ class PortfolioRuntime:
 
     @property
     def demo_store(self) -> DemoExecutionStore:
-        return self.ctx()["demo_store"]
+        if self._ctx and "demo_store" in self._ctx:
+            return self._ctx["demo_store"]
+        return self._get_demo_store()
 
     def config(self):
-        return self.ctx()["engine"].get_config()
+        cfg = self.ctx()["engine"].get_config()
+        self._last_valid_config = cfg
+        return cfg
+
+    def emergency_config(self):
+        """Read config for stop-loss/flatten; reuse last valid config if Paper SQLite is transiently locked."""
+        try:
+            if self._ctx and "engine" in self._ctx:
+                cfg = self._ctx["engine"].get_config()
+                self._last_valid_config = cfg
+                return cfg
+            return self.config()
+        except (sqlite3.Error, OSError):
+            if self._last_valid_config is not None:
+                return self._last_valid_config
+            raise
 
     def peek_instances(self) -> dict[str, dict[str, Any]]:
         """Lock-free, write-free view of the strategy instances."""
@@ -271,7 +307,7 @@ class PortfolioRuntime:
 
     # --- money paths (one implementation for web + daemon)
     def connect_demo(self):
-        cfg = self.config()
+        cfg = self.emergency_config()
         # P1-1 (2026-12-07): segmented post-only BBO follow, default 3 rounds x 15 s (env-tunable); the
         # in-memory test sender keeps 0 s waits.
         return connect_okx_demo(
@@ -378,7 +414,7 @@ class PortfolioRuntime:
 
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
         """Caller holds the exec lock and has checked ``rev`` is current."""
-        cfg = self.config()
+        cfg = self.emergency_config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -466,11 +502,12 @@ class PortfolioRuntime:
     def emergency_flatten(self, reason: str, engage_kill_switch: bool, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
         """Scheduler hook: reduce-only flatten of this engine's positions (Kill-Switch / hard daily loss)."""
         with self.exec_section(f"emergency_flatten:{reason}", wait=wait):
+            cfg = self.emergency_config()
             broker, _ = self.connect_demo()
             res = emergency_flatten_instances(
                 broker,
                 self.demo_store,
-                config=self.config(),
+                config=cfg,
                 reason=reason,
                 kill_switch_path=self.resolve_ks(),
                 engage_kill_switch=engage_kill_switch,
@@ -500,7 +537,7 @@ class PortfolioRuntime:
         otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.emergency_config() if trigger == "stop_flatten" else self.config()
             instances = load_instances(store, cfg)
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
@@ -527,6 +564,8 @@ class PortfolioRuntime:
                         rec.update(state="paused" if rec.get("last_qty") else "stopped", pending_run=False)
                         rec.pop("awaiting_activation", None)
                         self.cancel_run_request(sid, instances=instances)
+                        if trigger == "stop_flatten":
+                            continue
                         raise DemoBrokerError(msg)
                     broker = check.broker
                     snap = check.snap
@@ -538,13 +577,24 @@ class PortfolioRuntime:
             try:
                 if broker is None:
                     broker, _ = self.connect_demo()
-                if snap is None:
-                    snap = self.latest_market_snap(broker, xsmom_state=store.kv_get(XSMOM_KV))
             except DemoBrokerError as exc:
                 if not dry_run:
                     record_failure(instances, str(exc), trigger=trigger)
                     save_instances(store, instances)
                 raise
+            if snap is None:
+                try:
+                    snap = self.latest_market_snap(broker, xsmom_state=store.kv_get(XSMOM_KV))
+                except DemoBrokerError as exc:
+                    if any(is_flattening(r) for r in instances.values()):
+                        # Reduce-only exit does not need fresh signal bars; fall back to local snapshot.
+                        ms = self.ctx()["market_store"]
+                        snap = ms.snapshot_at(len(ms.common_days) - 1)
+                    else:
+                        if not dry_run:
+                            record_failure(instances, str(exc), trigger=trigger)
+                            save_instances(store, instances)
+                        raise
             res = rebalance_instances(
                 broker,
                 store,

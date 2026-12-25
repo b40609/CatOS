@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import tempfile
 import unittest
 from decimal import Decimal
@@ -12,18 +13,55 @@ from fastapi.testclient import TestClient
 from catos_lite.api import create_lite_app
 from catos_lite.backtest_lite import run_fixed_param_backtest
 from catos_lite.config import PRESET_PROFILES, LitePortfolioConfig
-from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+from catos_lite.ledger import DAY_MS, LitePaperEngine, MarketSeriesStore
 from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
+from catos_lite.strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 D = Decimal
 ZERO = D("0")
 
 
+def _write_test_okx_archive(root: Path, days: int = 395) -> Path:
+    end = int(datetime.now(UTC).timestamp()) // 86400 * DAY_MS
+    start = end - days * DAY_MS
+    step_4h = DAY_MS // 6
+    step_8h = DAY_MS // 3
+    all_syms = [*ALL_10_SWAPS, *(f"{c}-USDT" for c in CARRY_3_COINS)]
+    for s_idx, sym in enumerate(all_syms):
+        dest = root / sym
+        dest.mkdir(parents=True, exist_ok=True)
+        rows = ["open_time_ms,open,high,low,close"]
+        px = 100.0 + s_idx * 12.0
+        for i in range(days):
+            day = start + i * DAY_MS
+            daily_mult = 1.003 + (s_idx % 4) * 0.0004 if i > days - 90 else 1.0005
+            per_bar = 1.0 + (daily_mult - 1.0) / 6.0
+            for h in range(6):
+                o = px
+                c = px * per_bar
+                rows.append(f"{day + h * step_4h},{o:.4f},{c * 1.002:.4f},{o * 0.998:.4f},{c:.4f}")
+                px = c
+        (dest / "candles_4h.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+        if sym.endswith("-SWAP"):
+            fees = "funding_time_ms,funding_rate,source\n" + "".join(
+                f"{ts},0.0001,monthly_zip\n" for ts in range(start, end, step_8h)
+            )
+            (dest / "funding_full.csv").write_text(fees, encoding="utf-8")
+    return root
+
+
 class CatOSLiteV3Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        # Synthetic fallback store proves deterministic zero-download cold start
+        # Synthetic fallback store for pure stress/backtest math; real-format archive for Paper engine tests
         cls.synth_store = MarketSeriesStore(data_dir=Path("__nonexistent_dir_for_synth__"))
+        cls._archive_tmp = tempfile.TemporaryDirectory()
+        cls.archive_dir = _write_test_okx_archive(Path(cls._archive_tmp.name) / "okx-archive")
+        cls.real_store = MarketSeriesStore(data_dir=cls.archive_dir, require_portfolio=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._archive_tmp.cleanup()
 
     def test_v3_cross_margin_presets_spot_illiquid_stress_and_isolated_fallback(self):
         snap = self.synth_store.snapshot_at(self.synth_store.default_paper_start_index())
@@ -96,7 +134,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_any_capital_paper_step_rebalance_buffer_and_cold_restart_reconcile(self):
         with tempfile.TemporaryDirectory() as td:
             wdir = Path(td) / "lite-ui"
-            eng1 = LitePaperEngine(work_dir=wdir, market_store=self.synth_store)
+            eng1 = LitePaperEngine(work_dir=wdir, market_store=self.real_store)
 
             # Reset to non-1000 arbitrary capital (matches user's real Demo equity 4961.14 U)
             eng1.reset_paper(total_capital_usdt=D("4961.14"), preset_id="recommended")
@@ -125,7 +163,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
             with eng1._connect() as conn:
                 cfg = LitePortfolioConfig.from_dict(eng1._kv_get(conn, "config", {}))
                 idx = int(eng1._kv_get(conn, "bar_index", 0))
-                snap = self.synth_store.snapshot_at(idx)
+                snap = self.real_store.snapshot_at(idx)
                 cur_v = {}
                 for r in conn.execute("SELECT strategy_id, inst_id, qty FROM virtual_positions").fetchall():
                     cur_v.setdefault(r["strategy_id"], {})[r["inst_id"]] = D(r["qty"])
@@ -150,7 +188,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
             ov_mid = eng1.get_overview()
 
             # Cold restart: open brand new LitePaperEngine pointing to same SQLite DB
-            eng2 = LitePaperEngine(work_dir=wdir, market_store=self.synth_store)
+            eng2 = LitePaperEngine(work_dir=wdir, market_store=self.real_store)
             ov_restarted = eng2.get_overview()
             self.assertTrue(ov_restarted["reconcile"]["reconciled"])
             self.assertEqual(ov_restarted["step_count"], ov_mid["step_count"])
@@ -158,7 +196,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
 
             # Non-zero reserve_pct (15%) stays strictly isolated across rebalances and cold restarts
             wdir_res = Path(td) / "lite-reserve"
-            eng_r1 = LitePaperEngine(work_dir=wdir_res, market_store=self.synth_store)
+            eng_r1 = LitePaperEngine(work_dir=wdir_res, market_store=self.real_store)
             eng_r1.reset_paper(total_capital_usdt=D("2000"), preset_id="steady")
             ap_r = eng_r1.apply_config({"reserve_pct": "15", "carry_spot_pct": "20"})
             self.assertTrue(ap_r["applied"])
@@ -166,14 +204,14 @@ class CatOSLiteV3Tests(unittest.TestCase):
             ov_r1 = eng_r1.get_overview()
             self.assertEqual(D(ov_r1["pools"]["reserve_pct"]), D("15"))
             self.assertEqual(ov_r1["pools"]["reserve_cash_usdt"], "300.00")
-            eng_r2 = LitePaperEngine(work_dir=wdir_res, market_store=self.synth_store)
+            eng_r2 = LitePaperEngine(work_dir=wdir_res, market_store=self.real_store)
             ov_r2 = eng_r2.get_overview()
             self.assertEqual(ov_r2["pools"]["reserve_cash_usdt"], "300.00")
             self.assertTrue(ov_r2["reconcile"]["reconciled"])
 
     def test_single_strategy_exit_does_not_flatten_other_strategies(self):
         with tempfile.TemporaryDirectory() as td:
-            eng = LitePaperEngine(work_dir=Path(td), market_store=self.synth_store)
+            eng = LitePaperEngine(work_dir=Path(td), market_store=self.real_store)
             eng.step_rebalance(advance_days=1)
             tv_before = eng.get_trading_view()
             self.assertGreater(len(tv_before["reconcile_rows"]), 0)
@@ -195,7 +233,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             app = create_lite_app(
                 project_root=Path.cwd(),
-                data_dir=Path("__nonexistent_dir_for_synth__"),
+                data_dir=self.archive_dir,
                 work_dir=Path(td) / "ui-work",
                 dist_dir=Path(td) / "no-dist",
                 external_kill_switch_path=Path(td) / "no-ks.jsonl",
@@ -306,7 +344,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
 
     def test_carry_jump_pair_reduction_triggers_on_plus_25_pct_surge(self):
         with tempfile.TemporaryDirectory() as td:
-            eng = LitePaperEngine(work_dir=Path(td), market_store=self.synth_store)
+            eng = LitePaperEngine(work_dir=Path(td), market_store=self.real_store)
             eng.step_rebalance(advance_days=1)
             with eng._connect() as conn:
                 row = conn.execute(
@@ -362,7 +400,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
                 simulation_root=tpath / "simulation",
                 demo_bot_root=tpath / "demo-bot",
                 portfolio_root=tpath / "core-portfolio",
-                portfolio_data_dir=tpath / "empty-data",
+                portfolio_data_dir=self.archive_dir,
             )
             with TestClient(uapp, base_url="http://127.0.0.1:8770") as uc:
                 h = uc.get("/api/portfolio/health")

@@ -13,18 +13,15 @@ Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
-import os
 from pathlib import Path
-import re
 import sqlite3
 from typing import Any
-import uuid
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
@@ -52,109 +49,21 @@ SWAP_MAKER_FEE = D("0.0002")
 SWAP_TAKER_FEE = D("0.0005")
 TAKER_SLIP = D("0.0002")
 
-_PAPER_BOOK_RE = re.compile(r"^lite_paper(?:_(synthetic_fallback|okx_local_archive)(?:_(\d+))?)?\.sqlite3$")
 _FETCH_RESEARCH_CMD = (
     ".venv\\Scripts\\python.exe -B tools\\fetch_okx_multi_research.py "
     "--output-dir data\\okx\\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume"
 )
+_NEED_MARKET_DATA_NOTICE = (
+    "尚未下載本機 OKX 歷史行情，Paper 暫不建立帳本也不顯示合成損益。"
+    f"請先執行以下指令下載公開歷史行情，完成後重新整理頁面即可建立帳本：{_FETCH_RESEARCH_CMD}"
+)
 _MARKET_INCOMPLETE_NOTICE = (
-    "本機 OKX 歷史行情目前不完整，已保留既有真實帳本與風控設定並暫停推進與開新倉；"
+    "本機 OKX 歷史行情目前不完整，已保留既有帳本與風控設定並暫停推進與開新倉（停止、減倉與全平仍可執行）；"
     f"請補齊歷史行情後重新整理：{_FETCH_RESEARCH_CMD}"
 )
-_SCHEMA_STATEMENTS: tuple[str, ...] = (
-    """
-    CREATE TABLE IF NOT EXISTS kv_state (
-        k TEXT PRIMARY KEY,
-        v TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS virtual_positions (
-        strategy_id TEXT NOT NULL,
-        inst_id TEXT NOT NULL,
-        qty TEXT NOT NULL,
-        avg_entry_px TEXT NOT NULL,
-        realized_pnl TEXT NOT NULL,
-        fees_paid TEXT NOT NULL,
-        funding_pnl TEXT NOT NULL,
-        PRIMARY KEY (strategy_id, inst_id)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS exchange_positions (
-        inst_id TEXT PRIMARY KEY,
-        qty TEXT NOT NULL,
-        avg_entry_px TEXT NOT NULL,
-        isolated_margin TEXT NOT NULL,
-        td_mode TEXT NOT NULL,
-        leverage TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS orders (
-        cl_ord_id TEXT PRIMARY KEY,
-        ts_utc TEXT NOT NULL,
-        inst_id TEXT NOT NULL,
-        side TEXT NOT NULL,
-        order_type TEXT NOT NULL,
-        reduce_only INTEGER NOT NULL,
-        requested_qty TEXT NOT NULL,
-        filled_qty TEXT NOT NULL,
-        avg_px TEXT NOT NULL,
-        fee_usdt TEXT NOT NULL,
-        state TEXT NOT NULL,
-        strategy_id TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        tag TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS fills (
-        fill_id TEXT PRIMARY KEY,
-        cl_ord_id TEXT NOT NULL,
-        ts_utc TEXT NOT NULL,
-        inst_id TEXT NOT NULL,
-        side TEXT NOT NULL,
-        qty TEXT NOT NULL,
-        price TEXT NOT NULL,
-        fee_usdt TEXT NOT NULL,
-        strategy_id TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS funding_ledger (
-        event_id TEXT PRIMARY KEY,
-        ts_utc TEXT NOT NULL,
-        as_of_date TEXT NOT NULL,
-        inst_id TEXT NOT NULL,
-        strategy_id TEXT NOT NULL,
-        rate TEXT NOT NULL,
-        notional_usdt TEXT NOT NULL,
-        amount_usdt TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS audit_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ts_utc TEXT NOT NULL,
-        level TEXT NOT NULL,
-        category TEXT NOT NULL,
-        title TEXT NOT NULL,
-        detail_json TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS equity_curve (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        ts_utc TEXT NOT NULL,
-        as_of_date TEXT NOT NULL,
-        total_equity TEXT NOT NULL,
-        carry_equity TEXT NOT NULL,
-        directional_equity TEXT NOT NULL,
-        reserve_cash TEXT NOT NULL,
-        reconciled INTEGER NOT NULL
-    )
-    """,
+_LEGACY_SYNTHETIC_NOTICE = (
+    "此 Paper 帳本建立於舊版內建合成樣本，目前維持原檔不自動換檔或刪除；"
+    f"若要改用真實行情重新體驗，請先下載歷史行情再手動重置 Paper 帳戶：{_FETCH_RESEARCH_CMD}"
 )
 
 
@@ -419,273 +328,175 @@ class LitePaperEngine:
         assert_mode_authorized(self.mode)
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.work_dir / "lite_paper.sqlite3"
         self.market_store = market_store
         self.external_kill_switch_path = external_kill_switch_path
-        self._market_incomplete = False
-        self.db_path, newly_created = self._select_or_create_book()
-        if not newly_created:
+        self._book_ready = False
+        self.ensure_book_ready()
+
+    def _has_existing_book(self) -> bool:
+        """True when a non-empty lite_paper.sqlite3 already exists (0-byte file does not block startup)."""
+        return self.db_path.exists() and self.db_path.stat().st_size > 0
+
+    def ensure_book_ready(self) -> bool:
+        """Create/open the single lite_paper.sqlite3 once real archive is present or a book already exists."""
+        if self._book_ready:
+            return True
+        if self._has_existing_book() or self.market_store.source == "okx_local_archive":
             self._init_db()
             self._ensure_initialized()
+            self._book_ready = True
+            return True
+        return False
+
+    def refresh_market_store(self, market_store: MarketSeriesStore) -> None:
+        self.market_store = market_store
+        if not self._book_ready:
+            self.ensure_book_ready()
 
     @property
-    def market_incomplete(self) -> bool:
-        return self._market_incomplete
-
-    @staticmethod
-    def _inspect_book(path: Path) -> dict[str, Any] | None:
-        """Read-only inspection of an existing lite_paper*.sqlite3 by ledger content (never mtime)."""
-        m = _PAPER_BOOK_RE.fullmatch(path.name)
-        if m is None or path.is_symlink() or not path.is_file():
-            return None
-        file_gen = int(m.group(2) or 0)
-        try:
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-                conn.row_factory = sqlite3.Row
-                rows = {
-                    r["k"]: json.loads(r["v"])
-                    for r in conn.execute(
-                        "SELECT k, v FROM kv_state WHERE k IN ('initialized', 'config', 'paper_market', 'config_rev')"
-                    ).fetchall()
-                }
-        except (sqlite3.Error, OSError, ValueError, TypeError, json.JSONDecodeError):
-            return None
-        if rows.get("initialized") is not True:
-            return None
-        raw_cfg = rows.get("config")
-        if not isinstance(raw_cfg, dict) or not raw_cfg:
-            return None
-        try:
-            cfg = LitePortfolioConfig.from_dict(raw_cfg)
-        except (ValueError, TypeError, KeyError, InvalidOperation):
-            return None
-        binding = rows.get("paper_market")
-        if (
-            isinstance(binding, dict)
-            and binding.get("source") in ("okx_local_archive", "synthetic_fallback")
-            and isinstance(binding.get("day_ms"), int)
-        ):
-            source = str(binding["source"])
-            day_ms = int(binding["day_ms"])
-            book_seq = int(binding.get("book_seq") or 0)
-        else:
-            source = "legacy_unbound"
-            day_ms = -1
-            book_seq = 0
-        return {
-            "path": path,
-            "source": source,
-            "day_ms": day_ms,
-            "book_seq": book_seq,
-            "file_gen": file_gen,
-            "config_rev": int(rows.get("config_rev") or 0),
-            "customized": cfg.to_dict() != LitePortfolioConfig().to_dict(),
-            "config": cfg,
-        }
-
-    def _next_unused_path(self, source: str, *, start_gen: int = 0) -> Path:
-        stem = f"lite_paper_{source}"
-        gen = start_gen
-        while True:
-            suffix = f"_{gen}" if gen else ""
-            cand = self.work_dir / f"{stem}{suffix}.sqlite3"
-            if not cand.exists():
-                return cand
-            gen += 1
-
-    def _create_book_atomically(
-        self,
-        source: str,
-        seed_cfg: LitePortfolioConfig,
-        *,
-        book_seq: int,
-        config_rev: int,
-    ) -> tuple[Path, bool]:
-        """Create and initialize a new Paper book in ONE SQLite transaction on a temp file, then publish.
-
-        If the process is killed at any point before ``os.rename``, the target filename does not exist
-        and the next restart cleanly retries with the same effective settings.
-        """
-        gen = 0
-        while True:
-            target = self._next_unused_path(source, start_gen=gen)
-            tmp_path = self.work_dir / f".lite_paper_init_{os.getpid()}_{uuid.uuid4().hex[:8]}.tmp"
-            conn: sqlite3.Connection | None = None
-            try:
-                conn = sqlite3.connect(str(tmp_path), timeout=15, isolation_level=None)
-                conn.row_factory = sqlite3.Row
-                conn.execute("PRAGMA journal_mode=DELETE")
-                conn.execute("PRAGMA synchronous=FULL")
-                conn.execute("BEGIN IMMEDIATE")
-                for stmt in _SCHEMA_STATEMENTS:
-                    conn.execute(stmt)
-                self._reset_conn(conn, seed_cfg, book_seq=book_seq, config_rev=config_rev)
-                conn.execute("COMMIT")
-                conn.close()
-                conn = None
-                os.rename(tmp_path, target)
-                return target, True
-            except FileExistsError:
-                tmp_path.unlink(missing_ok=True)
-                info = self._inspect_book(target)
-                if (
-                    info is not None
-                    and info["source"] == source
-                    and info["day_ms"] in self.market_store.common_days[366:]
-                ):
-                    return target, False
-                gen += 1
-            except Exception:
-                if conn is not None:
-                    try:
-                        conn.execute("ROLLBACK")
-                    except sqlite3.Error:
-                        pass
-                    conn.close()
-                tmp_path.unlink(missing_ok=True)
-                raise
-
-    def _select_or_create_book(self) -> tuple[Path, bool]:
-        """Select existing book by content (never mtime); never fall back to synthetic once real exists."""
-        books: list[dict[str, Any]] = []
-        for path in sorted(self.work_dir.glob("lite_paper*.sqlite3")):
-            info = self._inspect_book(path)
-            if info is not None:
-                books.append(info)
-
-        max_seq = max((b["book_seq"] for b in books), default=0)
-        real_books = sorted(
-            (b for b in books if b["source"] == "okx_local_archive"),
-            key=lambda b: (b["book_seq"], b["file_gen"], b["day_ms"]),
-        )
-        latest_real = real_books[-1] if real_books else None
-
-        if self.market_store.source == "synthetic_fallback":
-            # Once a real-archive book exists, never fall back to synthetic when archive data is temporarily incomplete.
-            if latest_real is not None:
-                self._market_incomplete = True
-                return latest_real["path"], False
-            synth_valid = sorted(
-                (
-                    b for b in books
-                    if b["source"] == "synthetic_fallback" and b["day_ms"] in self.market_store.common_days[366:]
-                ),
-                key=lambda b: (b["book_seq"], b["file_gen"], b["day_ms"]),
-            )
-            if synth_valid:
-                return synth_valid[-1]["path"], False
-            seed = max(
-                books,
-                key=lambda b: (b["config_rev"], b["book_seq"], 1 if b["customized"] else 0, b["file_gen"]),
-                default=None,
-            )
-            return self._create_book_atomically(
-                "synthetic_fallback",
-                seed["config"] if seed else LitePortfolioConfig(),
-                book_seq=max_seq + 1,
-                config_rev=seed["config_rev"] if seed else 0,
-            )
-
-        # market_store.source == "okx_local_archive"
-        if latest_real is not None:
-            if latest_real["day_ms"] in self.market_store.common_days[366:]:
-                return latest_real["path"], False
-            # Rolling window moved past the existing real book's date: open next generation with same risk config.
-            return self._create_book_atomically(
-                "okx_local_archive",
-                latest_real["config"],
-                book_seq=max_seq + 1,
-                config_rev=latest_real["config_rev"],
-            )
-
-        # First switch from synthetic (or legacy unbound lite_paper.sqlite3) into real archive.
-        seed = max(
-            books,
-            key=lambda b: (
-                b["config_rev"],
-                b["book_seq"],
-                1 if b["customized"] else 0,
-                1 if b["source"] == "legacy_unbound" else 0,
-                b["file_gen"],
-            ),
-            default=None,
-        )
-        return self._create_book_atomically(
-            "okx_local_archive",
-            seed["config"] if seed else LitePortfolioConfig(),
-            book_seq=max_seq + 1,
-            config_rev=seed["config_rev"] if seed else 0,
-        )
-
-    def _paper_index(self, conn: sqlite3.Connection) -> int:
-        binding = self._kv_get(conn, "paper_market")
-        if binding["source"] != self.market_store.source:
-            raise ValueError("Paper 帳本與行情來源不符")
-        return self.market_store.common_days.index(binding["day_ms"], 366)
-
-    def _bind_day(self, conn: sqlite3.Connection, snap: dict[str, Any], *, book_seq: int | None = None) -> None:
-        prev = self._kv_get(conn, "paper_market", {})
-        seq = book_seq if book_seq is not None else int(prev.get("book_seq") or 0) if isinstance(prev, dict) else 0
-        self._kv_set(
-            conn,
-            "paper_market",
-            {
-                "source": snap["source"],
-                "day_ms": snap["day_ms"],
-                "as_of_utc": snap["as_of_utc"],
-                "book_seq": seq,
-                "last_prices": {k: str(v) for k, v in snap["latest_prices"].items()},
-            },
-        )
-        self._kv_set(conn, "bar_index", snap["bar_index"])
-
-    def _resolve_view_market(
-        self, conn: sqlite3.Connection
-    ) -> tuple[str, int, int, dict[str, Decimal], dict[str, Decimal]]:
-        """Return (as_of_utc, bar_index, max_bar_index, prices, funding_30d_pct) without mixing synthetic prices."""
-        if not self._market_incomplete:
-            idx = self._paper_index(conn)
-            snap = self.market_store.snapshot_at(idx)
-            return snap["as_of_utc"], idx, snap["max_bar_index"], snap["latest_prices"], snap["funding_30d_pct"]
-        binding = self._kv_get(conn, "paper_market", {}) or {}
-        day_ms = int(binding.get("day_ms") or 0)
-        as_of = str(
-            binding.get("as_of_utc")
-            or (
-                datetime.fromtimestamp((day_ms + DAY_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-                if day_ms > 0
-                else ""
-            )
-        )
-        prices: dict[str, Decimal] = {}
-        raw_prices = binding.get("last_prices")
-        if isinstance(raw_prices, dict):
-            for k, v in raw_prices.items():
-                try:
-                    prices[str(k)] = D(str(v))
-                except (InvalidOperation, ValueError, TypeError):
-                    pass
-        saved_idx = int(self._kv_get(conn, "bar_index", 0) or 0)
-        return as_of, saved_idx, saved_idx, prices, {}
+    def needs_market_data(self) -> bool:
+        return not self.ensure_book_ready()
 
     @contextmanager
-    def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=15)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+    def _connect(self, *, immediate: bool = False):
+        conn = sqlite3.connect(str(self.db_path), timeout=15, isolation_level=None if immediate else "")
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            if immediate:
+                conn.execute("BEGIN IMMEDIATE")
             yield conn
-            conn.commit()
+            if immediate:
+                conn.execute("COMMIT")
+            else:
+                conn.commit()
         except Exception:
-            conn.rollback()
+            if immediate:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            else:
+                conn.rollback()
             raise
         finally:
             conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
-            for stmt in _SCHEMA_STATEMENTS:
-                conn.execute(stmt)
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS kv_state (
+                    k TEXT PRIMARY KEY,
+                    v TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS virtual_positions (
+                    strategy_id TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    qty TEXT NOT NULL,
+                    avg_entry_px TEXT NOT NULL,
+                    realized_pnl TEXT NOT NULL,
+                    fees_paid TEXT NOT NULL,
+                    funding_pnl TEXT NOT NULL,
+                    PRIMARY KEY (strategy_id, inst_id)
+                );
+                CREATE TABLE IF NOT EXISTS exchange_positions (
+                    inst_id TEXT PRIMARY KEY,
+                    qty TEXT NOT NULL,
+                    avg_entry_px TEXT NOT NULL,
+                    isolated_margin TEXT NOT NULL,
+                    td_mode TEXT NOT NULL,
+                    leverage TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS orders (
+                    cl_ord_id TEXT PRIMARY KEY,
+                    ts_utc TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    order_type TEXT NOT NULL,
+                    reduce_only INTEGER NOT NULL,
+                    requested_qty TEXT NOT NULL,
+                    filled_qty TEXT NOT NULL,
+                    avg_px TEXT NOT NULL,
+                    fee_usdt TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    tag TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS fills (
+                    fill_id TEXT PRIMARY KEY,
+                    cl_ord_id TEXT NOT NULL,
+                    ts_utc TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    qty TEXT NOT NULL,
+                    price TEXT NOT NULL,
+                    fee_usdt TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS funding_ledger (
+                    event_id TEXT PRIMARY KEY,
+                    ts_utc TEXT NOT NULL,
+                    as_of_date TEXT NOT NULL,
+                    inst_id TEXT NOT NULL,
+                    strategy_id TEXT NOT NULL,
+                    rate TEXT NOT NULL,
+                    notional_usdt TEXT NOT NULL,
+                    amount_usdt TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_utc TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS equity_curve (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_utc TEXT NOT NULL,
+                    as_of_date TEXT NOT NULL,
+                    total_equity TEXT NOT NULL,
+                    carry_equity TEXT NOT NULL,
+                    directional_equity TEXT NOT NULL,
+                    reserve_cash TEXT NOT NULL,
+                    reconciled INTEGER NOT NULL
+                );
+                """
+            )
+
+    def _init_source(self, conn: sqlite3.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT detail_json FROM audit_events WHERE category = 'init' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            detail = json.loads(row["detail_json"])
+        except (ValueError, TypeError):
+            return None
+        src = detail.get("source") if isinstance(detail, dict) else None
+        return str(src) if src else None
+
+    def _book_market_flags(self, conn: sqlite3.Connection) -> tuple[bool, bool]:
+        """Return (is_legacy_synthetic_book, is_market_incomplete_for_this_book)."""
+        is_legacy_synth = self._init_source(conn) == "synthetic_fallback"
+        is_incomplete = (not is_legacy_synth) and (self.market_store.source != "okx_local_archive")
+        return is_legacy_synth, is_incomplete
+
+    def _last_curve_date(self, conn: sqlite3.Connection) -> str:
+        row = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC LIMIT 1").fetchone()
+        return str(row["as_of_date"]) if row and row["as_of_date"] else _taipei_today()
+
+    def _fallback_entry_prices(self, conn: sqlite3.Connection) -> dict[str, Decimal]:
+        prices: dict[str, Decimal] = {}
+        for tbl in ("exchange_positions", "virtual_positions"):
+            for r in conn.execute(f"SELECT inst_id, avg_entry_px FROM {tbl}").fetchall():
+                px = D(r["avg_entry_px"])
+                if px > ZERO:
+                    prices.setdefault(str(r["inst_id"]), px)
+        return prices
 
     def _kv_get(self, conn: sqlite3.Connection, key: str, default: Any = None) -> Any:
         row = conn.execute("SELECT v FROM kv_state WHERE k = ?", (key,)).fetchone()
@@ -708,7 +519,7 @@ class LitePaperEngine:
         )
 
     def _ensure_initialized(self) -> None:
-        with self._connect() as conn:
+        with self._connect(immediate=True) as conn:
             if self._kv_get(conn, "initialized"):
                 # Upgrade older v2 schema keys smoothly if present
                 if self._kv_get(conn, "usdt_cash_usdt") is None:
@@ -719,26 +530,15 @@ class LitePaperEngine:
                 self._kv_set(conn, "reconcile_status", rec)
                 self._log_event(
                     conn,
-                    "warn" if self._market_incomplete else ("info" if rec["reconciled"] else "error"),
+                    "info" if rec["reconciled"] else "error",
                     "restart",
-                    (
-                        "本機真實歷史行情目前不完整，已沿用既有帳本與風控設定並暫停推進"
-                        if self._market_incomplete
-                        else ("重啟載入與實倉對帳完成" if rec["reconciled"] else "重啟對帳發現漂移，已阻擋新增風險")
-                    ),
+                    "重啟載入與實倉對帳完成" if rec["reconciled"] else "重啟對帳發現漂移，已阻擋新增風險",
                     rec,
                 )
                 return
             self._reset_conn(conn, LitePortfolioConfig())
 
-    def _reset_conn(
-        self,
-        conn: sqlite3.Connection,
-        cfg: LitePortfolioConfig,
-        *,
-        book_seq: int | None = None,
-        config_rev: int | None = None,
-    ) -> None:
+    def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
         for tbl in (
             "virtual_positions",
             "exchange_positions",
@@ -756,9 +556,7 @@ class LitePaperEngine:
 
         self._kv_set(conn, "initialized", True)
         self._kv_set(conn, "config", cfg.to_dict())
-        rev = config_rev if config_rev is not None else int(self._kv_get(conn, "config_rev", 0) or 0) + 1
-        self._kv_set(conn, "config_rev", rev)
-        self._bind_day(conn, snap, book_seq=book_seq)
+        self._kv_set(conn, "bar_index", start_idx)
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
         self._kv_set(conn, "xsmom_tranches", [])
@@ -803,6 +601,8 @@ class LitePaperEngine:
         )
 
     def get_config(self) -> LitePortfolioConfig:
+        if not self.ensure_book_ready():
+            return LitePortfolioConfig()
         with self._connect() as conn:
             return LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
 
@@ -905,12 +705,29 @@ class LitePaperEngine:
             }
 
     def preview_config(self, raw_patch: dict[str, Any]) -> dict[str, Any]:
+        if not self.ensure_book_ready():
+            cur_cfg = LitePortfolioConfig()
+            cand_cfg = LitePortfolioConfig.from_dict(raw_patch, base=cur_cfg)
+            return {
+                "approved": False,
+                "zone": "blocked",
+                "reject_reasons": [*cand_cfg.validate(), _NEED_MARKET_DATA_NOTICE],
+                "warnings": [],
+                "candidate_config": cand_cfg.to_dict(),
+                "summary": {},
+                "per_instrument": [],
+                "carry_stress": {},
+                "as_of_utc": "",
+                "current_total_equity_usdt": "0.00",
+                "needs_market_data": True,
+                "market_incomplete": True,
+            }
         with self._connect() as conn:
             cur_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             cand_cfg = LitePortfolioConfig.from_dict(raw_patch, base=cur_cfg)
-            if self._market_incomplete:
-                as_of, _, _, prices, _ = self._resolve_view_market(conn)
-                pools = self._compute_pool_equities(conn, prices)
+            _, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                pools = self._compute_pool_equities(conn, {})
                 return {
                     "approved": False,
                     "zone": "blocked",
@@ -920,11 +737,11 @@ class LitePaperEngine:
                     "summary": {},
                     "per_instrument": [],
                     "carry_stress": {},
-                    "as_of_utc": as_of,
+                    "as_of_utc": self._last_curve_date(conn),
                     "current_total_equity_usdt": str(round(pools["total_equity"], 2)),
                     "market_incomplete": True,
                 }
-            idx = self._paper_index(conn)
+            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             pools = self._compute_pool_equities(conn, snap["latest_prices"])
             tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
@@ -968,7 +785,6 @@ class LitePaperEngine:
                 self._kv_set(conn, "day_baseline_equity", str(new_cfg.total_capital_usdt))
 
             self._kv_set(conn, "config", new_cfg.to_dict())
-            self._kv_set(conn, "config_rev", int(self._kv_get(conn, "config_rev", 0) or 0) + 1)
             self._log_event(
                 conn,
                 "info",
@@ -1377,20 +1193,22 @@ class LitePaperEngine:
         return settled
 
     def step_rebalance(self, advance_days: int = 1) -> dict[str, Any]:
-        if self._market_incomplete:
-            return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
         days = max(0, min(int(advance_days), 30))
+        if is_kill_switch_engaged(self.external_kill_switch_path):
+            return {
+                "ok": False,
+                "reason": "external_kill_switch_engaged",
+                "message": "偵測到外部共用總開關已觸發，已停止所有下單。",
+            }
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         with self._connect() as conn:
             if self._kv_get(conn, "killed", False):
                 return {"ok": False, "reason": "killed", "message": "帳戶已處於全平鎖定狀態，請先重置 Paper 體驗帳戶。"}
 
-            ext_kill = is_kill_switch_engaged(self.external_kill_switch_path)
-            if ext_kill:
-                return {
-                    "ok": False,
-                    "reason": "external_kill_switch_engaged",
-                    "message": "偵測到外部共用總開關已觸發，已停止所有下單。",
-                }
+            _, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
 
             rec_before = self._reconcile_conn(conn)
             if not rec_before["reconciled"]:
@@ -1404,7 +1222,7 @@ class LitePaperEngine:
 
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             step_count = int(self._kv_get(conn, "step_count", 0))
-            cur_idx = self._paper_index(conn)
+            cur_idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             max_idx = len(self.market_store.common_days) - 1
 
             iterations = 1 if step_count == 0 else max(1, days)
@@ -1519,7 +1337,7 @@ class LitePaperEngine:
                 total_orders += len(res["executed_orders"])
                 step_count += 1
                 self._kv_set(conn, "step_count", step_count)
-                self._bind_day(conn, snap)
+                self._kv_set(conn, "bar_index", cur_idx)
                 self._kv_set(conn, "run_state", "paused" if (cfg.pause_new_entries or disaster_latched) else "running")
                 self._kv_set(conn, "xsmom_tranches", [{k: str(v) for k, v in tr.items()} for tr in new_tranches])
 
@@ -1562,14 +1380,16 @@ class LitePaperEngine:
             }
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             updated = LitePortfolioConfig.from_dict({"pause_new_entries": bool(paused)}, base=cfg)
             self._kv_set(conn, "config", updated.to_dict())
-            self._kv_set(conn, "config_rev", int(self._kv_get(conn, "config_rev", 0) or 0) + 1)
             disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
-            if not paused and disaster_latched and not self._market_incomplete:
-                idx = self._paper_index(conn)
+            _, is_incomplete = self._book_market_flags(conn)
+            if not paused and disaster_latched and not is_incomplete:
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
                 snap = self.market_store.snapshot_at(idx)
                 pools = self._compute_pool_equities(conn, snap["latest_prices"])
                 today = _taipei_today()
@@ -1596,6 +1416,8 @@ class LitePaperEngine:
             }
 
     def cancel_all_open_orders(self) -> dict[str, Any]:
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         with self._connect() as conn:
             canceled = int(self._kv_get(conn, "open_orders_count", 0))
             self._kv_set(conn, "open_orders_count", 0)
@@ -1611,15 +1433,20 @@ class LitePaperEngine:
             return {"ok": True, "canceled_count": canceled, "reconcile": rec}
 
     def exit_single_strategy(self, strategy_id: str) -> dict[str, Any]:
-        if self._market_incomplete:
-            return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = self._paper_index(conn)
-            snap = self.market_store.snapshot_at(idx)
-            prices = snap["latest_prices"]
+            _, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                snap = None
+                prices = self._fallback_entry_prices(conn)
+            else:
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                snap = self.market_store.snapshot_at(idx)
+                prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
 
             cur_virtual_qty: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
@@ -1645,6 +1472,12 @@ class LitePaperEngine:
                     increases_net_syms.append(inst_id)
 
             if increases_net_syms:
+                if is_incomplete:
+                    return {
+                        "ok": False,
+                        "reason": "market_data_incomplete",
+                        "message": f"行情不完整時禁止新增曝險：退出 {STRATEGY_LABELS[strategy_id]} 會擴大重疊商品（{', '.join(increases_net_syms)}）實倉淨額。",
+                    }
                 ev = evaluate_config_and_stress(
                     cfg,
                     snap,
@@ -1669,7 +1502,6 @@ class LitePaperEngine:
             new_en[strategy_id] = False
             new_cfg = LitePortfolioConfig.from_dict({"strategy_enabled": new_en}, base=cfg)
             self._kv_set(conn, "config", new_cfg.to_dict())
-            self._kv_set(conn, "config_rev", int(self._kv_get(conn, "config_rev", 0) or 0) + 1)
 
             step_c = int(self._kv_get(conn, "step_count", 0))
             run_key = f"exit_{strategy_id}_{step_c}_{int(datetime.now(timezone.utc).timestamp())}"
@@ -1681,7 +1513,7 @@ class LitePaperEngine:
                 exec_modes={inst: "TAKER" for inst in set(cur_ex_qty) | set(new_ex_qty)},
                 run_key=run_key,
                 reason=f"exit_{strategy_id}",
-                block_increase=False,
+                block_increase=is_incomplete,
             )
             rec = self._reconcile_conn(conn)
             self._kv_set(conn, "reconcile_status", rec)
@@ -1706,13 +1538,19 @@ class LitePaperEngine:
             }
 
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
-        if self._market_incomplete:
-            return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = self._paper_index(conn)
-            snap = self.market_store.snapshot_at(idx)
-            prices = snap["latest_prices"]
+            _, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                as_of_utc = self._last_curve_date(conn)
+                prices = self._fallback_entry_prices(conn)
+            else:
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                snap = self.market_store.snapshot_at(idx)
+                as_of_utc = snap["as_of_utc"]
+                prices = snap["latest_prices"]
 
             empty_targets: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
             run_key = f"kill_{int(datetime.now(timezone.utc).timestamp())}"
@@ -1741,7 +1579,7 @@ class LitePaperEngine:
                 """,
                 (
                     _now_utc_iso(),
-                    snap["as_of_utc"],
+                    as_of_utc,
                     str(round(pools["total_equity"], 2)),
                     str(round(pools["carry_equity"], 2)),
                     str(round(pools["directional_equity"], 2)),
@@ -1765,9 +1603,12 @@ class LitePaperEngine:
 
     def reset_paper(self, total_capital_usdt: Decimal = D("1000"), preset_id: str | None = None) -> dict[str, Any]:
         """Reset Paper account to ANY starting capital (>= 100 U) preserving current or selected preset."""
-        if self._market_incomplete:
-            return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
+        if not self.ensure_book_ready():
+            return {"ok": False, "reason": "market_data_missing", "message": _NEED_MARKET_DATA_NOTICE}
         with self._connect() as conn:
+            _, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                return {"ok": False, "reason": "market_data_incomplete", "message": _MARKET_INCOMPLETE_NOTICE}
             cur = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             patch: dict[str, Any] = {"total_capital_usdt": str(max(D("100"), total_capital_usdt))}
             if preset_id:
@@ -1776,10 +1617,110 @@ class LitePaperEngine:
             self._reset_conn(conn, cfg)
         return {"ok": True, "config": cfg.to_dict()}
 
+    def _missing_data_overview(self) -> dict[str, Any]:
+        cfg = LitePortfolioConfig()
+        ext_kill = is_kill_switch_engaged(self.external_kill_switch_path)
+        return {
+            "mode": "paper",
+            "zero_key_ready": True,
+            "run_state": "ready",
+            "step_count": 0,
+            "as_of_utc": "",
+            "bar_index": 0,
+            "max_bar_index": 0,
+            "can_step_forward": False,
+            "data_source": "missing_okx_archive",
+            "data_source_label": "尚未下載本機 OKX 歷史行情（請先補齊行情再建立 Paper 帳本）",
+            "needs_market_data": True,
+            "market_incomplete": True,
+            "market_incomplete_notice": _NEED_MARKET_DATA_NOTICE,
+            "legacy_synthetic_book": False,
+            "legacy_synthetic_notice": "",
+            "account": {
+                "acct_lv": cfg.acct_lv,
+                "td_mode": cfg.td_mode,
+                "preset_id": cfg.preset_id,
+                "total_equity_usdt": "0.00",
+                "initial_capital_usdt": "0.00",
+                "total_pnl_usdt": "0.00",
+                "total_pnl_pct": "0.00",
+                "day_baseline_usdt": "0.00",
+                "day_pnl_usdt": "0.00",
+                "day_pnl_pct": "0.00",
+                "soft_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
+                "hard_daily_loss_pct": str(cfg.hard_daily_loss_pct),
+                "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
+                "soft_latched": False,
+                "hard_latched": False,
+                "disaster_latched": False,
+                "killed": False,
+                "external_kill_switch_engaged": ext_kill,
+                "pause_new_entries": cfg.pause_new_entries,
+                "contract_leverage": str(cfg.contract_leverage),
+                "directional_multiplier": str(cfg.directional_multiplier),
+                "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
+            },
+            "pools": {
+                "carry_spot_pct": str(cfg.carry_spot_pct),
+                "reserve_pct": str(cfg.reserve_pct),
+                "usdt_pool_pct": str(HUNDRED - cfg.carry_spot_pct - cfg.reserve_pct),
+                "carry_equity_usdt": "0.00",
+                "carry_budget_usdt": "0.00",
+                "carry_free_cash_usdt": "0.00",
+                "carry_spot_value_usdt": "0.00",
+                "carry_swap_margin_usdt": "0.00",
+                "directional_equity_usdt": "0.00",
+                "directional_budget_usdt": "0.00",
+                "directional_free_cash_usdt": "0.00",
+                "directional_swap_margin_usdt": "0.00",
+                "reserve_cash_usdt": "0.00",
+                "reserve_budget_usdt": "0.00",
+            },
+            "reconcile": {
+                "reconciled": True,
+                "checked_at_utc": _now_utc_iso(),
+                "max_qty_drift": "0",
+                "fee_drift_usdt": "0",
+                "funding_drift_usdt": "0",
+                "mismatches": [],
+            },
+            "strategies": [
+                {
+                    "strategy_id": sid,
+                    "label": STRATEGY_LABELS[sid],
+                    "pool": "套利疊加" if sid == "carry_3_spot_swap" else "全倉方向",
+                    "enabled": bool(cfg.strategy_enabled.get(sid, True)),
+                    "open_legs": 0,
+                    "gross_notional_usdt": "0.00",
+                    "unrealized_pnl_usdt": "0.00",
+                    "realized_pnl_usdt": "0.00",
+                    "funding_pnl_usdt": "0.00",
+                    "fees_paid_usdt": "0.0000",
+                    "net_pnl_usdt": "0.00",
+                }
+                for sid in STRATEGY_IDS
+            ],
+            "equity_curve": [],
+            "recent_events": [],
+        }
+
     def get_overview(self) -> dict[str, Any]:
+        if not self.ensure_book_ready():
+            return self._missing_data_overview()
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            as_of_utc, idx, max_idx, prices, _ = self._resolve_view_market(conn)
+            is_legacy_synth, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                idx = int(self._kv_get(conn, "bar_index", 0) or 0)
+                max_idx = idx
+                as_of_utc = self._last_curve_date(conn)
+                prices: dict[str, Decimal] = {}
+            else:
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                snap = self.market_store.snapshot_at(idx)
+                max_idx = snap["max_bar_index"]
+                as_of_utc = snap["as_of_utc"]
+                prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
             baseline = D(self._kv_get(conn, "day_baseline_equity", str(cfg.total_capital_usdt)))
             day_pnl = pools["total_equity"] - baseline
@@ -1852,7 +1793,7 @@ class LitePaperEngine:
             ]
 
             killed = bool(self._kv_get(conn, "killed", False))
-            run_state = "killed" if killed else ("paused" if self._market_incomplete else self._kv_get(conn, "run_state", "ready"))
+            run_state = "killed" if killed else ("paused" if is_incomplete else self._kv_get(conn, "run_state", "ready"))
             return {
                 "mode": "paper",
                 "zero_key_ready": True,
@@ -1861,17 +1802,20 @@ class LitePaperEngine:
                 "as_of_utc": as_of_utc,
                 "bar_index": idx,
                 "max_bar_index": max_idx,
-                "can_step_forward": (not self._market_incomplete) and (
+                "can_step_forward": (not is_incomplete) and (
                     idx < max_idx or int(self._kv_get(conn, "step_count", 0)) == 0
                 ),
-                "data_source": "okx_local_archive_incomplete" if self._market_incomplete else self.market_store.source,
+                "data_source": "okx_local_archive_incomplete" if is_incomplete else self.market_store.source,
                 "data_source_label": (
                     "本機 OKX 真實歷史行情不完整（已暫停推進與開新倉，補齊後自動恢復）"
-                    if self._market_incomplete
+                    if is_incomplete
                     else self.market_store.source_label
                 ),
-                "market_incomplete": self._market_incomplete,
-                "market_incomplete_notice": _MARKET_INCOMPLETE_NOTICE if self._market_incomplete else "",
+                "needs_market_data": False,
+                "market_incomplete": is_incomplete,
+                "market_incomplete_notice": _MARKET_INCOMPLETE_NOTICE if is_incomplete else "",
+                "legacy_synthetic_book": is_legacy_synth,
+                "legacy_synthetic_notice": _LEGACY_SYNTHETIC_NOTICE if is_legacy_synth else "",
                 "account": {
                     "acct_lv": cfg.acct_lv,
                     "td_mode": cfg.td_mode,
@@ -1919,9 +1863,48 @@ class LitePaperEngine:
             }
 
     def get_trading_view(self) -> dict[str, Any]:
+        if not self.ensure_book_ready():
+            cfg = LitePortfolioConfig()
+            return {
+                "as_of_utc": "",
+                "run_state": "ready",
+                "pause_new_entries": cfg.pause_new_entries,
+                "needs_market_data": True,
+                "market_incomplete": True,
+                "market_incomplete_notice": _NEED_MARKET_DATA_NOTICE,
+                "legacy_synthetic_book": False,
+                "legacy_synthetic_notice": "",
+                "killed": False,
+                "open_orders_count": 0,
+                "reconcile": {
+                    "reconciled": True,
+                    "checked_at_utc": _now_utc_iso(),
+                    "max_qty_drift": "0",
+                    "fee_drift_usdt": "0",
+                    "funding_drift_usdt": "0",
+                    "mismatches": [],
+                },
+                "reconcile_rows": [],
+                "carry_pairs": [],
+                "strategy_enabled": dict(cfg.strategy_enabled),
+                "orders": [],
+                "fills": [],
+                "fundings": [],
+                "events": [],
+            }
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            as_of_utc, _, _, prices, funding_30d_pct = self._resolve_view_market(conn)
+            is_legacy_synth, is_incomplete = self._book_market_flags(conn)
+            if is_incomplete:
+                as_of_utc = self._last_curve_date(conn)
+                prices: dict[str, Decimal] = {}
+                funding_30d_pct: dict[str, Decimal] = {}
+            else:
+                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                snap = self.market_store.snapshot_at(idx)
+                as_of_utc = snap["as_of_utc"]
+                prices = snap["latest_prices"]
+                funding_30d_pct = snap["funding_30d_pct"]
             rec = self._reconcile_conn(conn)
 
             v_by_inst: dict[str, list[dict[str, Any]]] = {}
@@ -1981,8 +1964,8 @@ class LitePaperEngine:
                 ).fetchone()
                 sp_q = D(sp_r["qty"]) if sp_r else ZERO
                 sw_q = D(sw_r["qty"]) if sw_r else ZERO
-                px_sp = prices.get(sp, ZERO)
-                px_sw = prices.get(sw, ZERO)
+                px_sp = prices.get(sp, D(sp_r["avg_entry_px"]) if sp_r else ZERO)
+                px_sw = prices.get(sw, D(sw_r["avg_entry_px"]) if sw_r else ZERO)
                 sw_entry = D(sw_r["avg_entry_px"]) if sw_r and D(sw_r["avg_entry_px"]) > ZERO else px_sw
                 imbalance_qty = sp_q + sw_q
                 imbalance_usdt = imbalance_qty * px_sp
@@ -2020,13 +2003,16 @@ class LitePaperEngine:
             ]
 
             killed = bool(self._kv_get(conn, "killed", False))
-            run_state = "killed" if killed else ("paused" if self._market_incomplete else self._kv_get(conn, "run_state", "ready"))
+            run_state = "killed" if killed else ("paused" if is_incomplete else self._kv_get(conn, "run_state", "ready"))
             return {
                 "as_of_utc": as_of_utc,
                 "run_state": run_state,
                 "pause_new_entries": cfg.pause_new_entries,
-                "market_incomplete": self._market_incomplete,
-                "market_incomplete_notice": _MARKET_INCOMPLETE_NOTICE if self._market_incomplete else "",
+                "needs_market_data": False,
+                "market_incomplete": is_incomplete,
+                "market_incomplete_notice": _MARKET_INCOMPLETE_NOTICE if is_incomplete else "",
+                "legacy_synthetic_book": is_legacy_synth,
+                "legacy_synthetic_notice": _LEGACY_SYNTHETIC_NOTICE if is_legacy_synth else "",
                 "killed": killed,
                 "open_orders_count": int(self._kv_get(conn, "open_orders_count", 0)),
                 "reconcile": rec,

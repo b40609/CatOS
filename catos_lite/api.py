@@ -865,9 +865,8 @@ def mount_portfolio_routes(
         if req.confirm_text.strip() != "全平模擬盤":
             raise HTTPException(status_code=400, detail="請正確輸入「全平模擬盤」五字確認全平 OKX Demo 全部持倉。")
         with _http_exec("demo_flatten"):
-            c = _ctx()
-            demo_store = c["demo_store"]
-            cfg = c["engine"].get_config()
+            demo_store = runtime.demo_store
+            cfg = runtime.emergency_config()
             try:
                 broker, _ = _connect_demo_from_config()
                 res = flatten_demo_account(broker, demo_store, reason=req.reason)
@@ -1145,9 +1144,8 @@ def mount_portfolio_routes(
         if req.mode not in STOP_MODES:
             raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
         with _http_exec(f"instance_stop:{sid}"):
-            c = _ctx()
-            store = c["demo_store"]
-            instances = load_instances(store, c["engine"].get_config())
+            store = runtime.demo_store
+            instances = load_instances(store, runtime.emergency_config())
             rec = _instance_or_404(instances, sid)
             already_keep = rec.get("state") == "stopped" and rec.get("stop_mode") == "keep"
             if rec.get("state") == "stopped" and not (already_keep and req.mode == "flatten"):

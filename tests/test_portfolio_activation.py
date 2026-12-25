@@ -119,39 +119,38 @@ class ActivationTests(unittest.TestCase):
                 path.write_text("\n".join(rows) + "\n")
                 self.assertEqual(MarketSeriesStore(self.data, require_portfolio=True).source, "synthetic_fallback")
 
-    def test_hot_reload_and_cold_restart_preserve_paper(self):
+    def test_hot_reload_creates_single_paper_book_only_after_archive_is_ready(self):
         client = self.client()
-        client.get("/api/portfolio/health")
-        old = client.app.state.engine
-        self.assertEqual(old.market_store.source, "synthetic_fallback")
-        # Seed a marked spot holding without placing even a Paper order.
-        idx = old.market_store.default_paper_start_index()
-        price = old.market_store.snapshot_at(idx)["latest_prices"]["BTC-USDT"]
-        with old._connect() as db:
-            old._kv_set(db, "usdt_cash_usdt", str(Decimal("1000") - price * Decimal("0.003")))
-            db.execute("INSERT INTO virtual_positions VALUES (?,?,?,?,?,?,?)",
-                       ("carry_3_spot_swap", "BTC-USDT", "0.003", str(price), "0", "0", "0"))
-        before = old.get_overview()
-        original = old.db_path.read_bytes()
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "synthetic_fallback")
+        ov_before = client.get("/api/portfolio/overview").json()
+        self.assertTrue(ov_before["needs_market_data"])
+        self.assertFalse(ov_before["can_step_forward"])
+        self.assertEqual(ov_before["equity_curve"], [])
+        self.assertFalse((self.work / "lite_paper.sqlite3").exists())
+        self.assertEqual(client.post("/api/portfolio/paper/step", json={"advance_days": 1}).status_code, 409)
+        self.assertFalse((self.work / "lite_paper.sqlite3").exists())
+
         archive(self.data)
         hot = client.post(BASE + "preview", json={}).json()
-        cold = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data))
-        after = cold.get_overview()
-        self.assertEqual((hot["data_source"], cold.db_path == old.db_path,
-                          after["account"]["total_equity_usdt"]),
-                         ("okx_local_archive", False, "1000.00"), before["as_of_utc"] + " -> " + after["as_of_utc"])
+        self.assertEqual(hot["data_source"], "okx_local_archive")
         self.assertFalse(hot["errors"])
+        self.assertTrue((self.work / "lite_paper.sqlite3").is_file())
+        cold = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        after = cold.get_overview()
+        self.assertFalse(after["needs_market_data"])
+        self.assertEqual(after["account"]["total_equity_usdt"], "1000.00")
+        self.assertEqual(cold.db_path, self.work / "lite_paper.sqlite3")
         self.assertEqual(client.app.state.engine.db_path, cold.db_path)
-        self.assertEqual(old.db_path.read_bytes(), original)
 
-    def test_rolling_window_reopens_by_date(self):
+    def test_reopen_same_single_book_after_archive_update(self):
         archive(self.data)
-        first = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data))
-        before = first.get_overview()
+        first = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        self.assertTrue(first.apply_config({"disaster_daily_loss_pct": "10.0", "hard_daily_loss_pct": "15.0"})["applied"])
         archive(self.data, days=409)
-        reopened = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data))
+        reopened = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
         self.assertEqual(first.db_path, reopened.db_path)
-        self.assertEqual(before["as_of_utc"], reopened.get_overview()["as_of_utc"])
+        self.assertEqual(reopened.db_path.name, "lite_paper.sqlite3")
+        self.assertEqual(reopened.get_config().hard_daily_loss_pct, Decimal("15.0"))
 
     def test_auth_failure_never_persists_pending(self):
         archive(self.data)
@@ -213,14 +212,26 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(client.post(BASE + "start", json={}).status_code, 422)
         self.assertFalse(self.sender.requests)
 
-    def test_disjoint_dates_get_separate_book_without_changing_original(self):
-        archive(self.data, end=TODAY - 900 * DAY_MS)
-        first = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data))
-        original = first.db_path.read_bytes()
+    def test_legacy_synthetic_book_preserved_with_notice_without_switching_files(self):
+        # Seed a main-style existing book whose init audit event came from synthetic_fallback.
         archive(self.data)
-        second = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data))
-        self.assertNotEqual(first.db_path, second.db_path)
-        self.assertEqual(first.db_path.read_bytes(), original)
+        eng = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        with eng._connect() as conn:
+            conn.execute(
+                "UPDATE audit_events SET detail_json = ? WHERE category = 'init'",
+                (json.dumps({"source": "synthetic_fallback", "as_of_utc": "2026-10-01"}),),
+            )
+        reopened = LitePaperEngine(
+            work_dir=self.work,
+            market_store=MarketSeriesStore(self.root / "missing-archive", require_portfolio=True),
+        )
+        self.assertEqual(reopened.db_path, self.work / "lite_paper.sqlite3")
+        self.assertEqual(list(self.work.glob("lite_paper*.sqlite3")), [self.work / "lite_paper.sqlite3"])
+        ov = reopened.get_overview()
+        self.assertTrue(ov["legacy_synthetic_book"])
+        self.assertIn("合成樣本", ov["legacy_synthetic_notice"])
+        self.assertFalse(ov["needs_market_data"])
+        self.assertEqual(ov["account"]["total_equity_usdt"], "1000.00")
 
     def test_legacy_failed_first_start_does_not_revive_after_key_repair(self):
         archive(self.data)
