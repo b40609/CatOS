@@ -283,7 +283,15 @@ def fetch_funding_full(
 ) -> list[tuple[int, str, str]]:
     """Fetch 5y monthly funding ZIPs via market-data-history plus recent funding-rate-history."""
     family = inst_id.rsplit("-", 1)[0]
-    merged: dict[int, tuple[str, str]] = {}
+    hour_ms = BAR_MS["1H"]
+    merged: dict[int, tuple[tuple[int, int, int], int, str, str]] = {}
+
+    def _put(raw_ms: int, rate: str, source: str) -> None:
+        slot_ms = (raw_ms + hour_ms // 2) // hour_ms * hour_ms
+        rank = (1 if source == "funding_history_api" else 0, -abs(raw_ms - slot_ms), raw_ms)
+        prev = merged.get(slot_ms)
+        if prev is None or rank >= prev[0]:
+            merged[slot_ms] = (rank, raw_ms, rate, source)
 
     # Query market-data-history in 240-day chunks (OKX code 50077 limits range <= 10 months).
     chunk_ms = 240 * DAY_MS
@@ -320,7 +328,7 @@ def fetch_funding_full(
                         raise
                     for ms, rate in _parse_zip_funding(zip_bytes, inst_id):
                         if start_ms <= ms < end_ms:
-                            merged[ms] = (rate, "monthly_zip")
+                            _put(ms, rate, "monthly_zip")
         cur = nxt
 
     # Overlay recent realized funding from public/funding-rate-history (~90 days)
@@ -337,10 +345,10 @@ def fetch_funding_full(
                 continue
             rate_raw = item.get("realizedRate") or item.get("fundingRate")
             rate = _valid_rate(str(rate_raw), "realized_funding_rate")
-            merged[ms] = (rate, "funding_history_api")
+            _put(ms, rate, "funding_history_api")
         cursor = times[-1]
 
-    return [(ms, merged[ms][0], merged[ms][1]) for ms in sorted(merged)]
+    return [(raw_ms, rate, source) for _, (_, raw_ms, rate, source) in sorted(merged.items())]
 
 
 def verify_existing_dir(inst_dir: Path, expected_end_ms: int) -> bool:

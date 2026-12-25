@@ -117,7 +117,7 @@ class ActivationTests(unittest.TestCase):
                 else:
                     rows = rows[:1]
                 path.write_text("\n".join(rows) + "\n")
-                self.assertEqual(MarketSeriesStore(self.data).source, "synthetic_fallback")
+                self.assertEqual(MarketSeriesStore(self.data, require_portfolio=True).source, "synthetic_fallback")
 
     def test_hot_reload_and_cold_restart_preserve_paper(self):
         client = self.client()

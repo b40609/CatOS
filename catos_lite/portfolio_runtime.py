@@ -73,7 +73,7 @@ from .okx_demo_broker import (
     ensure_hard_kill_switch,
     refresh_market_snapshot_from_okx,
 )
-from .okx_demo_reconcile import reconcile_unresolved_demo_orders
+from .okx_demo_reconcile import account_config_blockers, reconcile_unresolved_demo_orders
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
 from .reconciler import is_kill_switch_engaged
 from .strategy_approval import StrategyApprovalLedger
@@ -287,37 +287,67 @@ class PortfolioRuntime:
 
     def activation_check(
         self, instances: dict[str, dict[str, Any]], sid: str, alloc: Decimal, mult: Decimal,
-        *, preview: bool = False, broker: Any = None,
+        *, preview: bool = False, broker: Any = None, refreshed_snap: dict[str, Any] | None = None,
     ) -> ActivationCheck:
-        """One gate for preview, intent commit and recovery. Preview never calls OKX."""
+        """One gate for preview, intent commit and recovery.
+
+        Preview checks only local archive integrity (never calls OKX). Activation and recovery
+        verify OKX credentials and account mode first, backfill closed 1Dutc bars via
+        ``latest_market_snap``, and check signal freshness / XSMOM monotonicity last.
+        """
         ctx = self.ctx()
         market = ctx["market_store"]
         store = ctx["demo_store"]
-        snap = market.snapshot_at(len(market.common_days) - 1)
+        xsmom_state = store.kv_get(XSMOM_KV)
+        snap = refreshed_snap or market.snapshot_at(len(market.common_days) - 1)
         errors = validate_params(instances, sid, alloc, mult)
-        fresh, reason = odb.check_market_signal_freshness(snap)
-        stale = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
-        if not fresh:
-            errors.append(reason)
-        elif stale:
-            errors.append("本機行情早於上次調倉的訊號日，請補齊歷史行情後重新預覽。")
+        integrity_ok, integrity_reason = odb.check_market_signal_freshness(snap, max_stale_days=10**9)
+        if not integrity_ok:
+            errors.append(integrity_reason)
+        stale = stale_signal_reason(xsmom_state, snap)
         missing = sid == "carry_3_spot_swap" and spot_permission_missing(store)
         if missing:
             errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），請先開通現貨權限再啟用收租。")
-        if not errors and not preview and broker is None:
+        if preview or errors:
+            return ActivationCheck(snap, errors, missing, stale, broker)
+        if broker is None:
             try:
                 # Signed GET account/config only. Do not persist the intent before this succeeds.
-                broker, _ = self.connect_demo()
+                broker, conn_info = self.connect_demo()
             except DemoBrokerError as exc:
                 code = f"（OKX {exc.code}）" if isinstance(exc, odb.OkxDemoApiError) else ""
                 errors.append(f"無法驗證 OKX 模擬盤金鑰{code}，請檢查金鑰檔與連線後重新啟用。")
+                return ActivationCheck(snap, errors, missing, stale, broker)
+            acct_cfg = conn_info.get("account_config") if isinstance(conn_info, dict) else None
+            if isinstance(acct_cfg, dict):
+                errors.extend(account_config_blockers(acct_cfg))
+                if errors:
+                    return ActivationCheck(snap, errors, missing, stale, broker)
+        if refreshed_snap is None:
+            try:
+                snap = self.latest_market_snap(broker, xsmom_state=xsmom_state)
+            except DemoBrokerError as exc:
+                errors.append(f"線上補齊 OKX 日線失敗：{exc}")
+                return ActivationCheck(snap, errors, missing, stale, broker)
+        fresh, reason = odb.check_market_signal_freshness(snap)
+        stale = stale_signal_reason(xsmom_state, snap)
+        if not fresh:
+            errors.append(reason)
+        elif stale:
+            errors.append("本機行情早於上次調倉的訊號日，請補齊歷史行情後重新啟用。")
         return ActivationCheck(snap, errors, missing, stale, broker)
 
-    def latest_market_snap(self, broker: Any) -> dict[str, Any]:
+    def latest_market_snap(self, broker: Any, *, xsmom_state: dict[str, Any] | None = None) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
-        if self.demo_sender is None and market_store.source == "okx_local_archive":
+        local_snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+        if market_store.source != "okx_local_archive":
+            return local_snap
+        if self.demo_sender is None:
             return refresh_market_snapshot_from_okx(broker, market_store)
-        return market_store.snapshot_at(len(market_store.common_days) - 1)
+        fresh, _ = odb.check_market_signal_freshness(local_snap)
+        if fresh and stale_signal_reason(xsmom_state, local_snap) is None:
+            return local_snap
+        return refresh_market_snapshot_from_okx(broker, market_store)
 
     def refresh_account(self, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
         """Read the live account (no lock: GETs only), then write it back inside the exec lock.
@@ -458,6 +488,7 @@ class PortfolioRuntime:
         request_entries: list[dict[str, Any]] | None = None,
         include_pending: bool = False,
         verified_broker: Any = None,
+        verified_snap: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock).
 
@@ -480,12 +511,14 @@ class PortfolioRuntime:
                         "executed_orders": [], "entries": request_entries,
                     }
             broker = verified_broker
+            snap = verified_snap
             if not dry_run and not _emergency_pending(store, self.resolve_ks()):
                 for sid, rec in instances.items():
                     if rec.get("state") != "running" or not rec.get("pending_run") or not rec.get("awaiting_activation"):
                         continue
                     check = self.activation_check(
-                        instances, sid, Decimal(rec["alloc_pct"]), Decimal(rec["multiplier"]), broker=broker,
+                        instances, sid, Decimal(rec["alloc_pct"]), Decimal(rec["multiplier"]),
+                        broker=broker, refreshed_snap=snap,
                     )
                     if not check.can_enable:
                         # Revoke only this unexecuted intent. Never drop existing shares or a pending exit.
@@ -496,6 +529,7 @@ class PortfolioRuntime:
                         self.cancel_run_request(sid, instances=instances)
                         raise DemoBrokerError(msg)
                     broker = check.broker
+                    snap = check.snap
                 # Clear markers only after every pending activation has passed. A failed
                 # sibling must not commit the removal of another strategy's recovery check.
                 for rec in instances.values():
@@ -504,7 +538,8 @@ class PortfolioRuntime:
             try:
                 if broker is None:
                     broker, _ = self.connect_demo()
-                snap = self.latest_market_snap(broker)
+                if snap is None:
+                    snap = self.latest_market_snap(broker, xsmom_state=store.kv_get(XSMOM_KV))
             except DemoBrokerError as exc:
                 if not dry_run:
                     record_failure(instances, str(exc), trigger=trigger)

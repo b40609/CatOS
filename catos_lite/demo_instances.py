@@ -229,7 +229,7 @@ def _restore_instances(raw: dict[str, dict[str, Any]], config: LitePortfolioConf
             if not last:
                 rec["awaiting_activation"] = True
             elif (last.get("trigger") in ("start", "pending_retry", "daily") and last.get("ok") is False
-                  and any(token in str(last.get("error")) for token in ("金鑰", "50111", "synthetic_fallback"))):
+                  and any(token in str(last.get("error")) for token in ("金鑰", "50111", "synthetic_fallback", "acctLv", "net_mode"))):
                 rec.update(state="stopped", pending_run=False)
     return raw
 

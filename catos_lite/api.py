@@ -568,9 +568,11 @@ def mount_portfolio_routes(
     def _now_iso() -> str:
         return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _run_after_change(trigger: str, broker: Any = None) -> dict[str, Any]:
+    def _run_after_change(trigger: str, broker: Any = None, snap: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
-            res = runtime.instances_rebalance(trigger, wait=http_wait, verified_broker=broker)
+            res = runtime.instances_rebalance(
+                trigger, wait=http_wait, verified_broker=broker, verified_snap=snap,
+            )
             return {"ok": bool(res.get("ok")), "rebalance": res}
         except DemoBrokerError as exc:
             return {"ok": False, "error": str(exc)}
@@ -1091,7 +1093,7 @@ def mount_portfolio_routes(
             )
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("start", check.broker)
+            return _run_after_change("start", check.broker, check.snap)
 
     @router.post("/instances/{sid}/pause")
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
@@ -1132,7 +1134,7 @@ def mount_portfolio_routes(
             store.log_event("info", f"繼續策略：{STRATEGY_LABELS.get(sid, sid)}", {})
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("resume", check.broker)
+            return _run_after_change("resume", check.broker, check.snap)
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:

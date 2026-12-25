@@ -64,6 +64,11 @@ def _quant(val: Decimal, places: str = "0.00000001") -> Decimal:
         return val.quantize(D(places), rounding=ROUND_HALF_EVEN)
 
 
+def _funding_row_rank(raw_ms: int, slot_ms: int, source: str) -> tuple[int, int, int]:
+    """Deterministic tie-breaker when OKX ZIP and funding-rate-history overlap with ms jitter."""
+    return (1 if source == "funding_history_api" else 0, -abs(raw_ms - slot_ms), raw_ms)
+
+
 class MarketSeriesStore:
     """Loads real OKX local archive or deterministic built-in 420-day fallback for zero-download start."""
 
@@ -97,21 +102,27 @@ class MarketSeriesStore:
     def _load(self, require_portfolio: bool) -> None:
         self.signature = self.archive_signature(self.data_dir)
         if self.data_dir:
-            try:
-                if None not in self.signature:
+            if None not in self.signature:
+                try:
                     self._load_okx_archive(self.data_dir)
-                elif not require_portfolio and not all(
-                    (self.data_dir / f"{coin}-USDT" / "candles_4h.csv").is_file() for coin in CARRY_3_COINS
-                ):
+                except (OSError, ValueError, KeyError, TypeError, InvalidOperation, csv.Error):
+                    # A file being written or a malformed row is never a tradable portfolio archive.
+                    self.daily_bars = {}
+                    self.spot_closes = {}
+                    self.daily_funding_by_coin = {}
+                    self.common_days = []
+            if not self.common_days and not require_portfolio:
+                try:
                     self._load_swap_series(self.data_dir)
-            except (OSError, ValueError, KeyError, TypeError, InvalidOperation, csv.Error):
-                # A file being written or a malformed row is never a tradable archive.
-                pass
-            else:
-                if len(self.common_days) >= 380 and self.signature == self.archive_signature(self.data_dir):
-                    self.source = "okx_local_archive"
-                    self.source_label = "本機 OKX 真實歷史歸檔 (data/okx/btcdom-research)"
-                    return
+                except (OSError, ValueError, KeyError, TypeError, InvalidOperation, csv.Error):
+                    self.daily_bars = {}
+                    self.spot_closes = {}
+                    self.daily_funding_by_coin = {}
+                    self.common_days = []
+            if len(self.common_days) >= 380 and self.signature == self.archive_signature(self.data_dir):
+                self.source = "okx_local_archive"
+                self.source_label = "本機 OKX 真實歷史歸檔 (data/okx/btcdom-research)"
+                return
         self._build_synthetic_fallback()
 
     def _load_swap_series(self, root: Path) -> None:
@@ -164,15 +175,20 @@ class MarketSeriesStore:
         funding = {}
         hour = 3_600_000
         for sym in ALL_10_SWAPS:
-            rates = {}
+            chosen: dict[int, tuple[tuple[int, int, int], Decimal]] = {}
             with (root / sym / "funding_full.csv").open("r", encoding="utf-8", newline="") as f:
                 for row in csv.DictReader(f):
+                    raw_ms = int(row["funding_time_ms"])
                     # Same settlement jitter tolerance as tools/shadow_archive_update.py.
-                    ms = (int(row["funding_time_ms"]) + hour // 2) // hour * hour
+                    ms = (raw_ms + hour // 2) // hour * hour
                     rate = D(row["funding_rate"])
-                    if not rate.is_finite() or ms in rates:
+                    if not rate.is_finite():
                         return
-                    rates[ms] = rate
+                    rank = _funding_row_rank(raw_ms, ms, str(row.get("source") or "").strip())
+                    prev = chosen.get(ms)
+                    if prev is None or rank >= prev[0]:
+                        chosen[ms] = (rank, rate)
+            rates = {ms: rate for ms, (_, rate) in chosen.items()}
             if any(t not in rates for t in range(first, last + DAY_MS, 8 * hour)):
                 return
             daily = {}
@@ -311,12 +327,17 @@ class LitePaperEngine:
             path = self.work_dir / f"{stem}{suffix}.sqlite3"
             if not path.exists():
                 return path
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-                conn.row_factory = sqlite3.Row
-                binding = self._kv_get(conn, "paper_market", {})
-                if (binding.get("source") == self.market_store.source
-                        and binding.get("day_ms") in self.market_store.common_days[366:]):
-                    return path
+            try:
+                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    binding = self._kv_get(conn, "paper_market", {})
+                    if (isinstance(binding, dict)
+                            and binding.get("source") == self.market_store.source
+                            and binding.get("day_ms") in self.market_store.common_days[366:]):
+                        return path
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                # 0-byte or unreadable ledger file: keep it intact and advance generation.
+                pass
             generation += 1
 
     def _paper_index(self, conn: sqlite3.Connection) -> int:
@@ -474,11 +495,16 @@ class LitePaperEngine:
                 and re.fullmatch(r"lite_paper(?:_(?:synthetic_fallback|okx_local_archive)(?:_\d+)?)?\.sqlite3", p.name)
             ]
             cfg = LitePortfolioConfig()
-            if previous:
-                old = max(previous, key=lambda p: p.stat().st_mtime_ns)
-                with closing(sqlite3.connect(old.resolve().as_uri() + "?mode=ro", uri=True)) as src:
-                    src.row_factory = sqlite3.Row
-                    cfg = LitePortfolioConfig.from_dict(self._kv_get(src, "config", {}))
+            for old in sorted(previous, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+                try:
+                    with closing(sqlite3.connect(old.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+                        src.row_factory = sqlite3.Row
+                        raw_cfg = self._kv_get(src, "config", None)
+                        if isinstance(raw_cfg, dict) and raw_cfg:
+                            cfg = LitePortfolioConfig.from_dict(raw_cfg)
+                            break
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    continue
             self._reset_conn(conn, cfg)
 
     def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:

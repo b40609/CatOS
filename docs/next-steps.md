@@ -2,7 +2,7 @@
 
 更新：2026-12-25。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
-- **試裝修正 B（草稿 PR #23，待獨立複驗）**。組合預覽、啟用與排程接手共用行情檢查，首次啟用先唯讀驗證模擬盤金鑰。行情補齊後重新整理頁面即可。Paper 依來源分檔、依日期接續，未綁定的舊檔保留。隔離回歸測試 tests/test_portfolio_activation.py 共 12 項在 d4ec0ea3 全敗、修正後全過。前端 138 項、整合 19 項、型別檢查、建置及 activation_browser_test.mjs 桌機與手機寬度通過。未連真實 OKX。
+- **試裝修正 B（草稿 PR #23，待獨立複驗）**。預覽只檢查本機行情完整性；啟用、繼續與排程恢復共用同一閘門，先唯讀驗證金鑰與帳戶模式／權限（`acctLv=2`、`net_mode`、含 `trade`、不含 `withdraw`），再線上補齊已收盤日線並檢驗新鮮度與 XSMOM 單調性；資金費毫秒重複固定擇一，單檔現貨落後不拖垮永續影子跟跑；0-byte Paper 帳本檔容錯且保留原檔；`docs/selfhost-install.md` 同步 `.\start.bat` 與重載說明。隔離回歸測試 `tests/test_portfolio_activation.py`（12 項）與 `tests/test_portfolio_activation_r2.py`（9 項；在 `58ae7490` 上 10 失敗 1 錯誤、修正後 9/9 通過）全過；快測 97 檔 1,347 支、相關 7 支慢測 177 支、前端 138 項、typecheck、build 與 Chromium／WebKit 通過。未動阻擋第 1 項（待 PR #22）、未連真實 OKX。
 
 - **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：
   - 本機模擬跑完卻停在 `recovery_required`：事件迴圈卡住超過 2 秒時，停止逾時會搶在「程序已結束」的通知之前觸發。`catos/worker_host.py` 改成分段等待（合計最多 10 秒），只認真的看到程序結束；`catos/supervisor.py` 收尾時，程序結束沒得到確認、或收尾本身被取消，都會先等進行中的寫入結束，再關帳本和帳戶鎖；停不掉的程序不重等一輪。
