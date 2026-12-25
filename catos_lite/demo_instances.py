@@ -1526,6 +1526,13 @@ def rebalance_instances(
     return res
 
 
+def _hard_latched(store: Any) -> bool:
+    """Include pending and fallback latches even before SQLite has been repaired."""
+    if hasattr(store, "is_hard_latched"):
+        return bool(store.is_hard_latched())
+    return bool(store.kv_get("hard_latched", False))
+
+
 def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
     """Kill-Switch engaged or hard latch set: the run will only flatten (no target is traded)."""
     try:
@@ -1533,9 +1540,7 @@ def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
 
         if is_kill_switch_engaged(kill_switch_path):
             return True
-        if hasattr(store, "is_hard_latched"):
-            return bool(store.is_hard_latched())
-        return bool(store.kv_get("hard_latched", False))
+        return _hard_latched(store)
     except Exception:  # unreadable: treat as emergency so the flatten path decides (fail closed)
         LOG.warning("emergency state unreadable; treating as emergency", exc_info=True)
         return True
@@ -1930,10 +1935,7 @@ class PortfolioScheduler:
                 LOG.warning("kill switch unreadable; treating as engaged", exc_info=True)
                 return "kill_switch_engaged"
         try:
-            st_obj = self.get_store()
-            if hasattr(st_obj, "is_hard_latched") and bool(st_obj.is_hard_latched()):
-                return "hard_daily_loss_latched"
-            if bool(st_obj.kv_get("hard_latched", False)):
+            if _hard_latched(self.get_store()):
                 return "hard_daily_loss_latched"
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             pass
@@ -2027,7 +2029,7 @@ class PortfolioScheduler:
         if self.ensure_hard_kill_switch is not None:
             try:
                 store0 = self.get_store()
-                if bool(store0.kv_get("hard_latched", False)) and not bool(store0.kv_get("hard_ks_engaged", False)):
+                if _hard_latched(store0) and not bool(store0.kv_get("hard_ks_engaged", False)):
                     self.ensure_hard_kill_switch()
             except Exception:
                 LOG.warning("hard latch kill-switch retry failed", exc_info=True)

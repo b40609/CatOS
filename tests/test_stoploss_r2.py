@@ -142,6 +142,32 @@ class StopLossR2(unittest.TestCase):
     def test_monitor_hard_write_error(self):
         self._monitor_fault("8500", hard=True)
 
+    def test_scheduler_retries_failed_switch_with_only_pending_hard_latch(self):
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        with (
+            mock.patch("catos.kill_switch.engage", side_effect=OSError("switch unavailable")) as engage,
+            mock.patch.object(self.store, "persist_reconcile_daily_loss", side_effect=sqlite3.OperationalError("disk")),
+            mock.patch.object(self.store, "write_fallback_latch", return_value=False),
+        ):
+            risk = self.store.get_or_update_risk_state(
+                D("7000"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"), kill_switch_path=self.ks,
+            )
+        engage.assert_called_once()
+        self.assertTrue(risk["hard_latched"])
+        self.assertTrue(self.store.kv_get(odb.HARD_KS_PENDING_KV))
+        self.assertFalse(odb.is_kill_switch_engaged(self.ks))
+        # No running strategies or positions: the retry must not depend on a refresh or a flatten.
+        restarted = DemoExecutionStore(self.store.work_dir)
+        self.assertTrue(restarted.is_hard_latched())
+        scheduler = demo_instances.PortfolioScheduler(
+            work_dir=restarted.work_dir, get_store=lambda: restarted, get_instances=lambda: {},
+            run_rebalance=self.fail, refresh_account=self.fail,
+            ensure_hard_kill_switch=lambda: odb.ensure_hard_kill_switch(restarted, self.ks),
+        )
+        scheduler.tick()
+        self.assertTrue(odb.is_kill_switch_engaged(self.ks))
+        self.assertFalse(restarted.kv_get(odb.HARD_KS_PENDING_KV))
+
     def test_double_write_failure_survives_restart(self):
         self.cfg = replace(self.cfg, disaster_daily_loss_pct=D("10"), hard_daily_loss_pct=D("15"))
         self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("10"))
