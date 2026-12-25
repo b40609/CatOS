@@ -51,6 +51,7 @@ import {
   type StrategyVerifyResponse,
 } from "@/adapters/core-portfolio-adapter";
 import { formatDateTime, formatDecimal, toneOf } from "@/lib/format";
+import { FETCH_MULTI_RESEARCH_CMD } from "@/lib/builder-code";
 import { describeFlattenResult, portfolioPresetName } from "@/lib/portfolio-text";
 import { cn } from "@/lib/utils";
 
@@ -268,10 +269,10 @@ export function CorePortfolioOverviewBand() {
           </div>
         </div>
 
-        {/* 右欄：四大預設實證策略即時拆帳列 */}
+        {/* 右欄：內建四大預設策略即時拆帳列 */}
         <div className="lg:col-span-7 p-4 min-w-0">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
-            <span className="text-xs font-medium text-foreground">預設搭載四大實證策略（4.92 年真實數據驗證）</span>
+            <span className="text-xs font-medium text-foreground">內建四大預設策略（歷史回測不代表未來績效）</span>
             <span className="font-mono text-t1 text-muted-foreground">已推進 {ov.step_count} 步</span>
           </div>
           <div className="divide-y divide-white/[0.05]">
@@ -496,10 +497,10 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
     <div className="mb-4 space-y-3">
       {showConfig && (
       <Panel
-        title="開箱預設四大實證策略與全倉疊加配置"
+        title="內建四大策略與全倉疊加配置"
         meta={
           <span className="font-mono text-t1 text-primary">
-            4.92 年 OKX 真實歷史驗證 · 預設即啟用 · 免金鑰 Paper 與 OKX 模擬盤共用
+            內建四大預設策略 · 免金鑰 Paper 與 OKX 模擬盤共用（歷史回測僅供參考）
           </span>
         }
       >
@@ -966,7 +967,7 @@ function DemoRunStatus({ hist }: { hist: PortfolioDemoLedger | null }) {
     <div className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 text-xs">
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="text-sm font-semibold text-foreground">運行狀態</span>
-        <span className="text-warn">不會自動調倉：每天要自己按一次「預覽 → 確認送單」</span>
+        <span className="text-muted-foreground">已啟用的策略會依排程每日 08:05（台北時間）自動調倉；下方可手動預檢與調倉</span>
       </div>
       <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
         <HairlineRow label="上次送單（台北）" value={lastTs ? formatDateTime(Date.parse(lastTs)) : "還沒送過"} />
@@ -1918,6 +1919,37 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
   const [busy, setBusy] = useState(false);
   const [btRes, setBtRes] = useState<PortfolioBacktestResponse | null>(null);
   const [optRes, setOptRes] = useState<PortfolioOptimizeResponse | null>(null);
+  const [marketSource, setMarketSource] = useState<{
+    data_source: string;
+    data_source_label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    corePortfolioApi
+      .health(ac.signal)
+      .then((res) => {
+        if (res?.data_source || res?.data_source_label) {
+          setMarketSource({
+            data_source: res.data_source ?? "",
+            data_source_label: res.data_source_label ?? "",
+          });
+        }
+      })
+      .catch(() => {
+        // 離線或後端尚未就緒時略過，待執行結果回傳再更新來源標籤
+      });
+    return () => ac.abort();
+  }, []);
+
+  const activeDataSource =
+    (mode === "backtest" ? btRes?.data_source : optRes?.data_source) ??
+    marketSource?.data_source ??
+    "";
+  const activeDataSourceLabel =
+    (mode === "backtest" ? btRes?.data_source_label : optRes?.data_source_label) ??
+    marketSource?.data_source_label ??
+    "";
 
   const handleRunBacktest = async () => {
     setBusy(true);
@@ -1976,15 +2008,32 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
       <Panel
         title={
           mode === "backtest"
-            ? "開箱預設四大策略 · 70/30 樣本內外純 Decimal 快速回測"
-            : "開箱預設四大策略 · 3×3 參數鄰近高原穩健度優化（防尖峰過擬合）"
+            ? "內建四大策略 · 70/30 樣本內外純 Decimal 快速回測"
+            : "內建四大策略 · 3×3 參數鄰近高原穩健度優化（防尖峰過擬合）"
         }
         meta={
           <span className="font-mono text-t1 text-primary">
-            與全倉執行引擎共用同一套 Decimal 算術與真實資金費資料
+            與全倉執行引擎共用同一套 Decimal 算術
+            {activeDataSourceLabel ? ` · 資料來源：${activeDataSourceLabel}` : ""}
           </span>
         }
       >
+        {activeDataSource === "synthetic_fallback" && (
+          <div
+            data-testid="portfolio-synthetic-data-banner"
+            className="mb-3 space-y-1 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2 text-xs leading-relaxed text-foreground"
+          >
+            <div className="font-semibold text-warn">
+              目前使用內建合成體驗樣本（{activeDataSourceLabel || "synthetic_fallback"}）
+            </div>
+            <p className="text-muted-foreground">
+              本機尚未補齊 OKX 歷史行情，目前回測與優化結果僅供功能體驗，不代表真實市場績效；OKX 模擬盤組合也會擋下啟用。請先在終端機執行：
+            </p>
+            <code className="block rounded-lg bg-black/35 px-2.5 py-1.5 font-mono text-t1 text-foreground break-all select-all">
+              {FETCH_MULTI_RESEARCH_CMD}
+            </code>
+          </div>
+        )}
         <div className="flex flex-wrap items-end gap-2.5">
           <div className="space-y-1 min-w-[14rem] flex-1">
             <span className="block text-t2 text-muted-foreground">選擇開箱預設策略</span>
@@ -2061,6 +2110,9 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
               <div className="text-xs font-semibold text-foreground pb-1">
                 {btRes.strategy_label} · {safeText(btRes.period)}
               </div>
+              <div className="text-t1 text-muted-foreground pb-1">
+                資料來源：{safeText(btRes.data_source_label)}
+              </div>
               <HairlineRow
                 label="期末淨值 / 總報酬率"
                 value={`$${safeText(btRes.metrics.final_equity_usdt)}（${safeText(btRes.metrics.total_return_pct)}%）`}
@@ -2123,6 +2175,9 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <span className="font-semibold text-foreground">{optRes.strategy_label}</span>
+                <span className="ml-2 font-mono text-t1 text-muted-foreground">
+                  資料來源：{safeText(optRes.data_source_label)}
+                </span>
                 <span className="ml-2 text-muted-foreground">{safeText(optRes.verdict_note)}</span>
               </div>
               {Object.keys(optRes.draft_patch).length > 0 && (

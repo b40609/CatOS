@@ -39,7 +39,7 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
     src_note = (
         "一手實測報告 (reports/full-matrix-20261202/*.json, 2026-12-02)"
         if has_local_reports
-        else "2026-12-02 OKX 真實 5 年歷史研究實證摘要（本機尚未下載大報告檔）"
+        else "2026-12-02 OKX 歷史回測摘要（本機尚未下載完整報告檔，不代表未來績效）"
     )
 
     # Pull live numbers from local reports when present, fall back to verified 2026-12-02 report values
@@ -64,11 +64,11 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
             "title": STRATEGY_LABELS["carry_3_spot_swap"],
             "pool": "套利疊加腿（預設 20% 總資金）",
             "exec_mode": "MAKER_CHASE",
-            "period": "2022-01 至 2026-11（4.92 年 1,795 天實證；含 LUNA / 3AC / FTX / XRP 暴漲日）",
+            "period": "2022-01 至 2026-11（4.92 年 1,795 天歷史回測；含 LUNA / 3AC / FTX / XRP 暴漲日）",
             "backtest_capital": "任意本金百分比制（20% 買現貨＋等額全倉永續空單，與 80% USDT 全倉活水池疊加）",
             "cost_model": "OKX LV1 現貨 Maker 8 bps / 合約 Maker 2 bps / Taker 追單 5 bps + 2 bps 滑價 + 真實歷史資金費",
             "return_4y": carry_4y,
-            "cagr_4y": "+7.50%（全倉疊加模式無需為空單額外鎖死 40% 資金，直接替組合添穩定現金流）",
+            "cagr_4y": "+7.50%（全倉疊加模式無需為空單額外鎖死 40% 資金；歷史回測不代表未來績效）",
             "mdd": carry_mdd,
             "sharpe": carry_sharpe,
             "oos_note": carry_oos,
@@ -80,7 +80,7 @@ def load_strategy_history_cards(project_root: Path) -> list[dict[str, Any]]:
             "title": STRATEGY_LABELS["core_tsmom_1d"],
             "pool": "全倉方向三核（權重 34%）",
             "exec_mode": "MAKER_CHASE",
-            "period": "2023-01 至 2026-12（4 年，366 日預熱；4.92 年聯測驗證）",
+            "period": "2023-01 至 2026-12（4 年，366 日預熱；歷史回測）",
             "backtest_capital": "任意本金百分比制（策略內建 0.45x 波動縮放，組合倍率預設 1.0x、可自行調整，單幣淨上限 20%）",
             "cost_model": "OKX LV1 Maker 2 bps / Taker 5 bps + 滑價 + 真實歷史資金費",
             "return_4y": "+69.28%",

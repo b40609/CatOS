@@ -55,6 +55,11 @@ ACCOUNTING_CTX.traps[FloatOperation] = True
 
 PORTFOLIO_CREDENTIALS_ENV = "CATOS_PORTFOLIO_DEMO_CREDENTIALS"
 CREDENTIALS_ENV = "CATOS_OKX_DEMO_CREDENTIALS"
+FETCH_MULTI_RESEARCH_CMD = (
+    ".venv\\Scripts\\python.exe -B tools\\fetch_okx_multi_research.py "
+    "--output-dir data\\okx\\btcdom-research --days 1825 "
+    "--spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume"
+)
 MIN_INTERVAL_S = 0.25
 TIMEOUT_S = 12.0
 ALGO_ORDER_TYPES = ("conditional", "oco", "trigger", "move_order_stop")

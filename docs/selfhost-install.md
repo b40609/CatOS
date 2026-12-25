@@ -131,3 +131,28 @@ CatOS 不會去讀桌面上的金鑰檔（2026-12-22 起；之前會回退讀桌
 - **切日與調倉維持固定台北時間 UTC+8（盤點 #11，2026-12-10 定案）。** 日損的切日（00:00）與組合每日調倉（08:05）固定用台北時間（改切日時區屬風控語意變更，維持不變）。在其他時區可以照常使用，介面與紀錄裡的「每日」請自己換算。
 - **一台電腦一個使用者、一組金鑰。** 帳本、核准紀錄與 Kill-Switch 都是單一份，沒有多帳號。
 - **介面偏好存在瀏覽器裡。** 主題、版面與追蹤清單換瀏覽器或清除網站資料後要重設。
+
+## 如何更新
+
+1. 先停止正在運行的單幣 Bot 或組合排程，並在 `start.bat` 視窗按 `Ctrl+C` 關閉本機服務。
+2. 備份 `outputs/`（帳本、核准與紀錄）與 `%USERPROFILE%\.catos\`（本機金鑰與帳戶紀錄；不要放進 repo）。
+3. 在專案資料夾更新程式碼並重新啟動：
+
+```bat
+git pull
+start.bat
+```
+
+`start.bat` 會自動核對 `requirements-lock.txt` 與前端 `package-lock.json`，有變動才重新安裝與建置。啟動後可再跑一次自檢確認狀態：
+
+```bat
+.venv\Scripts\python.exe -B tools\selfhost_doctor.py
+```
+
+若策略檔案或部署設定檔有變動，原本的核准紀錄不會沿用，請重新檢視並核准。
+
+## 如何回報問題
+
+- **一般安裝、操作或 Bug 問題**：請在 GitHub Issues 使用 [Bug 回報範本](../.github/ISSUE_TEMPLATE/bug_report.md) 回報，附上 `git rev-parse --short HEAD`、Windows／Python／Node.js 版本、`selfhost_doctor.py` 的輸出摘要（先遮蔽任何個資）與重現步驟。
+- **不要貼出任何 API 金鑰、密碼或帳戶資訊**；若金鑰疑似外洩，請先到 OKX 撤銷。
+- **安全弱點**：請依 [`SECURITY.md`](../SECURITY.md) 私下回報，不要寫在公開 Issue。

@@ -40,7 +40,7 @@ import {
 } from "@/v2/store/v2WorkspaceStore";
 import { useRouter } from "@/lib/router";
 import { formatDateTime, formatDecimal, formatRatioPct } from "@/lib/format";
-import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
+import { BUILDER_CODE_NOTICE, RISK_DISCLOSURE_LINES, RISK_DISCLOSURE_URL } from "@/lib/builder-code";
 import { serviceHost } from "@/lib/service-host";
 import { backendSyncText } from "@/lib/status-truth";
 
@@ -395,7 +395,20 @@ export function SystemSettingsContent({
               </button>
             }
           />
-          <p className="pb-3 text-t2 text-muted-foreground">Builder Code 揭露：{BUILDER_CODE_NOTICE}</p>
+          <p className="pb-2 text-t2 text-muted-foreground">Builder Code 揭露：{BUILDER_CODE_NOTICE}</p>
+          <div className="mb-3 space-y-0.5 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-2 text-t1 leading-relaxed text-muted-foreground">
+            {RISK_DISCLOSURE_LINES.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+            <a
+              href={RISK_DISCLOSURE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block underline underline-offset-2 text-foreground/85 hover:text-foreground"
+            >
+              完整風險說明（docs/risk-disclosure.md）
+            </a>
+          </div>
           {envs.length === 0 ? (
             <p className="py-3 text-t2 text-muted-foreground">
               {data.checking ? "正在檢測本機環境與金鑰檔…" : "尚未取得環境就緒度（確認本機服務正在執行）"}

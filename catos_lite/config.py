@@ -81,7 +81,7 @@ PRESET_PROFILES: dict[str, dict[str, Any]] = {
     },
     "steady": {
         "id": "steady",
-        "label": "穩健複利（2.0x 全倉）",
+        "label": "進階（2.0x 全倉）",
         "summary": "4.92 年 CAGR +22.80% · MDD 22.83% · Sharpe 1.06 · 最低壓測保證金率 75.26x",
         "td_mode": "cross",
         "carry_spot_pct": "10",

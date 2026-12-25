@@ -57,7 +57,7 @@
 
 ## 重現 300 U 反例
 
-資料原件為 [幣本位資料清單](/C:/dev/CatOS/data/okx/coinm-research/coinm_summary.json:5)、[BTC 取得範圍及檔案雜湊](/C:/dev/CatOS/data/okx/coinm-research/BTC-USD-SWAP/manifest.json:10) 與 [現貨資料清單](/C:/dev/CatOS/data/okx/btcdom-research/spot_carry_summary.json:5)。以下程式以唯讀方式驗算本機 CSV 雜湊，並分頁下載 OKX 公開 4H mark。當總資金費或任一幣資金費達 50 U 即停止取樣，避免混入對之後複利規則的猜測。反例採理想成交，不以此證明任一特定帳戶當時能取得該價格與掛單量。
+資料原件為 `data/okx/coinm-research/coinm_summary.json`、`data/okx/coinm-research/BTC-USD-SWAP/manifest.json` 與 `data/okx/btcdom-research/spot_carry_summary.json`。以下程式以唯讀方式驗算本機 CSV 雜湊，並分頁下載 OKX 公開 4H mark。當總資金費或任一幣資金費達 50 U 即停止取樣，避免混入對之後複利規則的猜測。反例採理想成交，不以此證明任一特定帳戶當時能取得該價格與掛單量。
 
 實際輸出（UTC）：
 
@@ -76,7 +76,7 @@ from pathlib import Path
 from time import sleep
 import requests
 
-ROOT = Path("C:/dev/CatOS/data/okx")
+ROOT = Path("data/okx")
 BAR = 4 * 3600 * 1000
 COINS = ("BTC", "DOGE", "LINK")
 def timestamp(s):

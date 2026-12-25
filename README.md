@@ -53,13 +53,19 @@ start.bat
 
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
-### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
+### 內建四大策略與全倉疊加組合（免金鑰體驗）
 
-啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）開箱即預設搭載經 4.92 年 OKX 真實歷史數據驗證的四大策略。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與最高 `5.0x` 的滑桿，OKX 模擬盤的每個策略最高 `3.0x`；倍率越高，回檔也越大）：
+啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）內建四個以 OKX 歷史行情回測的預設策略（歷史回測僅供參考，不代表未來績效）。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與最高 `5.0x` 的滑桿，OKX 模擬盤的每個策略最高 `3.0x`；倍率越高，回檔也越大）：
 
-- **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：預設 `10%` 疊加、`Maker-Chase` 與跳漲成對縮倉保護。
+- **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：`Maker-Chase` 與跳漲成對縮倉保護。
 - **方向三核（共享全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
-- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+- **使用 OKX 模擬盤組合前，先抓取真實歷史行情**：新安裝不含 `data\okx\btcdom-research\`，缺少這份資料時，回測／優化／Paper 會改用內建 420 日合成體驗樣本（介面會標示資料來源），且 **OKX 模擬盤組合會擋下預覽與啟用**。請先執行以下公開資料抓取指令（不用金鑰、不碰帳戶，中斷可重跑續抓）：
+
+```bat
+.venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
+```
+
+- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；補齊上述歷史行情並備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「策略中心」或「OKX 模擬盤」頁預覽並啟用策略。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
 
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 
@@ -96,7 +102,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## v1 範圍
 
-這張表以 2026-11-04 驗收的單策略 v1 為主，後來補上了 OKX 模擬盤與研究的更新。四大策略組合不在表內，見上面的「開箱預設四大實證策略」。
+這張表以 2026-11-04 驗收的單策略 v1 為主，後來補上了 OKX 模擬盤與研究的更新。四大策略組合不在表內，見上面的「內建四大策略與全倉疊加組合」。
 
 | 項目 | v1 實況 |
 | --- | --- |
@@ -365,9 +371,34 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 - 門檻修改與單一 Bot re-arm 的 HTTP。
 - Kill-Switch 在本機模擬不平倉：觸發後所有 run 在下一根 K 線前停止、帳本鎖存，部位留在帳本。OKX 模擬盤會用市價單清倉。
 
+## 如何更新
+
+1. 先停止正在運行的策略 Bot，並在 `start.bat` 的終端機視窗按 `Ctrl+C` 關閉本機服務。
+2. 備份 `outputs/`（帳本、核准紀錄與日誌）與 `%USERPROFILE%\.catos\`（金鑰與本機設定，**不要**把金鑰放進專案資料夾或分享出去）。
+3. 在專案資料夾執行：
+
+```bat
+git pull
+start.bat
+```
+
+`start.bat` 會核對 Python 套件與前端建置，版本有變動時自動更新。更新後建議跑一次唯讀自檢：
+
+```bat
+.venv\Scripts\python.exe -B tools\selfhost_doctor.py
+```
+
+若策略程式碼或部署設定檔在更新中有變動，既有核准會自動失效，上模擬盤前請重新檢查並核准。
+
+## 如何回報問題
+
+- **一般問題與使用卡關**：請到 GitHub Issues 使用 [Bug 回報範本](.github/ISSUE_TEMPLATE/bug_report.md) 開立回報，附上 Windows 版本、Python／Node.js 版本、目前 commit 雜湊（`git rev-parse --short HEAD`）、重現步驟與錯誤訊息。**切勿在公開 Issue 貼出任何 API 金鑰、密碼、帳戶編號或含個資的截圖／日誌。**
+- **安全弱點**：請勿公開開 Issue，請依 [`SECURITY.md`](SECURITY.md) 私下回報。
+
 ## 文件索引
 
 - [`docs/risk-disclosure.md`](docs/risk-disclosure.md)：風險說明，使用前先讀。
+- [`SECURITY.md`](SECURITY.md)：安全政策與私下弱點回報管道。
 - [`docs/builder-code.md`](docs/builder-code.md)：Builder Code 與維護者分潤的揭露。
 - [`docs/using-ai-agents.md`](docs/using-ai-agents.md)：代理能做什麼、什麼要先問你、怎麼放寬。
 - [`CHANGELOG.md`](CHANGELOG.md)、[`docs/release-plan.md`](docs/release-plan.md)：更新紀錄，以及版本與發布方案（草案）。

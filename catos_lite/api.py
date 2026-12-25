@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .backtest_lite import load_strategy_history_cards, run_fixed_param_backtest
-from .config import PRESET_PROFILES, STRATEGY_IDS, STRATEGY_LABELS
+from .config import PRESET_PROFILES, STRATEGY_IDS, STRATEGY_LABELS, LitePortfolioConfig
 from .demo_instances import (
     ACCOUNT_KV,
     EQUITY_CURVE_KV,
@@ -54,10 +54,10 @@ from .health_monitor import (
 )
 from .tail_guard import ALT_SHORT_ENTRIES_KV, TAIL_GUARD_STATUS_KV
 from .ledger import MarketSeriesStore
+from . import okx_demo_broker as _odb
 from .okx_demo_broker import (
     DemoBrokerError,
     HttpSender,
-    check_market_signal_freshness,
     flatten_demo_account,
     hard_latch_rearm_block,
     preflight_demo_account,
@@ -83,44 +83,69 @@ D = Decimal
 ZERO = D("0")
 LITE_VERSION = "0.4.0-demo-cut2"
 
-DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
-    {
-        "id": "D1",
-        "title": "全倉 USDT 活水池＋現貨賣不掉壓測與成對縮倉保護",
-        "detail": "驗證 acctLv=2 單幣全倉（tdMode=cross）下，目前設定的套利現貨、方向倍率與單幣淨上限，假設現貨完全賣不掉時雙向 30%／單幣 40% 壓後全倉保證金率仍 >= 3.0x，跳漲達門檻成對縮倉換回 USDT。",
-        "status": "cut2_ready",
-    },
-    {
-        "id": "D2",
-        "title": "雙腿部分成交、小帳戶張數向下取整與斷線重啟冪等",
-        "detail": "OKX Demo 實機執行雙腿開平並依 ctVal/lotSz/minSz 向下取整再驗算淨曝險；注入部分成交／撤單晚到／斷線重啟，裸腿逾 5 秒停增倉並限價修復，未知單絕不重送。",
-        "status": "cut2_ready",
-    },
-    {
-        "id": "D3",
-        "title": "套利與三核同幣反向：單策略退出不誤平別人的倉",
-        "detail": "同時送四組相反目標，測單策略停用、重啟與全平；每商品單一寫入者，各策略成交／費用／資金費分攤總和等於交易所流水。",
-        "status": "paper_verified",
-    },
-    {
-        "id": "D4",
-        "title": "帳戶模式核對與極端日損防線（不盲目低點割肉）",
-        "detail": "核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；日損達 -20% 僅告警並暫停新增，絕不於急跌底部市價全平。",
-        "status": "paper_verified",
-    },
-    {
-        "id": "D5",
-        "title": "資金費逐筆對帳與負費／缺費保護",
-        "detail": "直接串接 OKX GET /api/v5/account/bills?type=8 按 billId 去重寫入 lite_demo.sqlite3 並核對精確幣別與金額，含 30 日負費安全閥。",
-        "status": "cut2_ready",
-    },
-    {
-        "id": "D6",
-        "title": "環境硬隔離與無 Pro 外圍獨立冷啟動",
-        "detail": "無憑證冷啟 Paper 全程 0 私人請求；Demo 強制帶 x-simulated-trading: 1；Live 寫入程式層硬鎖；完全獨立 Repo 零完整版依賴。",
-        "status": "paper_verified",
-    },
-]
+def _fmt_pct_num(val: Decimal) -> str:
+    s = format(val.normalize(), "f")
+    return s[:-2] if s.endswith(".0") else s
+
+
+def build_demo_48h_checklist(cfg: LitePortfolioConfig | None = None) -> list[dict[str, Any]]:
+    c = cfg or LitePortfolioConfig()
+    soft_pct = _fmt_pct_num(c.disaster_daily_loss_pct)
+    hard_pct = _fmt_pct_num(c.hard_daily_loss_pct)
+    return [
+        {
+            "id": "D1",
+            "title": "全倉 USDT 活水池＋現貨賣不掉壓測與成對縮倉保護",
+            "detail": "驗證 acctLv=2 單幣全倉（tdMode=cross）下，目前設定的套利現貨、方向倍率與單幣淨上限，假設現貨完全賣不掉時雙向 30%／單幣 40% 壓後全倉保證金率仍 >= 3.0x，跳漲達門檻成對縮倉換回 USDT。",
+            "status": "cut2_ready",
+        },
+        {
+            "id": "D2",
+            "title": "雙腿部分成交、小帳戶張數向下取整與斷線重啟冪等",
+            "detail": "OKX Demo 實機執行雙腿開平並依 ctVal/lotSz/minSz 向下取整再驗算淨曝險；注入部分成交／撤單晚到／斷線重啟，裸腿逾 5 秒停增倉並限價修復，未知單絕不重送。",
+            "status": "cut2_ready",
+        },
+        {
+            "id": "D3",
+            "title": "套利與三核同幣反向：單策略退出不誤平別人的倉",
+            "detail": "同時送四組相反目標，測單策略停用、重啟與全平；每商品單一寫入者，各策略成交／費用／資金費分攤總和等於交易所流水。",
+            "status": "paper_verified",
+        },
+        {
+            "id": "D4",
+            "title": "帳戶模式核對與分層日損防線",
+            "detail": (
+                f"核對 acctLv=2、單向持倉 net_mode、無提幣權限與陌生手動持倉；"
+                f"單日虧損達 -{soft_pct}% 僅告警並暫停新增，達 -{hard_pct}% 市價平倉本組合部位並觸發 Kill-Switch。"
+            ),
+            "status": "paper_verified",
+        },
+        {
+            "id": "D5",
+            "title": "資金費逐筆對帳與負費／缺費保護",
+            "detail": "直接串接 OKX GET /api/v5/account/bills?type=8 按 billId 去重寫入 lite_demo.sqlite3 並核對精確幣別與金額，含 30 日負費安全閥。",
+            "status": "cut2_ready",
+        },
+        {
+            "id": "D6",
+            "title": "環境硬隔離與無 Pro 外圍獨立冷啟動",
+            "detail": "無憑證冷啟 Paper 全程 0 私人請求；Demo 強制帶 x-simulated-trading: 1；Live 寫入程式層硬鎖；完全獨立 Repo 零完整版依賴。",
+            "status": "paper_verified",
+        },
+    ]
+
+
+DEMO_48H_CHECKLIST: list[dict[str, Any]] = build_demo_48h_checklist()
+
+
+def _missing_real_market_data_error(market_store: MarketSeriesStore) -> str | None:
+    if market_store.source in ("okx_local_archive", "okx_live_refreshed"):
+        return None
+    snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+    fresh_ok, fresh_msg = _odb.check_market_signal_freshness(snap)
+    if fresh_ok:
+        return None
+    return fresh_msg
 
 
 class ConfigPatchRequest(BaseModel):
@@ -788,7 +813,7 @@ def mount_portfolio_routes(
                 cfg = c["engine"].get_config()
                 pf = preflight_demo_account(broker, cfg, store=demo_store, main_bot_accounts_dir=main_bot_accounts_dir)
                 snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-                fresh_ok, fresh_msg = check_market_signal_freshness(snap)
+                fresh_ok, fresh_msg = _odb.check_market_signal_freshness(snap)
                 pf_public = {k: v for k, v in pf.items() if k != "all_fetched_funding_bills"}
                 pf_public["signal_source"] = snap.get("source")
                 pf_public["signal_as_of_utc"] = snap.get("as_of_utc")
@@ -999,6 +1024,9 @@ def mount_portfolio_routes(
             D(str(account["equity_usdt"])) if account and account.get("equity_usdt") else cfg.total_capital_usdt
         )
         market_store = c["market_store"]
+        data_err = _missing_real_market_data_error(market_store)
+        if data_err:
+            errors.append(data_err)
         snap = market_store.snapshot_at(len(market_store.common_days) - 1)
         stale_reason = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
         legs, _ = single_strategy_targets(
@@ -1022,6 +1050,8 @@ def mount_portfolio_routes(
             ],
             "gross_usdt": str(round(gross, 2)),
             "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
+            "data_source": market_store.source,
+            "data_source_label": market_store.source_label,
             "signal_as_of_utc": snap.get("as_of_utc"),
             # R1 B6: the snapshot is older than the bar XSMOM already traded on; a real run refuses to send.
             "stale_market_snapshot": stale_reason is not None,
@@ -1047,6 +1077,9 @@ def mount_portfolio_routes(
             alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
             mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
             errors = validate_params(instances, sid, alloc, mult)
+            data_err = _missing_real_market_data_error(c["market_store"])
+            if data_err:
+                errors.append(data_err)
             if sid == "carry_3_spot_swap" and spot_permission_missing(store):
                 errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），收租會只剩空單腿；先到 OKX 開現貨權限再啟用。")
             if errors:
@@ -1105,6 +1138,9 @@ def mount_portfolio_routes(
             rec = _instance_or_404(instances, sid)
             if rec.get("state") != "paused":
                 raise HTTPException(status_code=409, detail="只有已暫停的策略可以繼續。")
+            data_err = _missing_real_market_data_error(c["market_store"])
+            if data_err:
+                raise HTTPException(status_code=422, detail=data_err)
             rec["state"] = "running"
             rec["pending_run"] = True
             rec["updated_at"] = _now_iso()
@@ -1315,7 +1351,7 @@ def mount_portfolio_routes(
                     "disabled_reason": "程式層強制硬鎖（assert_mode_authorized 拒絕 live，所有請求硬寫 x-simulated-trading: 1）。須先跑通 48 小時 Demo 6 大阻斷級清單、完成跨家獨立驗收並取得使用者另行明確授權。",
                 },
             ],
-            "demo_48h_checklist": DEMO_48H_CHECKLIST,
+            "demo_48h_checklist": build_demo_48h_checklist(c["engine"].get_config()),
             "demo_history": demo_store.get_history(limit=15),
             "folder_strategies": scan_folder_strategies(root, approval_ledger),
             "approval_chain_ok": chain_ok,
@@ -1433,7 +1469,13 @@ def create_lite_app(
     root = (project_root or Path.cwd()).resolve()
     resolved_work = work_dir if work_dir is not None else (root / "outputs" / "catos-lite-ui")
     resolved_dist = dist_dir if dist_dir is not None else (root / "frontend" / "cat-os-vite" / "dist")
-    app = FastAPI(title="CatOS Core Portfolio API", version=LITE_VERSION)
+    app = FastAPI(
+        title="CatOS Core Portfolio API",
+        version=LITE_VERSION,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[

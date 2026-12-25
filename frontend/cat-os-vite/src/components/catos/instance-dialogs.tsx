@@ -16,7 +16,7 @@ import {
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { invalidateInstancesCache } from "@/state/instancesStore";
 import { toPlotNumber } from "@/lib/format";
-import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
+import { BUILDER_CODE_NOTICE, RISK_DISCLOSURE_LINES, RISK_DISCLOSURE_URL } from "@/lib/builder-code";
 import { cn } from "@/lib/utils";
 
 function fmtUsd(n: number, digits = 0): string {
@@ -264,11 +264,24 @@ export function EnableDialog({
               </ul>
             </div>
             {preview?.errors.map((e) => (
-              <div key={e} className="rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-t2 text-bad">
+              <div key={e} className="rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-t2 text-bad break-words">
                 {e}
               </div>
             ))}
             {preview?.spot_permission_missing && <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-1.5 text-t2 text-warn">模擬盤金鑰沒有現貨交易權限，開了現貨權限才能啟用收租。</div>}
+            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-white/[0.025] px-2.5 py-2 text-t1 leading-relaxed text-muted-foreground">
+              {RISK_DISCLOSURE_LINES.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+              <a
+                href={RISK_DISCLOSURE_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block underline underline-offset-2 text-foreground/85 hover:text-foreground"
+              >
+                完整風險說明（docs/risk-disclosure.md）
+              </a>
+            </div>
             {!confirming ? (
               <button type="button" disabled={blocked || !preview} onClick={() => setConfirming(true)} className="h-10 w-full cursor-pointer rounded-full bg-primary text-t3 font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 啟用

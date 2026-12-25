@@ -168,6 +168,8 @@ export interface InstancePreview {
   legs: Array<{ inst_id: string; notional_usdt: string; side: "long" | "short" }>;
   gross_usdt: string;
   est_margin_usdt: string;
+  data_source?: string;
+  data_source_label?: string;
   signal_as_of_utc: string | null;
   errors: string[];
   spot_permission_missing: boolean;

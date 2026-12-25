@@ -566,6 +566,15 @@ export interface PortfolioFlattenResult {
 }
 
 export const corePortfolioApi = {
+  health: (signal?: AbortSignal) =>
+    requestPortfolioJson<{
+      status: string;
+      version: string;
+      data_source: string;
+      data_source_label: string;
+      days_available: number;
+      ui_ready: boolean;
+    }>(`${BASE}/health`, { signal }),
   overview: (signal?: AbortSignal) =>
     requestPortfolioJson<CorePortfolioOverview>(`${BASE}/overview`, { signal }),
   demoHistory: () => requestPortfolioJson<PortfolioDemoLedger>(`${BASE}/demo/history`),

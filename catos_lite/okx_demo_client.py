@@ -34,6 +34,7 @@ from .okx_demo_types import (
     CANDLE_NEXT_PAGE_LIMIT,
     DEFAULT_POST_ONLY_ROUNDS,
     DEFAULT_POST_ONLY_WAIT_S,
+    FETCH_MULTI_RESEARCH_CMD,
     FILLS_CONFIRM_MAX_AGE_S,
     FILLS_CONFIRM_MIN_AGE_S,
     FILLS_PAGE_LIMIT,
@@ -898,10 +899,7 @@ def check_market_signal_freshness(
     src = str(market_snap.get("source", ""))
     as_of = str(market_snap.get("as_of_utc", ""))
     if src == "synthetic_fallback" or src not in ("okx_local_archive", "okx_live_refreshed"):
-        return (
-            False,
-            f"禁止以非真實行情（source={src or 'unknown'}）送出 OKX Demo 委託；請連線更新 OKX 真實歷史 K 線。",
-        )
+        return False, f"禁止以非真實行情（source={src or 'unknown'}）送出 OKX Demo 委託；請先抓取 OKX 真實歷史 K 線：{FETCH_MULTI_RESEARCH_CMD}"
     if not as_of:
         return False, "缺少行情日期（as_of_utc），無法確認訊號新鮮度。"
     try:
