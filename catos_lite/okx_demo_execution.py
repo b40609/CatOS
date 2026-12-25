@@ -546,24 +546,45 @@ def execute_demo_rebalance(
             health_red_latched = True
         return health_red_latched
 
-    outcome = reconcile_targets(
-        broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check
-    )
+    outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check)
     for o in outcome.executed_orders:
         store.record_order(o)
-    if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
-        # Equity crossed the hard line between the risk read and the reconcile: persist and lock as well.
-        store.kv_set("hard_latched", True)
-        store.kv_set("disaster_latched", True)
-        ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
-        _note_hard_ks(store, ks_note, ks_rid)
-        store.log_event(
-            "error",
-            "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
-            {"kill_switch": ks_note, "run_key": run_key},
+    eff_hard = bool(risk_persist["hard_latched"] or outcome.hard_latched or outcome.daily_loss_hard_triggered)
+    eff_soft = bool(risk_persist["disaster_latched"] or outcome.daily_loss_soft_triggered or eff_hard)
+    if not dry_run:
+        newly = store.persist_reconcile_daily_loss(
+            hard_triggered=eff_hard, soft_triggered=bool(outcome.daily_loss_soft_triggered),
+            already_hard=bool(risk_persist["hard_latched"]), already_soft=bool(risk_persist["disaster_latched"]),
+            taipei_day=risk_persist["taipei_day"], baseline_equity=risk_persist["day_baseline_equity"],
+            snapshot_equity=outcome.snapshot_equity_usdt if outcome.snapshot_equity_usdt is not None else snap.equity_usdt,
+            dd_pct=outcome.snapshot_dd_pct if outcome.snapshot_dd_pct is not None else ZERO,
+            soft_limit_pct=config.disaster_daily_loss_pct, run_key=run_key,
         )
+        if newly == "hard":
+            ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
+            _note_hard_ks(store, ks_note, ks_rid)
+            store.log_event(
+                "error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
+                {"kill_switch": ks_note, "run_key": run_key,
+                 "dd_pct": str(round(outcome.snapshot_dd_pct, 2)) if outcome.snapshot_dd_pct is not None else ""},
+            )
 
     snap_after = broker.get_snapshot() if not dry_run else snap
+    post_fl: dict[str, Any] | None = None
+    if not dry_run and not eff_hard and not outcome.kill_switch_active and snap_after.equity_usdt > ZERO:
+        pr = store.get_or_update_risk_state(
+            snap_after.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
+        )
+        eff_soft = eff_soft or bool(pr["disaster_latched"])
+        if pr["hard_latched"]:
+            eff_hard = True
+            post_fl = emergency_flatten_and_lock(
+                broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
+                engage_kill_switch=bool(pr.get("newly_hard_latched")),
+                extra={"dd_pct": str(round(pr["dd_pct"], 4)), "taipei_day": pr["taipei_day"], "run_key": run_key},
+            )
+            snap_after = broker.get_snapshot()
     # R2-B4: verify the result on the positions, not on the plan: a real run measures the engine's positions
     # as OKX shows them after the trades, a dry run the projection of its planned orders; both against this
     # run's cap. Whatever kept the book over it (frozen legs, isolation, min trade, rejects) is reported.
@@ -669,85 +690,61 @@ def execute_demo_rebalance(
                     f"山寨空頭尾部防線／上限已擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
                 )
             store.log_event("info", msg, {"kind": "short_cap_blocked_new", **short_cap})
+    exec_rows = [
+        {"cl_ord_id": o.cl_ord_id, "inst_id": o.inst_id, "side": o.side, "order_type": o.order_type,
+         "filled_qty": str(o.filled_qty), "avg_px": str(o.avg_fill_px), "fee_usdt": str(o.fee_usdt),
+         "state": o.state, "reason": o.reason}
+        for o in outcome.executed_orders
+    ]
+    if post_fl is not None:
+        exec_rows.extend(post_fl.get("executed_orders") or [])
+    em_fl = post_fl
+    if outcome.hard_latched or outcome.kill_switch_active:
+        em_reason = "kill_switch_engaged" if outcome.kill_switch_active else "hard_daily_loss_latched"
+        final_ok, final_halted = False, True
+        final_hr = f"{em_reason}:{outcome.halt_reason}" if outcome.halt_reason else em_reason
+        if not dry_run and em_fl is None:
+            em_fl = {"ok": not outcome.halted, "halt_reason": outcome.halt_reason or None, "reason": em_reason, "executed_orders": list(exec_rows)}
+    elif post_fl is not None:
+        final_ok, final_halted = False, True
+        final_hr = f"hard_daily_loss_latched:{post_fl['halt_reason']}" if post_fl.get("halt_reason") else "hard_daily_loss_latched"
+    else:
+        final_ok, final_halted, final_hr = not outcome.halted, outcome.halted, outcome.halt_reason
+
     if not dry_run:  # R2-B2: a dry run leaves no event behind
         store.log_event(
-            "error" if outcome.halted else "info",
-            f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
-            {
-                "run_key": run_key,
-                "signal_source": market_snap.get("source"),
-                "signal_as_of_utc": market_snap.get("as_of_utc"),
-                "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
-                "stress_reduce_only": stress_reduce_only,
-                "disaster_latched": risk_persist["disaster_latched"],
-                "halted": outcome.halted,
-                "halt_reason": outcome.halt_reason,
-                "equity_after": str(round(snap_after.equity_usdt, 2)),
-            },
+            "error" if final_halted else "info",
+            f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(exec_rows)} 筆）",
+            {"run_key": run_key, "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
+             "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
+             "stress_reduce_only": stress_reduce_only, "disaster_latched": eff_soft, "hard_latched": eff_hard,
+             "halted": final_halted, "halt_reason": final_hr, "equity_after": str(round(snap_after.equity_usdt, 2))},
         )
-    return {
-        "ok": not outcome.halted,
-        "dry_run": dry_run,
-        "run_key": run_key,
-        "signal_source": market_snap.get("source"),
-        "signal_as_of_utc": market_snap.get("as_of_utc"),
-        "taipei_day": risk_persist["taipei_day"],
-        "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
-        "disaster_latched": risk_persist["disaster_latched"],
-        "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
-        "stress_reduce_only": stress_reduce_only,
-        "stress_reject_reasons": stress_reject_reasons,
-        "halted": outcome.halted,
-        "halt_reason": outcome.halt_reason,
+    res_out: dict[str, Any] = {
+        "ok": final_ok, "dry_run": dry_run, "run_key": run_key,
+        "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
+        "taipei_day": risk_persist["taipei_day"], "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
+        "disaster_latched": eff_soft, "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
+        "stress_reduce_only": stress_reduce_only, "stress_reject_reasons": stress_reject_reasons,
+        "halted": final_halted, "halt_reason": final_hr,
         "planned_orders": [
-            {
-                "inst_id": p.inst_id,
-                "side": p.side,
-                "qty": _fmt_dec(round(p.qty, 8)),
-                "delta_usdt": str(round(p.delta_usdt, 2)),
-                "exec_mode": p.exec_mode,
-                "is_reduce": p.is_reduce,
-                "strategy_id": p.strategy_id,
-                "note": p.note,
-            }
+            {"inst_id": p.inst_id, "side": p.side, "qty": _fmt_dec(round(p.qty, 8)), "delta_usdt": str(round(p.delta_usdt, 2)),
+             "exec_mode": p.exec_mode, "is_reduce": p.is_reduce, "strategy_id": p.strategy_id, "note": p.note}
             for p in outcome.planned_orders
         ],
-        "executed_orders": [
-            {
-                "cl_ord_id": o.cl_ord_id,
-                "inst_id": o.inst_id,
-                "side": o.side,
-                "order_type": o.order_type,
-                "filled_qty": str(o.filled_qty),
-                "avg_px": str(o.avg_fill_px),
-                "fee_usdt": str(o.fee_usdt),
-                "state": o.state,
-                "reason": o.reason,
-            }
-            for o in outcome.executed_orders
-        ],
-        "skipped": outcome.skipped,
-        "quant_notes": builder_notes + quant_notes,
-        "strategy_virtual_targets": {
-            sid: {inst: str(v) for inst, v in legs.items() if v != ZERO} for sid, legs in ev.virtual_targets.items()
-        },
+        "executed_orders": exec_rows, "skipped": outcome.skipped, "quant_notes": builder_notes + quant_notes,
+        "strategy_virtual_targets": {sid: {i: str(v) for i, v in legs.items() if v != ZERO} for sid, legs in ev.virtual_targets.items()},
         "mark_prices": {k: str(v) for k, v in snap.mark_prices.items()},
-        "lot_steps": {
-            iid: _fmt_dec(spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz)
-            for iid, spec in specs.items()
-        },
-        "alerts": outcome.alerts,
-        "new_funding_bills": new_bills,
-        "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
-        "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
-        "kill_switch_engaged": bool(outcome.kill_switch_active),
-        "isolated_insts": sorted(isolated),
-        "position_adjustments": pf.get("position_adjustments"),
-        "short_cap": short_cap or None,
-        "alt_short_cap": alt_short_cap_info or None,
-        "health_red_latched": health_red_latched,
-        "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
+        "lot_steps": {i: _fmt_dec(s.lot_sz * s.ct_val if s.inst_type == "SWAP" else s.lot_sz) for i, s in specs.items()},
+        "alerts": outcome.alerts, "new_funding_bills": new_bills, "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
+        "hard_latched": eff_hard, "kill_switch_engaged": bool(outcome.kill_switch_active),
+        "isolated_insts": sorted(isolated), "position_adjustments": pf.get("position_adjustments"),
+        "short_cap": short_cap or None, "alt_short_cap": alt_short_cap_info or None,
+        "health_red_latched": health_red_latched, "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
     }
+    if em_fl is not None:
+        res_out["emergency_flatten"] = em_fl
+    return res_out
 
 
 def _engage_shared_kill_switch_record(kill_switch_path: Path | None, reason: str) -> tuple[str, str | None]:

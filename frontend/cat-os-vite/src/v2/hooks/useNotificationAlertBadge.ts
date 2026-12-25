@@ -96,7 +96,7 @@ export function countSystemAlerts(
   let warnCount = 0;
 
   if (killSwitch?.engaged || st.instances?.kill_switch_engaged) criticalCount += 1;
-  if (st.instances?.disaster_latched) criticalCount += 1;
+  if (st.instances?.hard_latched || st.instances?.disaster_latched) criticalCount += 1;
   if (conn.status === "error" || conn.status === "unavailable") criticalCount += 1;
 
   const cur = st.demoBot?.current;

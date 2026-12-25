@@ -711,13 +711,18 @@ def preflight_demo_account(
         foreign_swaps = ownership["foreign_swaps"]
 
         risk_preview = (
-            store.peek_risk_state(snap.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct)
+            store.peek_risk_state(
+                snap.equity_usdt,
+                disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+                hard_daily_loss_pct=config.hard_daily_loss_pct,
+            )
             if store is not None
             else {
                 "taipei_day": _taipei_today(),
                 "day_baseline_equity": snap.equity_usdt,
                 "dd_pct": ZERO,
                 "disaster_latched": False,
+                "hard_latched": False,
             }
         )
 
@@ -776,6 +781,7 @@ def preflight_demo_account(
             "foreign_algos": ownership["foreign_algos"],
             "owned_positions": ownership["owned_positions"],
             "disaster_latched": bool(risk_preview["disaster_latched"]),
+            "hard_latched": bool(risk_preview.get("hard_latched", False)),
             "taipei_day": risk_preview["taipei_day"],
             "day_baseline_equity_usdt": str(round(risk_preview["day_baseline_equity"], 2)),
             "account_config": acct_cfg,

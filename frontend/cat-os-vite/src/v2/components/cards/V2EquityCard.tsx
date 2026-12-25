@@ -360,6 +360,69 @@ function formatLimitPctClean(pct: number): string {
   return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
 }
 
+export interface EquityRiskMetrics {
+  softLimitPct: number | null;
+  hardLimitPct: number | null;
+  effectiveMaxLimitPct: number | null;
+  lossUsedRatio: number | null;
+  remainingLossBufferUsd: number | null;
+  remainingLossBufferPct: number | null;
+}
+
+/**
+ * 計算帳戶權益卡的日損雙線指標（軟線停新增 / 硬線全平）：
+ * - 組合帳戶獨立解析 `disasterPct`（軟線）與 `hardPct`（硬線），絕不以軟線冒充硬線。
+ * - `lossUsedRatio` 與 `remainingLossBufferUsd` 以硬線為上限（缺硬線時才退至軟線），單獨改硬停值即時同步更新。
+ */
+export function computeEquityRiskMetrics(input: {
+  softLimitPct: number | null;
+  hardLimitPct: number | null;
+  baselineKnown: boolean;
+  dayBaseline: number | null;
+  headlineEquity: number | null;
+  dayPct: number | null;
+  focusedInstance: boolean;
+}): EquityRiskMetrics {
+  const softLimitPct =
+    input.softLimitPct !== null && Number.isFinite(input.softLimitPct) && input.softLimitPct > 0
+      ? input.softLimitPct
+      : null;
+  const hardLimitPct =
+    input.hardLimitPct !== null && Number.isFinite(input.hardLimitPct) && input.hardLimitPct > 0
+      ? input.hardLimitPct
+      : null;
+  const effectiveMaxLimitPct = hardLimitPct ?? softLimitPct;
+  const lossUsedRatio =
+    input.baselineKnown &&
+    effectiveMaxLimitPct !== null &&
+    effectiveMaxLimitPct > 0 &&
+    input.dayPct !== null &&
+    input.dayPct < 0
+      ? Math.min(100, (Math.abs(input.dayPct) / effectiveMaxLimitPct) * 100)
+      : null;
+  const remainingLossBufferUsd =
+    input.baselineKnown &&
+    input.dayBaseline !== null &&
+    input.dayBaseline > 0 &&
+    effectiveMaxLimitPct !== null &&
+    input.headlineEquity !== null &&
+    !input.focusedInstance
+      ? Math.max(0, input.headlineEquity - input.dayBaseline * (1 - effectiveMaxLimitPct / 100))
+      : null;
+  const remainingLossBufferPct =
+    effectiveMaxLimitPct !== null && input.dayPct !== null
+      ? Math.max(0, effectiveMaxLimitPct + input.dayPct)
+      : null;
+  return {
+    softLimitPct,
+    hardLimitPct,
+    effectiveMaxLimitPct,
+    lossUsedRatio,
+    remainingLossBufferUsd,
+    remainingLossBufferPct,
+  };
+}
+
 export const V2EquityCard = memo(function V2EquityCard() {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
@@ -661,13 +724,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
     ? Boolean(fig?.baselineKnown)
     : dayBaseline !== null && dayBaseline > 0;
 
-  // 組合帳戶只有單一帳戶級災難日損門檻（disaster_daily_loss_pct），沒有 Soft，缺值顯示「門檻未知」、絕不退回 10%
+  // 組合帳戶採雙層日損防線：軟線 disaster_daily_loss_pct（停新增）＋ 硬線 hard_daily_loss_pct（全平）
+  // 兩條線各自獨立解析，缺值維持 null（顯示「門檻未知」），絕不以軟線冒充硬線或退回假預設值
   const { softLimitPct, hardLimitPct } = useMemo(() => {
     if (pf) {
-      const d = fig?.disasterPct;
+      const s = fig?.disasterPct;
+      const h = fig?.hardPct;
       return {
-        softLimitPct: null as number | null,
-        hardLimitPct: d !== null && d !== undefined && Number.isFinite(d) && d > 0 ? d : null,
+        softLimitPct: s !== null && s !== undefined && Number.isFinite(s) && s > 0 ? s : null,
+        hardLimitPct: h !== null && h !== undefined && Number.isFinite(h) && h > 0 ? h : null,
       };
     }
     const limits = risk?.limits ?? killSwitch?.default_limits ?? null;
@@ -678,7 +743,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
     const hPct =
       Number.isFinite(hRaw) && hRaw > 0 ? (hRaw <= 1 ? hRaw * 100 : hRaw) : null;
     return { softLimitPct: sPct, hardLimitPct: hPct };
-  }, [pf, fig?.disasterPct, risk?.limits, killSwitch?.default_limits]);
+  }, [pf, fig?.disasterPct, fig?.hardPct, risk?.limits, killSwitch?.default_limits]);
+
+  const effectiveMaxLimitPct = hardLimitPct ?? softLimitPct;
 
   // 時間軸與繪圖序列
   const times = useMemo(() => primaryCurve.map((p) => p.t), [primaryCurve]);
@@ -906,14 +973,19 @@ export const V2EquityCard = memo(function V2EquityCard() {
     }
 
     const rLines: Array<{ label: string; yVal: number; color: string; dashed?: boolean }> = [];
-    const hardLinePrefix = pf ? "災難" : "Hard";
+    const softLinePrefix = pf ? "停新增" : "Soft";
+    const hardLinePrefix = pf ? "全平" : "Hard";
+    const linesOverlap =
+      softLimitPct !== null &&
+      hardLimitPct !== null &&
+      Math.abs(softLimitPct - hardLimitPct) < 1e-9;
     if (flags.showRiskLines && !hiddenLayerIds.has("layer:risk") && !focusedInstance) {
       if (compareMode) {
         rLines.push({ label: "0%", yVal: 0, color: "rgba(244,236,220,0.28)", dashed: true });
         const minPrimary = allVals.length ? Math.min(...allVals) : 0;
-        if (softLimitPct !== null && minPrimary <= -2.5) {
+        if (softLimitPct !== null && !linesOverlap && minPrimary <= -(softLimitPct * 0.5)) {
           rLines.push({
-            label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+            label: `${softLinePrefix} -${formatLimitPctClean(softLimitPct)}`,
             yVal: -softLimitPct,
             color: "#E0A84B",
             dashed: true,
@@ -921,7 +993,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
         }
         if (hardLimitPct !== null && minPrimary <= -(hardLimitPct * 0.55)) {
           rLines.push({
-            label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
+            label: `${linesOverlap ? `${softLinePrefix}/${hardLinePrefix}` : hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
             yVal: -hardLimitPct,
             color: downHex,
             dashed: false,
@@ -946,9 +1018,9 @@ export const V2EquityCard = memo(function V2EquityCard() {
           });
         }
         if (dayBaseline && dayBaseline > 0) {
-          if (softLimitPct !== null) {
+          if (softLimitPct !== null && !linesOverlap) {
             rLines.push({
-              label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+              label: `${softLinePrefix} -${formatLimitPctClean(softLimitPct)}`,
               yVal: dayBaseline * (1 - softLimitPct / 100),
               color: "#E0A84B",
               dashed: true,
@@ -956,7 +1028,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
           }
           if (hardLimitPct !== null) {
             rLines.push({
-              label: `${hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
+              label: `${linesOverlap ? `${softLinePrefix}/${hardLinePrefix}` : hardLinePrefix} -${formatLimitPctClean(hardLimitPct)}`,
               yVal: dayBaseline * (1 - hardLimitPct / 100),
               color: "var(--bad)",
               dashed: false,
@@ -1410,22 +1482,24 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const isWide = cardW >= 520;
   const isTightWide = isWide && cardW < 680;
   const isNarrowLeftCol = isWide && cardW < 760;
-  const lossUsedRatio =
-    baselineKnown && hardLimitPct !== null && hardLimitPct > 0 && dayPct !== null && dayPct < 0
-      ? Math.min(100, (Math.abs(dayPct) / hardLimitPct) * 100)
-      : null;
-
-  // 距災難/Hard 日損觸發線之剩餘美元緩衝（僅於基準與門檻已知、且未鎖定時計算）
-  const remainingLossBufferUsd = useMemo(() => {
-    if (!baselineKnown || dayBaseline === null || dayBaseline <= 0 || hardLimitPct === null) return null;
-    if (headlineEquity === null || focusedInstance) return null;
-    const stopEquity = dayBaseline * (1 - hardLimitPct / 100);
-    return Math.max(0, headlineEquity - stopEquity);
-  }, [baselineKnown, dayBaseline, hardLimitPct, headlineEquity, focusedInstance]);
+  const riskMetrics = useMemo(
+    () =>
+      computeEquityRiskMetrics({
+        softLimitPct,
+        hardLimitPct,
+        baselineKnown,
+        dayBaseline,
+        headlineEquity,
+        dayPct,
+        focusedInstance: Boolean(focusedInstance),
+      }),
+    [softLimitPct, hardLimitPct, baselineKnown, dayBaseline, headlineEquity, dayPct, focusedInstance],
+  );
+  const { lossUsedRatio, remainingLossBufferUsd } = riskMetrics;
 
   const showRiskProgressBar =
-    softLimitPct !== null ||
-    Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
+    (!pf && softLimitPct !== null) ||
+    Boolean(pf && (pfData?.kill_switch_engaged || pfData?.hard_latched || pfData?.disaster_latched)) ||
     (baselineKnown && dayPct !== null && dayPct < 0);
 
   // 統一 9 階連續高度引擎（0..8）：每降 1 階僅平緩收斂 ~45px 內容，零大斷崖空白；並以 useLayoutEffect 實測溢位逐階精準微調，零裁切
@@ -1478,8 +1552,12 @@ export const V2EquityCard = memo(function V2EquityCard() {
 
   // 日損風控狀態語意色（系統安全／鎖定採固定 --ok / --bad，絕不隨台股紅漲綠跌反轉）
   const riskTone = useMemo(() => {
-    const isLocked = Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched));
-    if (isLocked || (lossUsedRatio !== null && lossUsedRatio >= 85)) {
+    const isLocked = Boolean(
+      pf && (pfData?.kill_switch_engaged || pfData?.hard_latched || pfData?.disaster_latched),
+    );
+    const hitSoft =
+      softLimitPct !== null && dayPct !== null && dayPct < 0 && Math.abs(dayPct) >= softLimitPct;
+    if (isLocked || hitSoft || (lossUsedRatio !== null && lossUsedRatio >= 85)) {
       return { dot: "var(--bad)", text: "var(--bad)", bar: "var(--bad)" };
     }
     if (lossUsedRatio !== null && lossUsedRatio >= 50) {
@@ -1488,11 +1566,21 @@ export const V2EquityCard = memo(function V2EquityCard() {
     if (lossUsedRatio !== null && dayPct !== null && dayPct < 0) {
       return { dot: "var(--v2-accent)", text: "var(--v2-fg)", bar: "var(--v2-accent)" };
     }
-    if (hardLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0) {
+    if (effectiveMaxLimitPct !== null && baselineKnown && dayPct !== null && dayPct >= 0) {
       return { dot: "var(--ok)", text: "var(--ok)", bar: "var(--ok)" };
     }
     return { dot: "var(--v2-dim)", text: "var(--v2-muted)", bar: "var(--v2-dim)" };
-  }, [pf, pfData?.kill_switch_engaged, pfData?.disaster_latched, lossUsedRatio, dayPct, hardLimitPct, baselineKnown]);
+  }, [
+    pf,
+    pfData?.kill_switch_engaged,
+    pfData?.hard_latched,
+    pfData?.disaster_latched,
+    lossUsedRatio,
+    dayPct,
+    softLimitPct,
+    effectiveMaxLimitPct,
+    baselineKnown,
+  ]);
 
   // X 軸金融整點刻度（依圖表寬度自適應 3–7 格，放大時自然展開更多時間標尺）
   const xTicks = useMemo(() => {
@@ -1924,9 +2012,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   >
                     {pf && pfData?.kill_switch_engaged ? (
                       "Kill-Switch 鎖定"
+                    ) : pf && pfData?.hard_latched ? (
+                      "硬日損鎖定"
                     ) : pf && pfData?.disaster_latched ? (
-                      "災難日損鎖定"
-                    ) : hardLimitPct === null ? (
+                      "停新增鎖定"
+                    ) : effectiveMaxLimitPct === null ? (
                       "門檻未知"
                     ) : !baselineKnown || dayPct === null ? (
                       <>
@@ -2009,9 +2099,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     >
                       {pf && pfData?.kill_switch_engaged ? (
                         "Kill-Switch 已鎖定"
+                      ) : pf && pfData?.hard_latched ? (
+                        "硬日損已鎖定"
                       ) : pf && pfData?.disaster_latched ? (
-                        "災難日損已鎖定"
-                      ) : hardLimitPct === null ? (
+                        "停新增已鎖定"
+                      ) : effectiveMaxLimitPct === null ? (
                         "門檻未知"
                       ) : !baselineKnown || dayPct === null ? (
                         <>
@@ -2040,23 +2132,40 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     data-testid="v2-equity-risk-limit"
                     className="text-muted-foreground whitespace-nowrap shrink-0"
                   >
-                    {hardLimitPct === null ? (
+                    {softLimitPct === null && hardLimitPct === null ? (
                       "門檻未知"
-                    ) : softLimitPct !== null ? (
+                    ) : softLimitPct !== null && hardLimitPct !== null ? (
                       isNarrowLeftCol ? (
-                        <data className="v2-num">
-                          -{formatLimitPctClean(softLimitPct)} / -{formatLimitPctClean(hardLimitPct)}
-                        </data>
+                        pf ? (
+                          <>
+                            停 <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> / 平{" "}
+                            <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                          </>
+                        ) : (
+                          <data className="v2-num">
+                            -{formatLimitPctClean(softLimitPct)} / -{formatLimitPctClean(hardLimitPct)}
+                          </data>
+                        )
+                      ) : pf ? (
+                        <>
+                          停新增 <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> · 全平{" "}
+                          <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                        </>
                       ) : (
                         <>
                           Soft <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> · Hard{" "}
                           <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
                         </>
                       )
+                    ) : softLimitPct !== null ? (
+                      <>
+                        {pf ? "停新增 " : "Soft "}
+                        <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data>
+                      </>
                     ) : (
                       <>
-                        {isNarrowLeftCol ? "災難 " : "災難日損 "}
-                        <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                        {pf ? "全平 " : "Hard "}
+                        <data className="v2-num">-{formatLimitPctClean(hardLimitPct!)}</data>
                       </>
                     )}
                   </span>
@@ -2068,22 +2177,34 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     className="relative h-1.5 w-full rounded-full overflow-hidden"
                     style={{ background: "rgba(255,255,255,0.08)" }}
                   >
-                    {softLimitPct !== null && hardLimitPct !== null && hardLimitPct > 0 && (
-                      <span
-                        data-testid="v2-equity-soft-tick"
-                        className="absolute top-0 bottom-0 w-[1.5px] z-10"
-                        style={{
-                          left: `${(softLimitPct / hardLimitPct) * 100}%`,
-                          background: "var(--v2-warn)",
-                        }}
-                      />
-                    )}
+                    {softLimitPct !== null &&
+                      hardLimitPct !== null &&
+                      hardLimitPct > 0 &&
+                      softLimitPct < hardLimitPct && (
+                        <span
+                          data-testid="v2-equity-soft-tick"
+                          className="absolute top-0 bottom-0 w-[1.5px] z-10"
+                          style={{
+                            left: `${(softLimitPct / hardLimitPct) * 100}%`,
+                            background: "var(--v2-warn)",
+                          }}
+                        />
+                      )}
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
                         width: `${
-                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                          pf && (pfData?.kill_switch_engaged || pfData?.hard_latched)
                             ? 100
+                            : pf && pfData?.disaster_latched
+                            ? lossUsedRatio !== null
+                              ? Math.max(
+                                  lossUsedRatio,
+                                  softLimitPct !== null && hardLimitPct !== null && hardLimitPct > 0
+                                    ? Math.min(100, (softLimitPct / hardLimitPct) * 100)
+                                    : 100,
+                                )
+                              : 100
                             : lossUsedRatio !== null
                             ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 2 : 0)
                             : 0
@@ -2103,17 +2224,23 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   </div>
                 )}
 
-                {showRiskBuffer && remainingLossBufferUsd !== null && hardLimitPct !== null && (
+                {showRiskBuffer && remainingLossBufferUsd !== null && effectiveMaxLimitPct !== null && (
                   <div
                     data-testid="v2-equity-risk-buffer"
                     className="flex items-center justify-between gap-2 text-t1 text-muted-foreground/75 min-w-0"
                   >
-                    <span className="truncate">剩餘停機緩衝</span>
+                    <span className="truncate">
+                      {pf
+                        ? hardLimitPct !== null
+                          ? "剩餘全平緩衝"
+                          : "剩餘停新增緩衝"
+                        : "剩餘停機緩衝"}
+                    </span>
                     <span className="v2-num text-muted-foreground whitespace-nowrap shrink-0">
                       {masked ? "••••" : fmtUsdt(remainingLossBufferUsd, { digits: 0 }) ?? "—"}
                       {dayPct !== null && (
                         <span className="ml-1 text-muted-foreground/70">
-                          ({Math.max(0, hardLimitPct + dayPct).toFixed(1)}%)
+                          ({Math.max(0, effectiveMaxLimitPct + dayPct).toFixed(1)}%)
                         </span>
                       )}
                     </span>

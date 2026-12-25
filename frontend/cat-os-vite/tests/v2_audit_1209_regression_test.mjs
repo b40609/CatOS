@@ -252,17 +252,18 @@ test('H2 行為驗證：DemoBotContent 非預覽模式實際渲染僅呈現單�
   );
 });
 
-test('M1 行為驗證：V2EquityCard 組合帳戶不畫假 Soft -5% 線與文字；disaster_daily_loss_pct 缺值時呈現「門檻未知」絕不退回 10%', async () => {
+test('M1 行為驗證：V2EquityCard 組合帳戶不畫假單幣 Soft -5% 線；有雙線時正確標示停新增與全平；缺值時呈現「門檻未知」絕不退回 10%', async () => {
   const { StaticPortfolioDashboardProvider } = await server.ssrLoadModule('/src/state/dashboardData.tsx');
   const { V2EquityCard } = await server.ssrLoadModule('/src/v2/components/cards/V2EquityCard.tsx');
 
-  // 1) 有真實 disaster_daily_loss_pct = "20" 時：只呈現災難 -20%，無 Soft -5% 與黃色 Soft 刻度線
-  const htmlWith20 = renderToStaticMarkup(
+  // 1) 僅有軟線 disaster_daily_loss_pct = "20"（缺 hard_daily_loss_pct）時：呈現停新增 -20%，絕不造假硬線或 Soft -5%
+  const htmlSoftOnly = renderToStaticMarkup(
     React.createElement(
       StaticPortfolioDashboardProvider,
       {
         data: buildPortfolioFixture({
           disaster_daily_loss_pct: '20',
+          hard_daily_loss_pct: undefined,
           equity_curve: [
             ['2026-12-08T00:05:00Z', '66000.00'],
             ['2026-12-08T12:05:00Z', '58000.00'],
@@ -273,18 +274,43 @@ test('M1 行為驗證：V2EquityCard 組合帳戶不畫假 Soft -5% 線與文字
       React.createElement(V2EquityCard),
     ),
   );
-  const limitMatch20 = htmlWith20.match(/data-testid="v2-equity-risk-limit"[^>]*>([\s\S]*?)<\/span>/);
+  const limitMatch20 = htmlSoftOnly.match(/data-testid="v2-equity-risk-limit"[^>]*>([\s\S]*?)<\/span>/);
   assert.ok(limitMatch20, '應渲染 v2-equity-risk-limit 門檻欄位');
-  assert.match(stripTags(limitMatch20[1]), /^災難(?:日損)? -20%$/);
-  assert.ok(htmlWith20.includes('>災難 -20%<'), 'SVG 風控線標籤應畫出「災難 -20%」');
-  assert.ok(!htmlWith20.includes('Soft'), '組合帳戶絕不可渲染任何假 Soft 線或文字');
-  assert.ok(!htmlWith20.includes('v2-equity-soft-tick'), '組合帳戶安全墊進度條不得畫 Soft 刻度線');
+  assert.equal(stripTags(limitMatch20[1]), '停新增 -20%');
+  assert.ok(htmlSoftOnly.includes('>停新增 -20%<'), 'SVG 風控線標籤應畫出「停新增 -20%」');
+  assert.ok(!htmlSoftOnly.includes('Soft'), '組合帳戶絕不可渲染假單幣 Soft -5% 文字');
+  assert.ok(!htmlSoftOnly.includes('v2-equity-soft-tick'), '缺少硬線時進度條不得畫雙線刻度');
 
-  // 2) disaster_daily_loss_pct 缺值時：必須呈現「門檻未知」，絕不退回 Hard 10%
+  // 2) 同時有軟線 20% 與硬線 30% 時：呈現雙線停新增 -20% · 全平 -30%，SVG 同時畫出兩條線與軟線刻度
+  const htmlDual = renderToStaticMarkup(
+    React.createElement(
+      StaticPortfolioDashboardProvider,
+      {
+        data: buildPortfolioFixture({
+          disaster_daily_loss_pct: '20',
+          hard_daily_loss_pct: '30',
+          equity_curve: [
+            ['2026-12-08T00:05:00Z', '66000.00'],
+            ['2026-12-08T12:05:00Z', '58000.00'],
+            ['2026-12-09T00:35:00Z', '54000.00'],
+          ],
+        }),
+      },
+      React.createElement(V2EquityCard),
+    ),
+  );
+  const limitMatchDual = htmlDual.match(/data-testid="v2-equity-risk-limit"[^>]*>([\s\S]*?)<\/span>/);
+  assert.ok(limitMatchDual, '應渲染雙線 v2-equity-risk-limit 門檻欄位');
+  assert.match(stripTags(limitMatchDual[1]), /停(?:新增)? -20%.*(?:全平|平) -30%/);
+  assert.ok(htmlDual.includes('>停新增 -20%<'), 'SVG 應畫出「停新增 -20%」');
+  assert.ok(htmlDual.includes('>全平 -30%<'), 'SVG 應畫出「全平 -30%」');
+  assert.ok(htmlDual.includes('v2-equity-soft-tick'), '雙線並存且虧損時進度條應畫出軟線刻度');
+
+  // 3) 兩條門檻皆缺值時：必須呈現「門檻未知」，絕不退回假 10% 門檻
   const htmlMissing = renderToStaticMarkup(
     React.createElement(
       StaticPortfolioDashboardProvider,
-      { data: buildPortfolioFixture({ disaster_daily_loss_pct: undefined }) },
+      { data: buildPortfolioFixture({ disaster_daily_loss_pct: undefined, hard_daily_loss_pct: undefined }) },
       React.createElement(V2EquityCard),
     ),
   );

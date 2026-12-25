@@ -306,7 +306,7 @@ export function ChartLayersPopover({
         key: "showRiskLines" as const,
         title: "風控安全線",
         desc: isPortfolio
-          ? "日切基準線與帳戶級災難日損門檻線"
+          ? "日切基準線與停新增／全平日損門檻線"
           : "日切基準線與日損風控鎖存門檻線",
         keywords: "風控 安全 日切 災難 hard risk",
         icon: Shield,

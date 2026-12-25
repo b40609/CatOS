@@ -214,17 +214,23 @@ def _run_one_sleeve(
     prev_tranches: list[dict[str, Decimal]] | None = None
     taipei_today = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%d")
     risk_state = RiskState(taipei_day=taipei_today, day_baseline_equity=initial_cash_usdt)
+    saved_taipei_day: str | None = None
+    saved_soft_latched = False
+    saved_hard_latched = False
 
     if meta_path.is_file():
         raw = json.loads(meta_path.read_text(encoding="utf-8"))
         if raw.get("xsmom_tranches"):
             prev_tranches = [{k: D(v) for k, v in tr.items()} for tr in raw["xsmom_tranches"]]
-        if raw.get("taipei_day") == taipei_today:
+        saved_taipei_day = raw.get("taipei_day")
+        saved_soft_latched = bool(raw.get("soft_latched", False))
+        saved_hard_latched = bool(raw.get("hard_latched", False))
+        if saved_taipei_day == taipei_today:
             risk_state = RiskState(
                 taipei_day=taipei_today,
                 day_baseline_equity=D(raw["day_baseline_equity"]),
-                soft_latched=bool(raw.get("soft_latched", False)),
-                hard_latched=bool(raw.get("hard_latched", False)),
+                soft_latched=saved_soft_latched,
+                hard_latched=saved_hard_latched,
             )
 
     broker = PaperBroker(
@@ -233,8 +239,13 @@ def _run_one_sleeve(
         state_path=sleeve_dir / "paper_state.json",
     )
     snap_before = broker.get_snapshot()
-    if not meta_path.is_file() or risk_state.taipei_day != taipei_today:
-        risk_state = RiskState(taipei_day=taipei_today, day_baseline_equity=snap_before.equity_usdt)
+    if not meta_path.is_file() or saved_taipei_day != taipei_today:
+        risk_state = RiskState(
+            taipei_day=taipei_today,
+            day_baseline_equity=snap_before.equity_usdt,
+            soft_latched=saved_soft_latched,
+            hard_latched=saved_hard_latched,
+        )
 
     new_tranches: list[dict[str, Decimal]] = []
     if sleeve_name == "directional":
@@ -255,11 +266,15 @@ def _run_one_sleeve(
 
     if not dry_run:
         broker.save_state()
+        with localcontext(ACCOUNTING_CTX):
+            base_s = format(risk_state.day_baseline_equity.normalize(), "f")
+            if "." in base_s:
+                base_s = base_s.rstrip("0").rstrip(".")
         meta_payload = {
             "sleeve": sleeve_name,
             "as_of_utc": market["as_of_utc"],
             "taipei_day": risk_state.taipei_day,
-            "day_baseline_equity": str(round(risk_state.day_baseline_equity, 6)),
+            "day_baseline_equity": base_s or "0",
             "soft_latched": risk_state.soft_latched,
             "hard_latched": risk_state.hard_latched,
             "xsmom_tranches": [{k: str(v) for k, v in tr.items()} for tr in new_tranches],

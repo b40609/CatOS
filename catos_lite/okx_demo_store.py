@@ -282,8 +282,7 @@ class DemoExecutionStore:
 
             if saved_day != today_tp or baseline_raw is None:
                 baseline = current_equity_usdt
-                self.kv_set("taipei_day", today_tp)
-                self.kv_set("day_baseline_equity", str(round(baseline, 6)))
+                self.kv_set_many({"taipei_day": today_tp, "day_baseline_equity": _fmt_dec(baseline)})
             else:
                 baseline = D(str(baseline_raw))
 
@@ -303,8 +302,7 @@ class DemoExecutionStore:
                 hard_latched = True
                 newly_hard = True
                 latched = True
-                self.kv_set("hard_latched", True)
-                self.kv_set("disaster_latched", True)
+                self.kv_set_many({"hard_latched": True, "disaster_latched": True})
                 self.log_event(
                     "error",
                     f"OKX Demo 觸發硬日損全平線（-{round(dd_pct, 2)}% >= -{hard_daily_loss_pct}%），"
@@ -320,6 +318,46 @@ class DemoExecutionStore:
                 "hard_latched": hard_latched,
                 "newly_hard_latched": newly_hard,
             }
+
+    def persist_reconcile_daily_loss(
+        self,
+        *,
+        hard_triggered: bool,
+        soft_triggered: bool,
+        already_hard: bool,
+        already_soft: bool,
+        taipei_day: str,
+        baseline_equity: Decimal,
+        snapshot_equity: Decimal,
+        dd_pct: Decimal,
+        soft_limit_pct: Decimal,
+        run_key: str,
+    ) -> str | None:
+        """Persist soft/hard daily-loss latch triggered on the final reconcile snapshot.
+
+        Returns ``"hard"``, ``"soft"``, or ``None`` (nothing newly latched). Non-loss blocks
+        (pause / stress / isolated / health) never call this with ``soft_triggered=True``.
+        """
+        if hard_triggered and not already_hard:
+            self.kv_set_and_bump_rev({"hard_latched": True, "disaster_latched": True})
+            return "hard"
+        if soft_triggered and not already_soft:
+            self.kv_set_and_bump_rev(
+                {"disaster_latched": True},
+                event=(
+                    "error",
+                    f"OKX Demo 調倉中最新快照觸發極端日損防線（-{round(dd_pct, 2)}% >= -{soft_limit_pct}%），"
+                    "已落盤鎖定暫停新增部位（合法減倉照常）",
+                    {
+                        "taipei_day": taipei_day,
+                        "baseline": str(round(baseline_equity, 2)),
+                        "equity": str(round(snapshot_equity, 2)),
+                        "run_key": run_key,
+                    },
+                ),
+            )
+            return "soft"
+        return None
 
     def peek_risk_state(
         self,
@@ -418,7 +456,7 @@ class DemoExecutionStore:
                     baseline = current_equity_usdt
                     dd_pct = ZERO
                     self._kv_put(conn, "taipei_day", today_tp)
-                    self._kv_put(conn, "day_baseline_equity", str(round(baseline, 6)))
+                    self._kv_put(conn, "day_baseline_equity", _fmt_dec(baseline))
 
                 self._kv_put(conn, "disaster_latched", False)
                 # The hard latch is cleared only here, after the caller has confirmed the shared Kill-Switch is clear.

@@ -924,7 +924,7 @@ def mount_portfolio_routes(
         account = store.kv_get(ACCOUNT_KV)
         hist = store.get_history(limit=40)
         risk = store.peek_risk_state(
-            None if not account else D(str(account.get("equity_usdt") or "0")),
+            None if not account else D(str(account.get("equity_usdt_exact") or account.get("equity_usdt") or "0")),
             disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
         )
         return {
@@ -1212,7 +1212,7 @@ def mount_portfolio_routes(
         instances = runtime.peek_instances()
         account = store.kv_get(ACCOUNT_KV)
         risk = store.peek_risk_state(
-            None if not account else D(str(account.get("equity_usdt") or "0")),
+            None if not account else D(str(account.get("equity_usdt_exact") or account.get("equity_usdt") or "0")),
             disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
         )
         return {

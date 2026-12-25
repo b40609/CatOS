@@ -63,6 +63,133 @@ def _quant(val: Decimal, places: str = "0.00000001") -> Decimal:
         return val.quantize(D(places), rounding=ROUND_HALF_EVEN)
 
 
+def _fmt_dec_exact(val: Decimal) -> str:
+    with localcontext(ACCOUNTING_CTX):
+        s = format(val.normalize(), "f")
+        if "." in s:
+            s = s.rstrip("0").rstrip(".")
+        return s or "0"
+
+
+def _clamp_deltas_for_block_increase(
+    *,
+    cur_ex_qty: Decimal,
+    cur_virtual: dict[str, Decimal],
+    raw_target_virtual: dict[str, Decimal],
+    px: Decimal,
+) -> tuple[dict[str, Decimal], bool, bool]:
+    """Under block_increase (soft daily-loss latch / pause / stress), allow only reductions & closes.
+
+    1. Per strategy: block fresh opens, block same-direction adds, and clamp cross-zero reversals to 0
+       (close existing leg without opening the reverse leg).
+    2. After merging across strategies: verify the resulting net exchange position neither expands
+       nor flips across zero; if opposite-side strategy reductions would push the merged net past 0
+       or larger than |cur_ex_qty|, trim only the pushing-side strategy deltas so sum(virtual) stays
+       strictly equal to exchange (zero reconciliation drift).
+    """
+    per_strat_dq: dict[str, Decimal] = {}
+    blocked_inc = False
+    blocked_rev = False
+
+    for sid in STRATEGY_IDS:
+        cur_vq = cur_virtual.get(sid, ZERO)
+        raw_tgt_vq = _quant(raw_target_virtual.get(sid, ZERO))
+        if cur_vq == ZERO:
+            allowed_tgt_vq = ZERO
+            if abs(raw_tgt_vq) * px >= D("0.05"):
+                blocked_inc = True
+        elif cur_vq > ZERO:
+            if raw_tgt_vq < ZERO:
+                allowed_tgt_vq = ZERO
+                blocked_rev = True
+            elif raw_tgt_vq > cur_vq:
+                allowed_tgt_vq = cur_vq
+                if abs(raw_tgt_vq - cur_vq) * px >= D("0.05"):
+                    blocked_inc = True
+            else:
+                allowed_tgt_vq = raw_tgt_vq
+        else:
+            if raw_tgt_vq > ZERO:
+                allowed_tgt_vq = ZERO
+                blocked_rev = True
+            elif raw_tgt_vq < cur_vq:
+                allowed_tgt_vq = cur_vq
+                if abs(raw_tgt_vq - cur_vq) * px >= D("0.05"):
+                    blocked_inc = True
+            else:
+                allowed_tgt_vq = raw_tgt_vq
+
+        dq = _quant(allowed_tgt_vq - cur_vq)
+        if abs(dq) * px >= D("0.05"):
+            per_strat_dq[sid] = dq
+
+    if not per_strat_dq:
+        return per_strat_dq, blocked_inc, blocked_rev
+
+    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
+    tgt_ex_qty = _quant(cur_ex_qty + net_dq)
+
+    allowed_net_dq: Decimal | None = None
+    if cur_ex_qty > ZERO:
+        if tgt_ex_qty > cur_ex_qty:
+            allowed_net_dq = ZERO
+            blocked_inc = True
+        elif tgt_ex_qty < ZERO:
+            allowed_net_dq = _quant(-cur_ex_qty)
+            blocked_rev = True
+    elif cur_ex_qty < ZERO:
+        if tgt_ex_qty < cur_ex_qty:
+            allowed_net_dq = ZERO
+            blocked_inc = True
+        elif tgt_ex_qty > ZERO:
+            allowed_net_dq = _quant(-cur_ex_qty)
+            blocked_rev = True
+    elif tgt_ex_qty != ZERO:
+        allowed_net_dq = ZERO
+        blocked_inc = True
+
+    if allowed_net_dq is not None:
+        excess_dq = _quant(net_dq - allowed_net_dq)
+        push_sids = sorted(sid for sid, dq in per_strat_dq.items() if dq * excess_dq > ZERO)
+        push_sum = sum((per_strat_dq[sid] for sid in push_sids), ZERO)
+        if push_sids and push_sum != ZERO:
+            keep_total = push_sum - excess_dq
+            if keep_total * push_sum <= ZERO:
+                for sid in push_sids:
+                    per_strat_dq.pop(sid, None)
+            else:
+                scale = abs(keep_total) / abs(push_sum)
+                assigned = ZERO
+                for i_s, sid in enumerate(push_sids):
+                    orig_dq = per_strat_dq[sid]
+                    if i_s == len(push_sids) - 1:
+                        new_dq = _quant(keep_total - assigned)
+                    else:
+                        new_dq = _quant(orig_dq * scale)
+                    # Clamp to [0, orig_dq] so rounding never pushes a leg past its legal reduction
+                    if orig_dq > ZERO:
+                        new_dq = min(orig_dq, max(ZERO, new_dq))
+                    else:
+                        new_dq = max(orig_dq, min(ZERO, new_dq))
+                    assigned += new_dq
+                    if abs(new_dq) * px >= D("0.05"):
+                        per_strat_dq[sid] = new_dq
+                    else:
+                        per_strat_dq.pop(sid, None)
+            # Re-verify after dust removal that merged net did not re-cross the safe boundary
+            final_net = _quant(sum(per_strat_dq.values(), ZERO))
+            final_tgt = _quant(cur_ex_qty + final_net)
+            unsafe = (
+                (cur_ex_qty > ZERO and (final_tgt > cur_ex_qty or final_tgt < ZERO))
+                or (cur_ex_qty < ZERO and (final_tgt < cur_ex_qty or final_tgt > ZERO))
+                or (cur_ex_qty == ZERO and final_tgt != ZERO)
+            )
+            if unsafe:
+                per_strat_dq = {}
+
+    return per_strat_dq, blocked_inc, blocked_rev
+
+
 class MarketSeriesStore:
     """Loads real OKX local archive or deterministic built-in 420-day fallback for zero-download start."""
 
@@ -676,26 +803,47 @@ class LitePaperEngine:
                 if not px or px <= ZERO:
                     continue
                 cur_ex_qty = ex_state.get(inst_id, {}).get("qty", ZERO)
+                cur_virtual_inst = {
+                    sid: v_state.get((sid, inst_id), {}).get("qty", ZERO) for sid in STRATEGY_IDS
+                }
+                raw_target_inst = {
+                    sid: target_virtual.get(sid, {}).get(inst_id, ZERO) for sid in STRATEGY_IDS
+                }
+
                 per_strat_dq: dict[str, Decimal] = {}
-                tgt_ex_qty = ZERO
-                for sid in STRATEGY_IDS:
-                    cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                    tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
-                    dq = _quant(tgt_vq - cur_vq)
-                    if abs(dq) * px >= D("0.05"):
-                        per_strat_dq[sid] = dq
-                        tgt_ex_qty += tgt_vq
-                    else:
-                        tgt_ex_qty += cur_vq
+                if block_increase:
+                    per_strat_dq, blocked_inc, blocked_rev = _clamp_deltas_for_block_increase(
+                        cur_ex_qty=cur_ex_qty,
+                        cur_virtual=cur_virtual_inst,
+                        raw_target_virtual=raw_target_inst,
+                        px=px,
+                    )
+                    if blocked_rev:
+                        skipped.append(f"{inst_id}:blocked_reversal_open")
+                    if blocked_inc:
+                        skipped.append(f"{inst_id}:blocked_increase")
+                    if not per_strat_dq:
+                        continue
+                    tgt_ex_qty = _quant(cur_ex_qty + sum(per_strat_dq.values(), ZERO))
+                else:
+                    tgt_ex_qty = ZERO
+                    for sid in STRATEGY_IDS:
+                        cur_vq = cur_virtual_inst[sid]
+                        tgt_vq = _quant(raw_target_inst[sid])
+                        dq = _quant(tgt_vq - cur_vq)
+                        if abs(dq) * px >= D("0.05"):
+                            per_strat_dq[sid] = dq
+                            tgt_ex_qty += tgt_vq
+                        else:
+                            tgt_ex_qty += cur_vq
 
                 net_dq = _quant(tgt_ex_qty - cur_ex_qty)
                 if not per_strat_dq:
                     continue
 
                 is_zeroing_any = any(
-                    _quant(target_virtual.get(sid, {}).get(inst_id, ZERO)) == ZERO
-                    and v_state.get((sid, inst_id), {}).get("qty", ZERO) != ZERO
-                    for sid in per_strat_dq
+                    cur_virtual_inst[sid] != ZERO and _quant(cur_virtual_inst[sid] + dq) == ZERO
+                    for sid, dq in per_strat_dq.items()
                 )
                 if not is_zeroing_any and abs(net_dq) * px < cfg.min_trade_usdt:
                     skipped.append(f"{inst_id}:below_min_trade")
@@ -712,20 +860,10 @@ class LitePaperEngine:
                     skipped.append(f"{inst_id}:within_rebalance_buffer")
                     continue
 
-                is_reduce_net = abs(tgt_ex_qty) < abs(cur_ex_qty) or (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
-                is_increase_net = abs(tgt_ex_qty) > abs(cur_ex_qty)
-                if block_increase and is_increase_net:
-                    reduced_dqs = {}
-                    for sid, dq in per_strat_dq.items():
-                        cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                        if abs(cur_vq + dq) < abs(cur_vq):
-                            reduced_dqs[sid] = dq
-                    if not reduced_dqs:
-                        skipped.append(f"{inst_id}:blocked_increase")
-                        continue
-                    per_strat_dq = reduced_dqs
-                    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
-                    is_reduce_net = True
+                is_reversal_net = (cur_ex_qty > ZERO and tgt_ex_qty < ZERO) or (cur_ex_qty < ZERO and tgt_ex_qty > ZERO)
+                is_reduce_net = (not is_reversal_net) and cur_ex_qty != ZERO and (
+                    tgt_ex_qty == ZERO or abs(tgt_ex_qty) < abs(cur_ex_qty)
+                )
 
                 is_swap = inst_id.endswith("-SWAP")
                 prio = (0 if is_swap else 1) if is_reduce_net else (2 if not is_swap else 3)
@@ -1018,7 +1156,8 @@ class LitePaperEngine:
                         "amount_usdt": str(amount),
                     }
                 )
-            self._kv_set(conn, "usdt_cash_usdt", str(_quant(usdt_cash, "0.000001")))
+            if settled:
+                self._kv_set(conn, "usdt_cash_usdt", _fmt_dec_exact(usdt_cash))
         return settled
 
     def step_rebalance(self, advance_days: int = 1) -> dict[str, Any]:
@@ -1074,7 +1213,7 @@ class LitePaperEngine:
                 if saved_day != today:
                     self._kv_set(conn, "taipei_day", today)
                     baseline = pools["total_equity"]
-                    self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
+                    self._kv_set(conn, "day_baseline_equity", _fmt_dec_exact(baseline))
 
                 # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
                 if baseline > ZERO:

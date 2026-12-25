@@ -51,13 +51,24 @@ export function buildSystemAlerts(
     });
   }
 
-  if (st.instances?.disaster_latched) {
+  if (st.instances?.hard_latched) {
+    const hardStr = st.instances.hard_daily_loss_pct ? `-${st.instances.hard_daily_loss_pct}%` : "門檻";
+    items.push({
+      id: "portfolio-hard-latch",
+      severity: "critical",
+      source: "四大策略組合",
+      title: "硬日損全平線已鎖定",
+      detail: `當日回撤達全平門檻（${hardStr}），已執行只減倉全平並鎖定交易，須先解除 Kill-Switch 再人工解鎖。`,
+      actionLabel: "前往風控頁檢視",
+      actionRoute: "/risk",
+    });
+  } else if (st.instances?.disaster_latched) {
     items.push({
       id: "portfolio-disaster-latch",
       severity: "critical",
       source: "四大策略組合",
-      title: "極端日損防線已鎖定",
-      detail: `當日回撤達門檻（-${st.instances.disaster_daily_loss_pct}%），已暫停新開倉，僅允許減倉或人工解鎖。`,
+      title: "日損停新增防線已鎖定",
+      detail: `當日回撤達停新增門檻（-${st.instances.disaster_daily_loss_pct}%），已暫停新增曝險（含反手開倉段），僅允許減倉與平倉或人工解鎖。`,
       actionLabel: "前往風控頁檢視",
       actionRoute: "/risk",
     });
