@@ -409,22 +409,41 @@ def persist_flatten_share_sync(
     applied_adjustment_ids: list[str] | None = None,
     always_save_instances: bool = False,
     mismatch_title: str = "全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+    broker: Any = None,
 ) -> dict[str, Any]:
     """Single shared commit path for post-flatten share sync & ``share_sync_mismatch`` clearing.
 
-    Clears ``share_sync_mismatch`` (to ``{}``) ONLY when ``sync_res["aligned"]`` is True; otherwise
-    persists the non-empty mismatch map alongside ``instances`` so new exposure stays blocked.
+    Applies any newly reconciled-but-unsplit ADL adjustments first, then clears ``share_sync_mismatch``
+    (to ``{}``) ONLY when ``sync_res["aligned"]`` is True; otherwise persists the non-empty mismatch map
+    alongside ``instances`` so new exposure stays blocked.
     """
+    all_adj_ids = list(applied_adjustment_ids or ())
+    eff_lots = dict(lot_steps or {})
+    if hasattr(store, "get_external_adjustments"):
+        pending_rows = [
+            r for r in store.get_external_adjustments(pending_shares_only=True)
+            if str(r.get("bill_id") or "") not in set(all_adj_ids)
+        ]
+        if pending_rows:
+            if broker is not None:
+                for inst in {str(a["inst_id"]) for a in pending_rows}:
+                    if inst not in eff_lots:
+                        try:
+                            spec = broker.get_spec(inst)
+                            eff_lots[inst] = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+                        except (DemoBrokerError, OSError, AttributeError):
+                            continue
+            all_adj_ids.extend(apply_position_adjustments(instances, pending_rows, eff_lots or None))
     sync_res = sync_shares_after_flatten(
         instances,
         owned_qty=owned_qty,
         executed_orders=executed_orders,
-        lot_steps=lot_steps,
+        lot_steps=eff_lots or None,
     )
     mismatch_val: dict[str, Any] = {} if sync_res["aligned"] else sync_res["mismatches"]
     had_mismatch = bool(store.kv_get("share_sync_mismatch"))
-    if applied_adjustment_ids:
-        store.kv_set_marking_adjustments(INSTANCE_KV, instances, list(applied_adjustment_ids))
+    if all_adj_ids:
+        store.kv_set_marking_adjustments(INSTANCE_KV, instances, all_adj_ids)
         if not sync_res["aligned"] or had_mismatch:
             store.kv_set("share_sync_mismatch", mismatch_val)
     elif always_save_instances or sync_res["changed"] or not sync_res["aligned"] or had_mismatch:
@@ -1600,6 +1619,7 @@ def emergency_flatten_instances(
         owned_qty=store.get_owned_positions_qty(),
         executed_orders=list(res.get("executed_orders") or []),
         mismatch_title="監控緊急全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+        broker=broker,
     )
     return res
 

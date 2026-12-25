@@ -859,6 +859,7 @@ def mount_portfolio_routes(
                     owned_qty=demo_store.get_owned_positions_qty(),
                     executed_orders=list(res.get("executed_orders") or []),
                     mismatch_title="手動全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+                    broker=broker,
                 )
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
