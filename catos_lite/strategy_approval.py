@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -58,11 +59,17 @@ MAX_ISOLATED_ERROR_CHARS = 512
 ISOLATED_SUBPROCESS_TIMEOUT_S = 15.0
 MANIFEST_INT_MIN = -1_000_000
 MANIFEST_INT_MAX = 1_000_000
+MIN_LOOKBACK_BARS = 1
+MAX_LOOKBACK_BARS = 512
 PORTFOLIO_APPROVALS_ENV = "CATOS_PORTFOLIO_STRATEGY_APPROVALS"
 
 
 class ManifestLookbackRangeError(ValueError):
     """Raised when strategy.json lookback is a valid integer outside allowed bounds."""
+
+
+class ApprovalSupersededError(ValueError):
+    """Raised when revoking an approval_id already superseded by a newer approval for the same folder."""
 
 
 def resolve_portfolio_approvals_path(
@@ -71,18 +78,27 @@ def resolve_portfolio_approvals_path(
     work_dir: Path | None = None,
     explicit_path: str | Path | None = None,
 ) -> Path:
-    """Single source of truth for CatOS Lite portfolio/shadow-follow approval ledger path."""
+    """Single source of truth for CatOS Lite portfolio/shadow-follow approval ledger path.
+
+    Both ``explicit_path`` and ``CATOS_PORTFOLIO_STRATEGY_APPROVALS`` resolve relative paths
+    against ``project_root`` when provided so CLI, API, and shadow-follow share one file
+    regardless of process working directory.
+    """
+    base_root = Path(project_root).resolve() if project_root is not None else None
     if explicit_path is not None and str(explicit_path).strip():
         raw = Path(explicit_path).expanduser()
-        if not raw.is_absolute() and project_root is not None:
-            return (Path(project_root).resolve() / raw).resolve()
+        if not raw.is_absolute() and base_root is not None:
+            return (base_root / raw).resolve()
         return raw.resolve()
     env_override = (os.environ.get(PORTFOLIO_APPROVALS_ENV) or "").strip()
     if env_override:
-        return Path(env_override).expanduser().resolve()
+        raw = Path(env_override).expanduser()
+        if not raw.is_absolute() and base_root is not None:
+            return (base_root / raw).resolve()
+        return raw.resolve()
     if work_dir is not None:
         return (Path(work_dir).resolve() / "strategy-approvals" / "approvals.jsonl").resolve()
-    base = Path(project_root).resolve() if project_root is not None else Path.cwd().resolve()
+    base = base_root if base_root is not None else Path.cwd().resolve()
     return (base / "outputs" / "core-portfolio" / "strategy-approvals" / "approvals.jsonl").resolve()
 
 
@@ -124,9 +140,8 @@ def parse_manifest_params_and_lookback(
     manifest: dict[str, Any],
     *,
     slot_params: dict[str, Any] | None = None,
-    min_lookback: int = 1,
-    max_lookback: int = 512,
-    clamp_lookback: tuple[int, int] | None = None,
+    min_lookback: int = MIN_LOOKBACK_BARS,
+    max_lookback: int = MAX_LOOKBACK_BARS,
 ) -> tuple[dict[str, int], int]:
     """Shared strict parser for strategy.json parameters and lookback across verify/adapter/scan."""
     if not isinstance(manifest, dict):
@@ -163,10 +178,7 @@ def parse_manifest_params_and_lookback(
     else:
         raise ValueError("strategy.json lookback 欄位無效（必須為整數或已定義的參數名稱）")
 
-    if clamp_lookback is not None:
-        lo, hi = clamp_lookback
-        lookback = max(lo, min(hi, lookback))
-    elif lookback < min_lookback or lookback > max_lookback:
+    if lookback < min_lookback or lookback > max_lookback:
         raise ManifestLookbackRangeError(
             f"lookback={lookback} 超出允許範圍 [{min_lookback}, {max_lookback}]。"
         )
@@ -307,8 +319,12 @@ def _locate_strategy_files(
     return manifest_path, src_file, manifest_bytes, manifest, ""
 
 
-def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    return parse_manifest_params_and_lookback(manifest, clamp_lookback=(5, 400))
+def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, int], int]:
+    return parse_manifest_params_and_lookback(
+        manifest,
+        min_lookback=MIN_LOOKBACK_BARS,
+        max_lookback=MAX_LOOKBACK_BARS,
+    )
 
 
 def inspect_strategy_folder(project_root: Path, folder_name: str) -> dict[str, Any]:
@@ -1193,6 +1209,42 @@ def _sidecar_file_lock(target_path: Path):
             stream.close()
 
 
+@dataclass(frozen=True)
+class _ApprovalReplayState:
+    """Deterministic state folded from an intact append-only approval log.
+
+    Formal state machine rules (single active approval per folder):
+      1. Active version per folder: each ``folder`` has at most ONE currently active approval
+         record in ``active_by_folder``. If the hash chain is damaged, fail closed (``{}, False``)
+         and refuse all writes.
+      2. First approval: when ``folder`` has no active approval, allocate a ledger-unique 32-hex
+         ``approval_id`` and append ``action="approve"``, making it the folder's active record.
+      3. Duplicate approval (idempotent): ONLY when ``active_by_folder[folder]`` ALREADY exists
+         and matches the exact 5-tuple ``(folder, strategy_id, version, manifest_sha256,
+         source_sha256)``, reuse and return that active record without appending.
+      4. Version switch & rollback (including A -> B -> A): when the requested version differs
+         from ``active_by_folder[folder]`` (even if that version was approved in the past),
+         the prior active record transitions to ``"superseded"``, and a brand-new unique
+         ``approval_id`` is appended as the sole active record for ``folder``.
+      5. Revoke active: revoking an ``"active"`` ``approval_id`` appends ``action="revoke"``,
+         clears ``active_by_folder[folder]`` (superseded older versions NEVER revive), and
+         transitions that ID to ``"revoked"``.
+      6. Replayed / stale revoke:
+         - already ``"revoked"``: idempotent; return the original revocation record without
+           appending and WITHOUT affecting any newer active approval for that folder.
+         - already ``"superseded"``: raise ``ApprovalSupersededError`` without appending and
+           WITHOUT affecting the newer active approval.
+         - unknown ID: raise ``KeyError``.
+      7. Re-approval after revoke: after revoking, ``folder`` has no active approval, so approving
+         the same or another version (even within the same second) appends a brand-new unique ID.
+    """
+
+    active_by_folder: dict[str, dict[str, Any]]
+    approvals_by_id: dict[str, dict[str, Any]]
+    revocations_by_id: dict[str, dict[str, Any]]
+    status_by_id: dict[str, str]
+
+
 class StrategyApprovalLedger:
     """Append-only hash-chained strategy approval ledger with explicit human confirmation & cross-process lock."""
 
@@ -1220,7 +1272,11 @@ class StrategyApprovalLedger:
             except (ValueError, AttributeError, RecursionError):  # not JSON, not an object, or not encodable
                 chain_ok = False
                 continue
-            if rec.get("prev_hash") != prev or rec.get("record_hash") != expected_hash:
+            if (
+                rec.get("action") not in ("approve", "revoke")
+                or rec.get("prev_hash") != prev
+                or rec.get("record_hash") != expected_hash
+            ):
                 chain_ok = False
             prev = str(rec.get("record_hash", ""))
             records.append(rec)
@@ -1231,48 +1287,66 @@ class StrategyApprovalLedger:
             return self._load_records_unlocked()
 
     @staticmethod
-    def _version_tuple(rec: dict[str, Any]) -> tuple[str, str, str]:
+    def _approval_identity(rec: dict[str, Any]) -> tuple[str, str, str, str, str]:
         return (
             str(rec.get("folder", "")),
+            str(rec.get("strategy_id", "")),
+            str(rec.get("version", "")),
             str(rec.get("manifest_sha256", "")),
             str(rec.get("source_sha256", "")),
         )
 
-    @classmethod
-    def _replay_active_by_id(cls, records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """Replay approve/revoke records; revoking an approval invalidates every active duplicate of that exact version."""
-        active_by_id: dict[str, dict[str, Any]] = {}
-        seen_approvals: dict[str, dict[str, Any]] = {}
+    @staticmethod
+    def _replay_state(records: list[dict[str, Any]]) -> _ApprovalReplayState:
+        """Fold append-only records into the canonical per-folder active state and per-ID lifecycle."""
+        active_by_folder: dict[str, dict[str, Any]] = {}
+        approvals_by_id: dict[str, dict[str, Any]] = {}
+        revocations_by_id: dict[str, dict[str, Any]] = {}
+        status_by_id: dict[str, str] = {}
         for r in records:
-            aid = str(r.get("approval_id", ""))
             action = r.get("action")
+            aid = str(r.get("approval_id") or "")
+            folder = str(r.get("folder") or "")
             if action == "approve":
-                seen_approvals[aid] = r
-                active_by_id[aid] = r
+                if not aid or not folder:
+                    continue
+                prev = active_by_folder.get(folder)
+                if prev is not None:
+                    prev_id = str(prev.get("approval_id") or "")
+                    if prev_id and prev_id != aid:
+                        status_by_id[prev_id] = "superseded"
+                approvals_by_id[aid] = r
+                active_by_folder[folder] = r
+                status_by_id[aid] = "active"
+                # Only reachable if a legacy pre-fix log reused an ID within the same second.
+                revocations_by_id.pop(aid, None)
             elif action == "revoke":
-                revoked_rec = active_by_id.pop(aid, None) or seen_approvals.get(aid)
-                rev_ver: tuple[str, str, str] | None = None
-                if r.get("manifest_sha256") and r.get("source_sha256"):
-                    rev_ver = cls._version_tuple(r)
-                elif revoked_rec is not None:
-                    rev_ver = cls._version_tuple(revoked_rec)
-                if rev_ver is not None and rev_ver[1] and rev_ver[2]:
-                    stale_ids = [
-                        k for k, v in active_by_id.items() if cls._version_tuple(v) == rev_ver
-                    ]
-                    for k in stale_ids:
-                        active_by_id.pop(k, None)
-        return active_by_id
+                if not aid:
+                    continue
+                target = approvals_by_id.get(aid)
+                target_folder = str(target.get("folder") or "") if target is not None else folder
+                current = active_by_folder.get(target_folder) if target_folder else None
+                if (
+                    status_by_id.get(aid) == "active"
+                    and current is not None
+                    and str(current.get("approval_id") or "") == aid
+                ):
+                    active_by_folder.pop(target_folder, None)
+                    status_by_id[aid] = "revoked"
+                    revocations_by_id[aid] = r
+        return _ApprovalReplayState(
+            active_by_folder=active_by_folder,
+            approvals_by_id=approvals_by_id,
+            revocations_by_id=revocations_by_id,
+            status_by_id=status_by_id,
+        )
 
     def active_approvals(self) -> tuple[dict[str, dict[str, Any]], bool]:
         records, chain_ok = self.load_records()
         if not chain_ok:
             return {}, False  # the damaged line may have been a revocation
-        active_by_id = self._replay_active_by_id(records)
-        by_folder: dict[str, dict[str, Any]] = {}
-        for rec in active_by_id.values():
-            by_folder[str(rec["folder"])] = rec
-        return by_folder, chain_ok
+        state = self._replay_state(records)
+        return dict(state.active_by_folder), True
 
     def append_approval(
         self,
@@ -1290,35 +1364,28 @@ class StrategyApprovalLedger:
             records, chain_ok = self._load_records_unlocked()
             if not chain_ok:
                 raise RuntimeError("核准紀錄雜湊鏈異常，已拒絕寫入。")
-            # Idempotency: if this exact strategy version is already actively approved, reuse it without duplicating.
-            active_by_id = self._replay_active_by_id(records)
-            target_identity = (
-                str(verification["folder"]),
-                str(verification["strategy_id"]),
-                str(verification["version"]),
-                str(verification["manifest_sha256"]),
-                str(verification["source_sha256"]),
-            )
-            for existing in reversed(list(active_by_id.values())):
-                existing_identity = (
-                    str(existing.get("folder", "")),
-                    str(existing.get("strategy_id", "")),
-                    str(existing.get("version", "")),
-                    str(existing.get("manifest_sha256", "")),
-                    str(existing.get("source_sha256", "")),
-                )
-                if existing_identity == target_identity:
-                    return dict(existing)
+            state = self._replay_state(records)
+            folder = str(verification["folder"])
+            current = state.active_by_folder.get(folder)
+            if current is not None and self._approval_identity(current) == self._approval_identity(verification):
+                return dict(current)
 
             prev_hash = str(records[-1]["record_hash"]) if records else "GENESIS"
             ts = _now_utc_iso()
-            raw_id = f"{verification['strategy_id']}:{verification['manifest_sha256']}:{verification['source_sha256']}:{ts}"
-            approval_id = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:32]
+            while True:
+                nonce = secrets.token_hex(16)
+                raw_id = (
+                    f"{folder}:{verification['strategy_id']}:{verification['manifest_sha256']}:"
+                    f"{verification['source_sha256']}:{ts}:{len(records)}:{prev_hash}:{nonce}"
+                )
+                approval_id = hashlib.sha256(raw_id.encode("utf-8")).hexdigest()[:32]
+                if approval_id not in state.approvals_by_id:
+                    break
             body = {
                 "approval_id": approval_id,
                 "action": "approve",
                 "ts_utc": ts,
-                "folder": verification["folder"],
+                "folder": folder,
                 "strategy_id": verification["strategy_id"],
                 "version": verification["version"],
                 "manifest_sha256": verification["manifest_sha256"],
@@ -1342,9 +1409,28 @@ class StrategyApprovalLedger:
             records, chain_ok = self._load_records_unlocked()
             if not chain_ok:
                 raise RuntimeError("核准紀錄雜湊鏈異常，已拒絕寫入。")
-            target = next((r for r in records if r.get("approval_id") == approval_id and r.get("action") == "approve"), None)
+            state = self._replay_state(records)
+            target = state.approvals_by_id.get(approval_id)
             if target is None:
                 raise KeyError(f"找不到核准編號：{approval_id}")
+            status = state.status_by_id.get(approval_id)
+            if status == "revoked":
+                existing_rev = state.revocations_by_id.get(approval_id)
+                if existing_rev is not None:
+                    return dict(existing_rev)
+            if status == "superseded":
+                folder = str(target.get("folder") or "")
+                cur = state.active_by_folder.get(folder)
+                cur_hint = (
+                    f"（目前生效編號：{cur['approval_id']}）"
+                    if cur is not None
+                    else "（該資料夾目前無生效核准）"
+                )
+                raise ApprovalSupersededError(
+                    f"核准編號 {approval_id} 已被更新的核准取代而失效，無法撤銷{cur_hint}。"
+                )
+            if status != "active":
+                raise RuntimeError(f"核准編號 {approval_id} 狀態異常（{status}），已拒絕寫入。")
             prev_hash = str(records[-1]["record_hash"])
             body = {
                 "approval_id": approval_id,

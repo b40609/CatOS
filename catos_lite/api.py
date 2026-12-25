@@ -77,6 +77,7 @@ from .process_lock import ExecLockBusy
 from .shadow_follow import ShadowFollowEngine, WEAK_GATE_POLICY
 from .folder_adapter import AUTHORIZED_10_SWAPS, MAX_LOOKBACK_BARS, TIMEFRAME_MS
 from .strategy_approval import (
+    ApprovalSupersededError,
     StrategyApprovalLedger,
     _ast_static_audit,
     _build_default_params,
@@ -793,6 +794,8 @@ def mount_portfolio_routes(
                     confirm_text=req.confirm_text,
                     reason=req.reason,
                 )
+            except ApprovalSupersededError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:

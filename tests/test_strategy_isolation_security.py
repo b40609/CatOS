@@ -1464,6 +1464,533 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             self.assertIn("變動", r.json().get("detail", ""))
             self.assertFalse((root / "work" / "strategy-approvals" / "approvals.jsonl").exists())
 
+    def test_approval_rollback_a_to_b_to_a_and_revoke_b_never_revives_a(self) -> None:
+        """Round 3 High 1: A -> B -> A must re-activate A cleanly; A -> B -> revoke B must NEVER revive A."""
+        for mode in ("source_py", "manifest_json"):
+            with self.subTest(edit_target=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                src_path = strat_dir / "strategy.py"
+                man_path = strat_dir / "strategy.json"
+                orig_src = src_path.read_text(encoding="utf-8")
+                orig_man = man_path.read_text(encoding="utf-8")
+
+                app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                client = TestClient(app)
+                ledger = StrategyApprovalLedger(root / "work" / "strategy-approvals" / "approvals.jsonl")
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    timeframe="4h",
+                    quantity=D("1"),
+                    require_approval=True,
+                )
+
+                def _item() -> dict:
+                    ext = client.get("/api/portfolio/extensions").json()
+                    return next(x for x in ext["folder_strategies"] if x["folder"] == "example-sma-cross")
+
+                def _approve(note: str) -> dict:
+                    it = _item()
+                    r = client.post(
+                        "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                        json={
+                            "confirm_text": "核准策略",
+                            "operator_note": note,
+                            "expected_source_sha256": it["source_sha256"],
+                            "expected_manifest_sha256": it["manifest_sha256"],
+                        },
+                    )
+                    self.assertEqual(r.status_code, 200, r.text)
+                    return r.json()
+
+                # 1. Approve version A
+                res_a1 = _approve("vA-1")
+                aid_a1 = res_a1["approval"]["approval_id"]
+                item_a1 = next(x for x in res_a1["folder_strategies"] if x["folder"] == "example-sma-cross")
+                self.assertTrue(item_a1["approved"])
+                self.assertFalse(item_a1["hash_changed"])
+                self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok)
+
+                # 2. Switch to version B and approve
+                if mode == "source_py":
+                    src_path.write_text(orig_src + "\n# version B\n", encoding="utf-8")
+                else:
+                    m_obj = json.loads(orig_man)
+                    m_obj["description"] = "version B description"
+                    man_path.write_text(json.dumps(m_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+                res_b = _approve("vB")
+                aid_b = res_b["approval"]["approval_id"]
+                self.assertNotEqual(aid_b, aid_a1)
+                self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok)
+
+                # 3. Roll back files to version A and re-approve -> MUST become active immediately
+                src_path.write_text(orig_src, encoding="utf-8")
+                man_path.write_text(orig_man, encoding="utf-8")
+                res_a2 = _approve("vA-rollback")
+                aid_a2 = res_a2["approval"]["approval_id"]
+                self.assertNotIn(aid_a2, (aid_a1, aid_b), "Rollback re-approval must issue a fresh active approval_id")
+                item_a2 = next(x for x in res_a2["folder_strategies"] if x["folder"] == "example-sma-cross")
+                self.assertTrue(item_a2["approved"], f"A->B->A response must report approved=True: {item_a2}")
+                self.assertFalse(item_a2["hash_changed"], f"A->B->A response must report hash_changed=False: {item_a2}")
+                self.assertEqual(item_a2["approval_id"], aid_a2)
+                rep_a2 = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+                self.assertTrue(rep_a2.ok, f"Slot eligibility after A->B->A failed: {rep_a2.reason}")
+                self.assertEqual(rep_a2.approval_id, aid_a2)
+
+                # 4. Re-approving active version A is idempotent
+                recs_before, _ = ledger.load_records()
+                res_a2_dup = _approve("vA-idempotent")
+                self.assertEqual(res_a2_dup["approval"]["approval_id"], aid_a2)
+                recs_after, _ = ledger.load_records()
+                self.assertEqual(len(recs_after), len(recs_before))
+
+                # 5. Switch to B again, approve B, then revoke B -> A MUST NOT revive!
+                if mode == "source_py":
+                    src_path.write_text(orig_src + "\n# version B\n", encoding="utf-8")
+                else:
+                    m_obj = json.loads(orig_man)
+                    m_obj["description"] = "version B description"
+                    man_path.write_text(json.dumps(m_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+                res_b2 = _approve("vB-2")
+                aid_b2 = res_b2["approval"]["approval_id"]
+                r_rev_b2 = client.post(
+                    f"/api/portfolio/strategies/folder/{aid_b2}/revoke",
+                    json={"confirm_text": "撤銷核准", "reason": "revoke-b2"},
+                )
+                self.assertEqual(r_rev_b2.status_code, 200, r_rev_b2.text)
+                active_after_rev, ok_after_rev = ledger.active_approvals()
+                self.assertTrue(ok_after_rev)
+                self.assertNotIn("example-sma-cross", active_after_rev, "Revoking B must NOT revive superseded A")
+                # Even if disk reverts to A, slot must stay rejected
+                src_path.write_text(orig_src, encoding="utf-8")
+                man_path.write_text(orig_man, encoding="utf-8")
+                rep_none = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+                self.assertFalse(rep_none.ok)
+                self.assertEqual(rep_none.reason, "approval_missing_or_revoked")
+
+    def test_stale_revoke_replay_and_same_second_reapprove_unique_id(self) -> None:
+        """Round 3 High 2: Same-second re-approve gets unique ID; replaying old revoke never revokes newer approval."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            strat_dir = _copy_strategy(root, "example-sma-cross")
+            src_path = strat_dir / "strategy.py"
+            orig_src = src_path.read_text(encoding="utf-8")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            ledger = StrategyApprovalLedger(root / "work" / "strategy-approvals" / "approvals.jsonl")
+            slot = FolderSlotSpec(
+                slot_id="folder:example-sma-cross@4h",
+                folder="example-sma-cross",
+                timeframe="4h",
+                quantity=D("1"),
+                require_approval=True,
+            )
+
+            item = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+            approve_body = {
+                "confirm_text": "核准策略",
+                "operator_note": "same-sec",
+                "expected_source_sha256": item["source_sha256"],
+                "expected_manifest_sha256": item["manifest_sha256"],
+            }
+
+            # Freeze clock to the exact same second across approve -> revoke -> re-approve
+            with mock.patch.object(strategy_approval, "_now_utc_iso", return_value="2026-12-25T12:00:00Z"):
+                r1 = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=approve_body)
+                self.assertEqual(r1.status_code, 200, r1.text)
+                id1 = r1.json()["approval"]["approval_id"]
+
+                rev1 = client.post(
+                    f"/api/portfolio/strategies/folder/{id1}/revoke",
+                    json={"confirm_text": "撤銷核准", "reason": "first-revoke"},
+                )
+                self.assertEqual(rev1.status_code, 200, rev1.text)
+                rev1_rec = rev1.json()["revocation"]
+                self.assertFalse(folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok)
+
+                r2 = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=approve_body)
+                self.assertEqual(r2.status_code, 200, r2.text)
+                id2 = r2.json()["approval"]["approval_id"]
+                self.assertNotEqual(id2, id1, "Re-approving within the same second MUST allocate a distinct approval_id")
+                self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok)
+
+            # Replaying revoke for old id1 must be idempotent (no new line) and MUST NOT revoke active id2
+            recs_before, _ = ledger.load_records()
+            rev1_replay = client.post(
+                f"/api/portfolio/strategies/folder/{id1}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": "stale-replay"},
+            )
+            self.assertEqual(rev1_replay.status_code, 200, rev1_replay.text)
+            self.assertEqual(rev1_replay.json()["revocation"]["record_hash"], rev1_rec["record_hash"])
+            recs_after, ok_chain = ledger.load_records()
+            self.assertTrue(ok_chain)
+            self.assertEqual(len(recs_after), len(recs_before), "Replaying revoked ID must not append duplicate revoke")
+            rep_still_ok = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+            self.assertTrue(rep_still_ok.ok, f"Stale revoke of id1 wrongly revoked id2: {rep_still_ok.reason}")
+            self.assertEqual(rep_still_ok.approval_id, id2)
+
+            # Switch to B (superseding id2), then attempt to revoke superseded id2 -> 409 Conflict, id3 stays active
+            src_path.write_text(orig_src + "\n# version B for superseded test\n", encoding="utf-8")
+            item_b = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+            r3 = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "vB",
+                    "expected_source_sha256": item_b["source_sha256"],
+                    "expected_manifest_sha256": item_b["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r3.status_code, 200, r3.text)
+            id3 = r3.json()["approval"]["approval_id"]
+            rev_superseded = client.post(
+                f"/api/portfolio/strategies/folder/{id2}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": "revoke-superseded-id2"},
+            )
+            self.assertEqual(rev_superseded.status_code, 409, rev_superseded.text)
+            rep_b_still_ok = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+            self.assertTrue(rep_b_still_ok.ok, f"Revoking superseded id2 must not affect id3: {rep_b_still_ok.reason}")
+            self.assertEqual(rep_b_still_ok.approval_id, id3)
+
+            # Legacy log compatibility: even if a pre-fix ledger already contains a stale duplicate revoke of id1
+            # after id2 was approved for the same version, replaying must keep id2 active.
+            legacy_replay_path = root / "legacy-stale-revoke.jsonl"
+            prev = "GENESIS"
+            seq = [
+                {
+                    "approval_id": "1" * 32,
+                    "action": "approve",
+                    "ts_utc": "2026-12-25T10:00:00Z",
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "version": "v1",
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "bars_compared": 20,
+                    "operator_note": "first",
+                },
+                {
+                    "approval_id": "1" * 32,
+                    "action": "revoke",
+                    "ts_utc": "2026-12-25T10:01:00Z",
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "reason": "first-revoke",
+                },
+                {
+                    "approval_id": "2" * 32,
+                    "action": "approve",
+                    "ts_utc": "2026-12-25T10:02:00Z",
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "version": "v1",
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "bars_compared": 20,
+                    "operator_note": "reapproved",
+                },
+                {
+                    "approval_id": "1" * 32,
+                    "action": "revoke",
+                    "ts_utc": "2026-12-25T10:03:00Z",
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "reason": "legacy-stale-duplicate-revoke",
+                },
+            ]
+            for entry in seq:
+                body = {**entry, "prev_hash": prev}
+                rec = {**body, "record_hash": strategy_approval._record_hash(body)}
+                prev = rec["record_hash"]
+                with legacy_replay_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            legacy_active, legacy_chain_ok = StrategyApprovalLedger(legacy_replay_path).active_approvals()
+            self.assertTrue(legacy_chain_ok)
+            self.assertEqual(legacy_active["example-sma-cross"]["approval_id"], "2" * 32)
+
+    def test_relative_env_approvals_path_resolves_against_project_root_across_cwds(self) -> None:
+        """Round 3 Minor 1: Relative CATOS_PORTFOLIO_STRATEGY_APPROVALS must resolve relative to project_root."""
+        import contextlib
+        import io
+        from catos_lite import cli as lite_cli
+        from catos_lite.portfolio_runtime import PortfolioRuntime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "proj"
+            cwd_cli = base / "cwd_cli"
+            cwd_api = base / "cwd_api"
+            cwd_cli.mkdir(parents=True)
+            cwd_api.mkdir(parents=True)
+            _copy_strategy(root, "example-sma-cross")
+
+            rel_env = "custom-approvals/shared.jsonl"
+            expected_path = (root / rel_env).resolve()
+
+            with mock.patch.dict(os.environ, {"CATOS_PORTFOLIO_STRATEGY_APPROVALS": rel_env}):
+                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                old_cwd = os.getcwd()
+                try:
+                    os.chdir(cwd_cli)
+                    buf = io.StringIO()
+                    with (
+                        mock.patch.object(sys.stdin, "isatty", return_value=True),
+                        mock.patch("builtins.input", return_value="核准策略"),
+                        contextlib.redirect_stdout(buf),
+                    ):
+                        rc = lite_cli.main([
+                            "approve-strategy",
+                            "example-sma-cross",
+                            "--project-root",
+                            str(root),
+                            "--source-sha256",
+                            ver["source_sha256"],
+                            "--manifest-sha256",
+                            ver["manifest_sha256"],
+                        ])
+                    self.assertEqual(rc, 0, buf.getvalue())
+                    self.assertIn(str(expected_path), buf.getvalue())
+                    self.assertTrue(expected_path.is_file())
+                    self.assertFalse((cwd_cli / rel_env).exists())
+
+                    os.chdir(cwd_api)
+                    rt = PortfolioRuntime(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                    self.assertEqual(rt.resolve_approvals(), expected_path)
+                    app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                    client = TestClient(app)
+                    ext = client.get("/api/portfolio/extensions").json()
+                    item = next(x for x in ext["folder_strategies"] if x["folder"] == "example-sma-cross")
+                    self.assertTrue(item["approved"], f"API in another cwd must see CLI approval: {item}")
+                    self.assertFalse((cwd_api / rel_env).exists())
+                finally:
+                    os.chdir(old_cwd)
+
+    def test_invalid_lookback_rejected_before_approval_same_rule_as_adapter(self) -> None:
+        """Round 3 Minor 2: Out-of-range lookback (0, -5, 513, param=0) must be rejected before approval."""
+        cases = (
+            ("lookback_zero", lambda m: m.update(lookback=0)),
+            ("lookback_negative", lambda m: m.update(lookback=-5)),
+            ("lookback_513", lambda m: m.update(lookback=513)),
+            ("lookback_param_zero", lambda m: m["parameters"][1].update(default=0)),
+            ("lookback_param_600", lambda m: m["parameters"][1].update(default=600)),
+        )
+        for label, mutate in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                man_path = strat_dir / "strategy.json"
+                manifest = json.loads(man_path.read_text(encoding="utf-8"))
+                mutate(manifest)
+                man_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+                # 1. Adapter rejects with lookback_out_of_range
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    timeframe="4h",
+                    require_approval=False,
+                )
+                rep = folder_adapter.verify_folder_slot_integrity(root, slot)
+                self.assertFalse(rep.ok, f"{label} must fail adapter check")
+                self.assertEqual(rep.reason, "lookback_out_of_range")
+
+                # 2. verify_folder_strategy rejects BEFORE running subprocess
+                with mock.patch.object(
+                    strategy_approval,
+                    "run_isolated_strategy_subprocess",
+                    side_effect=AssertionError("invalid lookback must not invoke subprocess"),
+                ):
+                    ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                self.assertFalse(ver["static_ok"], f"{label} must fail static_ok: {ver}")
+                self.assertFalse(ver["verifiable"], f"{label} must not be verifiable: {ver}")
+
+                # 3. API scan marks static_ok=False and /approve refuses with 400 (no ledger write)
+                app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                client = TestClient(app)
+                item = next(
+                    x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                    if x["folder"] == "example-sma-cross"
+                )
+                self.assertFalse(item["static_ok"], f"{label} scan must mark static_ok=False")
+                r_app = client.post(
+                    "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                    json={
+                        "confirm_text": "核准策略",
+                        "operator_note": label,
+                        "expected_source_sha256": item["source_sha256"],
+                        "expected_manifest_sha256": item["manifest_sha256"],
+                    },
+                )
+                self.assertEqual(r_app.status_code, 400, f"{label} approve must be rejected: {r_app.text}")
+                self.assertFalse((root / "work" / "strategy-approvals" / "approvals.jsonl").exists())
+
+    def test_approval_ledger_state_machine_random_sequences(self) -> None:
+        """Property test: randomized operation sequences across folders, versions, revokes & replays match oracle."""
+        import random
+
+        folders = ("alpha", "beta", "gamma")
+        versions = {}
+        for f in folders:
+            versions[f] = [
+                {
+                    "folder": f,
+                    "strategy_id": f,
+                    "version": f"v{idx}",
+                    "manifest_sha256": f"{idx:064x}",
+                    "source_sha256": f"{(idx + 100):064x}",
+                    "static_ok": True,
+                    "restart_consistent": True,
+                    "bars_compared": 20,
+                }
+                for idx in range(1, 5)
+            ]
+
+        superseded_exc_cls = getattr(strategy_approval, "ApprovalSupersededError", None)
+
+        for seed in range(25):
+            rng = random.Random(20261225 + seed)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "approvals.jsonl"
+                ledger = StrategyApprovalLedger(path)
+
+                # Reference oracle matching the formal state rules:
+                oracle_active: dict[str, dict] = {}       # folder -> active approval record
+                oracle_status: dict[str, str] = {}        # approval_id -> active | revoked | superseded
+                oracle_revoked: dict[str, dict] = {}      # approval_id -> original revoke record
+                seen_ids: set[str] = set()
+                tick = 0
+
+                def fake_now() -> str:
+                    # Half the time keep timestamp frozen (same-second collisions), half advance 1s
+                    return f"2026-12-25T12:00:{tick % 60:02d}Z"
+
+                with mock.patch.object(strategy_approval, "_now_utc_iso", side_effect=fake_now):
+                    for step in range(80):
+                        if rng.random() < 0.5:
+                            tick += 1
+
+                        active_ids = [aid for aid, st in oracle_status.items() if st == "active"]
+                        revoked_ids = [aid for aid, st in oracle_status.items() if st == "revoked"]
+                        superseded_ids = [aid for aid, st in oracle_status.items() if st == "superseded"]
+
+                        choices = ["approve_random", "approve_current_dup", "revoke_unknown"]
+                        if active_ids:
+                            choices.extend(["revoke_active", "revoke_active"])
+                        if revoked_ids:
+                            choices.extend(["replay_revoked", "replay_revoked"])
+                        if superseded_ids:
+                            choices.extend(["revoke_superseded"])
+                        op = rng.choice(choices)
+
+                        recs_before, ok_before = ledger.load_records()
+                        self.assertTrue(ok_before, f"seed={seed} step={step}")
+
+                        if op == "approve_random":
+                            folder = rng.choice(folders)
+                            ver = rng.choice(versions[folder])
+                            cur = oracle_active.get(folder)
+                            same_as_cur = (
+                                cur is not None
+                                and cur["manifest_sha256"] == ver["manifest_sha256"]
+                                and cur["source_sha256"] == ver["source_sha256"]
+                                and cur["version"] == ver["version"]
+                            )
+                            rec = ledger.append_approval(verification=ver, confirm_text="核准策略", operator_note=f"s{step}")
+                            recs_after, _ = ledger.load_records()
+                            if same_as_cur:
+                                self.assertEqual(rec["approval_id"], cur["approval_id"], f"seed={seed} step={step}")
+                                self.assertEqual(len(recs_after), len(recs_before), f"seed={seed} step={step}")
+                            else:
+                                aid = rec["approval_id"]
+                                self.assertNotIn(aid, seen_ids, f"Duplicate approval_id reused! seed={seed} step={step}")
+                                seen_ids.add(aid)
+                                self.assertEqual(len(recs_after), len(recs_before) + 1)
+                                if cur is not None:
+                                    oracle_status[cur["approval_id"]] = "superseded"
+                                oracle_active[folder] = rec
+                                oracle_status[aid] = "active"
+
+                        elif op == "approve_current_dup":
+                            if not oracle_active:
+                                continue
+                            folder = rng.choice(list(oracle_active.keys()))
+                            cur = oracle_active[folder]
+                            ver = {
+                                "folder": folder,
+                                "strategy_id": cur["strategy_id"],
+                                "version": cur["version"],
+                                "manifest_sha256": cur["manifest_sha256"],
+                                "source_sha256": cur["source_sha256"],
+                                "static_ok": True,
+                                "restart_consistent": True,
+                                "bars_compared": 20,
+                            }
+                            rec = ledger.append_approval(verification=ver, confirm_text="核准策略", operator_note="dup")
+                            recs_after, _ = ledger.load_records()
+                            self.assertEqual(rec["approval_id"], cur["approval_id"])
+                            self.assertEqual(len(recs_after), len(recs_before))
+
+                        elif op == "revoke_active":
+                            aid = rng.choice(active_ids)
+                            rev = ledger.append_revoke(approval_id=aid, confirm_text="撤銷核准", reason=f"r{step}")
+                            recs_after, _ = ledger.load_records()
+                            self.assertEqual(len(recs_after), len(recs_before) + 1)
+                            folder = rev["folder"]
+                            oracle_active.pop(folder, None)
+                            oracle_status[aid] = "revoked"
+                            oracle_revoked[aid] = rev
+
+                        elif op == "replay_revoked":
+                            aid = rng.choice(revoked_ids)
+                            rev = ledger.append_revoke(approval_id=aid, confirm_text="撤銷核准", reason="replay")
+                            recs_after, _ = ledger.load_records()
+                            self.assertEqual(len(recs_after), len(recs_before), f"Replay must not append! seed={seed} step={step}")
+                            self.assertEqual(rev["record_hash"], oracle_revoked[aid]["record_hash"])
+
+                        elif op == "revoke_superseded":
+                            aid = rng.choice(superseded_ids)
+                            self.assertIsNotNone(superseded_exc_cls, "ApprovalSupersededError must be defined")
+                            with self.assertRaises(superseded_exc_cls):
+                                ledger.append_revoke(approval_id=aid, confirm_text="撤銷核准", reason="stale-sup")
+                            recs_after, _ = ledger.load_records()
+                            self.assertEqual(len(recs_after), len(recs_before))
+
+                        elif op == "revoke_unknown":
+                            with self.assertRaises(KeyError):
+                                ledger.append_revoke(approval_id="f" * 32, confirm_text="撤銷核准", reason="missing")
+                            recs_after, _ = ledger.load_records()
+                            self.assertEqual(len(recs_after), len(recs_before))
+
+                        # Verify cold replay from a fresh ledger instance matches the oracle on EVERY step
+                        fresh = StrategyApprovalLedger(path)
+                        active_got, chain_ok = fresh.active_approvals()
+                        self.assertTrue(chain_ok, f"Chain corrupted at seed={seed} step={step}")
+                        self.assertEqual(
+                            set(active_got.keys()),
+                            set(oracle_active.keys()),
+                            f"Active folders mismatch at seed={seed} step={step} op={op}",
+                        )
+                        for folder, exp_rec in oracle_active.items():
+                            got_rec = active_got[folder]
+                            self.assertEqual(
+                                got_rec["approval_id"],
+                                exp_rec["approval_id"],
+                                f"Active approval_id mismatch for {folder} at seed={seed} step={step} op={op}",
+                            )
+                            self.assertEqual(got_rec["manifest_sha256"], exp_rec["manifest_sha256"])
+                            self.assertEqual(got_rec["source_sha256"], exp_rec["source_sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()

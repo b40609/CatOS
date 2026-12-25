@@ -35,8 +35,10 @@ from .strategies import ALL_10_SWAPS, TargetAllocation
 from .strategy_approval import (
     ISOLATED_SUBPROCESS_TIMEOUT_S,
     IsolatedStrategyError,
+    MAX_LOOKBACK_BARS as _SHARED_MAX_LOOKBACK_BARS,
     MAX_MANIFEST_BYTES,
     MAX_SOURCE_BYTES,
+    MIN_LOOKBACK_BARS,
     ManifestLookbackRangeError,
     StrategyApprovalLedger,
     _ast_static_audit,
@@ -121,7 +123,7 @@ OKX_BAR_PARAM: dict[str, str] = {
     "4h": "4H",
     "1d": "1Dutc",
 }
-MAX_LOOKBACK_BARS = 512
+MAX_LOOKBACK_BARS = _SHARED_MAX_LOOKBACK_BARS
 AUTHORIZED_10_SWAPS = frozenset(ALL_10_SWAPS)
 
 # Default OKX USDT-SWAP contract specs (base asset units per contract = ctVal)
@@ -418,7 +420,7 @@ def verify_folder_slot_integrity(
         defaults, lookback = parse_manifest_params_and_lookback(
             manifest,
             slot_params=slot.params,
-            min_lookback=1,
+            min_lookback=MIN_LOOKBACK_BARS,
             max_lookback=MAX_LOOKBACK_BARS,
         )
     except ManifestLookbackRangeError as exc:
