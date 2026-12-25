@@ -13,13 +13,15 @@ import os
 import tempfile
 import unittest
 import warnings
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+from catos import kill_switch as shared_ks
 from catos import okx_demo, okx_demo_exchange, protection
 from catos_lite.api import LITE_VERSION, BacktestRequest
-from catos_lite.broker import CATOS_ORDER_TAG
+from catos_lite.broker import CATOS_ORDER_TAG, OrderResult
 from catos_lite.config import (
     DIRECTIONAL_STRATEGY_IDS,
     LEGACY_HARD_DAILY_LOSS_PCT,
@@ -28,8 +30,11 @@ from catos_lite.config import (
 )
 from catos_lite.demo_instances import INSTANCE_KV, load_instances
 from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+from catos_lite.okx_demo_client import OkxDemoBroker
+from catos_lite.okx_demo_execution import execute_demo_rebalance
+from catos_lite.okx_demo_reconcile import preflight_demo_account
 from catos_lite.okx_demo_store import DemoExecutionStore
-from catos_lite.okx_demo_types import PORTFOLIO_CREDENTIALS_ENV, resolve_credentials_path
+from catos_lite.okx_demo_types import PORTFOLIO_CREDENTIALS_ENV, DemoBrokerError, DemoCredentials, resolve_credentials_path
 from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
 
 REPO = Path(__file__).resolve().parents[1]
@@ -252,6 +257,269 @@ class DefaultMultiplierTests(unittest.TestCase):
         self.assertEqual(lock["packages"][""]["version"], want)
         changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn(f"## [v{want}]", changelog)
+
+    def test_partial_legacy_ledger_preserves_legacy_defaults_even_after_patch_or_reset(self):
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+
+        # 1) 已初始化帳本只存 {"directional_multiplier": "2"}：補缺須用舊版 20/30、收租 10% 開啟，
+        # 且套用局部更新（改緩衝值）或未指定檔位重設後都維持舊預設，不被新安裝預設汙染。
+        wdir = self.root / "partial_minimal"
+        eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
+        with eng._connect() as conn:
+            eng._kv_set(conn, "config", {"directional_multiplier": "2"})
+        eng2 = LitePaperEngine(work_dir=wdir, market_store=mstore)
+        c = eng2.get_config()
+        self.assertEqual((c.disaster_daily_loss_pct, c.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        self.assertEqual(c.carry_spot_pct, D("10"))
+        self.assertTrue(c.strategy_enabled["carry_3_spot_swap"])
+        self.assertEqual(c.directional_multiplier, D("2"))
+
+        ap = eng2.apply_config({"rebalance_buffer_pct": "0.15"})
+        self.assertTrue(ap["applied"])
+        c_after_patch = LitePaperEngine(work_dir=wdir, market_store=mstore).get_config()
+        self.assertEqual((c_after_patch.disaster_daily_loss_pct, c_after_patch.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        self.assertEqual(c_after_patch.carry_spot_pct, D("10"))
+        self.assertTrue(c_after_patch.strategy_enabled["carry_3_spot_swap"])
+        self.assertEqual(c_after_patch.directional_multiplier, D("2"))
+
+        eng2.reset_paper(total_capital_usdt=D("2000"))
+        c_after_reset = LitePaperEngine(work_dir=wdir, market_store=mstore).get_config()
+        self.assertEqual((c_after_reset.disaster_daily_loss_pct, c_after_reset.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        self.assertEqual(c_after_reset.carry_spot_pct, D("10"))
+        self.assertTrue(c_after_reset.strategy_enabled["carry_3_spot_swap"])
+
+        # 2) 完整舊設定分別拿掉兩條日損線、只拿掉收租開關、只拿掉收租占比：全部對齊舊版語意
+        full_old = {
+            "total_capital_usdt": "1000.00",
+            "preset_id": "demo_first_1x",
+            "carry_spot_pct": "10.00",
+            "reserve_pct": "0.00",
+            "td_mode": "cross",
+            "contract_leverage": "3",
+            "directional_multiplier": "1.50",
+            "single_coin_dir_cap_pct": "20.00",
+            "strategy_enabled": {
+                "carry_3_spot_swap": True,
+                "core_tsmom_1d": True,
+                "donchian_ens_9": True,
+                "xsmom_14d_stagger7": True,
+            },
+            "disaster_daily_loss_pct": "20.0",
+            "hard_daily_loss_pct": "30.0",
+        }
+        cases = [
+            ("drop_both_loss_lines", {k: v for k, v in full_old.items() if k not in ("disaster_daily_loss_pct", "hard_daily_loss_pct")}),
+            ("drop_carry_toggle", {**full_old, "strategy_enabled": {"core_tsmom_1d": True, "donchian_ens_9": True, "xsmom_14d_stagger7": True}}),
+            ("drop_carry_pct", {k: v for k, v in full_old.items() if k != "carry_spot_pct"}),
+        ]
+        for label, stored in cases:
+            with self.subTest(case=label):
+                ldir = self.root / f"partial_{label}"
+                e0 = LitePaperEngine(work_dir=ldir, market_store=mstore)
+                with e0._connect() as conn:
+                    e0._kv_set(conn, "config", stored)
+                got = LitePaperEngine(work_dir=ldir, market_store=mstore).get_config()
+                self.assertEqual((got.disaster_daily_loss_pct, got.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+                self.assertEqual(got.carry_spot_pct, D("10"))
+                self.assertTrue(got.strategy_enabled["carry_3_spot_swap"])
+
+        # 3) 舊 recommended / aggressive 存 soft=40 且缺 hard 時，不可軟硬倒掛；明示倒掛與 patch 調大 soft 逾 hard 仍應拒絕
+        for pid in ("recommended", "aggressive"):
+            with self.subTest(soft40_preset=pid):
+                c_ok = LitePortfolioConfig.from_dict({"preset_id": pid, "disaster_daily_loss_pct": "40"})
+                self.assertEqual(c_ok.disaster_daily_loss_pct, D("40"))
+                self.assertEqual(c_ok.hard_daily_loss_pct, D("40"))
+                self.assertEqual(c_ok.validate(), [])
+                c_stored = LitePortfolioConfig.from_stored_dict({"preset_id": pid, "disaster_daily_loss_pct": "40"})
+                self.assertEqual((c_stored.disaster_daily_loss_pct, c_stored.hard_daily_loss_pct), (D("40"), D("40")))
+                self.assertEqual(c_stored.validate(), [])
+        c_inv = LitePortfolioConfig.from_dict({"preset_id": "recommended", "disaster_daily_loss_pct": "40", "hard_daily_loss_pct": "30"})
+        self.assertTrue(c_inv.validate(), "explicitly inverted soft > hard must still be rejected")
+        fresh_eng = LitePaperEngine(work_dir=self.root / "fresh_no_silent_widen", market_store=mstore)
+        bad_patch = fresh_eng.apply_config({"disaster_daily_loss_pct": "20"})
+        self.assertFalse(bad_patch["applied"])
+        self.assertTrue(any("不得低於" in r for r in bad_patch["reject_reasons"]), bad_patch["reject_reasons"])
+        self.assertEqual(fresh_eng.get_config().hard_daily_loss_pct, D("15.0"))
+
+    def test_demo_only_existing_dir_without_paper_db_preserves_legacy_thresholds(self):
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        # 只剩 lite_demo.sqlite3（已有運行中實例紀錄）但 lite_paper.sqlite3 缺檔 -> 辨識為既有安裝
+        wdir = self.root / "demo_only_existing"
+        dstore = DemoExecutionStore(wdir)
+        dstore.kv_set(
+            INSTANCE_KV,
+            {"core_tsmom_1d": {"strategy_id": "core_tsmom_1d", "state": "running", "alloc_pct": "31", "multiplier": "2.0"}},
+        )
+        eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
+        cfg = eng.get_config()
+        self.assertEqual((cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        self.assertEqual(load_instances(dstore, cfg)["core_tsmom_1d"]["multiplier"], "2.0")
+
+        # 空的 DemoExecutionStore（沒有任何列資料）不應誤判為既有安裝 -> 仍用新安裝預設 10/15
+        fresh_dir = self.root / "demo_empty_tables"
+        DemoExecutionStore(fresh_dir)
+        fresh_cfg = LitePaperEngine(work_dir=fresh_dir, market_store=mstore).get_config()
+        self.assertEqual((fresh_cfg.disaster_daily_loss_pct, fresh_cfg.hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        self.assertFalse(fresh_cfg.strategy_enabled["carry_3_spot_swap"])
+
+    def test_switching_preset_never_reenables_explicitly_disabled_carry(self):
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        wdir = self.root / "switch_preset"
+        eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
+        # 依序：開 steady + 收租 -> 明示關閉收租 -> 切到 recommended
+        self.assertTrue(eng.apply_config({"preset_id": "steady", "strategy_enabled": {"carry_3_spot_swap": True}})["applied"])
+        self.assertTrue(eng.get_config().strategy_enabled["carry_3_spot_swap"])
+        self.assertTrue(eng.apply_config({"strategy_enabled": {"carry_3_spot_swap": False}})["applied"])
+        self.assertFalse(eng.get_config().strategy_enabled["carry_3_spot_swap"])
+
+        prev = eng.preview_config({"preset_id": "recommended"})
+        self.assertFalse(prev["candidate_config"]["strategy_enabled"]["carry_3_spot_swap"])
+        self.assertEqual(D(prev["candidate_config"]["carry_spot_pct"]), D("10"))
+        self.assertTrue(any("收租" in w for w in prev["warnings"]), prev["warnings"])
+
+        # 帶不相干的 strategy_enabled 子鍵，結果必須完全一致
+        prev_sub = eng.preview_config({"preset_id": "recommended", "strategy_enabled": {"core_tsmom_1d": True}})
+        self.assertEqual(prev_sub["candidate_config"], prev["candidate_config"])
+
+        # 指定檔位重設也走同一條邏輯，不可偷開已關閉的收租
+        rst = eng.reset_paper(total_capital_usdt=D("2500"), preset_id="recommended")
+        self.assertFalse(rst["config"]["strategy_enabled"]["carry_3_spot_swap"])
+        self.assertEqual(D(rst["config"]["carry_spot_pct"]), D("10"))
+
+        # 新安裝（預設 10/15、收租關 0%）切到 steady：日損線變動須在 warnings 明列，且收租維持關閉 0%
+        fresh = LitePaperEngine(work_dir=self.root / "switch_fresh", market_store=mstore)
+        prev_f = fresh.preview_config({"preset_id": "steady"})
+        self.assertFalse(prev_f["candidate_config"]["strategy_enabled"]["carry_3_spot_swap"])
+        self.assertEqual(D(prev_f["candidate_config"]["carry_spot_pct"]), D("0"))
+        self.assertTrue(any("日損線" in w for w in prev_f["warnings"]), prev_f["warnings"])
+
+    def test_preflight_checks_carry_min_lot_when_independent_carry_instance_is_running(self):
+        from tests.test_catos_lite_cut2 import FakeOkxDemoSender
+
+        sender = FakeOkxDemoSender(equity_usdt="100")
+        broker = OkxDemoBroker(DemoCredentials("K", "S", "P"), sender=sender, post_only_wait_s=0.0)
+        dstore = DemoExecutionStore(self.root / "preflight_carry_running")
+        dstore.kv_set(
+            INSTANCE_KV,
+            {
+                "carry_3_spot_swap": {
+                    "strategy_id": "carry_3_spot_swap",
+                    "state": "running",
+                    "alloc_pct": "9",
+                    "multiplier": "1",
+                }
+            },
+        )
+        pf_running = preflight_demo_account(broker, LitePortfolioConfig(), store=dstore)
+        self.assertEqual(len(pf_running["carry_feasibility"]), 3)
+        self.assertEqual(sum(1 for w in pf_running["warnings"] if "無法滿足雙腿最小張數" in w), 3)
+
+        # 收租實例停止且組合維持新預設 -> 略過預檢，0 列、0 最小張數警告
+        dstore.kv_set(
+            INSTANCE_KV,
+            {
+                "carry_3_spot_swap": {
+                    "strategy_id": "carry_3_spot_swap",
+                    "state": "stopped",
+                    "alloc_pct": "10",
+                    "multiplier": "1",
+                }
+            },
+        )
+        pf_stopped = preflight_demo_account(broker, LitePortfolioConfig(), store=dstore)
+        self.assertEqual(pf_stopped["carry_feasibility"], [])
+        self.assertFalse(any("無法滿足雙腿最小張數" in w for w in pf_stopped["warnings"]))
+
+    def test_exact_10pct_and_15pct_daily_loss_boundaries_use_ge(self):
+        """精確邊界測試：只要 >= 被誤改成 >，10% 軟線或 15% 硬線立刻失敗。"""
+        from tests.test_catos_lite_cut2 import FakeOkxDemoSender
+
+        cfg = LitePortfolioConfig()
+        self.assertEqual((cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        now = datetime(2026, 12, 25, 4, 0, tzinfo=UTC)
+
+        # 1) DemoExecutionStore 狀態機與 peek 精確邊界（1000 -> 900.0001 / 900 / 850.0001 / 850）
+        store = DemoExecutionStore(self.root / "boundary_store")
+        kw = {"disaster_daily_loss_pct": cfg.disaster_daily_loss_pct, "hard_daily_loss_pct": cfg.hard_daily_loss_pct, "now_utc": now}
+        store.get_or_update_risk_state(D("1000"), **kw)
+
+        r_below_soft = store.get_or_update_risk_state(D("900.0001"), **kw)
+        self.assertFalse(r_below_soft["disaster_latched"])
+        self.assertFalse(r_below_soft["hard_latched"])
+
+        p_exact_soft = store.peek_risk_state(D("900"), **kw)
+        self.assertTrue(p_exact_soft["disaster_latched"])
+        self.assertFalse(p_exact_soft["hard_latched"])
+        r_exact_soft = store.get_or_update_risk_state(D("900"), **kw)
+        self.assertTrue(r_exact_soft["disaster_latched"])
+        self.assertTrue(r_exact_soft["newly_latched"])
+        self.assertFalse(r_exact_soft["hard_latched"])
+
+        # clear_disaster_latch 在精確 -10.0% 必須拒絕，略高於門檻才放行
+        with self.assertRaises(DemoBrokerError):
+            store.clear_disaster_latch(D("900"), disaster_daily_loss_pct=cfg.disaster_daily_loss_pct, now_utc=now)
+        cleared = store.clear_disaster_latch(D("900.01"), disaster_daily_loss_pct=cfg.disaster_daily_loss_pct, now_utc=now)
+        self.assertFalse(cleared["disaster_latched"])
+
+        # 重新驗證精確 15% 硬線（850.0001 只軟不硬，850 雙鎖）
+        r_below_hard = store.get_or_update_risk_state(D("850.0001"), **kw)
+        self.assertTrue(r_below_hard["disaster_latched"])
+        self.assertFalse(r_below_hard["hard_latched"])
+
+        p_exact_hard = store.peek_risk_state(D("850"), **kw)
+        self.assertTrue(p_exact_hard["hard_latched"])
+        r_exact_hard = store.get_or_update_risk_state(D("850"), **kw)
+        self.assertTrue(r_exact_hard["hard_latched"])
+        self.assertTrue(r_exact_hard["newly_hard_latched"])
+
+        # 2) 假交易所動作：10000 -> 9000（精確 -10%）停新增；10000 -> 8500（精確 -15%）只減倉全平＋Kill-Switch
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        snap = mstore.snapshot_at(mstore.default_paper_start_index())
+        snap["source"] = "okx_local_archive"
+        snap["as_of_utc"] = now.strftime("%Y-%m-%d")
+
+        sender_soft = FakeOkxDemoSender(equity_usdt="10000")
+        broker_soft = OkxDemoBroker(DemoCredentials("K", "S", "P"), sender=sender_soft, post_only_wait_s=0.0)
+        store_soft = DemoExecutionStore(self.root / "boundary_demo_soft")
+        store_soft.get_or_update_risk_state(D("10000"), **kw)
+        sender_soft.equity_usdt = "9000"  # exact -10.0%
+        res_soft = execute_demo_rebalance(broker_soft, store_soft, config=cfg, market_snap=snap, dry_run=False, now_utc=now)
+        self.assertTrue(res_soft["disaster_latched"])
+        self.assertFalse(res_soft.get("hard_latched", False))
+        self.assertEqual([p for p in res_soft["planned_orders"] if not p["is_reduce"]], [])
+
+        sender_hard = FakeOkxDemoSender(equity_usdt="10000")
+        broker_hard = OkxDemoBroker(DemoCredentials("K", "S", "P"), sender=sender_hard, post_only_wait_s=0.0)
+        store_hard = DemoExecutionStore(self.root / "boundary_demo_hard")
+        store_hard.record_order(OrderResult("own_eth_b", "ETH-USDT-SWAP", "buy", "market", D("1"), D("1"), D("3200"), D("0"), "FILLED"))
+        sender_hard.positions_contracts["ETH-USDT-SWAP"] = D("10")
+        ks = self.root / "boundary_ks.jsonl"
+        store_hard.get_or_update_risk_state(D("10000"), **kw)
+        sender_hard.equity_usdt = "8500"  # exact -15.0%
+        res_hard = execute_demo_rebalance(
+            broker_hard, store_hard, config=cfg, market_snap=snap, kill_switch_path=ks, dry_run=False, now_utc=now
+        )
+        self.assertTrue(res_hard["hard_latched"])
+        self.assertEqual(res_hard["halt_reason"], "hard_daily_loss_latched")
+        self.assertEqual(sender_hard.positions_contracts["ETH-USDT-SWAP"], D("0"))
+        self.assertTrue(shared_ks.status(ks)["engaged"])
+
+        # 3) Paper 精確 -10.0% 邊界鎖存（不開新倉）
+        eng_p = LitePaperEngine(work_dir=self.root / "boundary_paper", market_store=mstore)
+        with eng_p._connect() as conn:
+            eng_p._kv_set(conn, "day_baseline_equity", "1000")
+            eng_p._kv_set(conn, "usdt_cash_usdt", "900")  # exact -10.0%
+        step_p = eng_p.step_rebalance(advance_days=1)
+        self.assertTrue(step_p["ok"])
+        self.assertEqual(step_p["executed_orders_count"], 0)
+        ov_p = eng_p.get_overview()
+        self.assertTrue(ov_p["account"]["disaster_latched"])
+        self.assertEqual(ov_p["run_state"], "paused")
+
+        # 跨日重設不洗掉硬鎖
+        next_day_kw = {**kw, "now_utc": now + timedelta(days=1)}
+        r_next = store.get_or_update_risk_state(D("999"), **next_day_kw)
+        self.assertTrue(r_next["hard_latched"])
 
 
 class DesktopKeyFileTests(unittest.TestCase):

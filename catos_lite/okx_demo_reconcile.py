@@ -722,8 +722,17 @@ def preflight_demo_account(
         )
 
         feasibility: list[dict[str, Any]] = []
-        if config.strategy_enabled.get("carry_3_spot_swap", True) and config.carry_spot_pct > ZERO:
-            carry_per_coin = (snap.equity_usdt * (config.carry_spot_pct / HUNDRED)) / D(max(1, len(config.carry_coins)))
+        effective_carry_pct = ZERO
+        inst_map = store.kv_get("strategy_instances_v1") if store is not None else None
+        if isinstance(inst_map, dict) and isinstance(inst_map.get("carry_3_spot_swap"), dict):
+            carry_rec = inst_map["carry_3_spot_swap"]
+            if carry_rec.get("state") == "running":
+                effective_carry_pct = max(ZERO, _dec(carry_rec.get("alloc_pct"), ZERO))
+        elif config.strategy_enabled.get("carry_3_spot_swap", True) and config.carry_spot_pct > ZERO:
+            effective_carry_pct = config.carry_spot_pct
+
+        if effective_carry_pct > ZERO:
+            carry_per_coin = (snap.equity_usdt * (effective_carry_pct / HUNDRED)) / D(max(1, len(config.carry_coins)))
             for coin in config.carry_coins:
                 sp_id = f"{coin}-USDT"
                 sw_id = f"{coin}-USDT-SWAP"
