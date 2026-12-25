@@ -9,7 +9,7 @@ import {
 } from "@/adapters/pro-analytics-adapter";
 import { useStableSize } from "@/lib/sidebar-motion";
 import { toPlotNumber } from "@/lib/format";
-import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
+import { fmtLimitPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 import { V2CardHeader } from "./V2CardShell";
 
 function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
@@ -113,7 +113,16 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
   const killSwitch = useCatStore((s) => s.killSwitch);
 
   const killed = pf ? Boolean(pfData?.kill_switch_engaged) : Boolean(killSwitch?.engaged);
-  const latched = Boolean(pfData?.disaster_latched);
+  const hardLatched = Boolean(pfData?.hard_latched);
+  const softLatched = Boolean(pfData?.disaster_latched);
+  const localSoftRaw = (risk?.limits ?? killSwitch?.default_limits)?.soft_loss;
+  const localSoftNum = localSoftRaw ? toPlotNumber(localSoftRaw) : NaN;
+  const localSoftPct =
+    Number.isFinite(localSoftNum) && localSoftNum > 0
+      ? localSoftNum <= 1
+        ? localSoftNum * 100
+        : localSoftNum
+      : null;
   const localHardRaw = (risk?.limits ?? killSwitch?.default_limits)?.hard_loss;
   const localHardNum = localHardRaw ? toPlotNumber(localHardRaw) : NaN;
   const localHardPct =
@@ -122,9 +131,14 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
         ? localHardNum * 100
         : localHardNum
       : null;
-  const effectiveDisasterPct = pf
+  const effectiveSoftPct = pf
     ? fig?.disasterPct && fig.disasterPct > 0
       ? fig.disasterPct
+      : null
+    : localSoftPct;
+  const effectiveHardPct = pf
+    ? fig?.hardPct && fig.hardPct > 0
+      ? fig.hardPct
       : null
     : localHardPct;
 
@@ -160,12 +174,20 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
         {/* 2×2 無盒純文字對齊指標 */}
         <div className="grid grid-cols-2 gap-x-4 gap-y-3">
           <div className="min-w-0">
-            <div className="text-t1 text-muted-foreground">災難日損門檻</div>
+            <div className="text-t1 text-muted-foreground">日損防線（停新增 / 全平）</div>
             <div className="mt-0.5 text-t3 font-semibold text-foreground">
-              {latched ? (
-                "已鎖定"
-              ) : effectiveDisasterPct !== null ? (
-                <span className="v2-num">-{fmtPct(effectiveDisasterPct, { digits: 0 })}</span>
+              {hardLatched ? (
+                <span style={{ color: "var(--bad)" }}>硬日損全平鎖定</span>
+              ) : softLatched ? (
+                <span style={{ color: "var(--bad)" }}>停新增已鎖定</span>
+              ) : effectiveSoftPct !== null && effectiveHardPct !== null ? (
+                <span className="v2-num">
+                  -{fmtLimitPct(effectiveSoftPct)} / -{fmtLimitPct(effectiveHardPct)}
+                </span>
+              ) : effectiveSoftPct !== null ? (
+                <span className="v2-num">停新增 -{fmtLimitPct(effectiveSoftPct)}</span>
+              ) : effectiveHardPct !== null ? (
+                <span className="v2-num">全平 -{fmtLimitPct(effectiveHardPct)}</span>
               ) : (
                 "門檻未知"
               )}

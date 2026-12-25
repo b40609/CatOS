@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import DIRECTIONAL_STRATEGY_IDS
+from .risk_gate import FLATTEN_NEEDS_RECONCILE_KV, FLATTEN_SEEN_KV, merge_account_view_seen
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -297,14 +298,19 @@ class PortfolioRuntime:
         """Caller holds the exec lock and has checked ``rev`` is current."""
         cfg = self.config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
-        eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
+        # using unrounded Decimal precision (F04). Valid non-positive equity (<= 0) triggers hard line;
+        # missing/unknown equity (equity_known=False) is skipped for hard flatten and alerted.
+        eq_known = bool(view.get("equity_known", True))
+        eq_raw = view.get("equity_usdt_exact") if view.get("equity_usdt_exact") not in (None, "") else view.get("equity_usdt")
+        eq_known = eq_known and eq_raw not in (None, "")
+        eq_exact_s = str(eq_raw) if eq_known else "0"
         eq = D(eq_exact_s)
-        if eq > ZERO:
+        if eq_known:
             risk = store.get_or_update_risk_state(
                 eq,
                 disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+                kill_switch_path=self.resolve_ks(),
             )
             view["risk"] = {
                 "taipei_day": risk["taipei_day"],
@@ -313,10 +319,17 @@ class PortfolioRuntime:
                 "disaster_latched": bool(risk["disaster_latched"]),
                 "hard_latched": bool(risk["hard_latched"]),
                 "newly_hard_latched": bool(risk["newly_hard_latched"]),
+                "latch_persist_failed": risk["latch_persist_failed"],
             }
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
-                view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+                view["risk"]["kill_switch"] = risk["kill_switch"] or ensure_hard_kill_switch(store, self.resolve_ks())
+        else:
+            store.log_event(
+                "warn",
+                "帳戶快照缺少有效 totalEq，跳過自動硬平並維持保守風控狀態",
+                {"kind": "equity_unknown_refresh"},
+            )
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
@@ -364,6 +377,11 @@ class PortfolioRuntime:
         }
         mark_prices = {k: D(v) for k, v in (view.get("marks") or {}).items() if D(v) > ZERO}
         dir_alt_shorts = directional_alt_short_qty(instances, store.get_owned_positions_qty())
+        owned_live = store.get_owned_positions_qty()
+        seen_next, nr_next = merge_account_view_seen(store, view, owned_live)
+        kv_updates[FLATTEN_SEEN_KV] = seen_next
+        if nr_next is not None:
+            kv_updates[FLATTEN_NEEDS_RECONCILE_KV] = nr_next
         kv_updates[ALT_SHORT_ENTRIES_KV] = sync_alt_short_entries(
             store.kv_get(ALT_SHORT_ENTRIES_KV),
             dir_alt_shorts,

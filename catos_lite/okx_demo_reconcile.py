@@ -34,7 +34,7 @@ from .okx_demo_types import (
     align_carry_pair_orders,
     resolve_main_bot_accounts_dir,
 )
-from .reconciler import is_kill_switch_engaged
+from .risk_gate import DemoEntryRiskGate, clear_reconciled_flatten_state
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 
@@ -613,6 +613,7 @@ def preflight_demo_account(
     sync_adjustments: bool = False,
     dry_run: bool = False,
     cancel_resting: bool = False,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
     the read-only status view only previews them (``owned_extra``) and writes nothing new.
@@ -684,7 +685,10 @@ def preflight_demo_account(
             blockers.append("偵測到金鑰含提幣權限（withdraw），依資安底線拒絕使用，請移除提幣權限。")
         if "trade" not in acct_cfg["perm"].lower():
             blockers.append(f"金鑰權限為 {acct_cfg['perm'] or '空'}，缺少交易權限 trade。")
-        if snap.equity_usdt < D("100"):
+        snap_known = bool(getattr(snap, "equity_known", True))
+        if not snap_known:
+            blockers.append("OKX account/balance 未回傳有效總權益（totalEq 缺失），依 fail-closed 原則拒絕下單。")
+        elif snap.equity_usdt < D("100"):
             blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
 
         for rp in raw_pos:
@@ -711,13 +715,19 @@ def preflight_demo_account(
         foreign_swaps = ownership["foreign_swaps"]
 
         risk_preview = (
-            store.peek_risk_state(snap.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct)
+            store.peek_risk_state(
+                snap.equity_usdt if snap_known else None,
+                disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+                hard_daily_loss_pct=config.hard_daily_loss_pct,
+                now_utc=now_utc,
+            )
             if store is not None
             else {
-                "taipei_day": _taipei_today(),
-                "day_baseline_equity": snap.equity_usdt,
-                "dd_pct": ZERO,
+                "taipei_day": _taipei_today(now_utc),
+                "day_baseline_equity": snap.equity_usdt if snap_known else ZERO,
+                "dd_pct": ZERO if snap_known else None,
                 "disaster_latched": False,
+                "hard_latched": False,
             }
         )
 
@@ -760,6 +770,8 @@ def preflight_demo_account(
         ]
 
         gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
+        if not dry_run and store is not None and not blockers:
+            clear_reconciled_flatten_state(store, snap=snap, actor="preflight_reconciled")
         return {
             "ready_to_trade": len(blockers) == 0,
             "blockers": blockers,
@@ -776,10 +788,13 @@ def preflight_demo_account(
             "foreign_algos": ownership["foreign_algos"],
             "owned_positions": ownership["owned_positions"],
             "disaster_latched": bool(risk_preview["disaster_latched"]),
+            "hard_latched": bool(risk_preview.get("hard_latched", False)),
             "taipei_day": risk_preview["taipei_day"],
             "day_baseline_equity_usdt": str(round(risk_preview["day_baseline_equity"], 2)),
             "account_config": acct_cfg,
             "equity_usdt": str(round(snap.equity_usdt, 2)),
+            "equity_usdt_exact": _fmt_dec(snap.equity_usdt) if snap_known else "",
+            "equity_known": snap_known,
             "usdt_avail": str(round(snap.cash_usdt, 2)),
             "open_positions_count": len(open_positions),
             "open_positions": open_positions,
@@ -800,25 +815,50 @@ def run_demo_min_roundtrip_test(
     inst_id: str = "DOGE-USDT-SWAP",
     kill_switch_path: Path | None = None,
     main_bot_accounts_dir: Path | None = None,
+    config: LitePortfolioConfig | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     assert_mode_authorized(broker.mode)
-    if is_kill_switch_engaged(kill_switch_path):
+    eff_cfg = config if config is not None else LitePortfolioConfig()
+    run_key = _next_run_key("rt")
+    health_state = store.kv_get("health_monitor_v1") or {}
+    extra_blocks: tuple[str, ...] = (
+        ("health_red_latched",) if isinstance(health_state, dict) and bool(health_state.get("red_latched", False)) else ()
+    )
+    gate = DemoEntryRiskGate(
+        store=store,
+        config=eff_cfg,
+        kill_switch_path=kill_switch_path,
+        dry_run=False,
+        now_utc=now_utc,
+        run_key=run_key,
+        extra_block_reasons=extra_blocks,
+    )
+    pre_dec = gate.check(stage="roundtrip_pre")
+    if pre_dec.kill_switch_engaged:
         raise DemoBrokerError("偵測到外部共用總開關已觸發，拒絕執行 Demo 實機測試單。")
+    if not pre_dec.allow_increase:
+        raise DemoBrokerError(f"風控關卡已鎖定禁止新增曝險（{', '.join(pre_dec.reasons)}），拒絕執行 Demo 實機測試單。")
 
     broker.bind_store(store)
     pf = preflight_demo_account(
-        broker, LitePortfolioConfig(), store=store, main_bot_accounts_dir=main_bot_accounts_dir,
+        broker, eff_cfg, store=store, main_bot_accounts_dir=main_bot_accounts_dir,
         # R2-B3: the connectivity test never records ADL (it cannot split the strategies' shares); the
         # ADL stays a previewed ``owned_extra`` here and is recorded + split by the next real rebalance.
         sync_adjustments=False,
+        now_utc=now_utc,
     )
+    pf_known = bool(pf.get("equity_known", True))
+    pf_eq = _dec(pf.get("equity_usdt_exact") or pf.get("equity_usdt"), ZERO) if pf_known else None
+    pf_dec = gate.check(pf_eq, equity_known=pf_known, stage="roundtrip_preflight")
+    if not pf_dec.allow_increase:
+        raise DemoBrokerError(f"最新權益觸及風控關卡（{', '.join(pf_dec.reasons)}），已鎖定並拒絕送出測試開倉單。")
     if not pf["ready_to_trade"]:
         raise DemoBrokerError("OKX Demo 帳戶預檢未過，拒絕送出測試單：" + "；".join(pf["blockers"]))
 
     spec = broker.get_spec(inst_id)
     bbo = broker.get_bbo(inst_id)
     min_base_qty = spec.min_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.min_sz
-    run_key = _next_run_key("rt")
 
     cl_open = make_cl_ord_id("dmo", inst_id, run_key, "open")
     open_res = broker.place_market(inst_id=inst_id, side="buy", qty=min_base_qty, cl_ord_id=cl_open, reduce_only=False)
@@ -827,19 +867,18 @@ def run_demo_min_roundtrip_test(
         store.log_event("error", f"Demo 最小實機開倉失敗（{inst_id}）", {"state": open_res.state, "reason": open_res.reason})
         raise DemoBrokerError(f"Demo 最小開倉未完全成交：{open_res.state} ({open_res.reason})")
 
-    snap_mid = broker.get_snapshot()
-    mid_pos = snap_mid.positions_qty.get(inst_id, ZERO)
-
-    cl_close = make_cl_ord_id("dmc", inst_id, run_key, "close")
-    close_res = broker.place_market(
-        inst_id=inst_id,
-        side="sell",
-        qty=open_res.filled_qty,
-        cl_ord_id=cl_close,
-        reduce_only=(spec.inst_type == "SWAP"),
-    )
-    store.record_order(close_res)
-    snap_after = broker.get_snapshot()
+    try:
+        snap_mid, _ = gate.check_live(broker, stage="roundtrip_after_open")
+        mid_pos = snap_mid.positions_qty.get(inst_id, ZERO)
+    finally:
+        # Even a failed observation must not strand the confirmed test fill.
+        close_res = broker.place_market(
+            inst_id=inst_id, side="sell", qty=open_res.filled_qty,
+            cl_ord_id=make_cl_ord_id("dmc", inst_id, run_key, "close"),
+            reduce_only=(spec.inst_type == "SWAP"),
+        )
+        store.record_order(close_res)
+    snap_after, _ = gate.check_live(broker, stage="roundtrip_post")
     after_pos = snap_after.positions_qty.get(inst_id, ZERO)
 
     ok = close_res.state == "FILLED" and after_pos == ZERO

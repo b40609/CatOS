@@ -1300,9 +1300,13 @@ export function CorePortfolioDemoPanel() {
                   prefix: "$",
                 })}
               />
-              {pf.disaster_latched && (
+              {(pf.hard_latched || pf.disaster_latched) && (
                 <div className="pt-2 flex items-center justify-between gap-2 rounded-xl border border-bad/40 bg-bad/10 px-3 py-2 text-xs text-bad">
-                  <span>極端日損停新增鎖存已觸發（僅准減倉）</span>
+                  <span>
+                    {pf.hard_latched
+                      ? "硬日損全平鎖存已觸發（須先解除共用 Kill-Switch 再人工解除）"
+                      : "極端日損停新增鎖存已觸發（僅准減倉）"}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {

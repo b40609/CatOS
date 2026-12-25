@@ -8,7 +8,10 @@ from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcont
 import logging
 from pathlib import Path
 
-from .broker import BrokerAdapter, OrderResult, assert_mode_authorized, make_cl_ord_id
+from typing import Any
+
+from .broker import AccountSnapshot, BrokerAdapter, OrderResult, assert_mode_authorized, make_cl_ord_id
+from .risk_gate import evaluate_daily_loss_snapshot
 from .strategies import TargetAllocation
 
 LOG = logging.getLogger(__name__)
@@ -43,6 +46,8 @@ class ReconcileConfig:
     block_short_increase: bool = False
     # 2026-12-19 B1 (spec 2.2): per-instrument directional short block (altcoin short cap / TAIL_RESTRICTED).
     blocked_short_insts: frozenset[str] = frozenset()
+    # Demo must journal ordinary fills before closing against a fresh ownership snapshot.
+    defer_emergency_flatten: bool = False
 
 
 @dataclass
@@ -72,10 +77,17 @@ class ReconcileOutcome:
     kill_switch_active: bool = False
     soft_latched: bool = False
     hard_latched: bool = False
+    daily_loss_soft_triggered: bool = False
+    daily_loss_hard_triggered: bool = False
+    latch_persist_failed: bool = False
+    equity_unknown: bool = False
+    snapshot_equity_usdt: Decimal | None = None
+    snapshot_dd_pct: Decimal | None = None
     planned_orders: list[PlannedOrder] = field(default_factory=list)
     executed_orders: list[OrderResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
+    observed_snapshots: list[tuple[AccountSnapshot, dict[str, Decimal]]] = field(default_factory=list)
 
 
 def is_kill_switch_engaged(path: Path | None) -> bool:
@@ -113,6 +125,7 @@ def _execute_maker_chase(
     run_key: str,
     leg_tag: str,
     fallback_ref_px: Decimal | None = None,
+    pre_submit_gate: Callable[[str], bool] | None = None,
 ) -> tuple[list[OrderResult], bool, str]:
     """Execute a single leg as TAKER or MAKER_CHASE; halts immediately on UNKNOWN.
 
@@ -147,6 +160,8 @@ def _execute_maker_chase(
                 if rem <= ZERO:
                     return orders, False, ""
                 if live_cl is None:
+                    if rnd > 0 and pre_submit_gate is not None and not pre_submit_gate(f"maker_requote:{inst_id}:{rnd}"):
+                        return orders, False, "entry_gate_blocked_requote"
                     limit_px = bbo.bid if side == "buy" else bbo.ask
                     cl_m = _maker_round_cl(inst_id, run_key, leg_tag, rnd)
                     m_res = broker.place_post_only(
@@ -236,6 +251,9 @@ def _execute_maker_chase(
         if rem <= ZERO:
             return orders, False, ""
 
+        if pre_submit_gate is not None and not pre_submit_gate(f"maker_chase:{inst_id}"):
+            return orders, False, "entry_gate_blocked_chase"
+
         cl_c = make_cl_ord_id("chs", inst_id, run_key, leg_tag)
         ch_res = broker.place_market(
             inst_id=inst_id, side=side, qty=rem, cl_ord_id=cl_c, reduce_only=reduce_only, **_ref_kwargs(broker, ref_px)
@@ -263,6 +281,110 @@ def hedge_safe_spot_sell_qty(spot_qty: Decimal, open_short_qty: Decimal) -> Deci
         return max(ZERO, spot_qty - max(ZERO, open_short_qty))
 
 
+def _execute_emergency_flatten(
+    broker: BrokerAdapter,
+    snap: AccountSnapshot,
+    *,
+    config: ReconcileConfig,
+    outcome: ReconcileOutcome,
+    reason: str,
+    owned_override: dict[str, Decimal] | None = None,
+) -> ReconcileOutcome:
+    """Reduce-only emergency flatten (SWAP before SPOT, owned positions only, never leaves naked short)."""
+    outcome.alerts.append(f"EMERGENCY_FLATTEN:{reason}")
+    if config.defer_emergency_flatten and not config.dry_run:
+        outcome.halted, outcome.halt_reason = True, reason
+        return outcome
+    eff_owned = config.owned_qty if owned_override is None else owned_override
+    flatten_syms = sorted(
+        (s for s, q in snap.positions_qty.items() if q != ZERO and s not in config.excluded_insts),
+        key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
+    )
+    open_short: dict[str, Decimal] = {}
+    incomplete: list[str] = []
+    if eff_owned is not None:
+        # Include owned SWAP shorts even if the snapshot omitted or under-reported them.
+        for s, own in eff_owned.items():
+            if s.endswith("-SWAP") and own < ZERO:
+                open_short[s] = -own
+    for s, q in snap.positions_qty.items():
+        own = q if eff_owned is None else eff_owned.get(s, ZERO)
+        if q * own <= ZERO:
+            continue
+        if s in config.excluded_insts:
+            incomplete.append(s)
+        if s.endswith("-SWAP") and q < ZERO:
+            open_short[s] = max(open_short.get(s, ZERO), min(-q, -own))
+    for sym in flatten_syms:
+        cur_q = snap.positions_qty[sym]
+        px = snap.mark_prices.get(sym, ZERO)
+        side = "sell" if cur_q > ZERO else "buy"
+        qty = abs(cur_q)
+        if eff_owned is not None:
+            own_q = eff_owned.get(sym, ZERO)
+            if own_q == ZERO or (own_q > ZERO) != (cur_q > ZERO):
+                outcome.skipped.append(f"{sym}:emergency_flatten_not_owned")
+                continue
+            qty = min(abs(cur_q), abs(own_q))
+        if not sym.endswith("-SWAP"):
+            safe_qty = hedge_safe_spot_sell_qty(qty, open_short.get(f"{sym}-SWAP", ZERO))
+            if safe_qty < qty:
+                outcome.alerts.append(f"HEDGE_SPOT_SELL_BLOCKED:{sym}:safe_qty={round(safe_qty, 8)}")
+                incomplete.append(sym)
+                if open_short.get(f"{sym}-SWAP", ZERO) > ZERO:
+                    incomplete.append(f"{sym}-SWAP")
+                qty = safe_qty
+                if qty <= ZERO:
+                    outcome.skipped.append(f"{sym}:hedge_spot_kept_for_open_short")
+                    continue
+        po = PlannedOrder(sym, side, qty, qty * px, "TAKER", True, "emergency_flatten", reason)
+        outcome.planned_orders.append(po)
+        if config.dry_run:
+            open_short.pop(sym, None)
+        else:
+            ords, halted, h_reason = _execute_maker_chase(
+                broker,
+                inst_id=sym,
+                side=side,
+                qty=qty,
+                exec_mode="TAKER",
+                reduce_only=sym.endswith("-SWAP"),
+                run_key=config.run_key,
+                leg_tag="flat",
+            )
+            outcome.executed_orders.extend(ords)
+            if halted:
+                outcome.halted = True
+                outcome.halt_reason = h_reason
+                outcome.alerts.append(f"HALTED:{h_reason}")
+                return outcome
+            filled = net_filled_qty(ords)
+            left = max(ZERO, qty - filled)
+            if sym in open_short:
+                open_short[sym] = max(ZERO, open_short[sym] - filled)
+            if left > ZERO and (sym.endswith("-SWAP") or px <= ZERO or left * px >= config.min_trade_usdt):
+                incomplete.append(sym)
+    if incomplete:
+        outcome.halted = True
+        outcome.halt_reason = "emergency_flatten_incomplete:" + ",".join(sorted(set(incomplete)))
+        outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
+    return outcome
+
+
+def _current_owned_with_fills(
+    base_owned: dict[str, Decimal] | None,
+    spot_delta: dict[str, Decimal],
+    swap_delta: dict[str, Decimal],
+) -> dict[str, Decimal] | None:
+    if base_owned is None:
+        return None
+    out = dict(base_owned)
+    for m in (spot_delta, swap_delta):
+        for k, v in m.items():
+            out[k] = out.get(k, ZERO) + v
+    return {k: v for k, v in out.items() if abs(v) > D("1e-12")}
+
+
 def reconcile_targets(
     broker: BrokerAdapter,
     targets: list[TargetAllocation],
@@ -270,6 +392,7 @@ def reconcile_targets(
     config: ReconcileConfig,
     risk_state: RiskState,
     health_check: Callable[[Decimal], bool] | None = None,
+    entry_gate: Any | None = None,
 ) -> ReconcileOutcome:
     """Reconcile broker actual positions to target allocations under CatOS safety invariants."""
     assert_mode_authorized(broker.mode)
@@ -277,99 +400,85 @@ def reconcile_targets(
 
     with localcontext(ACCOUNTING_CTX):
         snap = broker.get_snapshot()
+        snap_known = bool(getattr(snap, "equity_known", True))
+        if not snap_known:
+            snap = broker.get_snapshot()
+            snap_known = bool(getattr(snap, "equity_known", True))
+        outcome.observed_snapshots.append((snap, {}))
+        outcome.snapshot_equity_usdt = snap.equity_usdt if snap_known else None
 
         # 1. Check shared Kill-Switch, Taipei daily loss latches, and live cumulative health brake (F05)
+        #    When ``entry_gate`` is provided, breaches are persisted BEFORE any order side-effect!
         kill_active = is_kill_switch_engaged(config.kill_switch_path)
-        outcome.kill_switch_active = kill_active
-
-        if risk_state.day_baseline_equity > ZERO:
-            dd_pct = ((risk_state.day_baseline_equity - snap.equity_usdt) / risk_state.day_baseline_equity) * HUNDRED
-            if dd_pct >= config.hard_daily_loss_pct:
+        block_increase = bool(risk_state.soft_latched)
+        if entry_gate is not None:
+            dec = entry_gate.check(
+                snap.equity_usdt if snap_known else None,
+                equity_known=snap_known,
+                stage="reconcile_start",
+            )
+            kill_active = kill_active or dec.kill_switch_engaged
+            outcome.kill_switch_active = kill_active
+            outcome.snapshot_dd_pct = dec.dd_pct
+            if dec.daily_loss_hard_triggered:
+                outcome.daily_loss_hard_triggered = True
+                outcome.daily_loss_soft_triggered = True
+            elif dec.daily_loss_soft_triggered:
+                outcome.daily_loss_soft_triggered = True
+            if dec.hard_latched:
                 risk_state.hard_latched = True
                 risk_state.soft_latched = True
-            elif dd_pct >= config.soft_daily_loss_pct:
+            elif dec.soft_latched:
                 risk_state.soft_latched = True
-
-        if health_check is not None and health_check(snap.equity_usdt):
-            risk_state.soft_latched = True
+            if dec.latch_persist_failed:
+                outcome.latch_persist_failed = True
+                outcome.alerts.append("LATCH_PERSIST_FAILED:reconcile_start")
+            if dec.equity_unknown:
+                outcome.equity_unknown = True
+                outcome.alerts.append("EQUITY_UNKNOWN:reconcile_start")
+            block_increase = block_increase or (not dec.allow_increase)
+        else:
+            outcome.kill_switch_active = kill_active
+            if risk_state.day_baseline_equity <= ZERO:
+                block_increase = True
+                outcome.alerts.append("BASELINE_UNAVAILABLE")
+            if not snap_known:
+                outcome.equity_unknown = True
+                outcome.alerts.append("EQUITY_UNKNOWN:reconcile_start")
+                block_increase = True
+            else:
+                ev_dl = evaluate_daily_loss_snapshot(
+                    snap.equity_usdt,
+                    equity_known=True,
+                    baseline_equity=risk_state.day_baseline_equity,
+                    soft_limit_pct=config.soft_daily_loss_pct,
+                    hard_limit_pct=config.hard_daily_loss_pct,
+                )
+                outcome.snapshot_dd_pct = ev_dl.dd_pct
+                if ev_dl.hard_triggered:
+                    risk_state.hard_latched = True
+                    risk_state.soft_latched = True
+                    outcome.daily_loss_hard_triggered = True
+                    outcome.daily_loss_soft_triggered = True
+                elif ev_dl.soft_triggered:
+                    risk_state.soft_latched = True
+                    outcome.daily_loss_soft_triggered = True
+                if health_check is not None and health_check(snap.equity_usdt):
+                    risk_state.soft_latched = True
+            block_increase = block_increase or kill_active or risk_state.hard_latched or risk_state.soft_latched
 
         outcome.soft_latched = risk_state.soft_latched
         outcome.hard_latched = risk_state.hard_latched
 
         must_flatten = kill_active or risk_state.hard_latched
-        block_increase = must_flatten or risk_state.soft_latched
+        block_increase = block_increase or must_flatten
 
         if must_flatten:
             reason = "kill_switch_engaged" if kill_active else "hard_daily_loss_latched"
-            outcome.alerts.append(f"EMERGENCY_FLATTEN:{reason}")
-            # Override every open position to 0 via TAKER reduce-only (SWAP first, then SPOT)
-            flatten_syms = sorted(
-                (s for s, q in snap.positions_qty.items() if q != ZERO and s not in config.excluded_insts),
-                key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
-            )
-            # 2026-12-22: SWAP short of ours that is still open per instrument. It starts at the full size (an
-            # isolated SWAP gets no order and keeps it) and only confirmed buyback fills bring it down.
-            open_short: dict[str, Decimal] = {}
-            incomplete: list[str] = []
-            for s, q in snap.positions_qty.items():
-                own = q if config.owned_qty is None else config.owned_qty.get(s, ZERO)
-                if q * own <= ZERO:
-                    continue
-                if s in config.excluded_insts:
-                    incomplete.append(s)
-                if s.endswith("-SWAP") and q < ZERO:
-                    open_short[s] = min(-q, -own)
-            for sym in flatten_syms:
-                cur_q = snap.positions_qty[sym]
-                px = snap.mark_prices.get(sym, ZERO)
-                side = "sell" if cur_q > ZERO else "buy"
-                qty = abs(cur_q)
-                if config.owned_qty is not None:
-                    own_q = config.owned_qty.get(sym, ZERO)
-                    if own_q == ZERO or (own_q > ZERO) != (cur_q > ZERO):
-                        outcome.skipped.append(f"{sym}:emergency_flatten_not_owned")
-                        continue
-                    qty = min(abs(cur_q), abs(own_q))
-                if not sym.endswith("-SWAP"):
-                    safe_qty = hedge_safe_spot_sell_qty(qty, open_short.get(f"{sym}-SWAP", ZERO))
-                    if safe_qty < qty:
-                        outcome.alerts.append(f"HEDGE_SPOT_SELL_BLOCKED:{sym}:safe_qty={round(safe_qty, 8)}")
-                        incomplete.append(sym)
-                        qty = safe_qty
-                        if qty <= ZERO:
-                            outcome.skipped.append(f"{sym}:hedge_spot_kept_for_open_short")
-                            continue
-                po = PlannedOrder(sym, side, qty, qty * px, "TAKER", True, "emergency_flatten", reason)
-                outcome.planned_orders.append(po)
-                if config.dry_run:
-                    open_short.pop(sym, None)
-                else:
-                    ords, halted, h_reason = _execute_maker_chase(
-                        broker,
-                        inst_id=sym,
-                        side=side,
-                        qty=qty,
-                        exec_mode="TAKER",
-                        reduce_only=sym.endswith("-SWAP"),
-                        run_key=config.run_key,
-                        leg_tag="flat",
-                    )
-                    outcome.executed_orders.extend(ords)
-                    if halted:
-                        outcome.halted = True
-                        outcome.halt_reason = h_reason
-                        outcome.alerts.append(f"HALTED:{h_reason}")
-                        return outcome
-                    left = max(ZERO, qty - net_filled_qty(ords))
-                    if sym in open_short:
-                        open_short[sym] = left
-                    # A SWAP leg is whole contracts, so anything left is a real position; spot may leave lot dust.
-                    if left > ZERO and (sym.endswith("-SWAP") or px <= ZERO or left * px >= config.min_trade_usdt):
-                        incomplete.append(sym)
-            if incomplete:
+            _execute_emergency_flatten(broker, snap, config=config, outcome=outcome, reason=reason)
+            if outcome.latch_persist_failed and not outcome.halted:
                 outcome.halted = True
-                outcome.halt_reason = "emergency_flatten_incomplete:" + ",".join(sorted(set(incomplete)))
-                outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
+                outcome.halt_reason = "risk_latch_persist_failed"
             return outcome
 
         # 2. Aggregate targets per instrument
@@ -517,8 +626,135 @@ def reconcile_targets(
         )
         spot_filled_delta: dict[str, Decimal] = {}
         swap_filled_delta: dict[str, Decimal] = {}
+        mid_must_flatten = False
+        mid_flatten_snap: AccountSnapshot | None = None
+        mid_flatten_reason = ""
+
+        def _check_before_new_exposure(stage: str, *, force_live_read: bool = False) -> bool:
+            """Re-read live equity & locks before ANY new risk (reversal open, next buy, maker requote/chase)."""
+            nonlocal block_increase, kill_active, mid_must_flatten, mid_flatten_snap, mid_flatten_reason
+            if config.dry_run:
+                return not block_increase
+            if block_increase or mid_must_flatten:
+                return False
+            if not (outcome.executed_orders or force_live_read):
+                if is_kill_switch_engaged(config.kill_switch_path):
+                    kill_active = True
+                    outcome.kill_switch_active = True
+                    block_increase = True
+                    mid_must_flatten = True
+                    mid_flatten_reason = "kill_switch_engaged"
+                    mid_flatten_snap = broker.get_snapshot()
+                    outcome.observed_snapshots.append((mid_flatten_snap, {**spot_filled_delta, **swap_filled_delta}))
+                    return False
+                return True
+            if entry_gate is not None:
+                live_snap, dec = entry_gate.check_live(broker, stage=stage)
+                outcome.observed_snapshots.append((live_snap, {**spot_filled_delta, **swap_filled_delta}))
+                outcome.snapshot_equity_usdt = live_snap.equity_usdt if getattr(live_snap, "equity_known", True) else None
+                if dec.dd_pct is not None:
+                    outcome.snapshot_dd_pct = dec.dd_pct
+                if dec.kill_switch_engaged:
+                    kill_active = True
+                    outcome.kill_switch_active = True
+                if dec.daily_loss_hard_triggered:
+                    outcome.daily_loss_hard_triggered = True
+                    outcome.daily_loss_soft_triggered = True
+                elif dec.daily_loss_soft_triggered:
+                    outcome.daily_loss_soft_triggered = True
+                if dec.hard_latched:
+                    risk_state.hard_latched = True
+                    risk_state.soft_latched = True
+                    outcome.hard_latched = True
+                    outcome.soft_latched = True
+                elif dec.soft_latched:
+                    risk_state.soft_latched = True
+                    outcome.soft_latched = True
+                if dec.latch_persist_failed:
+                    outcome.latch_persist_failed = True
+                    outcome.alerts.append(f"LATCH_PERSIST_FAILED:{stage}")
+                if dec.equity_unknown:
+                    outcome.equity_unknown = True
+                    outcome.alerts.append(f"EQUITY_UNKNOWN:{stage}")
+                if dec.must_flatten:
+                    block_increase = True
+                    mid_must_flatten = True
+                    mid_flatten_snap = live_snap
+                    mid_flatten_reason = "kill_switch_engaged" if dec.kill_switch_engaged else "hard_daily_loss_latched"
+                    return False
+                if not dec.allow_increase:
+                    block_increase = True
+                    return False
+                return True
+            live_snap = broker.get_snapshot()
+            live_known = bool(getattr(live_snap, "equity_known", True))
+            if not live_known:
+                live_snap = broker.get_snapshot()
+                live_known = bool(getattr(live_snap, "equity_known", True))
+            outcome.observed_snapshots.append((live_snap, {**spot_filled_delta, **swap_filled_delta}))
+            ks_live = is_kill_switch_engaged(config.kill_switch_path)
+            if ks_live:
+                kill_active = True
+                outcome.kill_switch_active = True
+                block_increase = True
+                mid_must_flatten = True
+                mid_flatten_snap = live_snap
+                mid_flatten_reason = "kill_switch_engaged"
+                return False
+            if not live_known:
+                outcome.equity_unknown = True
+                outcome.alerts.append(f"EQUITY_UNKNOWN:{stage}")
+                block_increase = True
+                return False
+            outcome.snapshot_equity_usdt = live_snap.equity_usdt
+            ev_live = evaluate_daily_loss_snapshot(
+                live_snap.equity_usdt,
+                equity_known=True,
+                baseline_equity=risk_state.day_baseline_equity,
+                soft_limit_pct=config.soft_daily_loss_pct,
+                hard_limit_pct=config.hard_daily_loss_pct,
+            )
+            outcome.snapshot_dd_pct = ev_live.dd_pct
+            if ev_live.hard_triggered:
+                risk_state.hard_latched = True
+                risk_state.soft_latched = True
+                outcome.hard_latched = True
+                outcome.soft_latched = True
+                outcome.daily_loss_hard_triggered = True
+                outcome.daily_loss_soft_triggered = True
+                block_increase = True
+                mid_must_flatten = True
+                mid_flatten_snap = live_snap
+                mid_flatten_reason = "hard_daily_loss_latched"
+                return False
+            if ev_live.soft_triggered:
+                risk_state.soft_latched = True
+                outcome.soft_latched = True
+                outcome.daily_loss_soft_triggered = True
+                block_increase = True
+                return False
+            if health_check is not None and health_check(live_snap.equity_usdt):
+                risk_state.soft_latched = True
+                outcome.soft_latched = True
+                block_increase = True
+                return False
+            return True
+
+        def _finish_emergency() -> ReconcileOutcome:
+            assert mid_flatten_snap is not None
+            return _execute_emergency_flatten(
+                broker, mid_flatten_snap, config=config, outcome=outcome, reason=mid_flatten_reason,
+                owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
+            )
+
         for po in ordered_reduces + ordered_increases:
             eff_po = po
+            if not eff_po.is_reduce and not _check_before_new_exposure(f"pre_inc:{eff_po.inst_id}"):
+                if mid_must_flatten and mid_flatten_snap is not None:
+                    return _finish_emergency()
+                skip_tag = "soft_latched_blocked_reversal_open" if "reversal_open" in eff_po.note else "soft_latched_blocked_increase"
+                outcome.skipped.append(f"{eff_po.inst_id}:{skip_tag}")
+                continue
             # F01/F03 (B01/B02): selling hedge SPOT may NEVER push directional net short past the
             # permitted short target — whether due to a latch, a skipped/buffered SWAP reduce, or a
             # partial/rejected SWAP buyback — while allowing full normal transfer once SWAP fills.
@@ -597,6 +833,11 @@ def reconcile_targets(
                 else:
                     spot_filled_delta[eff_po.inst_id] = spot_filled_delta.get(eff_po.inst_id, ZERO) + signed_dry
                 continue
+            chase_gate = (
+                (lambda stg: _check_before_new_exposure(stg, force_live_read=True))
+                if (not eff_po.is_reduce and not config.dry_run)
+                else None
+            )
             ords, halted, h_reason = _execute_maker_chase(
                 broker,
                 inst_id=eff_po.inst_id,
@@ -607,6 +848,7 @@ def reconcile_targets(
                 run_key=config.run_key,
                 leg_tag="red" if eff_po.is_reduce else "inc",
                 fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
+                pre_submit_gate=chase_gate,
             )
             outcome.executed_orders.extend(ords)
             seen_fill: dict[str, Decimal] = {}
@@ -623,6 +865,10 @@ def reconcile_targets(
                 outcome.halt_reason = h_reason
                 outcome.alerts.append(f"HALTED:{h_reason}")
                 return outcome
+            if h_reason in ("entry_gate_blocked_requote", "entry_gate_blocked_chase"):
+                outcome.skipped.append(f"{eff_po.inst_id}:{h_reason}")
+                if mid_must_flatten and mid_flatten_snap is not None:
+                    return _finish_emergency()
 
         # 4. Paired Spot+Swap Carry execution with strict leg ordering & rollback protection
         for coin in sorted(carry_coins):
@@ -659,7 +905,9 @@ def reconcile_targets(
                     continue
 
             is_closing = tgt_sp_notional == ZERO or abs(tgt_sp_notional) < abs(cur_sp * sp_px)
-            if not is_closing and block_increase:
+            if not is_closing and (block_increase or not _check_before_new_exposure(f"pre_carry:{coin}")):
+                if mid_must_flatten and mid_flatten_snap is not None:
+                    return _finish_emergency()
                 outcome.skipped.append(f"{coin}_carry:soft_latched_blocked_increase")
                 continue
 
@@ -684,6 +932,7 @@ def reconcile_targets(
                     for o in ords:
                         seen_close_sw[o.cl_ord_id] = max(seen_close_sw.get(o.cl_ord_id, ZERO), o.filled_qty)
                     actual_sw_closed = sum(seen_close_sw.values(), ZERO)
+                    swap_filled_delta[swap_sym] = actual_sw_closed
                     if halted:
                         outcome.halted, outcome.halt_reason = True, hr
                         outcome.alerts.append(f"HALTED:{hr}")
@@ -709,6 +958,7 @@ def reconcile_targets(
                     reduce_only=False, run_key=config.run_key, leg_tag=f"c_{coin}_sp",
                 )
                 outcome.executed_orders.extend(ords)
+                spot_filled_delta[spot_sym] = -net_filled_qty(ords)
                 if halted:
                     outcome.halted, outcome.halt_reason = True, hr
                     outcome.alerts.append(f"HALTED:{hr}")
@@ -724,32 +974,36 @@ def reconcile_targets(
                 sp_ords, halted, hr = _execute_maker_chase(
                     broker, inst_id=spot_sym, side="buy", qty=sp_qty, exec_mode="MAKER_CHASE",
                     reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sp",
+                    pre_submit_gate=(lambda stg: _check_before_new_exposure(stg, force_live_read=True)),
                 )
                 outcome.executed_orders.extend(sp_ords)
                 if halted:
                     outcome.halted, outcome.halt_reason = True, hr
                     outcome.alerts.append(f"HALTED:{hr}")
                     return outcome
-                # Match actual filled spot base quantity so net delta stays ~0
-                actual_sp_filled = sum((o.filled_qty for o in sp_ords if o.order_type == "market" or o.state == "FILLED"), ZERO)
-                # Deduplicate if post_only partial + cancel reported same filled_qty
-                seen_cl: dict[str, Decimal] = {}
-                for o in sp_ords:
-                    seen_cl[o.cl_ord_id] = max(seen_cl.get(o.cl_ord_id, ZERO), o.filled_qty)
-                actual_sp_filled = sum(seen_cl.values(), ZERO)
+                actual_sp_filled = net_filled_qty(sp_ords)
+                spot_filled_delta[spot_sym] = actual_sp_filled
+                if mid_must_flatten:
+                    return _finish_emergency()
                 if actual_sp_filled <= ZERO:
                     outcome.skipped.append(f"{coin}_carry:spot_zero_fill")
                     continue
 
-                sw_ords, sw_halted, sw_hr = _execute_maker_chase(
-                    broker, inst_id=swap_sym, side="sell", qty=actual_sp_filled, exec_mode="MAKER_CHASE",
-                    reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sw",
-                )
-                outcome.executed_orders.extend(sw_ords)
-                seen_sw: dict[str, Decimal] = {}
-                for o in sw_ords:
-                    seen_sw[o.cl_ord_id] = max(seen_sw.get(o.cl_ord_id, ZERO), o.filled_qty)
-                actual_sw_filled = sum(seen_sw.values(), ZERO)
+                # The hedge is also an opening order. If blocked, unwind the unhedged
+                # spot instead. A hard stop always takes over both legs, even mid-chase.
+                sw_ords: list[OrderResult] = []
+                sw_halted = False
+                if _check_before_new_exposure(f"pre_hedge:{coin}"):
+                    sw_ords, sw_halted, sw_hr = _execute_maker_chase(
+                        broker, inst_id=swap_sym, side="sell", qty=actual_sp_filled, exec_mode="MAKER_CHASE",
+                        reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sw",
+                        pre_submit_gate=_check_before_new_exposure,
+                    )
+                    outcome.executed_orders.extend(sw_ords)
+                actual_sw_filled = net_filled_qty(sw_ords)
+                swap_filled_delta[swap_sym] = -actual_sw_filled
+                if mid_must_flatten:
+                    return _finish_emergency()
 
                 if sw_halted:
                     outcome.halted, outcome.halt_reason = True, sw_hr
@@ -758,15 +1012,19 @@ def reconcile_targets(
 
                 # Legging rollback: if swap under-filled (>5% unhedged), immediately sell excess spot!
                 unhedged = actual_sp_filled - actual_sw_filled
-                if unhedged > actual_sp_filled * D("0.05"):
+                if unhedged > (ZERO if block_increase else actual_sp_filled * D("0.05")):
                     outcome.alerts.append(f"LEGGED_ROLLBACK:{coin}:unhedged={round(unhedged, 6)}")
                     rb_cl = make_cl_ord_id("rbk", spot_sym, config.run_key, f"rb_{coin}")
                     rb_res = broker.place_market(inst_id=spot_sym, side="sell", qty=unhedged, cl_ord_id=rb_cl)
                     outcome.executed_orders.append(rb_res)
+                    spot_filled_delta[spot_sym] -= rb_res.filled_qty
                     if rb_res.state != "FILLED":
                         outcome.halted = True
                         outcome.halt_reason = f"rollback_failed:{coin}"
                         outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
                         return outcome
 
+        if outcome.latch_persist_failed and not outcome.halted:
+            outcome.halted = True
+            outcome.halt_reason = "risk_latch_persist_failed"
         return outcome

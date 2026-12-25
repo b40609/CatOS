@@ -73,6 +73,7 @@ class AccountSnapshot:
     cash_usdt: Decimal
     positions_qty: dict[str, Decimal]  # base asset qty (>0 long, <0 short)
     mark_prices: dict[str, Decimal]
+    equity_known: bool = True
 
 
 class BrokerAdapter(Protocol):

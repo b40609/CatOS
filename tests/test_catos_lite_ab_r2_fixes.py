@@ -192,7 +192,7 @@ class R2B1RearmRevisionTests(unittest.TestCase):
             for key in ("disaster_latched", "hard_latched", "hard_ks_engaged", "hard_ks_pending"):
                 self.assertFalse(store.kv_get(key), key)
             self.assertIsNone(store.kv_get("hard_ks_record_id"))
-            self.assertEqual(store.kv_get("day_baseline_equity"), "10000.000000", "same-day baseline kept")
+            self.assertEqual(D(store.kv_get("day_baseline_equity")), D("10000"), "same-day baseline kept")
             ev = store.get_history(limit=5)["events"][0]
             self.assertIn("手動解除", ev["title"])
             self.assertEqual(ev["detail"]["account_rev"], rev0 + 1)

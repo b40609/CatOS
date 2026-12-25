@@ -214,7 +214,11 @@ function StrategyDetailPage() {
                 <Health label="壓測縮放" ok={!lr?.stress_reduce_only} text={lr?.stress_reduce_only ? "只減倉模式（保證金不夠）" : lr?.stress_scaled_factor ? `目標縮到 ${(toPlotNumber(lr.stress_scaled_factor) * 100).toFixed(0)}%` : "正常"} />
                 <Health label="帳戶快照" ok={!!data.account} text={data.account ? formatDateTime(isoMs(data.account.ts)) : "還沒有"} />
                 <Health label="Kill-Switch" ok={!data.kill_switch_engaged} text={data.kill_switch_engaged ? "已觸發，不會下單" : "未觸發"} />
-                <Health label="日損鎖定" ok={!data.disaster_latched} text={data.disaster_latched ? "鎖定中：只減不增" : "正常"} />
+                <Health
+                  label="日損鎖定"
+                  ok={!data.disaster_latched && !data.hard_latched}
+                  text={data.hard_latched ? "硬日損全平鎖定" : data.disaster_latched ? "鎖定中：只減不增" : "正常"}
+                />
               </ul>
               {card && (
                 <div className="mt-4 rounded-md border border-border/70 bg-background/50 p-3">

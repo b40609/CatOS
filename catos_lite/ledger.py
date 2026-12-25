@@ -13,6 +13,8 @@ Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Iterable
 from contextlib import contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
@@ -31,6 +33,11 @@ from .config import (
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
+from .risk_gate import (
+    evaluate_daily_loss_snapshot,
+    evaluate_paper_entry_gate,
+    would_increase_or_reverse,
+)
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
 
 D = Decimal
@@ -61,6 +68,133 @@ def _taipei_today() -> str:
 def _quant(val: Decimal, places: str = "0.00000001") -> Decimal:
     with localcontext(ACCOUNTING_CTX):
         return val.quantize(D(places), rounding=ROUND_HALF_EVEN)
+
+
+def _fmt_dec_exact(val: Decimal) -> str:
+    with localcontext(ACCOUNTING_CTX):
+        s = format(val.normalize(), "f")
+        if "." in s:
+            s = s.rstrip("0").rstrip(".")
+        return s or "0"
+
+
+def _clamp_deltas_for_block_increase(
+    *,
+    cur_ex_qty: Decimal,
+    cur_virtual: dict[str, Decimal],
+    raw_target_virtual: dict[str, Decimal],
+    px: Decimal,
+) -> tuple[dict[str, Decimal], bool, bool]:
+    """Under block_increase (soft daily-loss latch / pause / stress), allow only reductions & closes.
+
+    1. Per strategy: block fresh opens, block same-direction adds, and clamp cross-zero reversals to 0
+       (close existing leg without opening the reverse leg).
+    2. After merging across strategies: verify the resulting net exchange position neither expands
+       nor flips across zero; if opposite-side strategy reductions would push the merged net past 0
+       or larger than |cur_ex_qty|, trim only the pushing-side strategy deltas so sum(virtual) stays
+       strictly equal to exchange (zero reconciliation drift).
+    """
+    per_strat_dq: dict[str, Decimal] = {}
+    blocked_inc = False
+    blocked_rev = False
+
+    for sid in STRATEGY_IDS:
+        cur_vq = cur_virtual.get(sid, ZERO)
+        raw_tgt_vq = _quant(raw_target_virtual.get(sid, ZERO))
+        if cur_vq == ZERO:
+            allowed_tgt_vq = ZERO
+            if abs(raw_tgt_vq) * px >= D("0.05"):
+                blocked_inc = True
+        elif cur_vq > ZERO:
+            if raw_tgt_vq < ZERO:
+                allowed_tgt_vq = ZERO
+                blocked_rev = True
+            elif raw_tgt_vq > cur_vq:
+                allowed_tgt_vq = cur_vq
+                if abs(raw_tgt_vq - cur_vq) * px >= D("0.05"):
+                    blocked_inc = True
+            else:
+                allowed_tgt_vq = raw_tgt_vq
+        else:
+            if raw_tgt_vq > ZERO:
+                allowed_tgt_vq = ZERO
+                blocked_rev = True
+            elif raw_tgt_vq < cur_vq:
+                allowed_tgt_vq = cur_vq
+                if abs(raw_tgt_vq - cur_vq) * px >= D("0.05"):
+                    blocked_inc = True
+            else:
+                allowed_tgt_vq = raw_tgt_vq
+
+        dq = _quant(allowed_tgt_vq - cur_vq)
+        if abs(dq) * px >= D("0.05"):
+            per_strat_dq[sid] = dq
+
+    if not per_strat_dq:
+        return per_strat_dq, blocked_inc, blocked_rev
+
+    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
+    tgt_ex_qty = _quant(cur_ex_qty + net_dq)
+
+    allowed_net_dq: Decimal | None = None
+    if cur_ex_qty > ZERO:
+        if tgt_ex_qty > cur_ex_qty:
+            allowed_net_dq = ZERO
+            blocked_inc = True
+        elif tgt_ex_qty < ZERO:
+            allowed_net_dq = _quant(-cur_ex_qty)
+            blocked_rev = True
+    elif cur_ex_qty < ZERO:
+        if tgt_ex_qty < cur_ex_qty:
+            allowed_net_dq = ZERO
+            blocked_inc = True
+        elif tgt_ex_qty > ZERO:
+            allowed_net_dq = _quant(-cur_ex_qty)
+            blocked_rev = True
+    elif tgt_ex_qty != ZERO:
+        allowed_net_dq = ZERO
+        blocked_inc = True
+
+    if allowed_net_dq is not None:
+        excess_dq = _quant(net_dq - allowed_net_dq)
+        push_sids = sorted(sid for sid, dq in per_strat_dq.items() if dq * excess_dq > ZERO)
+        push_sum = sum((per_strat_dq[sid] for sid in push_sids), ZERO)
+        if push_sids and push_sum != ZERO:
+            keep_total = push_sum - excess_dq
+            if keep_total * push_sum <= ZERO:
+                for sid in push_sids:
+                    per_strat_dq.pop(sid, None)
+            else:
+                scale = abs(keep_total) / abs(push_sum)
+                assigned = ZERO
+                for i_s, sid in enumerate(push_sids):
+                    orig_dq = per_strat_dq[sid]
+                    if i_s == len(push_sids) - 1:
+                        new_dq = _quant(keep_total - assigned)
+                    else:
+                        new_dq = _quant(orig_dq * scale)
+                    # Clamp to [0, orig_dq] so rounding never pushes a leg past its legal reduction
+                    if orig_dq > ZERO:
+                        new_dq = min(orig_dq, max(ZERO, new_dq))
+                    else:
+                        new_dq = max(orig_dq, min(ZERO, new_dq))
+                    assigned += new_dq
+                    if abs(new_dq) * px >= D("0.05"):
+                        per_strat_dq[sid] = new_dq
+                    else:
+                        per_strat_dq.pop(sid, None)
+            # Re-verify after dust removal that merged net did not re-cross the safe boundary
+            final_net = _quant(sum(per_strat_dq.values(), ZERO))
+            final_tgt = _quant(cur_ex_qty + final_net)
+            unsafe = (
+                (cur_ex_qty > ZERO and (final_tgt > cur_ex_qty or final_tgt < ZERO))
+                or (cur_ex_qty < ZERO and (final_tgt < cur_ex_qty or final_tgt > ZERO))
+                or (cur_ex_qty == ZERO and final_tgt != ZERO)
+            )
+            if unsafe:
+                per_strat_dq = {}
+
+    return per_strat_dq, blocked_inc, blocked_rev
 
 
 class MarketSeriesStore:
@@ -477,27 +611,35 @@ class LitePaperEngine:
             reserve_cash = D(self._kv_get(conn, "reserve_cash_usdt", "0"))
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
 
+            rows = conn.execute("SELECT strategy_id, inst_id, qty, avg_entry_px FROM virtual_positions")
+            return self._value_pool(cfg, prices, usdt_cash, reserve_cash,
+                                    ((sid, iid, D(q), D(px)) for sid, iid, q, px in rows))
+
+    @staticmethod
+    def _value_pool(
+        cfg: LitePortfolioConfig, prices: dict[str, Decimal], usdt_cash: Decimal,
+        reserve_cash: Decimal, positions: Iterable[tuple[str, str, Decimal, Decimal]],
+    ) -> dict[str, Decimal]:
+        """One valuation for persisted positions and fills in this writer's transaction."""
+        with localcontext(ACCOUNTING_CTX):
             spot_val = ZERO
             swap_margin_total = ZERO
             swap_upnl_total = ZERO
             carry_swap_margin = ZERO
             dir_swap_margin = ZERO
 
-            rows = conn.execute("SELECT strategy_id, inst_id, qty, avg_entry_px FROM virtual_positions").fetchall()
-            for r in rows:
-                qty = D(r["qty"])
+            for sid, iid, qty, entry in positions:
                 if qty == ZERO:
                     continue
-                entry = D(r["avg_entry_px"])
-                px = prices.get(r["inst_id"], entry)
-                if not r["inst_id"].endswith("-SWAP"):
+                px = prices.get(iid, entry)
+                if not iid.endswith("-SWAP"):
                     spot_val += qty * px
                 else:
                     margin = abs(qty) * entry / cfg.contract_leverage
                     upnl = qty * (px - entry)
                     swap_margin_total += margin
                     swap_upnl_total += upnl
-                    if r["strategy_id"] == "carry_3_spot_swap":
+                    if sid == "carry_3_spot_swap":
                         carry_swap_margin += margin
                     else:
                         dir_swap_margin += margin
@@ -640,6 +782,7 @@ class LitePaperEngine:
         run_key: str,
         reason: str,
         block_increase: bool,
+        soft_limit_check: tuple[Decimal, Decimal] | None = None,
     ) -> dict[str, Any]:
         """Single-writer per instrument: reduce first, respect rebalance_buffer_pct, exact virtual fee split."""
         with localcontext(ACCOUNTING_CTX):
@@ -676,26 +819,48 @@ class LitePaperEngine:
                 if not px or px <= ZERO:
                     continue
                 cur_ex_qty = ex_state.get(inst_id, {}).get("qty", ZERO)
+                cur_virtual_inst = {
+                    sid: v_state.get((sid, inst_id), {}).get("qty", ZERO) for sid in STRATEGY_IDS
+                }
+                raw_target_inst = {
+                    sid: target_virtual.get(sid, {}).get(inst_id, ZERO) for sid in STRATEGY_IDS
+                }
+
                 per_strat_dq: dict[str, Decimal] = {}
-                tgt_ex_qty = ZERO
-                for sid in STRATEGY_IDS:
-                    cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                    tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
-                    dq = _quant(tgt_vq - cur_vq)
-                    if abs(dq) * px >= D("0.05"):
-                        per_strat_dq[sid] = dq
-                        tgt_ex_qty += tgt_vq
-                    else:
-                        tgt_ex_qty += cur_vq
+                if block_increase:
+                    per_strat_dq, blocked_inc, blocked_rev = _clamp_deltas_for_block_increase(
+                        cur_ex_qty=cur_ex_qty,
+                        cur_virtual=cur_virtual_inst,
+                        raw_target_virtual=raw_target_inst,
+                        px=px,
+                    )
+                    if blocked_rev:
+                        skipped.append(f"{inst_id}:blocked_reversal_open")
+                    if blocked_inc:
+                        skipped.append(f"{inst_id}:blocked_increase")
+                    if not per_strat_dq:
+                        continue
+                    tgt_ex_qty = _quant(cur_ex_qty + sum(per_strat_dq.values(), ZERO))
+                else:
+                    tgt_ex_qty = ZERO
+                    for sid in STRATEGY_IDS:
+                        cur_vq = cur_virtual_inst[sid]
+                        tgt_vq = _quant(raw_target_inst[sid])
+                        dq = _quant(tgt_vq - cur_vq)
+                        if abs(dq) * px >= D("0.05"):
+                            per_strat_dq[sid] = dq
+                            tgt_ex_qty += tgt_vq
+                        else:
+                            tgt_ex_qty += cur_vq
 
                 net_dq = _quant(tgt_ex_qty - cur_ex_qty)
                 if not per_strat_dq:
                     continue
 
-                is_zeroing_any = any(
-                    _quant(target_virtual.get(sid, {}).get(inst_id, ZERO)) == ZERO
-                    and v_state.get((sid, inst_id), {}).get("qty", ZERO) != ZERO
-                    for sid in per_strat_dq
+                is_zeroing_net = cur_ex_qty != ZERO and tgt_ex_qty == ZERO
+                is_zeroing_any = is_zeroing_net or any(
+                    cur_virtual_inst[sid] != ZERO and _quant(cur_virtual_inst[sid] + dq) == ZERO
+                    for sid, dq in per_strat_dq.items()
                 )
                 if not is_zeroing_any and abs(net_dq) * px < cfg.min_trade_usdt:
                     skipped.append(f"{inst_id}:below_min_trade")
@@ -712,30 +877,52 @@ class LitePaperEngine:
                     skipped.append(f"{inst_id}:within_rebalance_buffer")
                     continue
 
-                is_reduce_net = abs(tgt_ex_qty) < abs(cur_ex_qty) or (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
-                is_increase_net = abs(tgt_ex_qty) > abs(cur_ex_qty)
-                if block_increase and is_increase_net:
-                    reduced_dqs = {}
-                    for sid, dq in per_strat_dq.items():
-                        cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                        if abs(cur_vq + dq) < abs(cur_vq):
-                            reduced_dqs[sid] = dq
-                    if not reduced_dqs:
-                        skipped.append(f"{inst_id}:blocked_increase")
-                        continue
-                    per_strat_dq = reduced_dqs
-                    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
-                    is_reduce_net = True
+                inc_net, rev_net = would_increase_or_reverse(cur_ex_qty, tgt_ex_qty)
+                is_reduce_net = (not rev_net) and (not inc_net) and cur_ex_qty != ZERO and (
+                    tgt_ex_qty == ZERO or abs(tgt_ex_qty) < abs(cur_ex_qty)
+                )
 
                 is_swap = inst_id.endswith("-SWAP")
                 prio = (0 if is_swap else 1) if is_reduce_net else (2 if not is_swap else 3)
                 plan_items.append((prio, inst_id, per_strat_dq, net_dq, px, is_reduce_net))
 
-            plan_items.sort(key=lambda x: (x[0], x[1]))
+            # Finish a spot/swap pair before starting another coin. Net reductions still go first.
+            spot_buys = {iid for priority, iid, *_ in plan_items if priority == 2}
+            plan_items.sort(key=lambda p: (
+                2 if p[0] == 3 and p[1].removesuffix("-SWAP") in spot_buys else p[0], p[1],
+            ))
+            pending = deque(plan_items)
             executed_orders: list[dict[str, Any]] = []
             ts_now = _now_utc_iso()
+            cash_mutated = False
+            mid_run_soft_latched = False
+            dyn_block_increase = block_increase
+            reserve = D(self._kv_get(conn, "reserve_cash_usdt", "0"))
+            carry = "carry_3_spot_swap"
 
-            for _, inst_id, per_strat_dq, net_dq, px, is_reduce_net in plan_items:
+            while pending:
+                priority, inst_id, per_strat_dq, net_dq, px, is_reduce_net = pending.popleft()
+                rollback = priority == -1
+                if dyn_block_increase and not rollback:
+                    cur_ex_now = ex_state.get(inst_id, {}).get("qty", ZERO)
+                    cur_v_now = {sid: v_state.get((sid, inst_id), {}).get("qty", ZERO) for sid in STRATEGY_IDS}
+                    raw_t_now = {sid: target_virtual.get(sid, {}).get(inst_id, ZERO) for sid in STRATEGY_IDS}
+                    per_strat_dq, b_inc, b_rev = _clamp_deltas_for_block_increase(
+                        cur_ex_qty=cur_ex_now,
+                        cur_virtual=cur_v_now,
+                        raw_target_virtual=raw_t_now,
+                        px=px,
+                    )
+                    if b_rev:
+                        skipped.append(f"{inst_id}:blocked_reversal_open")
+                    if b_inc:
+                        skipped.append(f"{inst_id}:blocked_increase")
+                    if not per_strat_dq:
+                        continue
+                    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
+                    tgt_ex_now = _quant(cur_ex_now + net_dq)
+                    inc_now, rev_now = would_increase_or_reverse(cur_ex_now, tgt_ex_now)
+                    is_reduce_net = (not rev_now) and (not inc_now) and cur_ex_now != ZERO
                 is_swap = inst_id.endswith("-SWAP")
                 exec_mode = exec_modes.get(inst_id, "TAKER")
                 fee_rate = (
@@ -890,6 +1077,8 @@ class LitePaperEngine:
                             cash_delta = (old_margin - new_margin) + rpnl_delta - s_fee
 
                     usdt_cash += cash_delta
+                    if cash_delta != ZERO:
+                        cash_mutated = True
                     v_state[(sid, inst_id)] = {
                         "qty": new_q,
                         "avg_entry_px": new_avg,
@@ -899,7 +1088,7 @@ class LitePaperEngine:
                     }
 
                     if net_abs > ZERO or s_fee > ZERO:
-                        fill_id = make_cl_ord_id("fil", f"{inst_id}:{sid}", run_key, reason)
+                        fill_id = make_cl_ord_id("fil", f"{inst_id}:{sid}", run_key, "rollback" if rollback else reason)
                         conn.execute(
                             """
                             INSERT OR IGNORE INTO fills
@@ -918,6 +1107,23 @@ class LitePaperEngine:
                                 sid,
                             ),
                         )
+
+                if not dyn_block_increase and soft_limit_check is not None and net_abs > ZERO:
+                    base, limit = soft_limit_check
+                    pools = self._value_pool(
+                        cfg, prices, usdt_cash, reserve,
+                        ((s, sym, pos["qty"], pos["avg_entry_px"]) for (s, sym), pos in v_state.items()),
+                    )
+                    if evaluate_daily_loss_snapshot(
+                        pools["total_equity"], equity_known=True, baseline_equity=base, soft_limit_pct=limit,
+                    ).soft_triggered:
+                        dyn_block_increase = mid_run_soft_latched = True
+                        # The only spot buyer is carry. Reverse just its newly filled, unhedged
+                        # amount through the same matching/fee path, never open a swap after a stop.
+                        bought = per_strat_dq.get(carry, ZERO)
+                        if not is_swap and bought > ZERO and net_dq == bought:
+                            pending.appendleft((-1, inst_id, {carry: -bought}, -bought, px, True))
+                            skipped.append(f"{inst_id}:carry_rollback_after_soft_stop")
 
             conn.execute("DELETE FROM virtual_positions")
             for (sid, inst_id), st in v_state.items():
@@ -960,8 +1166,13 @@ class LitePaperEngine:
                     ),
                 )
 
-            self._kv_set(conn, "usdt_cash_usdt", str(_quant(usdt_cash, "0.000001")))
-            return {"executed_orders": executed_orders, "skipped": skipped}
+            if cash_mutated or executed_orders:
+                self._kv_set(conn, "usdt_cash_usdt", _fmt_dec_exact(usdt_cash))
+            return {
+                "executed_orders": executed_orders,
+                "skipped": skipped,
+                "mid_run_soft_latched": mid_run_soft_latched,
+            }
 
     def _settle_funding_for_day(self, conn: sqlite3.Connection, snap: dict[str, Any]) -> list[dict[str, Any]]:
         settled: list[dict[str, Any]] = []
@@ -1018,7 +1229,8 @@ class LitePaperEngine:
                         "amount_usdt": str(amount),
                     }
                 )
-            self._kv_set(conn, "usdt_cash_usdt", str(_quant(usdt_cash, "0.000001")))
+            if settled:
+                self._kv_set(conn, "usdt_cash_usdt", _fmt_dec_exact(usdt_cash))
         return settled
 
     def step_rebalance(self, advance_days: int = 1) -> dict[str, Any]:
@@ -1068,27 +1280,19 @@ class LitePaperEngine:
 
                 pools = self._compute_pool_equities(conn, prices)
                 today = _taipei_today()
-                saved_day = self._kv_get(conn, "taipei_day", today)
-                baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
-                disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
-                if saved_day != today:
-                    self._kv_set(conn, "taipei_day", today)
-                    baseline = pools["total_equity"]
-                    self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
-
-                # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
-                if baseline > ZERO:
-                    dd_pct = ((baseline - pools["total_equity"]) / baseline) * HUNDRED
-                    if dd_pct >= cfg.disaster_daily_loss_pct and not disaster_latched:
-                        disaster_latched = True
-                        self._kv_set(conn, "disaster_latched", True)
-                        self._log_event(
-                            conn,
-                            "error",
-                            "risk",
-                            f"觸發極端日損防線（-{round(dd_pct, 2)}% >= -{cfg.disaster_daily_loss_pct}%），已暫停新增部位並發出告警（不盲目低點市價割肉）",
-                            {"as_of": snap["as_of_utc"]},
-                        )
+                gate = evaluate_paper_entry_gate(
+                    conn,
+                    cfg=cfg,
+                    equity_usdt=pools["total_equity"],
+                    external_kill_switch_path=self.external_kill_switch_path,
+                    today_tp=today,
+                    as_of_utc=snap["as_of_utc"],
+                    kv_get=self._kv_get,
+                    kv_set=self._kv_set,
+                    log_event=self._log_event,
+                )
+                baseline = gate.day_baseline_equity
+                disaster_latched = gate.disaster_latched
 
                 tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
                 tranches = [{k: D(v) for k, v in tr.items()} for tr in tranches_raw] if tranches_raw else None
@@ -1138,7 +1342,7 @@ class LitePaperEngine:
                             jump_protections.append(msg)
                             self._log_event(conn, "warn", "carry_guard", msg, {"coin": coin, "jump_pct": str(round(jump_pct, 2))})
 
-                block_inc = cfg.pause_new_entries or disaster_latched or (not ev.approved)
+                block_inc = gate.block_increase or (not ev.approved)
                 if not ev.approved:
                     self._log_event(
                         conn,
@@ -1158,15 +1362,34 @@ class LitePaperEngine:
                     run_key=run_key,
                     reason="rebalance",
                     block_increase=block_inc,
+                    soft_limit_check=(baseline, cfg.disaster_daily_loss_pct),
                 )
                 total_orders += len(res["executed_orders"])
                 step_count += 1
                 self._kv_set(conn, "step_count", step_count)
                 self._kv_set(conn, "bar_index", cur_idx)
-                self._kv_set(conn, "run_state", "paused" if (cfg.pause_new_entries or disaster_latched) else "running")
                 self._kv_set(conn, "xsmom_tranches", [{k: str(v) for k, v in tr.items()} for tr in new_tranches])
 
                 pools_after = self._compute_pool_equities(conn, prices)
+                ev_after = evaluate_daily_loss_snapshot(
+                    pools_after["total_equity"],
+                    equity_known=True,
+                    baseline_equity=baseline,
+                    soft_limit_pct=cfg.disaster_daily_loss_pct,
+                    hard_limit_pct=None,
+                )
+                if (res.get("mid_run_soft_latched") or ev_after.soft_triggered) and not disaster_latched:
+                    disaster_latched = True
+                    self._kv_set(conn, "disaster_latched", True)
+                    dd_after = ev_after.dd_pct if ev_after.dd_pct is not None else ZERO
+                    self._log_event(
+                        conn,
+                        "error",
+                        "risk",
+                        f"成交結算後觸發極端日損防線（-{round(dd_after, 2)}% >= -{cfg.disaster_daily_loss_pct}%），已鎖定暫停新增部位",
+                        {"as_of": snap["as_of_utc"]},
+                    )
+                self._kv_set(conn, "run_state", "paused" if (gate.block_increase or disaster_latched) else "running")
                 rec_after = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec_after)
                 conn.execute(
@@ -1256,11 +1479,34 @@ class LitePaperEngine:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         with self._connect() as conn:
+            if self._kv_get(conn, "killed", False):
+                return {"ok": False, "reason": "killed", "message": "帳戶已處於全平鎖定狀態，無法執行單策略退出。"}
+            rec_before = self._reconcile_conn(conn)
+            if not rec_before["reconciled"]:
+                self._kv_set(conn, "reconcile_status", rec_before)
+                return {
+                    "ok": False,
+                    "reason": "reconciliation_drift",
+                    "message": "虛擬帳本與實倉存在漂移，已阻擋單策略退出，請先查帳。",
+                    "reconcile": rec_before,
+                }
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
+
+            gate = evaluate_paper_entry_gate(
+                conn,
+                cfg=cfg,
+                equity_usdt=pools["total_equity"],
+                external_kill_switch_path=self.external_kill_switch_path,
+                today_tp=_taipei_today(),
+                as_of_utc=snap["as_of_utc"],
+                kv_get=self._kv_get,
+                kv_set=self._kv_set,
+                log_event=self._log_event,
+            )
 
             cur_virtual_qty: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
             cur_ex_qty: dict[str, Decimal] = {}
@@ -1273,18 +1519,48 @@ class LitePaperEngine:
             target_qty = {sid: dict(m) for sid, m in cur_virtual_qty.items()}
             target_qty[strategy_id] = {}
 
-            increases_net_syms: list[str] = []
+            increases_or_reverses_syms: list[str] = []
+            reverses_syms: list[str] = []
             target_virtual_notional: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
             new_ex_qty: dict[str, Decimal] = {}
             for sid in STRATEGY_IDS:
                 for inst_id, q in target_qty[sid].items():
                     new_ex_qty[inst_id] = new_ex_qty.get(inst_id, ZERO) + q
                     target_virtual_notional[sid][inst_id] = round(q * prices.get(inst_id, ZERO), 2)
-            for inst_id in set(cur_ex_qty) | set(new_ex_qty):
-                if abs(new_ex_qty.get(inst_id, ZERO)) > abs(cur_ex_qty.get(inst_id, ZERO)) + D("0.000001"):
-                    increases_net_syms.append(inst_id)
+            for inst_id in sorted(set(cur_ex_qty) | set(new_ex_qty)):
+                inc_net, rev_net = would_increase_or_reverse(
+                    cur_ex_qty.get(inst_id, ZERO),
+                    new_ex_qty.get(inst_id, ZERO),
+                    eps=D("0.000001"),
+                )
+                if inc_net or rev_net:
+                    increases_or_reverses_syms.append(inst_id)
+                if rev_net:
+                    reverses_syms.append(inst_id)
 
-            if increases_net_syms:
+            if increases_or_reverses_syms and gate.block_increase:
+                self._log_event(
+                    conn,
+                    "warn",
+                    "action",
+                    f"單策略退出 {STRATEGY_LABELS[strategy_id]} 因處於停新增鎖定且會擴大或反手淨實倉而拒絕",
+                    {
+                        "blocked_instruments": increases_or_reverses_syms,
+                        "reversing_instruments": reverses_syms,
+                        "gate_reasons": list(gate.reasons),
+                    },
+                )
+                return {
+                    "ok": False,
+                    "reason": "blocked_by_entry_risk_gate",
+                    "message": (
+                        f"目前處於停新增風控鎖定（{', '.join(gate.reasons)}），"
+                        f"退出 {STRATEGY_LABELS[strategy_id]} 會使重疊商品（{', '.join(increases_or_reverses_syms)}）淨實倉擴大或跨零反手，已拒絕退出。"
+                    ),
+                    "blocked_instruments": increases_or_reverses_syms,
+                }
+
+            if increases_or_reverses_syms:
                 ev = evaluate_config_and_stress(
                     cfg,
                     snap,
@@ -1296,12 +1572,12 @@ class LitePaperEngine:
                         conn,
                         "warn",
                         "action",
-                        f"單策略退出 {STRATEGY_LABELS[strategy_id]} 因擴大重疊實倉遭壓測擋下",
-                        {"expanded_instruments": increases_net_syms, "reject_reasons": ev.reject_reasons},
+                        f"單策略退出 {STRATEGY_LABELS[strategy_id]} 因擴大或反手重疊實倉遭壓測擋下",
+                        {"expanded_instruments": increases_or_reverses_syms, "reject_reasons": ev.reject_reasons},
                     )
                     return {
                         "ok": False,
-                        "message": f"退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_net_syms)}）實倉淨額擴大並違反壓測底線。",
+                        "message": f"退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_or_reverses_syms)}）實倉淨額擴大或反手並違反壓測底線。",
                         "reject_reasons": ev.reject_reasons,
                     }
 
@@ -1320,8 +1596,29 @@ class LitePaperEngine:
                 exec_modes={inst: "TAKER" for inst in set(cur_ex_qty) | set(new_ex_qty)},
                 run_key=run_key,
                 reason=f"exit_{strategy_id}",
-                block_increase=False,
+                block_increase=gate.block_increase,
+                soft_limit_check=(gate.day_baseline_equity, cfg.disaster_daily_loss_pct),
             )
+            pools_after = self._compute_pool_equities(conn, prices)
+            ev_after = evaluate_daily_loss_snapshot(
+                pools_after["total_equity"],
+                equity_known=True,
+                baseline_equity=gate.day_baseline_equity,
+                soft_limit_pct=cfg.disaster_daily_loss_pct,
+                hard_limit_pct=None,
+            )
+            disaster_after = gate.disaster_latched
+            if (res.get("mid_run_soft_latched") or ev_after.soft_triggered) and not disaster_after:
+                disaster_after = True
+                self._kv_set(conn, "disaster_latched", True)
+                self._kv_set(conn, "run_state", "paused")
+                self._log_event(
+                    conn,
+                    "error",
+                    "risk",
+                    f"單策略退出成交後觸發極端日損防線（-{round(ev_after.dd_pct or ZERO, 2)}% >= -{cfg.disaster_daily_loss_pct}%），已鎖定暫停新增部位",
+                    {"strategy_id": strategy_id},
+                )
             rec = self._reconcile_conn(conn)
             self._kv_set(conn, "reconcile_status", rec)
             self._log_event(
@@ -1332,7 +1629,7 @@ class LitePaperEngine:
                 {
                     "strategy_id": strategy_id,
                     "executed_orders": len(res["executed_orders"]),
-                    "expanded_checked": increases_net_syms,
+                    "expanded_checked": increases_or_reverses_syms,
                     "reconciled": rec["reconciled"],
                 },
             )
@@ -1340,7 +1637,7 @@ class LitePaperEngine:
                 "ok": True,
                 "strategy_id": strategy_id,
                 "executed_orders": res["executed_orders"],
-                "expanded_checked": increases_net_syms,
+                "expanded_checked": increases_or_reverses_syms,
                 "reconcile": rec,
             }
 

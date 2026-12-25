@@ -14,6 +14,7 @@ export interface PresetProfile {
   single_coin_dir_cap_pct: string;
   contract_leverage: string;
   disaster_daily_loss_pct: string;
+  hard_daily_loss_pct?: string;
 }
 
 export interface CorePortfolioConfig {
@@ -39,6 +40,7 @@ export interface CorePortfolioConfig {
   directional_weights: Record<string, string>;
   strategy_enabled: Record<string, boolean>;
   disaster_daily_loss_pct: string;
+  hard_daily_loss_pct?: string;
   min_stress_mgn_ratio: string;
   rebalance_buffer_pct: string;
   min_trade_usdt: string;
@@ -439,6 +441,7 @@ export interface PortfolioDemoStatusResponse {
       note: string;
     }>;
     disaster_latched?: boolean;
+    hard_latched?: boolean;
     taipei_day?: string;
     day_baseline_equity_usdt?: string;
     day_baseline_usdt?: string;

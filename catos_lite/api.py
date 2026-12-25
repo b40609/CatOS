@@ -37,9 +37,9 @@ from .demo_instances import (
     XSMOM_KV,
     PortfolioScheduler,
     attribute_positions,
-    clear_flattened_shares,
     committed_alloc_pct,
     load_instances,
+    persist_flatten_share_sync,
     resolve_xsmom_prev_tranches,
     save_instances,
     single_strategy_targets,
@@ -825,6 +825,7 @@ def mount_portfolio_routes(
                     inst_id=req.inst_id,
                     kill_switch_path=_resolve_ks(),
                     main_bot_accounts_dir=main_bot_accounts_dir,
+                    config=c["engine"].get_config(),
                 )
                 return {"result": res, "history": demo_store.get_history(limit=25)}
             except DemoBrokerError as exc:
@@ -852,8 +853,14 @@ def mount_portfolio_routes(
                 broker, _ = _connect_demo_from_config()
                 res = flatten_demo_account(broker, demo_store, reason=req.reason)
                 instances = load_instances(demo_store, cfg)
-                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty()):
-                    save_instances(demo_store, instances)
+                res["share_sync"] = persist_flatten_share_sync(
+                    demo_store,
+                    instances,
+                    owned_qty=demo_store.get_owned_positions_qty(),
+                    executed_orders=list(res.get("executed_orders") or []),
+                    mismatch_title="手動全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+                    broker=broker,
+                )
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -895,6 +902,9 @@ def mount_portfolio_routes(
                     snap.equity_usdt,
                     disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 )
+                from .risk_gate import clear_reconciled_flatten_state
+
+                clear_reconciled_flatten_state(demo_store, snap=snap, actor="operator_rearm")
                 return {
                     "ok": True,
                     "account_rev": rearm_res.get("account_rev"),
@@ -923,9 +933,18 @@ def mount_portfolio_routes(
         instances = runtime.peek_instances()
         account = store.kv_get(ACCOUNT_KV)
         hist = store.get_history(limit=40)
+        acct_rev = account.get("account_rev") if isinstance(account, dict) else None
+        acct_stale = acct_rev is not None and int(acct_rev) < store.account_rev()
+        acct_eq_known = bool(account.get("equity_known", True)) if isinstance(account, dict) else False
+        peek_eq = (
+            None
+            if (not account or acct_stale or not acct_eq_known)
+            else D(str(account.get("equity_usdt_exact") or account.get("equity_usdt") or "0"))
+        )
         risk = store.peek_risk_state(
-            None if not account else D(str(account.get("equity_usdt") or "0")),
+            peek_eq,
             disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+            hard_daily_loss_pct=cfg.hard_daily_loss_pct,
         )
         return {
             "instances": [_public_instance(sid, instances[sid]) for sid in STRATEGY_IDS],
@@ -942,18 +961,21 @@ def mount_portfolio_routes(
             "spot_permission_missing": spot_permission_missing(store),
             "alloc_used_pct": str(committed_alloc_pct(instances)),
             "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
-            "disaster_latched": bool(risk.get("disaster_latched")),
+            "disaster_latched": bool(risk.get("persisted_disaster_latched")),
+            "projected_disaster_latched": bool(risk.get("projected_disaster_latched")),
             "day_baseline_usdt": str(risk.get("day_baseline_equity") or ""),
             "day_baseline_known": bool(account) and bool(risk.get("baseline_known")),
             "taipei_day": risk.get("taipei_day"),
             "day_dd_pct": (
                 str(round(D(str(risk.get("dd_pct") or "0")), 4))
-                if account and risk.get("baseline_known")
+                if peek_eq is not None and risk.get("baseline_known")
                 else None
             ),
             "disaster_daily_loss_pct": str(cfg.disaster_daily_loss_pct),
             "hard_daily_loss_pct": str(cfg.hard_daily_loss_pct),
-            "hard_latched": bool(risk.get("hard_latched")),
+            "hard_latched": bool(risk.get("persisted_hard_latched")),
+            "projected_hard_latched": bool(risk.get("projected_hard_latched")),
+            "latch_persist_failed": bool(risk.get("latch_persist_failed", False)),
             "max_total_short_pct": str(cfg.max_total_short_pct),
             "xsmom_tranches": store.kv_get(XSMOM_KV),
             "external_adjustments": hist.get("external_adjustments", []),
@@ -1211,17 +1233,29 @@ def mount_portfolio_routes(
         cfg = c["engine"].get_config()
         instances = runtime.peek_instances()
         account = store.kv_get(ACCOUNT_KV)
+        acct_rev = account.get("account_rev") if isinstance(account, dict) else None
+        acct_stale = acct_rev is not None and int(acct_rev) < store.account_rev()
+        acct_eq_known = bool(account.get("equity_known", True)) if isinstance(account, dict) else False
+        peek_eq = (
+            None
+            if (not account or acct_stale or not acct_eq_known)
+            else D(str(account.get("equity_usdt_exact") or account.get("equity_usdt") or "0"))
+        )
         risk = store.peek_risk_state(
-            None if not account else D(str(account.get("equity_usdt") or "0")),
+            peek_eq,
             disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+            hard_daily_loss_pct=cfg.hard_daily_loss_pct,
         )
         return {
             "scheduler_mode": mode,
             "scheduler": _scheduler_status(instances),
             "exec_lock": runtime.exec_lock.probe(),
             "kill_switch_engaged": is_kill_switch_engaged(_resolve_ks()),
-            "disaster_latched": bool(risk.get("disaster_latched")),
-            "hard_latched": bool(risk.get("hard_latched")),
+            "disaster_latched": bool(risk.get("persisted_disaster_latched")),
+            "hard_latched": bool(risk.get("persisted_hard_latched")),
+            "projected_disaster_latched": bool(risk.get("projected_disaster_latched")),
+            "projected_hard_latched": bool(risk.get("projected_hard_latched")),
+            "latch_persist_failed": bool(risk.get("latch_persist_failed", False)),
             "health_monitor": store.kv_get(HEALTH_MONITOR_KV),
             "tail_guard": store.kv_get(TAIL_GUARD_STATUS_KV),
             "running": [sid for sid in STRATEGY_IDS if instances[sid].get("state") == "running"],

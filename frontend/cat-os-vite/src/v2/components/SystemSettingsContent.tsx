@@ -443,6 +443,7 @@ export function SystemSettingsContent({
     const pfInst = data.portfolioInstances;
     const presetMeta = data.portfolioStrategies?.presets.find((p) => p.id === pfCfg?.preset_id) ?? null;
     const ksEngaged = Boolean(pfInst?.kill_switch_engaged || killSwitch?.engaged);
+    const hardLatched = Boolean(pfInst?.hard_latched);
     const disasterLatched = Boolean(pfInst?.disaster_latched);
 
     return (
@@ -454,8 +455,20 @@ export function SystemSettingsContent({
             right={
               <div className="flex items-center gap-2">
                 <StatusBadge
-                  tone={ksEngaged || disasterLatched ? "bad" : "ok"}
-                  label={ksEngaged ? "Kill-Switch 鎖定" : disasterLatched ? "極端日損鎖定" : "正常運行"}
+                  tone={ksEngaged || hardLatched || disasterLatched ? "bad" : "ok"}
+                  label={
+                    ksEngaged && hardLatched
+                      ? "Kill-Switch + 硬日損鎖定"
+                      : ksEngaged && disasterLatched
+                      ? "Kill-Switch + 停新增鎖定"
+                      : ksEngaged
+                      ? "Kill-Switch 鎖定"
+                      : hardLatched
+                      ? "硬日損全平鎖定"
+                      : disasterLatched
+                      ? "停新增日損鎖定"
+                      : "正常運行"
+                  }
                 />
               </div>
             }
@@ -478,9 +491,13 @@ export function SystemSettingsContent({
                 hint={`收租現貨目標占比 ${pfCfg.carry_spot_pct}% · 備用金 ${pfCfg.reserve_pct}%`}
               />
               <MetricRow
-                label="極端日損停新增防線"
-                value={`-${pfCfg.disaster_daily_loss_pct}%`}
-                hint="觸及後告警並暫停新開倉，避免盲目市價清倉；須本人人工解除"
+                label="分層日損防線（停新增 / 全平）"
+                value={
+                  pfCfg.hard_daily_loss_pct
+                    ? `-${pfCfg.disaster_daily_loss_pct}% / -${pfCfg.hard_daily_loss_pct}%`
+                    : `-${pfCfg.disaster_daily_loss_pct}%`
+                }
+                hint="達停新增線後告警並暫停新增曝險；達硬日損線時只減倉全平並觸發 Kill-Switch；須本人人工解除"
               />
               <MetricRow
                 label="壓測最低保證金率 / 再平衡緩衝帶"

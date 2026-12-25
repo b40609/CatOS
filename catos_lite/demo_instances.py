@@ -272,22 +272,192 @@ def flattening_instruments(instances: dict[str, dict[str, Any]]) -> frozenset[st
 
 def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal]) -> bool:
     """Remove per-strategy shares for instruments that are now flat in the engine ledger (e.g. after /demo/flatten)."""
+    return bool(sync_shares_after_flatten(instances, owned_qty=owned_qty)["changed"])
+
+
+def sync_shares_after_flatten(
+    instances: dict[str, dict[str, Any]],
+    *,
+    owned_qty: dict[str, Decimal],
+    executed_orders: list[dict[str, Any]] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
+) -> dict[str, Any]:
+    """Synchronize EVERY strategy's shares (including paused/stopped-keep) after a full or partial flatten.
+
+    - Instruments whose owned ledger qty is now 0 (and have no open/unknown flatten order) are cleared.
+    - Instruments partially flattened reduce matching-side holders pro rata by confirmed filled qty
+      (preserving whole lots via largest remainder when applicable, never flipping signs, never assuming
+      unconfirmed/UNKNOWN orders filled).
+    - Returns ``{"changed": bool, "aligned": bool, "mismatches": {inst: {"share_sum", "owned"}}}``.
+    """
     changed = False
-    for rec in instances.values():
-        last_qty = dict(rec.get("last_qty") or {})
-        last_marks = dict(rec.get("last_marks") or {})
-        removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= D("1e-12")]
-        if removed:
-            for inst in removed:
-                last_qty.pop(inst, None)
-                last_marks.pop(inst, None)
-            rec["last_qty"] = last_qty
-            rec["last_marks"] = last_marks
-            changed = True
-        if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten" and not last_qty and rec.get("pending_run"):
-            rec["pending_run"] = False
-            changed = True
-    return changed
+    eps = D("1e-12")
+    with localcontext(ACCOUNTING_CTX):
+        final_ords = _final_orders(executed_orders or [])
+        filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
+        open_insts: set[str] = set()
+        for o in final_ords:
+            iid = str(o.get("inst_id") or "")
+            side = str(o.get("side") or "").lower()
+            if not iid:
+                continue
+            if str(o.get("state") or "") in OPEN_ORDER_STATES:
+                open_insts.add(iid)
+            fq = _d(o.get("filled_qty"))
+            if fq > ZERO and side in ("buy", "sell"):
+                filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
+
+        # 1. Clear instruments that are completely flat in owned ledger and have no open/unknown orders
+        for rec in instances.values():
+            last_qty = dict(rec.get("last_qty") or {})
+            last_marks = dict(rec.get("last_marks") or {})
+            removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= eps and inst not in open_insts]
+            if removed:
+                for inst in removed:
+                    last_qty.pop(inst, None)
+                    last_marks.pop(inst, None)
+                rec["last_qty"] = last_qty
+                rec["last_marks"] = last_marks
+                changed = True
+
+        # 2. Pro-rata reduce shares for partial confirmed fills (buy reduces shorts, sell reduces longs)
+        for (inst, side), fill_qty in sorted(filled_by_inst_side.items()):
+            if fill_qty <= ZERO or (abs(_d(owned_qty.get(inst))) <= eps and inst not in open_insts):
+                continue
+            holders = {
+                sid: _d((rec.get("last_qty") or {}).get(inst))
+                for sid, rec in instances.items()
+                if (side == "buy" and _d((rec.get("last_qty") or {}).get(inst)) < ZERO)
+                or (side == "sell" and _d((rec.get("last_qty") or {}).get(inst)) > ZERO)
+            }
+            total = sum((abs(v) for v in holders.values()), ZERO)
+            take = min(fill_qty, total)
+            if take <= ZERO or total <= ZERO:
+                continue
+            cuts: dict[str, Decimal] = {}
+            lot = (lot_steps or {}).get(inst, ZERO)
+            whole = lot > ZERO and all((abs(v) / lot) == (abs(v) / lot).to_integral_value() for v in holders.values())
+            if whole and (take / lot) == (take / lot).to_integral_value():
+                units = int(take / lot)
+                ideal = {sid: D(units) * abs(v) / total for sid, v in holders.items()}
+                base = {sid: int(x.to_integral_value(rounding=ROUND_DOWN)) for sid, x in ideal.items()}
+                left = units - sum(base.values())
+                for sid in sorted(holders, key=lambda k: (-(ideal[k] - base[k]), k)):
+                    if left <= 0:
+                        break
+                    if (base[sid] + 1) * lot <= abs(holders[sid]):
+                        base[sid] += 1
+                        left -= 1
+                cuts = {sid: D(n) * lot for sid, n in base.items()}
+            else:
+                order = sorted(holders)
+                given = ZERO
+                for i, sid in enumerate(order):
+                    part = take - given if i == len(order) - 1 else round(take * abs(holders[sid]) / total, 10)
+                    cuts[sid] = min(part, abs(holders[sid]))
+                    given += cuts[sid]
+            for sid, cut in cuts.items():
+                if cut <= ZERO:
+                    continue
+                rec = instances[sid]
+                cur = holders[sid]
+                new = cur + cut if cur < ZERO else cur - cut
+                last_qty = dict(rec.get("last_qty") or {})
+                if abs(new) <= eps:
+                    last_qty.pop(inst, None)
+                    marks = dict(rec.get("last_marks") or {})
+                    marks.pop(inst, None)
+                    rec["last_marks"] = marks
+                else:
+                    last_qty[inst] = str(new)
+                rec["last_qty"] = last_qty
+                changed = True
+
+        # 3. Update stopped-flatten pending_run only when truly empty and no open orders remain
+        for rec in instances.values():
+            last_qty = rec.get("last_qty") or {}
+            if (
+                rec.get("state") == "stopped"
+                and rec.get("stop_mode") == "flatten"
+                and not last_qty
+                and rec.get("pending_run")
+                and not open_insts
+            ):
+                rec["pending_run"] = False
+                changed = True
+
+        # 4. Verify sum(shares) == owned_qty across every instrument
+        all_insts = set(owned_qty.keys())
+        for rec in instances.values():
+            all_insts |= set((rec.get("last_qty") or {}).keys())
+        mismatches: dict[str, dict[str, str]] = {}
+        for inst in sorted(all_insts):
+            s_sum = sum((_d((rec.get("last_qty") or {}).get(inst)) for rec in instances.values()), ZERO)
+            own = _d(owned_qty.get(inst))
+            if abs(s_sum - own) > D("1e-9"):
+                mismatches[inst] = {"share_sum": str(s_sum), "owned": str(own)}
+        return {"changed": changed, "aligned": len(mismatches) == 0, "mismatches": mismatches}
+
+
+def persist_flatten_share_sync(
+    store: Any,
+    instances: dict[str, dict[str, Any]],
+    *,
+    owned_qty: dict[str, Decimal],
+    executed_orders: list[dict[str, Any]] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
+    applied_adjustment_ids: list[str] | None = None,
+    always_save_instances: bool = False,
+    mismatch_title: str = "全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+    broker: Any = None,
+) -> dict[str, Any]:
+    """Single shared commit path for post-flatten share sync & ``share_sync_mismatch`` clearing.
+
+    Applies any newly reconciled-but-unsplit ADL adjustments first, then clears ``share_sync_mismatch``
+    (to ``{}``) ONLY when ``sync_res["aligned"]`` is True; otherwise persists the non-empty mismatch map
+    alongside ``instances`` so new exposure stays blocked.
+    """
+    all_adj_ids = list(applied_adjustment_ids or ())
+    eff_lots = dict(lot_steps or {})
+    if hasattr(store, "get_external_adjustments"):
+        pending_rows = [
+            r for r in store.get_external_adjustments(pending_shares_only=True)
+            if str(r.get("bill_id") or "") not in set(all_adj_ids)
+        ]
+        if pending_rows:
+            if broker is not None:
+                for inst in {str(a["inst_id"]) for a in pending_rows}:
+                    if inst not in eff_lots:
+                        try:
+                            spec = broker.get_spec(inst)
+                            eff_lots[inst] = spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz
+                        except (DemoBrokerError, OSError, AttributeError):
+                            continue
+            all_adj_ids.extend(apply_position_adjustments(instances, pending_rows, eff_lots or None))
+    sync_res = sync_shares_after_flatten(
+        instances,
+        owned_qty=owned_qty,
+        executed_orders=executed_orders,
+        lot_steps=eff_lots or None,
+    )
+    mismatch_val: dict[str, Any] = {} if sync_res["aligned"] else sync_res["mismatches"]
+    had_mismatch = bool(store.kv_get("share_sync_mismatch"))
+    if all_adj_ids:
+        store.kv_set_marking_adjustments(INSTANCE_KV, instances, all_adj_ids)
+        if not sync_res["aligned"] or had_mismatch:
+            store.kv_set("share_sync_mismatch", mismatch_val)
+    elif always_save_instances or sync_res["changed"] or not sync_res["aligned"] or had_mismatch:
+        store.kv_set_many({INSTANCE_KV: instances, "share_sync_mismatch": mismatch_val})
+    if not sync_res["aligned"]:
+        try:
+            store.log_event(
+                "error",
+                mismatch_title,
+                {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
+            )
+        except (OSError, sqlite3.Error):
+            pass
+    return sync_res
 
 
 def committed_alloc_pct(instances: dict[str, dict[str, Any]], *, exclude: str | None = None) -> Decimal:
@@ -1222,6 +1392,37 @@ def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigge
 # ---------------------------------------------------------------- one rebalance of the instance book
 
 
+def _allocate_before_flatten(instances: dict[str, Any], result: dict[str, Any],
+                             lot_steps: dict[str, Decimal]) -> None:
+    """Allocate confirmed normal fills against ownership just before emergency orders."""
+    emergency = result["emergency_flatten"]
+    close_ids = {o["cl_ord_id"] for o in emergency.get("executed_orders", [])}
+    normal = [o for o in result.get("executed_orders", []) if o["cl_ord_id"] not in close_ids]
+    traded = _traded_instruments(normal)
+    if not traded or "owned_before" not in emergency:
+        return
+    marks = {k: _d(v) for k, v in result["mark_prices"].items()}
+    before = {k: _d(v) for k, v in emergency["owned_before"].items()}
+    with localcontext(ACCOUNTING_CTX):
+        shares = _shares_after_run(
+            instances, result["strategy_virtual_targets"], marks, normal, before,
+            stressed=result.get("stress_scaled_factor") is not None, lot_steps=lot_steps,
+            skipped=result.get("skipped"),
+        )
+        for sid, legs in shares.items():
+            rec = instances[sid]
+            qty = rec.setdefault("last_qty", {})
+            prices = rec.setdefault("last_marks", {})
+            for iid in traded:
+                if iid not in legs:
+                    qty.pop(iid, None)
+                    prices.pop(iid, None)
+                else:
+                    qty[iid] = str(legs[iid])
+                    if marks.get(iid, ZERO) > ZERO:
+                        prices[iid] = str(marks[iid])
+
+
 def rebalance_instances(
     broker: Any,
     store: Any,
@@ -1351,9 +1552,22 @@ def rebalance_instances(
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
         _catch_up_recorded_adl()
-        clear_flattened_shares(instances, store.get_owned_positions_qty())
+        lot_map = {iid: _d(v) for iid, v in (res.get("lot_steps") or {}).items()}
+        _allocate_before_flatten(instances, res, lot_map)
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
-        _save()
+        try:
+            res["share_sync"] = persist_flatten_share_sync(
+                store,
+                instances,
+                owned_qty=store.get_owned_positions_qty(),
+                executed_orders=res["emergency_flatten"].get("executed_orders"),
+                lot_steps=lot_map,
+                applied_adjustment_ids=applied_ids or None,
+                always_save_instances=True,
+                mismatch_title="緊急全平後策略份額加總與歸屬帳本未完全對齊，保留差異供人工覆核",
+            )
+        except (OSError, sqlite3.Error):
+            res["latch_persist_failed"] = True
         return res
     marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
     accrue_marks(instances, marks)
@@ -1365,6 +1579,13 @@ def rebalance_instances(
     return res
 
 
+def _hard_latched(store: Any) -> bool:
+    """Include pending and fallback latches even before SQLite has been repaired."""
+    if hasattr(store, "is_hard_latched"):
+        return bool(store.is_hard_latched())
+    return bool(store.kv_get("hard_latched", False))
+
+
 def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
     """Kill-Switch engaged or hard latch set: the run will only flatten (no target is traded)."""
     try:
@@ -1372,7 +1593,7 @@ def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
 
         if is_kill_switch_engaged(kill_switch_path):
             return True
-        return bool(store.kv_get("hard_latched", False))
+        return _hard_latched(store)
     except Exception:  # unreadable: treat as emergency so the flatten path decides (fail closed)
         LOG.warning("emergency state unreadable; treating as emergency", exc_info=True)
         return True
@@ -1392,8 +1613,14 @@ def emergency_flatten_instances(
         broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
     )
     instances = load_instances(store, config)
-    if clear_flattened_shares(instances, store.get_owned_positions_qty()):
-        save_instances(store, instances)
+    res["share_sync"] = persist_flatten_share_sync(
+        store,
+        instances,
+        owned_qty=store.get_owned_positions_qty(),
+        executed_orders=list(res.get("executed_orders") or []),
+        mismatch_title="監控緊急全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+        broker=broker,
+    )
     return res
 
 
@@ -1483,12 +1710,17 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             }
             for a in algos
         ]
-        total_eq = _d(top.get("totalEq"))
+        from .risk_gate import parse_optional_decimal
+
+        parsed_total_eq = parse_optional_decimal(top.get("totalEq"))
+        equity_known = parsed_total_eq is not None
+        total_eq = parsed_total_eq if parsed_total_eq is not None else ZERO
         imr = _d(top.get("imr"))
         return {
             "ts": _iso(_now_utc()),
             "equity_usdt": str(round(total_eq, 2)),
-            "equity_usdt_exact": str(total_eq),
+            "equity_usdt_exact": str(total_eq) if equity_known else "",
+            "equity_known": equity_known,
             "avail_usdt": str(round(_d(usdt.get("availBal")) or _d(usdt.get("availEq")), 2)),
             "imr_usdt": str(round(imr, 2)),
             "mmr_usdt": str(round(_d(top.get("mmr")), 2)),
@@ -1729,6 +1961,13 @@ class PortfolioScheduler:
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             return {}
 
+    def _has_unresolved_orders(self) -> bool:
+        """Any own order of unknown outcome (sell or reduce-only buyback) still requires emergency reconcile."""
+        try:
+            return bool(self.get_store().get_unresolved_orders())
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            return False
+
     def _has_unresolved_sells(self) -> bool:
         """2026-12-22: an own SWAP sell of unknown outcome may be a short the ledger does not show yet."""
         try:
@@ -1748,7 +1987,7 @@ class PortfolioScheduler:
                 LOG.warning("kill switch unreadable; treating as engaged", exc_info=True)
                 return "kill_switch_engaged"
         try:
-            if bool(self.get_store().kv_get("hard_latched", False)):
+            if _hard_latched(self.get_store()):
                 return "hard_daily_loss_latched"
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             pass
@@ -1765,6 +2004,17 @@ class PortfolioScheduler:
         done = st.get("emergency_settled")
         return isinstance(done, dict) and done.get("reason") == reason and done.get("owned") == self._owned_fingerprint(owned)
 
+    def _needs_reconcile(self) -> dict[str, Any] | None:
+        try:
+            from .risk_gate import FLATTEN_NEEDS_RECONCILE_KV
+
+            nr = self.get_store().kv_get(FLATTEN_NEEDS_RECONCILE_KV)
+            if isinstance(nr, dict) and nr.get("active"):
+                return nr
+        except (AttributeError, OSError, sqlite3.Error, ValueError):
+            pass
+        return None
+
     def _run_emergency(self, st: dict[str, Any], now: datetime, reason: str, *, engage: bool) -> str:
         nxt = st.get("emergency_next_at")
         if nxt:
@@ -1773,18 +2023,34 @@ class PortfolioScheduler:
                     return f"emergency:{reason}:waiting"
             except ValueError:
                 pass
+        st["trading_locked"] = reason
         st["emergency_next_at"] = _iso(now + timedelta(seconds=EMERGENCY_RETRY_S))
         st["last_emergency_at"] = _iso(now)
         self._save(st)
         try:
             res = self.emergency_flatten(reason, engage) if self.emergency_flatten is not None else {"ok": False}
             ok = bool(res.get("ok"))
+            needs_rec = bool(res.get("needs_reconcile"))
             st = self.state()
             prev = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else {}
-            st["last_emergency"] = {"ts": _iso(now), "reason": reason, "ok": ok, "halt_reason": res.get("halt_reason")}
+            st["last_emergency"] = {
+                "ts": _iso(now), "reason": reason, "ok": ok, "needs_reconcile": needs_rec,
+                "halt_reason": res.get("halt_reason"), "remaining_positions": res.get("remaining_positions") or {},
+            }
             if ok:
                 st["emergency_settled"] = {"reason": reason, "owned": self._owned_fingerprint(self._owned_positions())}
-            notify = ok or prev.get("ok") is not False or prev.get("reason") != reason
+                st.pop("emergency_needs_reconcile", None)
+            elif needs_rec:
+                st.pop("emergency_settled", None)
+                st["emergency_needs_reconcile"] = {
+                    "active": True, "ts": _iso(now), "reason": reason,
+                    "halt_reason": res.get("halt_reason"),
+                    "remaining_positions": res.get("remaining_positions") or {},
+                    "message": (self._needs_reconcile() or {}).get("message") or "剩餘部位連續重試未獲清空證據，已轉為待核對。",
+                }
+            else:
+                st.pop("emergency_needs_reconcile", None)
+            notify = ok or needs_rec or prev.get("ok") is not False or prev.get("reason") != reason
             last_n = st.get("emergency_notified_at")
             if not notify and last_n:
                 try:
@@ -1798,14 +2064,19 @@ class PortfolioScheduler:
             self._save(st)
             if notify:
                 held = "、".join(f"{k} {v}" for k, v in sorted((res.get("hedge_spot_held") or {}).items()))
-                left = "仍有部位未平，每分鐘重試（30 分鐘提醒一次）。" + (
-                    f"現貨 {held} 先留著，用來對沖還沒買回的永續空單。" if held else ""
-                )
-                self._notify(
-                    "CatOS 模擬盤：緊急只減倉全平" + ("完成" if ok else "未完成"),
-                    f"原因：{reason}。{'本引擎部位已清空，禁止新開倉直到你解除。' if ok else left}",
-                )
-            return f"emergency:{reason}:{'ok' if ok else 'incomplete'}"
+                rem_s = "、".join(f"{k} {v}" for k, v in sorted((res.get("remaining_positions") or {}).items()))
+                if ok:
+                    title, body = "CatOS 模擬盤：緊急只減倉全平完成", f"原因：{reason}。本引擎部位已清空，禁止新開倉直到你解除。"
+                elif needs_rec:
+                    title = "CatOS 模擬盤：緊急全平轉為待核對"
+                    body = f"原因：{reason}。剩餘紀錄（{rem_s or '未明'}）達重試上限仍無清空證據，已停止反覆下單並維持鎖定，監控照常；請於 OKX 核對後手動全平或解除。"
+                else:
+                    left = "仍有部位未平，每分鐘重試（30 分鐘提醒一次）。" + (
+                        f"現貨 {held} 先留著，用來對沖還沒買回的永續空單。" if held else ""
+                    )
+                    title, body = "CatOS 模擬盤：緊急只減倉全平未完成", f"原因：{reason}。{left}"
+                self._notify(title, body)
+            return f"emergency:{reason}:{'ok' if ok else ('needs_reconcile' if needs_rec else 'incomplete')}"
         except Exception as exc:
             LOG.warning("portfolio emergency flatten failed", exc_info=True)
             st = self.state()
@@ -1842,7 +2113,7 @@ class PortfolioScheduler:
         if self.ensure_hard_kill_switch is not None:
             try:
                 store0 = self.get_store()
-                if bool(store0.kv_get("hard_latched", False)) and not bool(store0.kv_get("hard_ks_engaged", False)):
+                if _hard_latched(store0) and not bool(store0.kv_get("hard_ks_engaged", False)):
                     self.ensure_hard_kill_switch()
             except Exception:
                 LOG.warning("hard latch kill-switch retry failed", exc_info=True)
@@ -1850,19 +2121,32 @@ class PortfolioScheduler:
         # them reduce-only (retry every minute); while locked, no daily or pending rebalance is started.
         lock_reason = self._lock_reason()
         owned = self._owned_positions()
+        nr_before = self._needs_reconcile()
+        last_em = st.get("last_emergency") if isinstance(st.get("last_emergency"), dict) else None
+        unfinished_em = bool(st.get("trading_locked")) and last_em is not None and last_em.get("ok") is False
         if (
             lock_reason is not None
-            and (owned or self._has_unresolved_sells())
+            and (owned or self._has_unresolved_orders() or unfinished_em)
             and self.emergency_flatten is not None
             and not self._emergency_settled(st, lock_reason, owned)
+            and nr_before is None
         ):
             return self._run_emergency(st, now, lock_reason, engage=False)
         if lock_reason is not None:
+            dirty_lock = False
             if st.get("trading_locked") != lock_reason:
                 st["trading_locked"] = lock_reason
+                dirty_lock = True
+            if nr_before is not None and st.get("emergency_needs_reconcile") != nr_before:
+                st["emergency_needs_reconcile"] = nr_before
+                dirty_lock = True
+            elif nr_before is None and st.get("emergency_needs_reconcile"):
+                st.pop("emergency_needs_reconcile", None)
+                dirty_lock = True
+            if dirty_lock:
                 self._save(st)
-        elif st.get("trading_locked") or st.get("emergency_settled"):
-            for k in ("trading_locked", "emergency_next_at", "emergency_settled", "emergency_notified_at"):
+        elif st.get("trading_locked") or st.get("emergency_settled") or st.get("emergency_needs_reconcile"):
+            for k in ("trading_locked", "emergency_next_at", "emergency_settled", "emergency_needs_reconcile", "emergency_notified_at"):
                 st.pop(k, None)
             self._save(st)
 
@@ -2069,9 +2353,14 @@ class PortfolioScheduler:
             self._save(st)
             # P0-2: the monitor read the live equity and updated the Taipei-day risk state; a hard-line
             # breach flattens this engine's positions now (not at the next 08:05) and engages the switch.
+            # When in needs_reconcile, keep monitor running; if monitor sees positions again (clearing nr), resume flatten!
             risk = (view or {}).get("risk") if isinstance(view, dict) else None
-            if (
-                isinstance(risk, dict)
+            nr_after = self._needs_reconcile()
+            if nr_before is not None and nr_after is None and lock_reason is not None and self.emergency_flatten is not None and self._owned_positions():
+                did = self._run_emergency(self.state(), now, lock_reason, engage=False)
+            elif (
+                nr_after is None
+                and isinstance(risk, dict)
                 and risk.get("hard_latched")
                 and self.emergency_flatten is not None
                 and (self._owned_positions() or risk.get("newly_hard_latched"))
@@ -2189,6 +2478,7 @@ def scheduler_public_status(
         "monitor_error": st.get("monitor_error"),
         "tick_error": tick_error,
         "last_emergency": st.get("last_emergency"),
+        "emergency_needs_reconcile": st.get("emergency_needs_reconcile"),
         "trading_locked": st.get("trading_locked"),
     }
 

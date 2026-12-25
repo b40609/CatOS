@@ -123,7 +123,7 @@ export function OkxDemoPortfolioRiskPanel() {
       <Panel
         title={
           <div className="flex items-center gap-2">
-            {data.disaster_latched || data.kill_switch_engaged ? (
+            {data.disaster_latched || data.hard_latched || data.kill_switch_engaged ? (
               <ShieldAlert className="size-4 text-down" />
             ) : (
               <ShieldCheck className="size-4 text-up" />
@@ -152,7 +152,7 @@ export function OkxDemoPortfolioRiskPanel() {
                     ? formatDecimal(dayPnl.toFixed(2), { prefix: "$", sign: true })
                     : "尚無基準",
                 tone:
-                  data.disaster_latched
+                  data.hard_latched || data.disaster_latched
                     ? "text-down"
                     : dayPnl !== null && dayPnl < 0
                     ? "text-down"
@@ -161,8 +161,8 @@ export function OkxDemoPortfolioRiskPanel() {
                     : undefined,
                 sub:
                   Number.isFinite(dayDd)
-                    ? `當日回撤 ${dayDd.toFixed(2)}% / 防線 -${data.disaster_daily_loss_pct}%`
-                    : `極端日損防線 -${data.disaster_daily_loss_pct}%`,
+                    ? `當日回撤 ${dayDd.toFixed(2)}% / 防線 -${data.disaster_daily_loss_pct}%${data.hard_daily_loss_pct ? ` · 全平 -${data.hard_daily_loss_pct}%` : ""}`
+                    : `停新增 -${data.disaster_daily_loss_pct}%${data.hard_daily_loss_pct ? ` / 全平 -${data.hard_daily_loss_pct}%` : ""}`,
               },
               {
                 label: "保證金使用率 / 槓桿上限",
@@ -172,13 +172,20 @@ export function OkxDemoPortfolioRiskPanel() {
               },
               {
                 label: "組合鎖存與排程狀態",
-                value: data.kill_switch_engaged
-                  ? "Kill-Switch 鎖定"
-                  : data.disaster_latched
-                  ? "極端日損鎖定"
-                  : "正常運作",
+                value:
+                  data.kill_switch_engaged && data.hard_latched
+                    ? "Kill-Switch + 硬日損鎖定"
+                    : data.kill_switch_engaged && data.disaster_latched
+                    ? "Kill-Switch + 停新增鎖定"
+                    : data.kill_switch_engaged
+                    ? "Kill-Switch 鎖定"
+                    : data.hard_latched
+                    ? "硬日損全平鎖定"
+                    : data.disaster_latched
+                    ? "停新增日損鎖定"
+                    : "正常運作",
                 tone:
-                  data.kill_switch_engaged || data.disaster_latched ? "text-down" : "text-up",
+                  data.kill_switch_engaged || data.hard_latched || data.disaster_latched ? "text-down" : "text-up",
                 sub: data.scheduler.thread_alive
                   ? `每日 ${data.scheduler.daily_run_time_taipei} 自動調倉`
                   : "排程待命",
@@ -209,7 +216,7 @@ export function OkxDemoPortfolioRiskPanel() {
 
             <button
               type="button"
-              disabled={!data.disaster_latched}
+              disabled={!data.disaster_latched && !data.hard_latched}
               onClick={() => {
                 setConfirmText("");
                 setConfirmKind("rearm");
