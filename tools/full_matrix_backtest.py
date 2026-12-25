@@ -17,17 +17,16 @@ from __future__ import annotations
 import argparse
 from collections import deque
 import csv
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import (
     Context, Decimal, FloatOperation, ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR,
     ROUND_HALF_EVEN, localcontext,
 )
-import importlib.util
 import json
 from pathlib import Path
 import sys
 import time
+import types
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -69,11 +68,19 @@ ACCOUNTING_CTX.traps[FloatOperation] = True
 # ---------------------------------------------------------------------------
 
 def _load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load module {name} from {path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    """Compile and execute raw .py source bytes directly so bundled __pycache__/*.pyc is never read."""
+    source_bytes = path.read_bytes()
+    mod = types.ModuleType(name)
+    mod.__file__ = str(path)
+    prev = sys.modules.get(name)
+    sys.modules[name] = mod
+    try:
+        exec(compile(source_bytes, str(path), "exec"), mod.__dict__)
+    finally:
+        if prev is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = prev
     return mod
 
 

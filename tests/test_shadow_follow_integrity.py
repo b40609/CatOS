@@ -98,6 +98,11 @@ class ShadowCase(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls._tmp.cleanup)
         cls.archive = write_archive(Path(cls._tmp.name) / "archive")
+        cls.default_approvals = Path(cls._tmp.name) / "approvals.jsonl"
+        ledger = StrategyApprovalLedger(cls.default_approvals)
+        ver = verify_folder_strategy(REPO, "example-sma-cross", sf.MarketSeriesStore(None))
+        assert ver["static_ok"] and ver["restart_consistent"], str(ver)
+        ledger.append_approval(verification=ver, confirm_text="核准策略", operator_note="shadow-suite")
 
     def setUp(self) -> None:
         # The K5 reference book takes about 5 s to build and only feeds a review flag; K5 has its own tests below.
@@ -114,6 +119,7 @@ class ShadowCase(unittest.TestCase):
         return Path(shutil.copytree(self.archive, self.tmp() / "archive"))
 
     def engine(self, data_dir: Path | None = None, root: Path = REPO, **kw) -> ShadowFollowEngine:
+        kw.setdefault("approval_ledger", StrategyApprovalLedger(self.default_approvals))
         return ShadowFollowEngine(project_root=root, work_dir=self.tmp(), data_dir=data_dir or self.archive, **kw)
 
     def strategy_root(self, folder: str = "example-sma-cross") -> tuple[Path, Path]:
@@ -456,7 +462,10 @@ class Finding5GateBypassTests(ShadowCase):
 
     def test_killed_folder_strategy_cannot_return_under_a_new_folder_name(self) -> None:
         root, dst = self.strategy_root()
-        eng = self.engine(root=root)
+        ledger = StrategyApprovalLedger(root / "approvals.jsonl")
+        ver_orig = verify_folder_strategy(root, "example-sma-cross", sf.MarketSeriesStore(None))
+        ledger.append_approval(verification=ver_orig, confirm_text="核准策略", operator_note="lineage-orig")
+        eng = self.engine(root=root, approval_ledger=ledger)
         eng.register_slot(folder_slot())
         with eng._conn() as con:
             con.execute("UPDATE shadow_slots SET state='killed'")
@@ -465,11 +474,13 @@ class Finding5GateBypassTests(ShadowCase):
         manifest = json.loads((renamed / "strategy.json").read_text("utf-8"))
         manifest["strategy_id"] = "fresh-idea"
         (renamed / "strategy.json").write_text(json.dumps(manifest), "utf-8")
+        ver_renamed = verify_folder_strategy(root, "fresh-idea", sf.MarketSeriesStore(None))
+        ledger.append_approval(verification=ver_renamed, confirm_text="核准策略", operator_note="lineage-renamed")
         for name, cfg in (
             ("new slot id", folder_slot("folder:other@4h", params={"strategy_params": {"fast": 10, "slow": 30}})),
             ("same source, new folder", folder_slot("folder:fresh-idea@4h", folder="fresh-idea")),
         ):
-            with self.subTest(name), self.assertRaises(ValueError):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "同一策略已在槽位"):
                 eng.register_slot(cfg)
 
     def test_running_track_record_cannot_be_overwritten(self) -> None:

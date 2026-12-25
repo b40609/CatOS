@@ -1,13 +1,21 @@
-"""Isolated AI Agent Strategy Verifier (Allowlist AST + Subprocess Cold-Restart Check) & Approval Ledger.
+"""Isolated AI Agent Strategy Verifier (Allowlist AST + Subprocess Execution) & Approval Ledger.
 
-Hardened per Opus 5.5 xhigh verification Round 1 (P2-6):
+Hardened per Opus 5.5 xhigh verification Round 1 (P2-6) and 2026-12-25 strategy-isolation fix:
   1. Static AST audit uses a STRICT IMPORT ALLOWLIST (`collections`, `decimal`, `math`,
-     `typing`, `dataclasses`, `catos.research`) and blocks dunder escapes (`__builtins__`,
-     `__float__`, `__subclasses__`, etc.), `getattr`/`globals`/`locals`/`eval`/`exec`/`open`/`float`.
-  2. Candidate strategy code is NEVER loaded via `exec_module` inside the FastAPI server process:
-     cold-restart consistency runs in a dedicated child Python subprocess with scrubbed env vars.
-     (Note: this is a process-isolated verifier, NOT an OS/kernel container sandbox.)
-  3. Hash-chained append-only approval ledger (`approvals.jsonl`) requires explicit human
+     `typing`, `dataclasses`, `catos.research`), rejects relative imports (`level != 0`), and blocks
+     dunder escapes (`__builtins__`, `__float__`, `__subclasses__`, etc.), `getattr`/`globals`/
+     `locals`/`eval`/`exec`/`open`/`float`.
+  2. Candidate strategy code is NEVER loaded via `exec_module` / `spec_from_file_location`
+     (so bundled `__pycache__/*.pyc` files are NEVER read) and NEVER executes inside the FastAPI
+     server process: both cold-restart verification and folder-slot evaluation run in a shared
+     dedicated child Python subprocess (`-I -S -B`) with scrubbed env vars, compiling ONLY the exact
+     hash-verified UTF-8 source bytes piped over stdin (eliminating .pyc bypass and TOCTOU file swaps).
+  3. Security boundary honesty: process + env isolation + raw-byte compile + AST allowlist stops
+     accidental host-memory/credential-env exposure, `.pyc` hash bypasses, and check-to-exec swaps,
+     but it is NOT an OS/kernel container sandbox (a deliberately crafted local Python program that
+     escapes Python-level restrictions still runs under the current OS user). Explicit human review
+     and approval remain mandatory.
+  4. Hash-chained append-only approval ledger (`approvals.jsonl`) requires explicit human
      confirmation text ("核准策略" / "撤銷核准") and binds every approval to exact SHA256 hashes.
 """
 
@@ -31,6 +39,11 @@ from .ledger import MarketSeriesStore
 
 D = Decimal
 ZERO = D("0")
+
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_SOURCE_BYTES = 256 * 1024
+MAX_ISOLATED_OUTPUT_BYTES = 1024 * 1024
+ISOLATED_SUBPROCESS_TIMEOUT_S = 15.0
 
 ALLOWED_ROOT_IMPORTS = frozenset({"collections", "decimal", "math", "typing", "dataclasses", "catos", "__future__"})
 FORBIDDEN_CALLS = frozenset(
@@ -77,6 +90,9 @@ def _ast_static_audit(src_text: str) -> list[str]:
                 elif root_mod == "catos" and mod != "catos.research":
                     issues.append(f"僅允許匯入 catos.research 介面，禁止：{mod}（第 {node.lineno} 行）")
         elif isinstance(node, ast.ImportFrom):
+            if node.level != 0:
+                issues.append(f"禁止相對匯入（第 {node.lineno} 行）")
+                continue
             mod = node.module or ""
             root_mod = mod.split(".")[0]
             if root_mod not in ALLOWED_ROOT_IMPORTS:
@@ -97,28 +113,73 @@ def _ast_static_audit(src_text: str) -> list[str]:
     return issues
 
 
-def _locate_strategy_files(strat_dir: Path) -> tuple[Path | None, Path | None, dict[str, Any] | None, str]:
-    manifest_path = strat_dir / "strategy.json"
-    if not manifest_path.is_file():
-        manifest_path = strat_dir / "manifest.json"
-    if not manifest_path.is_file():
-        return None, None, None, "缺少 strategy.json"
+def _has_symlink_in_chain(path: Path, stop_at: Path) -> bool:
+    """Return True if ``path`` or any ancestor up to (and excluding) ``stop_at`` is a symlink."""
+    stop_norm = os.path.normcase(os.path.abspath(str(stop_at)))
+    cursor = path
+    while True:
+        if cursor.is_symlink():
+            return True
+        cur_norm = os.path.normcase(os.path.abspath(str(cursor)))
+        if cur_norm == stop_norm or cursor == cursor.parent:
+            return False
+        cursor = cursor.parent
+
+
+def _read_bounded_regular_file(path: Path, *, root: Path, max_bytes: int, label: str) -> bytes:
+    """Read raw bytes of a regular, non-symlink file strictly under ``root`` with a size cap."""
+    if _has_symlink_in_chain(path, root):
+        raise ValueError(f"{label} 禁止使用符號連結")
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return manifest_path, None, None, f"strategy.json 解析失敗：{exc}"
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(root.resolve())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{label} 路徑無效或超出允許範圍") from exc
+    if not resolved.is_file():
+        raise ValueError(f"找不到 {label}")
+    with resolved.open("rb") as fh:
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label} 超過大小上限（{max_bytes} bytes）")
+    return raw
+
+
+def _locate_strategy_files(
+    strat_dir: Path,
+    *,
+    base_dir: Path | None = None,
+) -> tuple[Path | None, Path | None, bytes, dict[str, Any] | None, str]:
+    root = base_dir if base_dir is not None else strat_dir.parent
+    manifest_path = strat_dir / "strategy.json"
+    if not manifest_path.is_file() and not manifest_path.is_symlink():
+        manifest_path = strat_dir / "manifest.json"
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        return None, None, b"", None, "缺少 strategy.json"
+    try:
+        manifest_bytes = _read_bounded_regular_file(
+            manifest_path, root=root, max_bytes=MAX_MANIFEST_BYTES, label="strategy.json"
+        )
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        return manifest_path, None, b"", None, f"strategy.json 解析失敗：{exc}"
+    if not isinstance(manifest, dict):
+        return manifest_path, None, manifest_bytes, None, "strategy.json 必須為 JSON 物件"
+
     src_file = strat_dir / "strategy.py"
-    if not src_file.is_file():
+    if not src_file.exists() and not src_file.is_symlink():
         entry = str(manifest.get("entry") or "strategy.py").split(":")[0]
-        cand = strat_dir / (entry if entry.endswith(".py") else f"{entry}.py")
-        if cand.is_file():
+        cand_name = entry if entry.endswith(".py") else f"{entry}.py"
+        if "/" in cand_name or "\\" in cand_name or ".." in cand_name:
+            return manifest_path, None, manifest_bytes, manifest, "manifest entry 含有非法路徑字元"
+        cand = strat_dir / cand_name
+        if cand.exists() or cand.is_symlink():
             src_file = cand
         else:
             py_files = sorted(strat_dir.glob("*.py"))
             src_file = py_files[0] if py_files else src_file
-    if not src_file.is_file():
-        return manifest_path, None, manifest, "找不到策略 Python 主檔"
-    return manifest_path, src_file, manifest, ""
+    if not src_file.exists() and not src_file.is_symlink():
+        return manifest_path, None, manifest_bytes, manifest, "找不到策略 Python 主檔"
+    return manifest_path, src_file, manifest_bytes, manifest, ""
 
 
 def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -138,16 +199,48 @@ def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, Any], int
     return params, lookback
 
 
-# Isolated child runner executed in a separate subprocess with scrubbed environment variables
+def _isolated_subprocess_env() -> dict[str, str]:
+    """Minimal OS bootstrap environment for child strategy processes (zero credentials/user env)."""
+    safe_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() in ("SYSTEMROOT", "WINDIR")
+    }
+    safe_env["PYTHONUTF8"] = "1"
+    safe_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return safe_env
+
+
+class IsolatedStrategyError(RuntimeError):
+    """Raised when an isolated strategy subprocess times out, crashes, or violates protocol."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+# Shared isolated child runner executed in a separate subprocess (`-I -S -B`) with scrubbed env vars.
+# Compiles ONLY the exact UTF-8 source bytes received via stdin after re-verifying SHA-256:
+# NEVER uses importlib.util.spec_from_file_location / exec_module, so bundled __pycache__/*.pyc
+# files and post-check disk swaps (TOCTOU) are completely unreachable.
 _SUBPROCESS_RUNNER = r"""
-import importlib.util, inspect, json, sys, types
-from dataclasses import dataclass
+import builtins, hashlib, inspect, io, json, sys, types
+from dataclasses import dataclass, replace
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 
 D = Decimal
 ZERO = D("0")
 CTX = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 CTX.traps[FloatOperation] = True
+ALLOWED_ROOT_IMPORTS = frozenset({"collections", "decimal", "math", "typing", "dataclasses", "catos", "__future__"})
+
+@dataclass(frozen=True)
+class LiteContractSpec:
+    inst_id: str
+    base_per_contract: Decimal
+    tick_size: Decimal
+    lot_size: Decimal
+    min_size: Decimal
 
 @dataclass(frozen=True)
 class LiteCandle:
@@ -156,94 +249,275 @@ class LiteCandle:
     high: Decimal
     low: Decimal
     close: Decimal
+    closed: bool = True
     volume: Decimal = ZERO
 
 @dataclass(frozen=True)
 class LiteAccountView:
-    equity: Decimal
-    position: Decimal
+    time_ms: int = 0
+    position: Decimal = ZERO
+    average_entry: Decimal = ZERO
+    balance: Decimal = ZERO
+    realized_pnl: Decimal = ZERO
+    unrealized_pnl: Decimal = ZERO
+    equity: Decimal = ZERO
+    fees: Decimal = ZERO
+    funding_paid: Decimal = ZERO
+    opened_at_ms: int | None = None
     cash: Decimal = ZERO
 
 class LiteStrategyBase:
-    def update_indicators(self, bar): raise NotImplementedError
+    _contract_spec: LiteContractSpec | None = None
+
     @property
-    def ready(self): return True
-    def on_bar(self, bar, account): raise NotImplementedError
+    def contract_spec(self):
+        return self._contract_spec
 
-payload = json.loads(sys.stdin.read())
-src_file = payload["src_file"]
-entry_name = payload["entry_name"]
-params = payload["params"]
-lookback = int(payload["lookback"])
-raw_candles = payload["candles"]
+    def update_indicators(self, bar):
+        raise NotImplementedError
 
-shim_pkg = types.ModuleType("catos")
-shim_res = types.ModuleType("catos.research")
-shim_res.Candle = LiteCandle
-shim_res.AccountView = LiteAccountView
-shim_res.Strategy = LiteStrategyBase
-shim_pkg.research = shim_res
-sys.modules["catos"] = shim_pkg
-sys.modules["catos.research"] = shim_res
+    @property
+    def ready(self):
+        return True
 
-spec = importlib.util.spec_from_file_location("_catos_lite_isolated_strat", src_file)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-cls = getattr(mod, entry_name.split(":")[-1], None)
-if cls is None or not isinstance(cls, type):
-    raise RuntimeError(f"找不到策略入口類別：{entry_name}")
+    def on_bar(self, bar, account):
+        raise NotImplementedError
 
-sig = inspect.signature(cls.__init__)
-init_kwargs = {k: v for k, v in params.items() if k in sig.parameters}
-if "quantity" in sig.parameters and "quantity" not in init_kwargs:
-    init_kwargs["quantity"] = D("10")
+def _compile_verified_strategy_class(source_text, expected_sha256, source_filename, entry_name):
+    raw = source_text.encode("utf-8")
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != expected_sha256:
+        raise RuntimeError(f"isolated_source_hash_mismatch:{actual_sha[:12]}!={expected_sha256[:12]}")
 
-candles = [LiteCandle(c[0], D(c[1]), D(c[2]), D(c[3]), D(c[4]), ZERO) for c in raw_candles]
-restart_idx = lookback + 20
-mismatches = []
-sample_signals = []
+    shim_pkg = types.ModuleType("catos")
+    shim_res = types.ModuleType("catos.research")
+    shim_res.Candle = LiteCandle
+    shim_res.AccountView = LiteAccountView
+    shim_res.ContractSpec = LiteContractSpec
+    shim_res.Strategy = LiteStrategyBase
+    shim_pkg.research = shim_res
+    sys.modules["catos"] = shim_pkg
+    sys.modules["catos.research"] = shim_res
 
-with localcontext(CTX):
-    inst_a = cls(**init_kwargs)
-    pos_a = ZERO
-    outputs_a = {}
-    pos_before = {}
-    for i, bar in enumerate(candles):
-        inst_a.update_indicators(bar)
-        if i >= restart_idx:
-            pos_before[i] = pos_a
-        if inst_a.ready:
-            out = inst_a.on_bar(bar, LiteAccountView(equity=D("5000"), position=pos_a, cash=D("5000")))
-            if out is not None and not isinstance(out, Decimal):
-                raise TypeError(f"策略輸出必須是 Decimal 或 None，收到 {type(out).__name__}")
-            if i >= restart_idx:
-                outputs_a[i] = out
-            if out is not None:
-                pos_a = out
+    orig_import = builtins.__import__
+    def restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level != 0:
+            raise ImportError(f"relative import forbidden: {name}")
+        root = name.split(".")[0]
+        if root not in ALLOWED_ROOT_IMPORTS or (root == "catos" and name != "catos.research"):
+            raise ImportError(f"import not in allowlist: {name}")
+        return orig_import(name, globals, locals, fromlist, level)
 
-    inst_b = cls(**init_kwargs)
-    for wb in candles[restart_idx - lookback : restart_idx]:
-        inst_b.update_indicators(wb)
-    pos_b = pos_before.get(restart_idx, ZERO)
-    for i in range(restart_idx, len(candles)):
-        bar = candles[i]
-        inst_b.update_indicators(bar)
-        out_b = inst_b.on_bar(bar, LiteAccountView(equity=D("5000"), position=pos_b, cash=D("5000"))) if inst_b.ready else None
-        out_a = outputs_a.get(i)
-        if out_a != out_b:
-            mismatches.append({"bar_offset": i - restart_idx, "continuous": str(out_a), "restarted": str(out_b)})
-        if out_b is not None:
-            pos_b = out_b
-            if len(sample_signals) < 5:
-                sample_signals.append(f"bar+{i - restart_idx} -> {out_b}")
+    mod_name = "_catos_lite_isolated_strat"
+    mod = types.ModuleType(mod_name)
+    mod.__file__ = source_filename
+    safe_builtins = dict(vars(builtins))
+    safe_builtins["__import__"] = restricted_import
+    mod.__dict__["__builtins__"] = safe_builtins
+    sys.modules[mod_name] = mod
+    try:
+        code_obj = compile(source_text, source_filename, "exec")
+        exec(code_obj, mod.__dict__)
+    finally:
+        sys.modules.pop(mod_name, None)
 
-print(json.dumps({
-    "bars_compared": len(candles) - restart_idx,
-    "mismatches": mismatches[:5],
-    "mismatch_count": len(mismatches),
-    "sample_signals": sample_signals,
-}, ensure_ascii=False))
+    cls_name = entry_name.split(":")[-1]
+    cls = getattr(mod, cls_name, None)
+    if cls is None or not isinstance(cls, type) or not (hasattr(cls, "update_indicators") and hasattr(cls, "on_bar")):
+        raise RuntimeError(f"找不到或無效的策略入口類別：{entry_name}")
+    return cls
+
+def _build_instance(cls, params, quantity, contract_spec):
+    sig = inspect.signature(cls.__init__)
+    init_kwargs = {k: v for k, v in params.items() if k in sig.parameters}
+    if "quantity" in sig.parameters:
+        init_kwargs["quantity"] = D(str(quantity))
+    inst = cls(**init_kwargs)
+    if contract_spec is not None:
+        inst._contract_spec = replace(contract_spec)
+    return inst
+
+def _parse_contract_spec(raw):
+    if not raw:
+        return None
+    return LiteContractSpec(
+        inst_id=str(raw["inst_id"]),
+        base_per_contract=D(str(raw["base_per_contract"])),
+        tick_size=D(str(raw["tick_size"])),
+        lot_size=D(str(raw["lot_size"])),
+        min_size=D(str(raw["min_size"])),
+    )
+
+def _run():
+    proto_out = sys.stdout
+    sys.stdout = io.StringIO()
+    payload = json.loads(sys.stdin.read())
+    mode = payload.get("mode", "restart_check")
+    cls = _compile_verified_strategy_class(
+        payload["source_text"],
+        payload["expected_source_sha256"],
+        payload.get("source_filename", "<strategy>"),
+        payload["entry_name"],
+    )
+    params = payload.get("params") or {}
+    raw_candles = payload["candles"]
+    candles = [LiteCandle(int(c[0]), D(c[1]), D(c[2]), D(c[3]), D(c[4]), True, ZERO) for c in raw_candles]
+    contract_spec = _parse_contract_spec(payload.get("contract_spec"))
+
+    if mode == "restart_check":
+        lookback = int(payload["lookback"])
+        quantity = payload.get("quantity", "10")
+        restart_idx = lookback + 20
+        mismatches = []
+        sample_signals = []
+        with localcontext(CTX):
+            inst_a = _build_instance(cls, params, quantity, contract_spec)
+            pos_a = ZERO
+            outputs_a = {}
+            pos_before = {}
+            for i, bar in enumerate(candles):
+                inst_a.update_indicators(bar)
+                if i >= restart_idx:
+                    pos_before[i] = pos_a
+                if inst_a.ready:
+                    acct = LiteAccountView(
+                        time_ms=bar.open_time_ms,
+                        position=pos_a,
+                        balance=D("5000"),
+                        equity=D("5000"),
+                        cash=D("5000"),
+                    )
+                    out = inst_a.on_bar(bar, acct)
+                    if out is not None and (not isinstance(out, Decimal) or not out.is_finite()):
+                        raise TypeError(f"策略輸出必須是有限 Decimal 或 None，收到 {type(out).__name__}")
+                    if i >= restart_idx:
+                        outputs_a[i] = out
+                    if out is not None:
+                        pos_a = out
+
+            inst_b = _build_instance(cls, params, quantity, contract_spec)
+            for wb in candles[restart_idx - lookback : restart_idx]:
+                inst_b.update_indicators(wb)
+            pos_b = pos_before.get(restart_idx, ZERO)
+            for i in range(restart_idx, len(candles)):
+                bar = candles[i]
+                inst_b.update_indicators(bar)
+                acct = LiteAccountView(
+                    time_ms=bar.open_time_ms,
+                    position=pos_b,
+                    balance=D("5000"),
+                    equity=D("5000"),
+                    cash=D("5000"),
+                )
+                out_b = inst_b.on_bar(bar, acct) if inst_b.ready else None
+                if out_b is not None and (not isinstance(out_b, Decimal) or not out_b.is_finite()):
+                    raise TypeError(f"策略輸出必須是有限 Decimal 或 None，收到 {type(out_b).__name__}")
+                out_a = outputs_a.get(i)
+                if out_a != out_b:
+                    mismatches.append({"bar_offset": i - restart_idx, "continuous": str(out_a), "restarted": str(out_b)})
+                if out_b is not None:
+                    pos_b = out_b
+                    if len(sample_signals) < 5:
+                        sample_signals.append(f"bar+{i - restart_idx} -> {out_b}")
+
+        result = {
+            "bars_compared": len(candles) - restart_idx,
+            "mismatches": mismatches[:5],
+            "mismatch_count": len(mismatches),
+            "sample_signals": sample_signals,
+        }
+    elif mode == "evaluate":
+        quantity = payload["quantity"]
+        av = payload["account_view"]
+        acct_view = LiteAccountView(
+            time_ms=int(av["time_ms"]),
+            position=D(av["position"]),
+            average_entry=D(av["average_entry"]),
+            balance=D(av["balance"]),
+            realized_pnl=D(av["realized_pnl"]),
+            unrealized_pnl=D(av["unrealized_pnl"]),
+            equity=D(av["equity"]),
+            fees=D(av["fees"]),
+            funding_paid=D(av["funding_paid"]),
+            opened_at_ms=None if av.get("opened_at_ms") is None else int(av["opened_at_ms"]),
+            cash=D(av["balance"]),
+        )
+        with localcontext(CTX):
+            inst = _build_instance(cls, params, quantity, contract_spec)
+            for bar in candles:
+                inst.update_indicators(bar)
+            if not inst.ready:
+                result = {"status": "not_ready", "target": None}
+            else:
+                raw_target = inst.on_bar(candles[-1], acct_view)
+                if raw_target is None:
+                    result = {"status": "ok", "target": None}
+                elif isinstance(raw_target, Decimal) and raw_target.is_finite():
+                    result = {"status": "ok", "target": str(raw_target)}
+                else:
+                    result = {"status": "invalid_target_type", "target": None}
+    else:
+        raise RuntimeError(f"unknown isolated mode: {mode}")
+
+    proto_out.write(json.dumps(result, ensure_ascii=False))
+    proto_out.flush()
+
+_run()
 """
+
+
+def _neutral_subprocess_cwd() -> str:
+    """Return an existing directory outside the repo and strategies/ without probing/writing to disk."""
+    for raw in (os.environ.get("TEMP"), os.environ.get("TMP"), os.environ.get("TMPDIR"), "/tmp"):
+        if raw and os.path.isdir(raw):
+            return raw
+    return str(Path(sys.executable).resolve().parent)
+
+
+def run_isolated_strategy_subprocess(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = ISOLATED_SUBPROCESS_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Execute verified strategy source bytes in an isolated `-I -S -B` child Python subprocess."""
+    wire_in = json.dumps(payload, ensure_ascii=False)
+    safe_env = _isolated_subprocess_env()
+    # Neutral CWD outside the untrusted strategy folder and repository tree (zero disk writes).
+    neutral_cwd = _neutral_subprocess_cwd()
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", _SUBPROCESS_RUNNER],
+            input=wire_in,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=timeout_s,
+            env=safe_env,
+            cwd=neutral_cwd,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise IsolatedStrategyError(
+            "strategy_timeout", f"隔離子行程執行逾時（超過 {timeout_s:g} 秒）"
+        ) from exc
+
+    if proc.returncode != 0:
+        err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        msg = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
+        raise IsolatedStrategyError("strategy_runtime_error", msg)
+
+    stdout = proc.stdout or ""
+    if len(stdout.encode("utf-8")) > MAX_ISOLATED_OUTPUT_BYTES:
+        raise IsolatedStrategyError("strategy_output_limit", "隔離子行程輸出超過大小上限")
+    try:
+        parsed = json.loads(stdout.strip())
+    except ValueError as exc:
+        raise IsolatedStrategyError("strategy_protocol_error", f"隔離子行程回傳格式無效：{exc}") from exc
+    if not isinstance(parsed, dict):
+        raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳必須為 JSON 物件")
+    return parsed
 
 
 def verify_folder_strategy(
@@ -254,12 +528,19 @@ def verify_folder_strategy(
     """Run strict allowlist AST check + isolated-subprocess two-pass cold-restart verification."""
     if "/" in folder_name or "\\" in folder_name or ".." in folder_name:
         raise ValueError("非法策略資料夾名稱")
-    strat_dir = (project_root / "strategies" / folder_name).resolve()
     base_dir = (project_root / "strategies").resolve()
-    if not str(strat_dir).startswith(str(base_dir)) or not strat_dir.is_dir():
+    raw_strat_dir = project_root / "strategies" / folder_name
+    if _has_symlink_in_chain(raw_strat_dir, project_root / "strategies"):
+        raise ValueError("策略資料夾禁止使用符號連結")
+    strat_dir = raw_strat_dir.resolve()
+    try:
+        strat_dir.relative_to(base_dir)
+    except ValueError:
+        raise ValueError("非法策略資料夾路徑") from None
+    if not strat_dir.is_dir():
         raise FileNotFoundError(f"找不到策略資料夾：{folder_name}")
 
-    manifest_path, src_file, manifest, err = _locate_strategy_files(strat_dir)
+    manifest_path, src_file, m_bytes, manifest, err = _locate_strategy_files(strat_dir, base_dir=base_dir)
     if err or manifest_path is None or src_file is None or manifest is None:
         return {
             "folder": folder_name,
@@ -275,14 +556,47 @@ def verify_folder_strategy(
             "mismatch_count": 0,
         }
 
-    m_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-    s_bytes = src_file.read_bytes()
-    s_sha = hashlib.sha256(s_bytes).hexdigest()
-    src_text = s_bytes.decode("utf-8", errors="replace")
+    try:
+        s_bytes = _read_bounded_regular_file(
+            src_file, root=base_dir, max_bytes=MAX_SOURCE_BYTES, label="strategy.py"
+        )
+    except ValueError as exc:
+        return {
+            "folder": folder_name,
+            "strategy_id": str(manifest.get("strategy_id") or folder_name),
+            "version": str(manifest.get("version") or "v1"),
+            "manifest_sha256": hashlib.sha256(m_bytes).hexdigest(),
+            "source_sha256": "",
+            "static_ok": False,
+            "restart_consistent": False,
+            "verifiable": False,
+            "issues": [str(exc)],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
 
+    m_sha = hashlib.sha256(m_bytes).hexdigest()
+    s_sha = hashlib.sha256(s_bytes).hexdigest()
     sid = str(manifest.get("strategy_id") or folder_name)
     ver = str(manifest.get("version") or "v1")
     entry_name = str(manifest.get("entry") or "")
+
+    try:
+        src_text = s_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return {
+            "folder": folder_name,
+            "strategy_id": sid,
+            "version": ver,
+            "manifest_sha256": m_sha,
+            "source_sha256": s_sha,
+            "static_ok": False,
+            "restart_consistent": False,
+            "verifiable": False,
+            "issues": ["strategy.py 必須為有效 UTF-8 編碼"],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
 
     issues = _ast_static_audit(src_text)
     if issues:
@@ -322,68 +636,60 @@ def verify_folder_strategy(
         [b.open_time_ms, str(b.open), str(b.high), str(b.low), str(b.close)]
         for b in raw_bars[-need_bars:]
     ]
-    wire_in = json.dumps(
-        {
-            "src_file": str(src_file),
-            "entry_name": entry_name,
-            "params": params,
-            "lookback": lookback,
-            "candles": candles_wire,
-        },
-        ensure_ascii=False,
-    )
-    # Scrubbed subprocess env: strip credential/API env vars so candidate code never sees them
-    safe_env = {
-        k: v
-        for k, v in os.environ.items()
-        if k.upper() in ("SYSTEMROOT", "PATH", "TEMP", "TMP", "PYTHONUTF8", "COMSPEC")
+    payload = {
+        "mode": "restart_check",
+        "source_text": src_text,
+        "expected_source_sha256": s_sha,
+        "source_filename": f"strategies/{folder_name}/{src_file.name}",
+        "entry_name": entry_name,
+        "params": params,
+        "lookback": lookback,
+        "quantity": "10",
+        "candles": candles_wire,
     }
-    safe_env["PYTHONUTF8"] = "1"
-    safe_env["PYTHONDONTWRITEBYTECODE"] = "1"
-
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", _SUBPROCESS_RUNNER],
-            input=wire_in,
-            text=True,
-            capture_output=True,
-            timeout=15,
-            env=safe_env,
-            cwd=str(strat_dir),
+        res = run_isolated_strategy_subprocess(payload, timeout_s=ISOLATED_SUBPROCESS_TIMEOUT_S)
+    except IsolatedStrategyError as exc:
+        msg = exc.args[0] if exc.code == "strategy_timeout" else f"隔離子行程驗證失敗：{exc}"
+        return {
+            "folder": folder_name,
+            "strategy_id": sid,
+            "version": ver,
+            "manifest_sha256": m_sha,
+            "source_sha256": s_sha,
+            "static_ok": True,
+            "restart_consistent": False,
+            "verifiable": False,
+            "issues": [msg],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
+
+    # Post-execution TOCTOU check: ensure files on disk did not change while verification was running.
+    try:
+        post_m = _read_bounded_regular_file(
+            manifest_path, root=base_dir, max_bytes=MAX_MANIFEST_BYTES, label="strategy.json"
         )
-    except subprocess.TimeoutExpired:
+        post_s = _read_bounded_regular_file(
+            src_file, root=base_dir, max_bytes=MAX_SOURCE_BYTES, label="strategy.py"
+        )
+    except ValueError:
+        post_m, post_s = b"", b""
+    if hashlib.sha256(post_m).hexdigest() != m_sha or hashlib.sha256(post_s).hexdigest() != s_sha:
         return {
             "folder": folder_name,
             "strategy_id": sid,
             "version": ver,
             "manifest_sha256": m_sha,
             "source_sha256": s_sha,
-            "static_ok": True,
+            "static_ok": False,
             "restart_consistent": False,
             "verifiable": False,
-            "issues": ["隔離子行程執行逾時（超過 15 秒）"],
+            "issues": ["驗證期間策略檔案已變動（TOCTOU），已拒絕本次驗證結果"],
             "bars_compared": 0,
             "mismatch_count": 0,
         }
 
-    if proc.returncode != 0:
-        err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        msg = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
-        return {
-            "folder": folder_name,
-            "strategy_id": sid,
-            "version": ver,
-            "manifest_sha256": m_sha,
-            "source_sha256": s_sha,
-            "static_ok": True,
-            "restart_consistent": False,
-            "verifiable": False,
-            "issues": [f"隔離子行程驗證失敗：{msg}"],
-            "bars_compared": 0,
-            "mismatch_count": 0,
-        }
-
-    res = json.loads(proc.stdout.strip())
     bars_compared = int(res["bars_compared"])
     mismatch_count = int(res["mismatch_count"])
     consistent = mismatch_count == 0

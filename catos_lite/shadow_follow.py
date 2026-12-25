@@ -123,6 +123,9 @@ INTEGRITY_KILL_REASONS = frozenset(
     {
         "source_hash_mismatch",
         "manifest_hash_mismatch",
+        "source_changed_during_execution",
+        "invalid_source_encoding",
+        "file_too_large",
         "ast_audit_failed",
         "folder_missing",
         "files_missing",
@@ -131,6 +134,7 @@ INTEGRITY_KILL_REASONS = frozenset(
         "invalid_manifest",
         "strategy_id_mismatch",
         "lookback_out_of_range",
+        "approval_ledger_missing",
         "approval_chain_corrupt",
         "approval_missing_or_revoked",
         "approval_hash_mismatch",
@@ -616,6 +620,9 @@ class ShadowFollowEngine:
             )
 
             if cfg.strategy_kind == "folder_adapter":
+                if params_dict.get("require_approval") is False:
+                    raise ValueError("影子跟跑的資料夾策略必須經過使用者核准，不得停用 require_approval。")
+                params_dict["require_approval"] = True
                 f_spec = self._folder_spec(
                     cfg.slot_id, cfg.gate_tier, cfg.timeframe, cfg.alloc_pct, cfg.max_leverage, params_dict
                 )
@@ -774,11 +781,30 @@ class ShadowFollowEngine:
                     "quantity": "1",
                     "strategy_params": {"fast": 20, "slow": 50},
                     "exec_mode": "TAKER",
-                    "require_approval": False,
+                    "require_approval": True,
                 },
             ),
         ]
-        return [self.register_slot(c, base_nav_usdt=base_nav_usdt) for c in defaults]
+        registered: list[dict[str, Any]] = []
+        for item in defaults:
+            if item.strategy_kind == "folder_adapter":
+                # Unapproved folder strategies must NEVER be mounted or executed by bootstrap.
+                # Mount the default probe slot only when already registered or explicitly approved.
+                with self._conn() as con:
+                    already = con.execute(
+                        "SELECT 1 FROM shadow_slots WHERE slot_id=?", (item.slot_id,)
+                    ).fetchone()
+                if not already:
+                    f_spec = self._folder_spec(
+                        item.slot_id, item.gate_tier, item.timeframe, item.alloc_pct, item.max_leverage, item.params or {}
+                    )
+                    rep = verify_folder_slot_integrity(
+                        self.project_root, f_spec, approval_ledger=self._approval_ledger
+                    )
+                    if not rep.ok:
+                        continue
+            registered.append(self.register_slot(item, base_nav_usdt=base_nav_usdt))
+        return registered
 
     def _get_v2_provider(self) -> Any:
         if self._v2_provider is None:
@@ -847,6 +873,7 @@ class ShadowFollowEngine:
         )
 
     def _folder_spec(self, slot_id: str, gate_tier: str, timeframe: str, alloc_pct: Any, max_leverage: Any, cfg: dict[str, Any]) -> FolderSlotSpec:
+        # Shadow-follow folder slots ALWAYS require explicit operator approval (fail-closed even on legacy DB rows).
         return FolderSlotSpec(
             slot_id=slot_id,
             folder=str(cfg.get("folder") or ""),
@@ -857,7 +884,7 @@ class ShadowFollowEngine:
             quantity=_d(cfg.get("quantity"), ONE),
             params={k: int(v) for k, v in (cfg.get("strategy_params") or {}).items()},
             exec_mode=str(cfg.get("exec_mode") or "TAKER"),
-            require_approval=bool(cfg.get("require_approval", False)),
+            require_approval=True,
             pinned_source_sha256=str(cfg.get("pinned_source_sha256") or ""),
             pinned_manifest_sha256=str(cfg.get("pinned_manifest_sha256") or ""),
             gate_tier=gate_tier,

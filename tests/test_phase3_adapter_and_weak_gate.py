@@ -323,6 +323,19 @@ class WeakGateAndShadowFollowTests(unittest.TestCase):
             r_bad = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "NaN"})
             self.assertEqual(r_bad.status_code, 400)
 
+            # Before operator approval, bootstrap mounts only the 3 built-in slots (unapproved folder stays excluded)
+            r_boot_unapproved = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "64750"})
+            self.assertEqual(r_boot_unapproved.status_code, 200)
+            self.assertEqual(r_boot_unapproved.json()["summary"]["total_slots"], 3)
+            self.assertEqual(r_boot_unapproved.json()["summary"]["folder_adapter_slots"], [])
+
+            # Explicit operator approval enables the example-sma-cross folder slot
+            r_app = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={"confirm_text": "核准策略", "operator_note": "phase3-api-test"},
+            )
+            self.assertEqual(r_app.status_code, 200, r_app.text)
+
             r_boot = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "64750"})
             self.assertEqual(r_boot.status_code, 200)
             boot_data = r_boot.json()
