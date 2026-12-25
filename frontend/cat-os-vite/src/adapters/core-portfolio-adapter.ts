@@ -69,6 +69,8 @@ export interface CorePortfolioOverview {
   can_step_forward: boolean;
   data_source: string;
   data_source_label: string;
+  market_incomplete?: boolean;
+  market_incomplete_notice?: string;
   account: {
     acct_lv: number;
     td_mode: string;

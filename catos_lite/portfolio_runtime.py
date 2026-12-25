@@ -242,17 +242,11 @@ class PortfolioRuntime:
             if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
                 return current
             market = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir, require_portfolio=True)
-            demo_store = current["demo_store"] if current else DemoExecutionStore(self.work_dir)
-            engine = LitePaperEngine(
-                work_dir=self.work_dir,
-                market_store=market,
-                external_kill_switch_path=self.resolve_ks(),
-                config_store=demo_store,
-            )
+            engine = LitePaperEngine(work_dir=self.work_dir, market_store=market, external_kill_switch_path=self.resolve_ks())
             # Replace the pair atomically. In-flight readers keep their original market and book.
             built = dict(current, market_store=market, engine=engine)
             if not current:
-                built["demo_store"] = demo_store
+                built["demo_store"] = DemoExecutionStore(self.work_dir)
                 built["approval_ledger"] = StrategyApprovalLedger(self.resolve_approvals())
             if self._on_ctx is not None:
                 self._on_ctx(built)
@@ -307,9 +301,6 @@ class PortfolioRuntime:
         xsmom_state = store.kv_get(XSMOM_KV)
         snap = refreshed_snap or market.snapshot_at(len(market.common_days) - 1)
         errors = validate_params(instances, sid, alloc, mult)
-        cfg_state = ctx["engine"].get_config_state()
-        if cfg_state.get("needs_confirmation"):
-            errors.append(str(cfg_state.get("notice") or "風控設定待確認，請先確認設定並解除暫停後再啟用。"))
         integrity_ok, integrity_reason = odb.check_market_signal_freshness(snap, max_stale_days=10**9)
         if not integrity_ok:
             errors.append(integrity_reason)

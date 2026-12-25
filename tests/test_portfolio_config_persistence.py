@@ -1,17 +1,20 @@
-"""Regression tests for PR #23 R2 blocking item #1: risk config persistence across Paper ledger switches.
+"""Regression tests for PR #23 R2/R3: single-book config persistence without cross-file splits.
 
 Covers:
-1. Full R2 reproduction: start without archive -> populate archive -> tighten daily loss to 10%/15%,
-   capital 5000, 4h stop 8%, multiplier 1.5x, carry off, pause_new_entries -> temporary incomplete
-   archive (fallback to synthetic with newer mtime) -> restore archive -> roll to new archive book.
-   Every step preserves exact strict settings.
-2. Divergent legacy Paper ledgers without an authoritative config: merge stricter per field regardless
-   of file mtime, preserving legacy bytes untouched.
-3. Unreadable existing ledgers (0-byte / corrupt Paper files or corrupt config record): fall back to
-   conservative defaults (10%/15%, carry off, pause_new_entries=True) with a clear notice, block
-   new entries & activation across restarts, and resume only after explicit user confirmation.
-4. Hard process termination (os._exit) before and after config carryover / apply: restarts never
-   loosen risk settings.
+1. R2 reproduction: no-archive start -> populate real archive -> tighten to 10%/15%/5000 (and 8% 4h
+   stop, 1.5x, carry off) -> open real positions -> temporary incomplete archive keeps the SAME real
+   book (no fallback to synthetic, pauses stepping/new entries, preserves config & PnL, shows notice)
+   -> restore archive resumes same book -> rolling window opens new book atomically carrying exact
+   10%/15%/5000 without old positions/cash/PnL.
+2. Content-based book selection (never file mtime): newer mtime on an older/synthetic book never
+   overrides a newer generation or customized book.
+3. R3 blocking #1: SQLite commit failure rolls back like main and NEVER reports HTTP 200 applied=True.
+4. R3 blocking #2 + hard-kill crash matrix: with open positions, force-killing (os._exit(137)) a real
+   subprocess before COMMIT on reset_paper / apply_config / step_rebalance and before/after COMMIT
+   during atomic new-book creation never creates phantom -4,000 U loss, never leaves half-built books,
+   and never loosens 10%/15%/5000.
+5. R3 blocking #3: Demo reads risk config directly from the Paper book (no separate config in
+   lite_demo.sqlite3), and 16% drawdown properly latches hard_daily_loss_pct=15%.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -33,7 +37,6 @@ from fastapi.testclient import TestClient
 from catos_lite.api import mount_portfolio_routes
 from catos_lite.config import LitePortfolioConfig
 from catos_lite.ledger import DAY_MS, LitePaperEngine, MarketSeriesStore
-from catos_lite.okx_demo_store import DemoExecutionStore
 from catos_lite.strategies import ALL_10_SWAPS, CARRY_3_COINS
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
 
@@ -46,22 +49,31 @@ ALL_13 = [*SPOTS, *ALL_10_SWAPS]
 
 def _write_archive(root: Path, symbols: list[str] | None = None, *, days: int = 410, end: int = TODAY) -> None:
     start = end - days * DAY_MS
-    candles = "open_time_ms,open,high,low,close\n" + "".join(
-        f"{ts},100,101,99,100\n" for ts in range(start, end, DAY_MS // 6)
-    )
-    fees = "funding_time_ms,funding_rate,source\n" + "".join(
-        f"{ts},0.0001,monthly_zip\n" for ts in range(start, end, DAY_MS // 3)
-    )
-    for sym in symbols or ALL_13:
+    step_4h = DAY_MS // 6
+    step_8h = DAY_MS // 3
+    for s_idx, sym in enumerate(symbols or ALL_13):
         dest = root / sym
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / "candles_4h.csv").write_text(candles, encoding="utf-8")
+        rows = ["open_time_ms,open,high,low,close"]
+        px = 100.0 + s_idx * 5.0
+        for i in range(days):
+            day = start + i * DAY_MS
+            daily_mult = 1.003 if i > days - 80 else 1.0005
+            per_bar = 1.0 + (daily_mult - 1.0) / 6.0
+            for h in range(6):
+                o = px
+                c = px * per_bar
+                rows.append(f"{day + h * step_4h},{o:.4f},{c * 1.002:.4f},{o * 0.998:.4f},{c:.4f}")
+                px = c
+        (dest / "candles_4h.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
         if sym.endswith("-SWAP"):
+            fees = "funding_time_ms,funding_rate,source\n" + "".join(
+                f"{ts},0.0001,monthly_zip\n" for ts in range(start, end, step_8h)
+            )
             (dest / "funding_full.csv").write_text(fees, encoding="utf-8")
 
 
 def _write_legacy_paper_db(path: Path, cfg_dict: dict, *, mtime_offset_s: float = 0.0) -> bytes:
-    """Create a standalone legacy lite_paper*.sqlite3 without touching lite_demo.sqlite3."""
     conn = sqlite3.connect(str(path))
     try:
         conn.execute("CREATE TABLE kv_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
@@ -106,9 +118,8 @@ class PortfolioConfigPersistenceTests(unittest.TestCase):
         )
         return TestClient(app, base_url="http://127.0.0.1:18977")
 
-    def _assert_strict_settings(self, client: TestClient, *, expect_paused: bool = True) -> None:
-        rt = client.app.state.portfolio_runtime
-        cfg = rt.config()
+    def _assert_strict_settings(self, client: TestClient) -> None:
+        cfg = client.app.state.portfolio_runtime.config()
         self.assertEqual(cfg.disaster_daily_loss_pct, D("10.0"))
         self.assertEqual(cfg.hard_daily_loss_pct, D("15.0"))
         self.assertEqual(cfg.total_capital_usdt, D("5000"))
@@ -116,7 +127,6 @@ class PortfolioConfigPersistenceTests(unittest.TestCase):
         self.assertEqual(cfg.directional_multiplier, D("1.50"))
         self.assertEqual(cfg.carry_spot_pct, D("0"))
         self.assertFalse(cfg.strategy_enabled["carry_3_spot_swap"])
-        self.assertEqual(cfg.pause_new_entries, expect_paused)
 
         inst = client.get("/api/portfolio/instances").json()
         self.assertEqual(D(inst["disaster_daily_loss_pct"]), D("10"))
@@ -127,24 +137,21 @@ class PortfolioConfigPersistenceTests(unittest.TestCase):
         self.assertEqual(D(ov["account"]["disaster_daily_loss_pct"]), D("10"))
         self.assertEqual(D(ov["account"]["initial_capital_usdt"]), D("5000"))
         self.assertEqual(D(ov["account"]["directional_multiplier"]), D("1.5"))
-        self.assertEqual(ov["account"]["pause_new_entries"], expect_paused)
 
-    def test_r2_repro_full_lifecycle_preserves_strict_config_across_book_switches(self):
-        # 1. First startup with no archive -> creates synthetic_fallback book with defaults
+    def test_r2_repro_real_book_stays_put_across_incomplete_market_and_rolls_preserving_config(self):
+        # 1. Start without archive -> synthetic_fallback book
         client = self._client()
-        h0 = client.get("/api/portfolio/health").json()
-        self.assertEqual(h0["data_source"], "synthetic_fallback")
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "synthetic_fallback")
         synth_path = client.app.state.engine.db_path
         self.assertEqual(synth_path.name, "lite_paper_synthetic_fallback.sqlite3")
 
-        # 2. Populate complete OKX archive (at TODAY - 900d so step 6 can roll cleanly to a disjoint window)
+        # 2. Populate complete archive (at TODAY - 900d so step 6 can roll to a disjoint window)
         _write_archive(self.data, end=TODAY - 900 * DAY_MS)
-        h1 = client.get("/api/portfolio/health").json()
-        self.assertEqual(h1["data_source"], "okx_local_archive")
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "okx_local_archive")
         arch0_path = client.app.state.engine.db_path
         self.assertEqual(arch0_path.name, "lite_paper_okx_local_archive.sqlite3")
 
-        # 3. Tighten risk config via API: 10%/15% daily loss, 5000 capital, 8% 4h stop, 1.5x, carry off, paused
+        # 3. Tighten risk config to 10%/15%/5000 + open real Paper positions
         apply_res = client.post(
             "/api/portfolio/config/apply",
             json={
@@ -156,257 +163,278 @@ class PortfolioConfigPersistenceTests(unittest.TestCase):
                     "directional_multiplier": "1.50",
                     "carry_spot_pct": "0",
                     "strategy_enabled": {"carry_3_spot_swap": False},
-                    "pause_new_entries": True,
                 }
             },
         )
         self.assertEqual(apply_res.status_code, 200, apply_res.text)
         self.assertTrue(apply_res.json()["applied"], apply_res.text)
-        self._assert_strict_settings(client, expect_paused=True)
+        step1 = client.post("/api/portfolio/paper/step", json={"advance_days": 1})
+        self.assertEqual(step1.status_code, 200, step1.text)
+        ov_before_outage = client.get("/api/portfolio/overview").json()
+        open_legs_before = sum(s["open_legs"] for s in ov_before_outage["strategies"])
+        self.assertGreater(open_legs_before, 0)
+        self._assert_strict_settings(client)
 
-        # 4. Temporary incomplete archive -> fallback to synthetic_fallback; bump synthetic file mtime to future
+        # 4. Temporary incomplete archive -> MUST keep using the SAME real book (never fall back to synthetic)
         btc_funding = self.data / "BTC-USDT-SWAP" / "funding_full.csv"
         saved_funding = btc_funding.read_text(encoding="utf-8")
         btc_funding.write_text("funding_time_ms,funding_rate,source\n", encoding="utf-8")
+        # Deliberately set synthetic file mtime 2h in the future
         future_ts = synth_path.stat().st_mtime + 7200
         os.utime(synth_path, (future_ts, future_ts))
 
-        h2 = client.get("/api/portfolio/health").json()
-        self.assertEqual(h2["data_source"], "synthetic_fallback")
-        self._assert_strict_settings(client, expect_paused=True)
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "synthetic_fallback")
+        self.assertEqual(client.app.state.engine.db_path, arch0_path, "must stay on the real book")
+        self._assert_strict_settings(client)
 
-        # 5. Restore original archive -> switch back to okx_local_archive
+        ov_outage = client.get("/api/portfolio/overview").json()
+        self.assertTrue(ov_outage["market_incomplete"])
+        self.assertIn("fetch_okx_multi_research.py", ov_outage["market_incomplete_notice"])
+        self.assertFalse(ov_outage["can_step_forward"])
+        self.assertEqual(ov_outage["run_state"], "paused")
+        self.assertEqual(ov_outage["account"]["total_equity_usdt"], ov_before_outage["account"]["total_equity_usdt"])
+        self.assertEqual(ov_outage["account"]["total_pnl_usdt"], ov_before_outage["account"]["total_pnl_usdt"])
+        self.assertEqual(sum(s["open_legs"] for s in ov_outage["strategies"]), open_legs_before)
+
+        # No stepping, resetting, or Demo activation while market is incomplete
+        self.assertEqual(client.post("/api/portfolio/paper/step", json={"advance_days": 1}).status_code, 409)
+        self.assertEqual(client.post("/api/portfolio/paper/reset", json={"total_capital_usdt": "1000"}).status_code, 409)
+        self.assertEqual(client.get("/api/portfolio/strategies").status_code, 200)
+        self.assertEqual(client.get("/api/portfolio/trading").status_code, 200)
+        self.assertEqual(client.post("/api/portfolio/instances/donchian_ens_9/start", json={}).status_code, 422)
+
+        # 5. Restore archive -> resumes SAME real book with unchanged config & PnL, stepping works again
         btc_funding.write_text(saved_funding, encoding="utf-8")
-        h3 = client.get("/api/portfolio/health").json()
-        self.assertEqual(h3["data_source"], "okx_local_archive")
-        self._assert_strict_settings(client, expect_paused=True)
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "okx_local_archive")
+        self.assertEqual(client.app.state.engine.db_path, arch0_path)
+        self._assert_strict_settings(client)
+        ov_restored = client.get("/api/portfolio/overview").json()
+        self.assertFalse(ov_restored["market_incomplete"])
+        self.assertTrue(ov_restored["can_step_forward"])
+        self.assertEqual(ov_restored["account"]["total_pnl_usdt"], ov_before_outage["account"]["total_pnl_usdt"])
+        self.assertEqual(client.post("/api/portfolio/paper/step", json={"advance_days": 1}).status_code, 200)
 
-        # 6. Roll archive to a disjoint date window -> opens new generation lite_paper_okx_local_archive_1.sqlite3
-        #    Synthetic file still has a newer mtime than arch0, yet strict settings MUST be carried into the new book.
+        # 6. Rolling window opens new generation book -> carries 10%/15%/5000 (no old positions/PnL), ignores mtime
         os.utime(synth_path, (future_ts + 3600, future_ts + 3600))
         _write_archive(self.data, end=TODAY)
-        h4 = client.get("/api/portfolio/health").json()
-        self.assertEqual(h4["data_source"], "okx_local_archive")
+        self.assertEqual(client.get("/api/portfolio/health").json()["data_source"], "okx_local_archive")
         arch1_path = client.app.state.engine.db_path
         self.assertEqual(arch1_path.name, "lite_paper_okx_local_archive_1.sqlite3")
-        self._assert_strict_settings(client, expect_paused=True)
-        self.assertEqual(client.get("/api/portfolio/overview").json()["account"]["total_equity_usdt"], "5000.00")
+        self._assert_strict_settings(client)
+        ov_new = client.get("/api/portfolio/overview").json()
+        self.assertEqual(ov_new["account"]["total_equity_usdt"], "5000.00")
+        self.assertEqual(ov_new["account"]["total_pnl_usdt"], "0.00")
+        self.assertEqual(sum(s["open_legs"] for s in ov_new["strategies"]), 0)
 
-        # Cold restart also keeps exact settings
+        # Cold restart keeps exact settings on the new book
         client2 = self._client()
-        self._assert_strict_settings(client2, expect_paused=True)
+        self.assertEqual(client2.get("/api/portfolio/health").json()["data_source"], "okx_local_archive")
+        self.assertEqual(client2.app.state.engine.db_path, arch1_path)
+        self._assert_strict_settings(client2)
 
-    def test_divergent_legacy_ledgers_merge_stricter_per_field_ignoring_mtime(self):
+    def test_book_selection_uses_content_not_mtime(self):
         self.work.mkdir(parents=True, exist_ok=True)
         _write_archive(self.data, end=TODAY)
 
-        loose_cfg = LitePortfolioConfig(
+        # Legacy unbound lite_paper.sqlite3 with strict custom config (OLDER mtime) vs default synthetic (NEWER mtime)
+        legacy_cfg = LitePortfolioConfig(
             total_capital_usdt=D("5000"),
-            disaster_daily_loss_pct=D("20.0"),
-            hard_daily_loss_pct=D("30.0"),
-            alt_short_4h_stop_pct=D("15.0"),
-            directional_multiplier=D("2.00"),
-            carry_spot_pct=D("10"),
-            pause_new_entries=False,
-        ).to_dict()
-        strict_cfg = LitePortfolioConfig(
-            total_capital_usdt=D("1000"),
             disaster_daily_loss_pct=D("10.0"),
             hard_daily_loss_pct=D("15.0"),
             alt_short_4h_stop_pct=D("8.0"),
-            directional_multiplier=D("1.00"),
-            carry_spot_pct=D("0"),
-            strategy_enabled={
-                "carry_3_spot_swap": False,
-                "core_tsmom_1d": True,
-                "donchian_ens_9": True,
-                "xsmom_14d_stagger7": True,
-            },
             pause_new_entries=True,
         ).to_dict()
+        p_legacy = self.work / "lite_paper.sqlite3"
+        orig_legacy = _write_legacy_paper_db(p_legacy, legacy_cfg, mtime_offset_s=-3600.0)
 
-        # Deliberately give the LOOSER legacy file a much newer mtime (+7200s) than the stricter one!
-        p_loose = self.work / "lite_paper_synthetic_fallback.sqlite3"
-        p_strict = self.work / "lite_paper.sqlite3"
-        orig_loose = _write_legacy_paper_db(p_loose, loose_cfg, mtime_offset_s=7200.0)
-        orig_strict = _write_legacy_paper_db(p_strict, strict_cfg, mtime_offset_s=-3600.0)
+        p_synth = self.work / "lite_paper_synthetic_fallback.sqlite3"
+        _write_legacy_paper_db(p_synth, LitePortfolioConfig().to_dict(), mtime_offset_s=7200.0)
+        # Bind p_synth as synthetic_fallback book_seq=0
+        with closing(sqlite3.connect(str(p_synth))) as conn:
+            conn.execute(
+                "INSERT INTO kv_state (k, v) VALUES ('paper_market', ?)",
+                (json.dumps({"source": "synthetic_fallback", "day_ms": TODAY - 10 * DAY_MS, "book_seq": 0}),),
+            )
+            conn.commit()
+        os.utime(p_synth, (p_synth.stat().st_mtime + 7200.0, p_synth.stat().st_mtime + 7200.0))
 
         eng = LitePaperEngine(work_dir=self.work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
         cfg = eng.get_config()
-        self.assertEqual(cfg.disaster_daily_loss_pct, D("10.0"))
-        self.assertEqual(cfg.hard_daily_loss_pct, D("15.0"))
+        self.assertEqual((cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        self.assertEqual(cfg.total_capital_usdt, D("5000"))
         self.assertEqual(cfg.alt_short_4h_stop_pct, D("8.0"))
-        self.assertEqual(cfg.directional_multiplier, D("1.00"))
-        self.assertEqual(cfg.total_capital_usdt, D("1000"))
-        self.assertEqual(cfg.carry_spot_pct, D("0"))
-        self.assertFalse(cfg.strategy_enabled["carry_3_spot_swap"])
         self.assertTrue(cfg.pause_new_entries)
-        # Legacy files untouched byte-for-byte
-        self.assertEqual(p_loose.read_bytes(), orig_loose)
-        self.assertEqual(p_strict.read_bytes(), orig_strict)
+        self.assertEqual(p_legacy.read_bytes(), orig_legacy)
 
-    def test_unreadable_existing_ledgers_fallback_to_conservative_and_require_confirmation(self):
+    def test_r3_repro_commit_failure_rolls_back_like_main_never_reports_success(self):
+        """R3 blocking #1: SQLite refusing write MUST fail the API and leave disk/other process unchanged."""
         _write_archive(self.data, end=TODAY)
-        for case in ("zero_byte_paper_books", "corrupt_demo_config_kv"):
-            with self.subTest(case=case):
-                w = self.root / f"unreadable_{case}"
-                w.mkdir(parents=True, exist_ok=True)
-                if case == "zero_byte_paper_books":
-                    (w / "lite_paper.sqlite3").write_bytes(b"")
-                    (w / "lite_paper_okx_local_archive.sqlite3").write_bytes(b"not-a-sqlite-db")
-                else:
-                    store = DemoExecutionStore(w)
-                    with store._connect() as conn:
-                        conn.execute(
-                            "INSERT OR REPLACE INTO demo_kv (k, v) VALUES ('portfolio_config_v1', '{broken-json')"
-                        )
+        client = self._client()
+        client.get("/api/portfolio/health")
+        eng = client.app.state.engine
+        self.assertTrue(eng.step_rebalance(1)["ok"])
+        ov_before = eng.get_overview()
+        cfg_before = eng.get_config()
 
-                client = self._client(work=w)
-                cfg = client.app.state.portfolio_runtime.config()
-                self.assertEqual(cfg.disaster_daily_loss_pct, D("10.0"))
-                self.assertEqual(cfg.hard_daily_loss_pct, D("15.0"))
-                self.assertEqual(cfg.carry_spot_pct, D("0"))
-                self.assertFalse(cfg.strategy_enabled["carry_3_spot_swap"])
-                self.assertTrue(cfg.pause_new_entries)
+        # Install SQLite trigger rejecting updates to kv_state['config'] (simulates commit/write refusal)
+        with closing(sqlite3.connect(str(eng.db_path))) as conn:
+            conn.execute(
+                """
+                CREATE TRIGGER block_config_write BEFORE UPDATE ON kv_state
+                WHEN NEW.k = 'config'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated_commit_failure');
+                END;
+                """
+            )
+            conn.commit()
 
-                ov = client.get("/api/portfolio/overview").json()
-                self.assertTrue(ov["config_needs_confirmation"], ov)
-                self.assertIn("10%", ov["config_recovery_notice"])
-                self.assertIn("15%", ov["config_recovery_notice"])
-                self.assertTrue(ov["account"]["pause_new_entries"])
+        try:
+            resp = client.post(
+                "/api/portfolio/config/apply",
+                json={"patch": {"disaster_daily_loss_pct": "10.0", "hard_daily_loss_pct": "15.0"}},
+            )
+            self.assertNotEqual(resp.status_code, 200, f"commit failure must never report 200: {resp.text}")
+            # Both current process and fresh cold restart MUST see original 20%/30%
+            self.assertEqual(eng.get_config().to_dict(), cfg_before.to_dict())
+            self.assertEqual(self._client().app.state.portfolio_runtime.config().to_dict(), cfg_before.to_dict())
 
-                inst = client.get("/api/portfolio/instances").json()
-                self.assertTrue(inst["config_needs_confirmation"])
-                self.assertTrue(inst["config_recovery_notice"])
+            # Positioned reset_paper commit failure also rolls back completely (zero phantom loss)
+            with self.assertRaises(sqlite3.Error):
+                eng.reset_paper(total_capital_usdt=D("5000"))
+            ov_after = eng.get_overview()
+            self.assertEqual(ov_after["account"]["total_equity_usdt"], ov_before["account"]["total_equity_usdt"])
+            self.assertEqual(ov_after["account"]["total_pnl_usdt"], ov_before["account"]["total_pnl_usdt"])
+            self.assertEqual(ov_after["account"]["initial_capital_usdt"], ov_before["account"]["initial_capital_usdt"])
+        finally:
+            with closing(sqlite3.connect(str(eng.db_path))) as conn:
+                conn.execute("DROP TRIGGER IF EXISTS block_config_write")
+                conn.commit()
 
-                # Activation blocked with 422 until user confirms
-                blocked = client.post(
-                    "/api/portfolio/instances/donchian_ens_9/start",
-                    json={"alloc_pct": "30", "multiplier": "1"},
-                )
-                self.assertEqual(blocked.status_code, 422, blocked.text)
-                self.assertIn("10%", blocked.json()["detail"])
-
-                # Cold restart still stays locked in conservative mode
-                client_restarted = self._client(work=w)
-                cfg2 = client_restarted.app.state.portfolio_runtime.config()
-                self.assertEqual((cfg2.disaster_daily_loss_pct, cfg2.hard_daily_loss_pct), (D("10.0"), D("15.0")))
-                self.assertTrue(cfg2.pause_new_entries)
-                self.assertTrue(client_restarted.get("/api/portfolio/overview").json()["config_needs_confirmation"])
-
-                # Applying an unrelated field without unpausing still stays paused & unconfirmed
-                client_restarted.post("/api/portfolio/config/apply", json={"patch": {"total_capital_usdt": "3000"}})
-                self.assertTrue(client_restarted.app.state.portfolio_runtime.config().pause_new_entries)
-                self.assertTrue(client_restarted.get("/api/portfolio/overview").json()["config_needs_confirmation"])
-
-                # Explicit user confirmation (unpause) clears the confirmation lock
-                unpause = client_restarted.post("/api/portfolio/actions/pause", json={"paused": False})
-                self.assertEqual(unpause.status_code, 200, unpause.text)
-                self.assertFalse(client_restarted.app.state.portfolio_runtime.config().pause_new_entries)
-                self.assertFalse(client_restarted.get("/api/portfolio/overview").json()["config_needs_confirmation"])
-
-    def test_hard_kill_before_and_after_config_carryover_never_loosens_risk(self):
-        """Force-kill subprocesses (os._exit) around config write and book switch; restarts never loosen."""
-        _write_archive(self.data, end=TODAY)
-
-        # (A) Hard kill right BEFORE new book creation & right AFTER authoritative write during apply_config
-        work_a = self.root / "crash_a"
-        eng = LitePaperEngine(work_dir=work_a, market_store=MarketSeriesStore(self.root / "no-data", require_portfolio=True))
+    def test_r3_repro_positioned_hard_kills_at_every_commit_point_keep_config_and_pnl(self):
+        """R3 blocking #2 + hard-kill crash tests with real open positions across every commit boundary."""
+        _write_archive(self.data, end=TODAY - 900 * DAY_MS)
+        work = self.root / "crash_pos"
+        eng = LitePaperEngine(work_dir=work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
         self.assertTrue(
-            eng.apply_config(
-                {
-                    "disaster_daily_loss_pct": "10.0",
-                    "hard_daily_loss_pct": "15.0",
-                    "total_capital_usdt": "5000",
-                    "alt_short_4h_stop_pct": "8.0",
-                    "carry_spot_pct": "0",
-                    "strategy_enabled": {"carry_3_spot_swap": False},
-                    "pause_new_entries": True,
-                }
-            )["applied"]
+            eng.apply_config({"disaster_daily_loss_pct": "10.0", "hard_daily_loss_pct": "15.0"})["applied"]
         )
+        self.assertTrue(eng.step_rebalance(1)["ok"])
+        ov0 = eng.get_overview()
+        legs0 = sum(s["open_legs"] for s in ov0["strategies"])
+        self.assertGreater(legs0, 0)
+        self.assertEqual(ov0["account"]["initial_capital_usdt"], "1000.00")
 
-        # Subprocess crashes mid-switch right after creating a 0-byte target Paper file (before carryover finishes)
-        script_switch_crash = f"""
+        # (A) Hard kill mid reset_paper(5000) before COMMIT -> restarts with exact 1000 U, open legs, unchanged PnL!
+        script_reset_kill = f"""
 import os
+from decimal import Decimal
 from pathlib import Path
 from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
-w = Path({str(work_a)!r})
-(w / "lite_paper_okx_local_archive.sqlite3").write_bytes(b"")
-orig_reset = LitePaperEngine._reset_conn
-def crash_before_reset(self, conn, cfg):
-    os._exit(137)
-LitePaperEngine._reset_conn = crash_before_reset
-LitePaperEngine(work_dir=w, market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
-"""
-        proc1 = subprocess.run([sys.executable, "-B", "-c", script_switch_crash], cwd=REPO, capture_output=True, text=True)
-        self.assertEqual(proc1.returncode, 137, proc1.stderr)
-
-        # Restart in clean process: strict settings MUST remain intact
-        eng_after_a = LitePaperEngine(work_dir=work_a, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        cfg_a = eng_after_a.get_config()
-        self.assertEqual((cfg_a.disaster_daily_loss_pct, cfg_a.hard_daily_loss_pct), (D("10.0"), D("15.0")))
-        self.assertEqual(cfg_a.total_capital_usdt, D("5000"))
-        self.assertEqual(cfg_a.alt_short_4h_stop_pct, D("8.0"))
-        self.assertEqual(cfg_a.carry_spot_pct, D("0"))
-        self.assertFalse(cfg_a.strategy_enabled["carry_3_spot_swap"])
-        self.assertTrue(cfg_a.pause_new_entries)
-        self.assertEqual(eng_after_a.get_overview()["account"]["total_equity_usdt"], "5000.00")
-
-        # (B) Hard kill AFTER authoritative save inside apply_config, BEFORE Paper DB cash update
-        work_b = self.root / "crash_b"
-        LitePaperEngine(work_dir=work_b, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        script_apply_crash = f"""
-import os
-from pathlib import Path
-from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
-w = Path({str(work_b)!r})
-eng = LitePaperEngine(work_dir=w, market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
+eng = LitePaperEngine(work_dir=Path({str(work)!r}), market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
 orig_log = eng._log_event
-def crash_after_config_save(conn, *args, **kwargs):
+def kill_before_commit(*args, **kwargs):
     os._exit(137)
-eng._log_event = crash_after_config_save
-eng.apply_config({{"disaster_daily_loss_pct": "10.0", "hard_daily_loss_pct": "15.0", "total_capital_usdt": "5000"}})
+eng._log_event = kill_before_commit
+eng.reset_paper(total_capital_usdt=Decimal("5000"))
 """
-        proc2 = subprocess.run([sys.executable, "-B", "-c", script_apply_crash], cwd=REPO, capture_output=True, text=True)
-        self.assertEqual(proc2.returncode, 137, proc2.stderr)
+        p1 = subprocess.run([sys.executable, "-B", "-c", script_reset_kill], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(p1.returncode, 137, p1.stderr)
 
-        eng_after_b = LitePaperEngine(work_dir=work_b, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        cfg_b = eng_after_b.get_config()
-        self.assertEqual((cfg_b.disaster_daily_loss_pct, cfg_b.hard_daily_loss_pct), (D("10.0"), D("15.0")))
-        self.assertEqual(cfg_b.total_capital_usdt, D("5000"))
-        self.assertEqual(eng_after_b.get_overview()["account"]["total_equity_usdt"], "5000.00")
+        eng_after_reset = LitePaperEngine(work_dir=work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        ov1 = eng_after_reset.get_overview()
+        self.assertEqual(ov1["account"]["initial_capital_usdt"], "1000.00")
+        self.assertEqual(ov1["account"]["total_equity_usdt"], ov0["account"]["total_equity_usdt"])
+        self.assertEqual(ov1["account"]["total_pnl_usdt"], ov0["account"]["total_pnl_usdt"])
+        self.assertEqual(sum(s["open_legs"] for s in ov1["strategies"]), legs0)
+        self.assertEqual((eng_after_reset.get_config().disaster_daily_loss_pct, eng_after_reset.get_config().hard_daily_loss_pct), (D("10.0"), D("15.0")))
 
-        # (C) Hard kill BEFORE and AFTER legacy divergent migration -> restart stays strict
-        work_c = self.root / "crash_c"
-        work_c.mkdir(parents=True, exist_ok=True)
-        _write_legacy_paper_db(
-            work_c / "lite_paper_synthetic_fallback.sqlite3",
-            LitePortfolioConfig(disaster_daily_loss_pct=D("20.0"), hard_daily_loss_pct=D("30.0")).to_dict(),
-            mtime_offset_s=3600.0,
-        )
-        _write_legacy_paper_db(
-            work_c / "lite_paper.sqlite3",
-            LitePortfolioConfig(disaster_daily_loss_pct=D("10.0"), hard_daily_loss_pct=D("15.0"), pause_new_entries=True).to_dict(),
-            mtime_offset_s=-3600.0,
-        )
-        script_migrate_crash = f"""
+        # (B) Hard kill mid apply_config before COMMIT -> keeps 10%/15% and exact positions/PnL
+        script_apply_kill = f"""
 import os
 from pathlib import Path
 from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
-w = Path({str(work_c)!r})
-def crash_before_reset(self, conn, cfg):
-    os._exit(137)
-LitePaperEngine._reset_conn = crash_before_reset
-LitePaperEngine(work_dir=w, market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
+eng = LitePaperEngine(work_dir=Path({str(work)!r}), market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
+eng._log_event = lambda *a, **kw: os._exit(137)
+eng.apply_config({{"disaster_daily_loss_pct": "20.0", "hard_daily_loss_pct": "30.0"}})
 """
-        proc3 = subprocess.run([sys.executable, "-B", "-c", script_migrate_crash], cwd=REPO, capture_output=True, text=True)
-        self.assertEqual(proc3.returncode, 137, proc3.stderr)
+        p2 = subprocess.run([sys.executable, "-B", "-c", script_apply_kill], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(p2.returncode, 137, p2.stderr)
 
-        eng_after_c = LitePaperEngine(work_dir=work_c, market_store=MarketSeriesStore(self.data, require_portfolio=True))
-        cfg_c = eng_after_c.get_config()
-        self.assertEqual((cfg_c.disaster_daily_loss_pct, cfg_c.hard_daily_loss_pct), (D("10.0"), D("15.0")))
-        self.assertTrue(cfg_c.pause_new_entries)
+        eng_after_apply = LitePaperEngine(work_dir=work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        self.assertEqual((eng_after_apply.get_config().disaster_daily_loss_pct, eng_after_apply.get_config().hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        self.assertEqual(eng_after_apply.get_overview()["account"]["total_pnl_usdt"], ov0["account"]["total_pnl_usdt"])
+
+        # (C) Hard kill mid step_rebalance before COMMIT -> rolls back step_count, positions & PnL
+        script_step_kill = f"""
+import os
+from pathlib import Path
+from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+eng = LitePaperEngine(work_dir=Path({str(work)!r}), market_store=MarketSeriesStore(Path({str(self.data)!r}), require_portfolio=True))
+eng._log_event = lambda *a, **kw: os._exit(137)
+eng.step_rebalance(advance_days=1)
+"""
+        p3 = subprocess.run([sys.executable, "-B", "-c", script_step_kill], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(p3.returncode, 137, p3.stderr)
+
+        eng_after_step = LitePaperEngine(work_dir=work, market_store=MarketSeriesStore(self.data, require_portfolio=True))
+        ov3 = eng_after_step.get_overview()
+        self.assertEqual(ov3["step_count"], ov0["step_count"])
+        self.assertEqual(ov3["account"]["total_pnl_usdt"], ov0["account"]["total_pnl_usdt"])
+
+        # (D) Hard kill BEFORE and AFTER COMMIT during rolling new-book creation (before os.rename)
+        self.assertTrue(eng_after_step.apply_config({"total_capital_usdt": "5000"})["applied"])
+        data_rolled = self.root / "archive_rolled"
+        _write_archive(data_rolled, end=TODAY)
+        for kill_stage in ("before_commit", "before_rename"):
+            with self.subTest(kill_stage=kill_stage):
+                if kill_stage == "before_commit":
+                    hook = "LitePaperEngine._reset_conn = lambda *a, **kw: os._exit(137)"
+                else:
+                    hook = "os.rename = lambda *a, **kw: os._exit(137)"
+                script_roll_kill = f"""
+import os
+from pathlib import Path
+from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+{hook}
+LitePaperEngine(work_dir=Path({str(work)!r}), market_store=MarketSeriesStore(Path({str(data_rolled)!r}), require_portfolio=True))
+"""
+                pr = subprocess.run([sys.executable, "-B", "-c", script_roll_kill], cwd=REPO, capture_output=True, text=True)
+                self.assertEqual(pr.returncode, 137, pr.stderr)
+                # Target file must NOT exist after aborted creation
+                self.assertFalse((work / "lite_paper_okx_local_archive_1.sqlite3").exists())
+
+        # Clean retry creates generation 1 atomically with exact 10%/15%/5000 and no old positions
+        eng_rolled = LitePaperEngine(work_dir=work, market_store=MarketSeriesStore(data_rolled, require_portfolio=True))
+        self.assertEqual(eng_rolled.db_path.name, "lite_paper_okx_local_archive_1.sqlite3")
+        cfg_r = eng_rolled.get_config()
+        self.assertEqual((cfg_r.disaster_daily_loss_pct, cfg_r.hard_daily_loss_pct, cfg_r.total_capital_usdt), (D("10.0"), D("15.0"), D("5000")))
+        ov_r = eng_rolled.get_overview()
+        self.assertEqual(ov_r["account"]["total_equity_usdt"], "5000.00")
+        self.assertEqual(sum(s["open_legs"] for s in ov_r["strategies"]), 0)
+
+    def test_r3_repro_demo_uses_paper_book_config_without_separate_demo_config(self):
+        """R3 blocking #3: Demo reads risk config from Paper book (no portfolio_config_v1 in lite_demo.sqlite3)."""
+        _write_archive(self.data, end=TODAY)
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        client = self._client(sender=sender)
+        self.assertEqual(
+            client.post(
+                "/api/portfolio/config/apply",
+                json={"patch": {"disaster_daily_loss_pct": "10.0", "hard_daily_loss_pct": "15.0"}},
+            ).status_code,
+            200,
+        )
+        store = client.app.state.demo_store
+        self.assertIsNone(store.kv_get("portfolio_config_v1"))
+
+        # Refresh at 10,000 then drop 16% to 8,400 -> MUST latch hard_daily_loss_pct=15%
+        self.assertEqual(client.post("/api/portfolio/account/refresh").status_code, 200)
+        sender.equity_usdt = "8400"
+        self.assertEqual(client.post("/api/portfolio/account/refresh").status_code, 200)
+        inst = client.get("/api/portfolio/instances").json()
+        self.assertEqual(D(inst["hard_daily_loss_pct"]), D("15"))
+        self.assertTrue(inst["hard_latched"])
 
 
 if __name__ == "__main__":

@@ -229,6 +229,15 @@ export function CorePortfolioOverviewBand() {
             />
           </div>
 
+          {ov.market_incomplete && (
+            <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2 text-t2 text-warn break-words">
+              {safeText(
+                ov.market_incomplete_notice,
+                "本機歷史行情不完整，已保留既有帳本與風控設定並暫停推進與開新倉；補齊行情後重新整理即可繼續。",
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -253,7 +262,7 @@ export function CorePortfolioOverviewBand() {
                 <button
                   key={cap}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || Boolean(ov.market_incomplete)}
                   onClick={() => void handleQuickReset(cap)}
                   className={cn(
                     "h-7 rounded-lg px-2 font-mono text-t1 transition-colors cursor-pointer",
