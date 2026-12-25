@@ -69,7 +69,7 @@ ORDER_FAULTS = (
 )
 
 
-def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = False) -> list[dict]:
+def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = False, fault_profile: str = "mixed") -> list[dict]:
     rng = random.Random(seed)
     scenarios: list[dict] = []
     idx = 0
@@ -132,6 +132,34 @@ def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = 
                      "snap_faults": ["stale_swap_low", "omit_swap", "omit_swap"], "order_faults": []},
                 ],
             },
+            {
+                "tag": "r6_p0_rebalance_hard_snap3_then_persistent_omit_spot",
+                "init_spot": "2000", "init_swap": "-2000", "foreign_spot": "0", "foreign_swap": "0",
+                "use_scheduler": False,
+                "steps": [{
+                    "mode": "rebalance_hard", "restart": False, "adl_contracts": 0,
+                    "equity_seq": ["10000", "10000"] + ["7000"] * 12,
+                    "snap_faults": ["ok", "ok", "ok"] + ["omit_spot"] * 12,
+                    "order_faults": [],
+                }],
+            },
+            {
+                "tag": "r6_p0_rebalance_persistent_omit_spot_then_restart_still_omitted",
+                "init_spot": "2000", "init_swap": "-2000", "foreign_spot": "0", "foreign_swap": "0",
+                "use_scheduler": False,
+                "steps": [
+                    {
+                        "mode": "rebalance_hard", "restart": False, "adl_contracts": 0,
+                        "equity_seq": ["10000", "10000"] + ["7000"] * 12,
+                        "snap_faults": ["ok", "ok", "ok"] + ["omit_spot"] * 12,
+                        "order_faults": [],
+                    },
+                    {
+                        "mode": "flatten", "restart": True, "adl_contracts": 0,
+                        "snap_faults": ["omit_spot"] * 6, "order_faults": [],
+                    },
+                ],
+            },
         ]
         for item in targeted[:count]:
             scenarios.append({"id": f"{seed}_{idx}", "seed": seed, **item})
@@ -158,35 +186,57 @@ def _generate_seed_scenarios(seed: int, count: int, *, include_targeted: bool = 
             f_sp = "0"
             f_sw = rng.choice(["0", "-1000" if init_sw.startswith("-") else "1000"])
 
-        # Half of generated scenarios explicitly exercise back-to-back double faults + scheduler settlement.
-        double_fault = (idx % 2 == 0)
-        use_scheduler = (not (f_sp != "0" or f_sw != "0")) and (double_fault or rng.random() < 0.65)
+        # Fault profile: "single" (1 fault per step), "double" (back-to-back 2 faults + persistent omit), "mixed" (both).
+        if fault_profile == "single":
+            double_fault = False
+        elif fault_profile == "double":
+            double_fault = True
+        else:
+            double_fault = (idx % 2 == 0)
+        persistent_omit = (idx % 7 == 0) and f_sp == "0" and f_sw == "0" and init_sp != "0"
+        use_scheduler = (not persistent_omit) and (not (f_sp != "0" or f_sw != "0")) and (double_fault or rng.random() < 0.65)
         steps = []
-        n_steps = 1 if double_fault else rng.randint(1, 3)
+        n_steps = 1 if (double_fault or persistent_omit or fault_profile == "single") else rng.randint(1, 3)
         for s_idx in range(n_steps):
-            can_rebalance = s_idx == 0 and not use_scheduler and f_sp == "0" and f_sw == "0" and rng.random() < 0.30
+            can_rebalance = (
+                s_idx == 0 and not use_scheduler and f_sp == "0" and f_sw == "0"
+                and (persistent_omit or rng.random() < 0.30)
+            )
             mode = "rebalance_hard" if can_rebalance else "flatten"
             restart = s_idx > 0 and rng.random() < 0.45
             adl_ct = rng.choice([0, 0, 0, 1, 2]) if (mode == "flatten" and init_sw.startswith("-") and f_sw == "0") else 0
-            if mode == "rebalance_hard":
-                eq_seq = ["10000", "10000", "7000", "7000", "7000", "7000", "7000"]
-                f_tail = [rng.choice(ACTIVE_SNAP_FAULTS) for _ in range(2)] + [rng.choice(ALL_SNAP_FAULTS)]
+            if mode == "rebalance_hard" and persistent_omit:
+                eq_seq = ["10000", "10000"] + ["7000"] * 12
+                sn_faults = ["ok", "ok", "ok"] + [rng.choice(["omit_spot", "empty_snap"])] * 12
+            elif mode == "rebalance_hard":
+                eq_seq = ["10000", "10000"] + ["7000"] * 8
+                f_tail = (
+                    [rng.choice(ACTIVE_SNAP_FAULTS)]
+                    if fault_profile == "single"
+                    else [rng.choice(ACTIVE_SNAP_FAULTS) for _ in range(2)] + [rng.choice(ALL_SNAP_FAULTS)]
+                )
                 sn_faults = ["ok", "ok", "ok", "ok"] + f_tail
             elif double_fault:
-                # Two distinct or chained faults back-to-back, optionally with an intermediate ok snapshot.
                 f1 = rng.choice(ACTIVE_SNAP_FAULTS)
                 f2 = rng.choice(ACTIVE_SNAP_FAULTS)
                 sn_faults = [f1, "ok", f2] if rng.random() < 0.4 else [f1, f2]
                 eq_seq = []
+            elif fault_profile == "single":
+                eq_seq = []
+                sn_faults = [rng.choice(ACTIVE_SNAP_FAULTS)]
             else:
                 eq_seq = []
                 sn_faults = [rng.choice(ALL_SNAP_FAULTS) for _ in range(rng.randint(1, 3))]
-            ord_faults = [rng.choice(ORDER_FAULTS) for _ in range(rng.randint(1, 2))]
+            ord_faults = (
+                [rng.choice(ORDER_FAULTS)]
+                if fault_profile == "single"
+                else [rng.choice(ORDER_FAULTS) for _ in range(rng.randint(1, 2))]
+            )
             steps.append({
                 "mode": mode, "restart": restart, "adl_contracts": adl_ct,
                 "equity_seq": eq_seq, "snap_faults": sn_faults, "order_faults": ord_faults,
             })
-        tag_prefix = "dbl" if double_fault else "rnd"
+        tag_prefix = "persist" if persistent_omit else ("dbl" if double_fault else ("sng" if fault_profile == "single" else "rnd"))
         scenarios.append({
             "id": f"{seed}_{idx}",
             "seed": seed,
@@ -582,12 +632,12 @@ def _any_bad(v: dict) -> bool:
     return bool(v["r1"] or v["r2"] or v["r3"] or v["r4"])
 
 
-def run_comparison(*, seeds: list[int], per_seed: int, base_ref: str, shards: int) -> dict:
+def run_comparison(*, seeds: list[int], per_seed: int, base_ref: str, shards: int, fault_profile: str = "mixed") -> dict:
     t0 = time.time()
     repo = Path.cwd()
     scenarios: list[dict] = []
     for i, seed in enumerate(seeds):
-        scenarios.extend(_generate_seed_scenarios(seed, per_seed, include_targeted=(i == 0)))
+        scenarios.extend(_generate_seed_scenarios(seed, per_seed, include_targeted=(i == 0), fault_profile=fault_profile))
 
     td = Path(tempfile.mkdtemp(prefix="catos-diff-main-"))
     try:
@@ -665,10 +715,13 @@ def main() -> int:
     ap.add_argument("--per-seed", type=int, default=DEFAULT_PER_SEED, help="Scenarios per seed.")
     ap.add_argument("--base-ref", default=DEFAULT_BASE_REF, help="Git ref of baseline main.")
     ap.add_argument("--shards", type=int, default=4, help="Parallel worker shards per side.")
+    ap.add_argument("--fault-profile", choices=("mixed", "single", "double"), default="mixed", help="Fault injection profile.")
     args = ap.parse_args()
 
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
-    summary = run_comparison(seeds=seeds, per_seed=args.per_seed, base_ref=args.base_ref, shards=args.shards)
+    summary = run_comparison(
+        seeds=seeds, per_seed=args.per_seed, base_ref=args.base_ref, shards=args.shards, fault_profile=args.fault_profile,
+    )
     print(
         f"Elapsed: {summary['elapsed_s']}s | Base={summary['base_ref']} | "
         f"Seeds={summary['seeds']} x {summary['per_seed']} = {summary['total_scenarios']} scenarios"

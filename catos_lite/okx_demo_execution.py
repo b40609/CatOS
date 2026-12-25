@@ -14,10 +14,7 @@ from .config import DIRECTIONAL_STRATEGY_IDS, LitePortfolioConfig
 from .health_monitor import DAILY_EQUITY_KV, HEALTH_MONITOR_KV, compute_health_status
 from .tail_guard import collect_incomplete_cap_reduces, is_alt_swap, live_check_tail_restrictions
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
-from .okx_demo_reconcile import (
-    finalize_flatten_remaining, preflight_demo_account, record_flatten_snapshot,
-    reconcile_unresolved_demo_orders, reverify_flatten_with_snapshot, sync_position_adjustments,
-)
+from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders, sync_position_adjustments
 from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
     ACCOUNTING_CTX, HUNDRED, TWO, ZERO, D, DemoBrokerError,
@@ -28,36 +25,28 @@ from .reconciler import (
     is_kill_switch_engaged, net_filled_qty, reconcile_targets,
 )
 from .risk import evaluate_config_and_stress
-from .risk_gate import DemoEntryRiskGate, _engage_shared_kill_switch_record
+from .risk_gate import (
+    DemoEntryRiskGate, _engage_shared_kill_switch_record, advance_reconcile_seen,
+    finalize_flatten_remaining, load_persisted_flatten_seen, record_seen_positions,
+    reverify_flatten_with_snapshot,
+)
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, TargetAllocation
 
 
 def _find_proportional_stress_scale(
-    config: LitePortfolioConfig,
-    market_snap: dict[str, Any],
-    *,
-    total_equity_usdt: Decimal,
-    raw_virtual: dict[str, dict[str, Decimal]],
+    config: LitePortfolioConfig, market_snap: dict[str, Any], *,
+    total_equity_usdt: Decimal, raw_virtual: dict[str, dict[str, Decimal]],
 ) -> tuple[Decimal | None, Any]:
     """P1-3 anti-idle-capital fix: binary-search max scale in [0.10, 0.98] passing stress & IM."""
     with localcontext(ACCOUNTING_CTX):
         if config.validate():
             return None, None
-        lo = D("0.10")
-        hi = D("0.98")
-        best_scale: Decimal | None = None
-        best_ev = None
+        lo, hi, best_scale, best_ev = D("0.10"), D("0.98"), None, None
         for _ in range(8):
             mid = round((lo + hi) / TWO, 4)
-            scaled = {
-                sid: {inst: round(val * mid, 2) for inst, val in m.items()}
-                for sid, m in raw_virtual.items()
-            }
+            scaled = {sid: {inst: round(val * mid, 2) for inst, val in m.items()} for sid, m in raw_virtual.items()}
             ev_try = evaluate_config_and_stress(
-                config,
-                market_snap,
-                total_equity_usdt=total_equity_usdt,
-                forced_virtual_targets=scaled,
+                config, market_snap, total_equity_usdt=total_equity_usdt, forced_virtual_targets=scaled,
             )
             if ev_try.approved:
                 best_scale = mid
@@ -169,30 +158,18 @@ def execute_demo_rebalance(
         )
 
     # P1-4 FIX: Refuse synthetic fallback or stale offline signals BEFORE touching Demo!
-    fresh_ok, fresh_msg = check_market_signal_freshness(
-        market_snap, now_utc=now_utc, max_stale_days=max_stale_days
-    )
+    fresh_ok, fresh_msg = check_market_signal_freshness(market_snap, now_utc=now_utc, max_stale_days=max_stale_days)
     if not fresh_ok:
         if not dry_run:  # R2-B2: a dry run writes nothing, not even the audit event
             store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
         raise DemoBrokerError(fresh_msg)
 
     pf = preflight_demo_account(
-        broker,
-        config,
-        store=store,
-        main_bot_accounts_dir=main_bot_accounts_dir,
-        sync_adjustments=not dry_run,
-        dry_run=dry_run,
-        cancel_resting=not dry_run,
-        now_utc=now_utc,
+        broker, config, store=store, main_bot_accounts_dir=main_bot_accounts_dir,
+        sync_adjustments=not dry_run, dry_run=dry_run, cancel_resting=not dry_run, now_utc=now_utc,
     )
-    order_extra_preview: dict[str, Decimal] = (
-        {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}
-    )
-    adl_rows_preview: list[dict[str, Any]] = (
-        list((pf.get("position_adjustments") or {}).get("applied_rows") or []) if dry_run else []
-    )
+    order_extra_preview = {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}
+    adl_rows_preview = list((pf.get("position_adjustments") or {}).get("applied_rows") or []) if dry_run else []
     if adl_preview is not None:
         adl_preview["rows"] = adl_rows_preview
     run_key = _next_run_key("dm")
@@ -201,13 +178,17 @@ def execute_demo_rebalance(
         dry_run=dry_run, now_utc=now_utc, run_key=run_key, ks_engager=_engage_shared_kill_switch_record,
     )
 
-    def _emergency_from_gate(dec: Any, snap_pos: dict[str, Decimal] | None = None, pre_snapshot: AccountSnapshot | None = None) -> dict[str, Any]:
+    def _emergency_from_gate(
+        dec: Any, snap_pos: dict[str, Decimal] | None = None,
+        pre_snapshot: AccountSnapshot | None = None, pre_seen: dict[str, Decimal] | None = None,
+    ) -> dict[str, Any]:
         dry_owned = _project_dry_owned(store, adl_rows_preview, order_extra_preview) if dry_run else None
         em_reason = "kill_switch_engaged" if dec.kill_switch_engaged and not dec.hard_latched else "hard_daily_loss_latched"
         return _emergency_rebalance_result(
             broker, store, reason=em_reason, kill_switch_path=kill_switch_path,
             engage_kill_switch=bool(gate.newly_hard_latched) and not gate.kill_switch_engaged, dry_run=dry_run,
-            owned_override=dry_owned, snap_positions=snap_pos if dry_run else None, pre_snapshot=pre_snapshot,
+            owned_override=dry_owned, snap_positions=snap_pos if dry_run else None,
+            pre_snapshot=pre_snapshot, pre_seen=pre_seen,
             extra={
                 "dd_pct": str(round(dec.dd_pct, 4)) if dec.dd_pct is not None else "0",
                 "taipei_day": dec.taipei_day,
@@ -216,11 +197,15 @@ def execute_demo_rebalance(
             },
         )
 
+    run_seen: dict[str, Decimal] = {}
+    pf_pos = {str(p["inst_id"]): _dec(p.get("base_qty"), ZERO) for p in (pf.get("open_positions") or ()) if p.get("inst_id")}
+    if not dry_run:
+        record_seen_positions(run_seen, owned=store.get_owned_positions_qty(), positions=pf_pos)
     pf_known = bool(pf.get("equity_known", True))
     pf_eq = _dec(pf.get("equity_usdt_exact") or pf.get("equity_usdt"), ZERO) if pf_known else None
     pf_dec = gate.check(pf_eq, equity_known=pf_known, stage="preflight")
     if pf_dec.must_flatten:
-        return _emergency_from_gate(pf_dec)
+        return _emergency_from_gate(pf_dec, pre_seen=run_seen)
 
     isolated: frozenset[str] = frozenset()
     if not pf["ready_to_trade"]:
@@ -235,6 +220,8 @@ def execute_demo_rebalance(
             )
 
     snap, pre_dec = gate.check_live(broker, stage="pre_reconcile")
+    if not dry_run:
+        record_seen_positions(run_seen, owned=store.get_owned_positions_qty(), positions=snap)
     bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
     new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
     risk_persist = {
@@ -244,7 +231,7 @@ def execute_demo_rebalance(
         "newly_hard_latched": gate.newly_hard_latched,
     }
     if pre_dec.must_flatten:
-        return _emergency_from_gate(pre_dec, snap_pos=snap.positions_qty, pre_snapshot=snap)
+        return _emergency_from_gate(pre_dec, snap_pos=snap.positions_qty, pre_snapshot=snap, pre_seen=run_seen)
 
     builder_notes: list[str] = []
     builder_extra: dict[str, Any] = {}
@@ -545,7 +532,13 @@ def execute_demo_rebalance(
     if dry_run:
         snap_after = snap
     else:
+        owned_post = store.get_owned_positions_qty()
+        run_seen = advance_reconcile_seen(
+            run_seen, owned_before=owned_for_rec, observed_snapshots=outcome.observed_snapshots,
+            executed_orders=outcome.executed_orders, owned_after=owned_post,
+        )
         snap_after, post_dec = gate.check_live(broker, stage="post_trade")
+        record_seen_positions(run_seen, owned=owned_post, positions=snap_after)
         if post_dec.equity_unknown:
             outcome.equity_unknown = True
             outcome.alerts.append("EQUITY_UNKNOWN:post_trade")
@@ -557,8 +550,8 @@ def execute_demo_rebalance(
             reason = "hard_daily_loss_latched" if post_dec.hard_latched else "kill_switch_engaged"
             fl_audit: dict[str, Any] = {}
             post_fl = emergency_flatten_and_lock(
-                broker, store, reason=reason, kill_switch_path=kill_switch_path,
-                engage_kill_switch=False, excluded_insts=isolated, pre_snapshot=snap_after, audit_out=fl_audit,
+                broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=False,
+                excluded_insts=isolated, pre_snapshot=snap_after, pre_seen=run_seen, audit_out=fl_audit,
                 extra={"dd_pct": str(round(post_dec.dd_pct, 4)) if post_dec.dd_pct is not None else "0",
                        "taipei_day": post_dec.taipei_day, "run_key": run_key},
             )
@@ -676,9 +669,7 @@ def execute_demo_rebalance(
                     f"並擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
                 )
             else:
-                msg = (
-                    f"山寨空頭尾部防線／上限已擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
-                )
+                msg = f"山寨空頭尾部防線／上限已擋下新增空頭（{', '.join(short_cap_blocked_only)}）"
             store.log_event("info", msg, {"kind": "short_cap_blocked_new", **short_cap})
     exec_rows = [
         {"cl_ord_id": o.cl_ord_id, "inst_id": o.inst_id, "side": o.side, "order_type": o.order_type,
@@ -824,7 +815,8 @@ def emergency_flatten_and_lock(
     broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str,
     kill_switch_path: Path | None, engage_kill_switch: bool,
     excluded_insts: frozenset[str] = frozenset(), extra: dict[str, Any] | None = None,
-    pre_snapshot: AccountSnapshot | None = None, audit_out: dict[str, Any] | None = None,
+    pre_snapshot: AccountSnapshot | None = None, pre_seen: dict[str, Decimal] | None = None,
+    audit_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """P0-2 (2026-12-07): reduce-only market flatten of this engine's own positions (+ own open orders).
 
@@ -859,7 +851,8 @@ def emergency_flatten_and_lock(
     except (OSError, sqlite3.Error):
         pass
     res = flatten_demo_account(
-        broker, store, reason=reason, excluded_insts=excluded_insts, pre_snapshot=pre_snapshot, audit_out=audit_out
+        broker, store, reason=reason, excluded_insts=excluded_insts,
+        pre_snapshot=pre_snapshot, pre_seen=pre_seen, audit_out=audit_out,
     )
     res["kill_switch"] = ks_note
     res["reason"] = reason
@@ -889,6 +882,7 @@ def _emergency_rebalance_result(
     kill_switch_path: Path | None, engage_kill_switch: bool, dry_run: bool,
     owned_override: dict[str, Decimal] | None = None, snap_positions: dict[str, Decimal] | None = None,
     extra: dict[str, Any] | None = None, pre_snapshot: AccountSnapshot | None = None,
+    pre_seen: dict[str, Decimal] | None = None,
 ) -> dict[str, Any]:
     """Rebalance-shaped result for a Kill-Switch / hard-line run (``ok`` False: no target was traded)."""
     owned = owned_override if owned_override is not None else store.get_owned_positions_qty()
@@ -927,7 +921,7 @@ def _emergency_rebalance_result(
         return base
     fl = emergency_flatten_and_lock(
         broker, store, reason=reason, kill_switch_path=kill_switch_path,
-        engage_kill_switch=engage_kill_switch, extra=extra, pre_snapshot=pre_snapshot,
+        engage_kill_switch=engage_kill_switch, extra=extra, pre_snapshot=pre_snapshot, pre_seen=pre_seen,
     )
     base["emergency_flatten"] = fl
     base["executed_orders"] = fl.get("executed_orders") or []
@@ -943,7 +937,7 @@ def _emergency_rebalance_result(
 def flatten_demo_account(
     broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten",
     excluded_insts: frozenset[str] = frozenset(), pre_snapshot: AccountSnapshot | None = None,
-    audit_out: dict[str, Any] | None = None,
+    pre_seen: dict[str, Decimal] | None = None, audit_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Flatten ONLY positions & pending orders owned by this portfolio engine; NEVER touch foreign positions/orders.
 
@@ -997,9 +991,12 @@ def flatten_demo_account(
     visible = engine_visible_positions(owned, snap.positions_qty)
     # Preserve foreign balances even when the same instrument is shared.
     foreign = {s: snap.positions_qty[s] - qty for s, qty in visible.items()}
+    persisted_prev = load_persisted_flatten_seen(store, owned)
     visible_before = dict(visible)
+    seen_this_run: set[str] = set(visible)
     confirmed_delta: dict[str, Decimal] = {}
-    record_flatten_snapshot(visible_before, owned_before=owned, confirmed_delta=confirmed_delta, snap=pre_snapshot)
+    seen_this_run.update(record_seen_positions(visible_before, owned=owned, positions=pre_snapshot))
+    seen_this_run.update(record_seen_positions(visible_before, owned=owned, positions=pre_seen))
     run_key = _next_run_key("fl")
     executed: list[dict[str, Any]] = []
     skipped_foreign_positions: dict[str, str] = {}
@@ -1035,8 +1032,10 @@ def flatten_demo_account(
             still_short = ZERO
             if visible.get(swap, ZERO) < ZERO:
                 live_snap = broker.get_snapshot()
-                record_flatten_snapshot(
-                    visible_before, owned_before=owned, confirmed_delta=confirmed_delta, snap=live_snap, foreign=foreign,
+                seen_this_run.update(
+                    record_seen_positions(
+                        visible_before, owned=owned, positions=live_snap, confirmed_delta=confirmed_delta, foreign=foreign,
+                    )
                 )
                 still_short = max(ZERO, foreign[swap] - live_snap.positions_qty.get(swap, ZERO))
             open_short[swap] = max(open_short.get(swap, ZERO), ledger_short, still_short)
@@ -1065,9 +1064,9 @@ def flatten_demo_account(
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
     snap_after, rem_owned, stuck, halt_reason = finalize_flatten_remaining(
-        broker, store, owned_before=owned, visible_before=visible_before, foreign=foreign,
-        confirmed_delta=confirmed_delta, snap_after=broker.get_snapshot(),
-        pre_equity_known=bool(getattr(snap, "equity_known", True)),
+        broker, store, owned_before=owned, visible_before=visible_before, seen_this_run=seen_this_run,
+        persisted_prev=persisted_prev, foreign=foreign, confirmed_delta=confirmed_delta,
+        snap_after=broker.get_snapshot(), pre_equity_known=bool(getattr(snap, "equity_known", True)),
         hedge_spot_held=hedge_spot_held, unresolved_before=unresolved,
     )
     if audit_out is not None:

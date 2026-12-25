@@ -87,6 +87,7 @@ class ReconcileOutcome:
     executed_orders: list[OrderResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
+    observed_snapshots: list[tuple[AccountSnapshot, dict[str, Decimal]]] = field(default_factory=list)
 
 
 def is_kill_switch_engaged(path: Path | None) -> bool:
@@ -403,6 +404,7 @@ def reconcile_targets(
         if not snap_known:
             snap = broker.get_snapshot()
             snap_known = bool(getattr(snap, "equity_known", True))
+        outcome.observed_snapshots.append((snap, {}))
         outcome.snapshot_equity_usdt = snap.equity_usdt if snap_known else None
 
         # 1. Check shared Kill-Switch, Taipei daily loss latches, and live cumulative health brake (F05)
@@ -643,10 +645,12 @@ def reconcile_targets(
                     mid_must_flatten = True
                     mid_flatten_reason = "kill_switch_engaged"
                     mid_flatten_snap = broker.get_snapshot()
+                    outcome.observed_snapshots.append((mid_flatten_snap, {**spot_filled_delta, **swap_filled_delta}))
                     return False
                 return True
             if entry_gate is not None:
                 live_snap, dec = entry_gate.check_live(broker, stage=stage)
+                outcome.observed_snapshots.append((live_snap, {**spot_filled_delta, **swap_filled_delta}))
                 outcome.snapshot_equity_usdt = live_snap.equity_usdt if getattr(live_snap, "equity_known", True) else None
                 if dec.dd_pct is not None:
                     outcome.snapshot_dd_pct = dec.dd_pct
@@ -687,6 +691,7 @@ def reconcile_targets(
             if not live_known:
                 live_snap = broker.get_snapshot()
                 live_known = bool(getattr(live_snap, "equity_known", True))
+            outcome.observed_snapshots.append((live_snap, {**spot_filled_delta, **swap_filled_delta}))
             ks_live = is_kill_switch_engaged(config.kill_switch_path)
             if ks_live:
                 kill_active = True

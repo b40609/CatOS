@@ -1128,3 +1128,161 @@ class StopLossR5(unittest.TestCase):
                         converged = True
                         break
                 self.assertTrue(converged, f"seed={seed} idx={idx} did not converge: book={sender.true_book()}")
+
+
+class StopLossR6(unittest.TestCase):
+    """PR #25 第六輪複核回歸：整輪見倉傳遞（含預檢/盤中/監控）、跨輪重啟持久化與持續漏報，及真無倉有限次結案。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ks = self.root / "kill.jsonl"
+        self.store = DemoExecutionStore(self.root / "demo")
+        self.cfg = LitePortfolioConfig(disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"))
+        self.enterContext(mock.patch("catos_lite.okx_demo_client.MIN_INTERVAL_S", 0))
+        self.enterContext(mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")))
+        self.enterContext(mock.patch("catos_lite.okx_demo_reconcile.SUBMITTING_NOT_FOUND_MIN_AGE_S", 0))
+
+    def _new_broker(self, sender: _R4FaultSender, store: DemoExecutionStore | None = None) -> odb.OkxDemoBroker:
+        b = odb.OkxDemoBroker(odb.DemoCredentials("K", "S", "P"), sender=sender, post_only_wait_s=0.0, sleep=lambda _s: None)
+        b.bind_store(store or self.store)
+        return b
+
+    def _new_sched(self, broker: odb.OkxDemoBroker, store: DemoExecutionStore, root: Path, ks: Path) -> PortfolioScheduler:
+        return PortfolioScheduler(
+            work_dir=root,
+            get_store=lambda: store,
+            get_instances=lambda: demo_instances.load_instances(store, self.cfg),
+            run_rebalance=self.fail,
+            refresh_account=dict,
+            kill_switch_engaged=lambda: odb.is_kill_switch_engaged(ks),
+            emergency_flatten=lambda reason, engage: emergency_flatten_instances(
+                broker, store, config=self.cfg, reason=reason, kill_switch_path=ks, engage_kill_switch=engage,
+            ),
+        )
+
+    def test_r6_p0_rebalance_hard_on_snap3_then_persistent_omit_spot_never_reports_ok_and_survives_restart(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r6sp1")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r6sw1")
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        # Snap 1 (preflight), Snap 2 (pre_reconcile), Snap 3 (reconcile_start -> hard 7000) see SPOT +2000.
+        # Snap 4 (post_trade) onward persistently omits SPOT forever until recovered!
+        sender.equity_seq = ["10000", "10000"] + ["7000"] * 12
+        sender.snap_faults = ["ok", "ok", "ok"] + ["omit_spot"] * 12
+        res = execute_demo_rebalance(
+            broker, self.store, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+            virtual_targets_builder=lambda *_: ({sid: {} for sid in _instances()}, {}, []),
+        )
+        fl = res["emergency_flatten"]
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(D(fl["remaining_positions"][SPOT]), D("2000"))
+        self.assertIn(SPOT, str(fl.get("halt_reason")))
+        self.assertEqual(sender.true_book(), (D("2000"), D("0")))
+
+        # Restart process while spot is STILL omitted -> must carry persisted sighting and still NOT report ok!
+        restarted_store = DemoExecutionStore(self.root / "demo")
+        restarted_broker = self._new_broker(sender, restarted_store)
+        sender.snap_faults = ["omit_spot"] * 6
+        fl2 = flatten_demo_account(restarted_broker, restarted_store, reason="hard_daily_loss_latched")
+        self.assertFalse(fl2["ok"], fl2)
+        self.assertEqual(D(fl2["remaining_positions"][SPOT]), D("2000"))
+        self.assertEqual(sender.true_book(), (D("2000"), D("0")))
+
+        # Once snapshots recover, remaining 2000 spot flattens cleanly and settles.
+        sender.snap_faults = []
+        fl3 = flatten_demo_account(restarted_broker, restarted_store, reason="hard_daily_loss_latched")
+        self.assertTrue(fl3["ok"], fl3)
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+
+    def test_r6_p0_monitor_refresh_sighting_carries_into_emergency_flatten_when_spot_omitted(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r6monsp")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r6monsw")
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        rt = PortfolioRuntime(project_root=self.root, work_dir=self.store.work_dir, kill_switch_path=self.ks)
+        rt.config = lambda: self.cfg
+        view = {
+            "equity_usdt_exact": "7000", "equity_known": True, "marks": {SPOT: "0.2", SWAP: "0.2001"},
+            "positions": [{"inst_id": SWAP, "qty": "-2000"}],
+            "spot": [{"ccy": "DOGE", "qty": "2000"}],
+        }
+        rt._write_account(self.store, view, self.store.account_rev())
+        # Immediately after monitor sees SPOT +2000 and triggers hard latch, snapshots persistently omit SPOT.
+        sender.snap_faults = ["omit_spot"] * 8
+        sched = self._new_sched(broker, self.store, self.root, self.ks)
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        did1 = sched.tick(now_utc=t0)
+        self.assertIn(did1, ("emergency:hard_daily_loss_latched:incomplete", "emergency:kill_switch_engaged:incomplete"))
+        self.assertEqual(sender.true_book(), (D("2000"), D("0")))
+        self.assertNotIn("emergency_settled", sched.state())
+        # Recovery flattens remaining 2000 spot cleanly.
+        sender.snap_faults = []
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertTrue(str(did2).endswith(":ok"), did2)
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+
+    def test_r6_opposite_direction_genuinely_flat_exchange_settles_within_finite_retries_even_after_prior_sighting(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r6opsp")
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        # First, rebalance sees SPOT +2000 on snaps 1-3, then user manually closes SPOT on exchange (genuinely 0).
+        sender.equity_seq = ["10000", "10000"] + ["7000"] * 10
+        orig_send = sender.send
+        bal_calls = {"n": 0}
+
+        def send_then_manual_close(method, target, headers, body):
+            if target.split("?", 1)[0] == "/api/v5/account/balance":
+                bal_calls["n"] += 1
+                if bal_calls["n"] == 4:
+                    sender.spot_balances["DOGE"] = D("0")
+            return orig_send(method, target, headers, body)
+
+        sender.send = send_then_manual_close
+        res = execute_demo_rebalance(
+            broker, self.store, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+            virtual_targets_builder=lambda *_: ({sid: {} for sid in _instances()}, {}, []),
+        )
+        # Same run where SPOT was just seen refuses premature ok=True.
+        self.assertFalse(res["emergency_flatten"]["ok"])
+        # Across finite subsequent scheduler retries (including a restart) with genuinely empty exchange, it settles!
+        sched = self._new_sched(broker, self.store, self.root, self.ks)
+        t = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+        settled = False
+        for r_i in range(5):
+            if r_i == 1:
+                self.store = DemoExecutionStore(self.root / "demo")
+                broker = self._new_broker(sender, self.store)
+                sched = self._new_sched(broker, self.store, self.root, self.ks)
+            t += timedelta(minutes=2)
+            did = sched.tick(now_utc=t) or ""
+            if did.endswith(":ok") or sched.state().get("emergency_settled"):
+                settled = True
+                break
+        self.assertTrue(settled, f"genuinely empty exchange must settle in <=5 retries; state={sched.state()}")
+        # After settlement, further ticks do not re-run flatten.
+        self.assertFalse(str(sched.tick(now_utc=t + timedelta(minutes=2)) or "").startswith("emergency"))
+
+    def test_r6_prior_sighting_cleared_immediately_after_adl_reconciliation(self):
+        sender = _R4FaultSender(equity_usdt="10000")
+        broker = self._new_broker(sender)
+        broker.place_market(inst_id=SPOT, side="buy", qty=D("2000"), cl_ord_id="r6adlsp")
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r6adlsw")
+        # Persist prior sightings of both legs (as if monitor/earlier rebalance saw them).
+        self.store.kv_set("flatten_seen_v1", {
+            SPOT: {"qty": "2000", "empty_rounds": 0},
+            SWAP: {"qty": "-2000", "empty_rounds": 0},
+        })
+        # Exchange ADL zeroes SWAP short.
+        sender.positions_contracts[SWAP] = D("0")
+        sender.adl_bills.append({
+            "billId": "r6_adl_zero", "type": "9", "subType": "126",
+            "ts": str(int(time.time() * 1000) + 5000),
+            "instId": SWAP, "sz": "2", "px": "0.2001", "balChg": "0", "pnl": "0", "fee": "0",
+        })
+        fl = flatten_demo_account(broker, self.store, reason="hard_daily_loss_latched")
+        self.assertTrue(fl["ok"], fl)
+        self.assertEqual(sender.true_book(), (D("0"), D("0")))
+        self.assertEqual(self.store.kv_get("flatten_seen_v1"), {})

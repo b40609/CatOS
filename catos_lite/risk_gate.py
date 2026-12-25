@@ -501,3 +501,315 @@ def evaluate_paper_entry_gate(
             dd_pct=dd_pct,
             reasons=tuple(reasons),
         )
+
+
+FLATTEN_SEEN_KV = "flatten_seen_v1"
+FLATTEN_SETTLE_EMPTY_ROUNDS = 3
+
+
+def _extract_positions_map(source: Any) -> dict[str, Decimal]:
+    if source is None:
+        return {}
+    if isinstance(source, dict):
+        return {str(k): v if isinstance(v, Decimal) else (parse_optional_decimal(v) or ZERO) for k, v in source.items()}
+    pos = getattr(source, "positions_qty", None)
+    return dict(pos) if isinstance(pos, dict) else {}
+
+
+def record_seen_positions(
+    max_seen: dict[str, Decimal],
+    *,
+    owned: dict[str, Decimal],
+    positions: Any,
+    confirmed_delta: dict[str, Decimal] | None = None,
+    foreign: dict[str, Decimal] | None = None,
+) -> set[str]:
+    """Update per-instrument max pre-delta equivalent qty seen across every snapshot; returns seen symbols."""
+    pos_map = _extract_positions_map(positions)
+    if not pos_map:
+        return set()
+    delta = confirmed_delta or {}
+    seen_now: set[str] = set()
+    with localcontext(ACCOUNTING_CTX):
+        for iid, own0 in owned.items():
+            if own0 == ZERO:
+                continue
+            act = pos_map.get(iid, ZERO)
+            if act == ZERO:
+                continue
+            own_cur = own0 + delta.get(iid, ZERO)
+            if own_cur == ZERO or (own_cur > ZERO) != (own0 > ZERO):
+                continue
+            f_q = (foreign or {}).get(iid, ZERO)
+            vis_cur = (act - f_q) if (foreign is not None and f_q != ZERO) else act
+            if vis_cur == ZERO or (vis_cur > ZERO) != (own0 > ZERO):
+                continue
+            seen_now.add(iid)
+            equiv0 = min(vis_cur, own_cur, key=abs) - delta.get(iid, ZERO)
+            if (equiv0 > ZERO) == (own0 > ZERO) and abs(equiv0) > abs(max_seen.get(iid, ZERO)):
+                max_seen[iid] = min(equiv0, own0, key=abs)
+    return seen_now
+
+
+def advance_reconcile_seen(
+    run_seen: dict[str, Decimal],
+    *,
+    owned_before: dict[str, Decimal],
+    observed_snapshots: list[tuple[AccountSnapshot, dict[str, Decimal]]],
+    executed_orders: list[Any],
+    owned_after: dict[str, Decimal],
+) -> dict[str, Decimal]:
+    """Fold mid-reconcile snapshots and deduplicated confirmed fills into post-reconcile seen positions."""
+    merged = dict(run_seen)
+    for snap_obs, snap_delta in observed_snapshots:
+        record_seen_positions(merged, owned=owned_before, positions=snap_obs, confirmed_delta=snap_delta)
+    by_cl: dict[str, tuple[str, str, Decimal]] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for o in executed_orders:
+            cid = str(getattr(o, "cl_ord_id", "") or "")
+            iid = str(getattr(o, "inst_id", "") or "")
+            side = str(getattr(o, "side", "") or "").lower()
+            filled = getattr(o, "filled_qty", ZERO)
+            if not cid or not iid or filled <= ZERO:
+                continue
+            prev = by_cl.get(cid)
+            if prev is None or filled > prev[2]:
+                by_cl[cid] = (iid, side, filled)
+        fill_delta: dict[str, Decimal] = {}
+        for iid, side, filled in by_cl.values():
+            fill_delta[iid] = fill_delta.get(iid, ZERO) + (filled if side == "buy" else -filled)
+        out: dict[str, Decimal] = {}
+        for iid in set(merged) | set(fill_delta):
+            own_q = owned_after.get(iid, ZERO)
+            if own_q == ZERO:
+                continue
+            val = merged.get(iid, ZERO) + fill_delta.get(iid, ZERO)
+            if val != ZERO and (val > ZERO) == (own_q > ZERO):
+                out[iid] = min(val, own_q, key=abs)
+    return out
+
+
+def load_persisted_flatten_seen(store: Any, owned: dict[str, Decimal]) -> dict[str, tuple[Decimal, int]]:
+    """Load persisted cross-round seen positions, automatically clamped to current ledger ownership (post-ADL)."""
+    try:
+        raw = store.kv_get(FLATTEN_SEEN_KV)
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, tuple[Decimal, int]] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for iid, entry in raw.items():
+            own_q = owned.get(str(iid), ZERO)
+            if own_q == ZERO or not isinstance(entry, dict):
+                continue
+            qty = parse_optional_decimal(entry.get("qty"))
+            if qty is None or qty == ZERO or (qty > ZERO) != (own_q > ZERO):
+                continue
+            empty_rounds = max(0, int(entry.get("empty_rounds") or 0))
+            out[str(iid)] = (min(qty, own_q, key=abs), empty_rounds)
+    return out
+
+
+def merge_account_view_seen(store: Any, view: dict[str, Any], owned: dict[str, Decimal]) -> dict[str, Any]:
+    """Compute updated ``FLATTEN_SEEN_KV`` dict from a read-only monitor account view for atomic write-back."""
+    persisted = load_persisted_flatten_seen(store, owned)
+    pos_map: dict[str, Decimal] = {}
+    for row in view.get("positions") or ():
+        iid = str(row.get("inst_id") or "")
+        q = parse_optional_decimal(row.get("qty"))
+        if iid and q is not None and q != ZERO:
+            pos_map[iid] = q
+    for row in view.get("spot") or ():
+        ccy = str(row.get("ccy") or "")
+        q = parse_optional_decimal(row.get("qty"))
+        if ccy and ccy != "USDT" and q is not None and q > ZERO:
+            pos_map[f"{ccy}-USDT"] = q
+    seen_map: dict[str, Decimal] = {k: v[0] for k, v in persisted.items()}
+    seen_now = record_seen_positions(seen_map, owned=owned, positions=pos_map)
+    out: dict[str, Any] = {}
+    for iid, own_q in sorted(owned.items()):
+        if own_q == ZERO:
+            continue
+        if iid in seen_now:
+            out[iid] = {"qty": _fmt_dec(seen_map[iid]), "empty_rounds": 0}
+        elif iid in persisted:
+            out[iid] = {"qty": _fmt_dec(persisted[iid][0]), "empty_rounds": persisted[iid][1]}
+    return out
+
+
+def _save_flatten_seen_best_effort(store: Any, payload: dict[str, Any]) -> None:
+    try:
+        if store.kv_get(FLATTEN_SEEN_KV) != payload:
+            store.kv_set(FLATTEN_SEEN_KV, payload)
+    except (OSError, sqlite3.Error, ValueError, AttributeError):
+        pass
+
+
+def reconcile_flatten_remaining(
+    *,
+    owned_before: dict[str, Decimal],
+    owned_after: dict[str, Decimal],
+    visible_before: dict[str, Decimal],
+    foreign: dict[str, Decimal],
+    confirmed_delta: dict[str, Decimal],
+    snap_after: AccountSnapshot,
+    pre_equity_known: bool = True,
+    hedge_spot_held: dict[str, str] | None = None,
+    unresolved: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, str], list[str], str | None]:
+    """Single source of truth for post-flatten remaining owned positions and halt status."""
+    rem_owned: dict[str, str] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for iid in sorted(set(owned_before) | set(owned_after)):
+            act_after = snap_after.positions_qty.get(iid, ZERO)
+            own_after = owned_after.get(iid, ZERO)
+            f_q = foreign.get(iid, ZERO)
+            actual_rem = (act_after - f_q) if act_after != ZERO else ZERO
+            if actual_rem == ZERO and act_after != ZERO and own_after != ZERO and (act_after > ZERO) == (own_after > ZERO):
+                actual_rem = min(act_after, own_after, key=abs)
+            vis_rem = visible_before.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
+            if actual_rem != ZERO:
+                rem_owned[iid] = _fmt_dec(actual_rem)
+            elif vis_rem != ZERO:
+                rem_owned[iid] = _fmt_dec(vis_rem)
+        for sp_sym in hedge_spot_held or ():
+            sw_sym = f"{sp_sym}-SWAP"
+            if sw_sym not in rem_owned and owned_after.get(sw_sym, ZERO) < ZERO:
+                rem_owned[sw_sym] = _fmt_dec(owned_after[sw_sym])
+    extra_stuck = set()
+    if not pre_equity_known or not getattr(snap_after, "equity_known", True):
+        extra_stuck.add("snapshot_incomplete")
+    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in (unresolved or ())} | extra_stuck)
+    halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
+    return rem_owned, stuck, halt_reason
+
+
+def finalize_flatten_remaining(
+    broker: Any,
+    store: Any,
+    *,
+    owned_before: dict[str, Decimal],
+    visible_before: dict[str, Decimal],
+    seen_this_run: set[str],
+    persisted_prev: dict[str, tuple[Decimal, int]],
+    foreign: dict[str, Decimal],
+    confirmed_delta: dict[str, Decimal],
+    snap_after: AccountSnapshot,
+    pre_equity_known: bool,
+    hedge_spot_held: dict[str, str],
+    unresolved_before: list[dict[str, Any]],
+    empty_confirm_reads: int = 2,
+) -> tuple[AccountSnapshot, dict[str, str], list[str], str | None]:
+    """Evaluate remaining positions across in-run snapshots and persisted cross-round sightings."""
+    owned_after = store.get_owned_positions_qty()
+    cur_snap = snap_after
+    for attempt in range(empty_confirm_reads + 1):
+        if attempt > 0:
+            cur_snap = broker.get_snapshot()
+        seen_this_run.update(
+            record_seen_positions(
+                visible_before, owned=owned_before, positions=cur_snap, confirmed_delta=confirmed_delta, foreign=foreign,
+            )
+        )
+        rem_owned, stuck, halt_reason = reconcile_flatten_remaining(
+            owned_before=owned_before, owned_after=owned_after, visible_before=visible_before, foreign=foreign,
+            confirmed_delta=confirmed_delta, snap_after=cur_snap, pre_equity_known=pre_equity_known,
+            hedge_spot_held=hedge_spot_held, unresolved=unresolved_before + store.get_unresolved_orders(),
+        )
+        if stuck or not owned_after:
+            break
+
+    next_persisted: dict[str, Any] = {}
+    with localcontext(ACCOUNTING_CTX):
+        for iid in sorted(set(owned_before) | set(owned_after)):
+            own_after = owned_after.get(iid, ZERO)
+            if own_after == ZERO:
+                continue
+            if iid in seen_this_run:
+                vis_rem = visible_before.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
+                cand = min(vis_rem, own_after, key=abs) if (vis_rem != ZERO and (vis_rem > ZERO) == (own_after > ZERO)) else ZERO
+                if cand != ZERO:
+                    rem_owned.setdefault(iid, _fmt_dec(cand))
+                    next_persisted[iid] = {"qty": _fmt_dec(cand), "empty_rounds": 0}
+                elif iid in rem_owned:
+                    next_persisted[iid] = {"qty": _fmt_dec(own_after), "empty_rounds": 0}
+            elif iid in persisted_prev:
+                prev_q, prev_empty = persisted_prev[iid]
+                rem_q = min(prev_q, own_after, key=abs) if (prev_q > ZERO) == (own_after > ZERO) else ZERO
+                if rem_q != ZERO:
+                    new_empty = prev_empty + 1
+                    if new_empty < FLATTEN_SETTLE_EMPTY_ROUNDS:
+                        rem_owned.setdefault(iid, _fmt_dec(rem_q))
+                        next_persisted[iid] = {"qty": _fmt_dec(rem_q), "empty_rounds": new_empty}
+            elif iid in rem_owned:
+                rem_d = parse_optional_decimal(rem_owned[iid]) or ZERO
+                if rem_d != ZERO and (rem_d > ZERO) == (own_after > ZERO):
+                    next_persisted[iid] = {"qty": _fmt_dec(min(rem_d, own_after, key=abs)), "empty_rounds": 0}
+    _save_flatten_seen_best_effort(store, next_persisted)
+
+    extra_stuck = set()
+    if not pre_equity_known or not getattr(cur_snap, "equity_known", True):
+        extra_stuck.add("snapshot_incomplete")
+    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in (unresolved_before + store.get_unresolved_orders())} | extra_stuck)
+    halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
+    return cur_snap, rem_owned, stuck, halt_reason
+
+
+def reverify_flatten_with_snapshot(
+    fl: dict[str, Any],
+    *,
+    snap_after: AccountSnapshot,
+    store: Any,
+    audit: dict[str, Any],
+) -> None:
+    """Monotonically re-verify a flatten result against a newer snapshot using the shared remaining check."""
+    if not audit:
+        return
+    owned_after = store.get_owned_positions_qty()
+    vis_copy = dict(audit["visible_before"])
+    seen_now = record_seen_positions(
+        vis_copy, owned=audit["owned_before"], positions=snap_after,
+        confirmed_delta=audit["confirmed_delta"], foreign=audit["foreign"],
+    )
+    rem_final, stuck_final, _ = reconcile_flatten_remaining(
+        owned_before=audit["owned_before"],
+        owned_after=owned_after,
+        visible_before=vis_copy,
+        foreign=audit["foreign"],
+        confirmed_delta=audit["confirmed_delta"],
+        snap_after=snap_after,
+        pre_equity_known=bool(audit.get("pre_equity_known", True)),
+        hedge_spot_held=fl.get("hedge_spot_held"),
+        unresolved=list(audit.get("unresolved_before") or ()) + store.get_unresolved_orders(),
+    )
+    prev_rem = dict(fl.get("remaining_positions") or {})
+    merged_rem = {**prev_rem, **rem_final}
+    fl["remaining_positions"] = merged_rem
+    fl["equity_after_usdt"] = str(round(snap_after.equity_usdt, 2))
+    if seen_now or rem_final:
+        persisted = load_persisted_flatten_seen(store, owned_after)
+        upd: dict[str, Any] = {k: {"qty": _fmt_dec(v[0]), "empty_rounds": v[1]} for k, v in persisted.items()}
+        for iid in sorted(seen_now | set(rem_final)):
+            own_q = owned_after.get(iid, ZERO)
+            if own_q == ZERO:
+                continue
+            rem_d = parse_optional_decimal(rem_final.get(iid)) or ZERO
+            q = min(rem_d, own_q, key=abs) if (rem_d != ZERO and (rem_d > ZERO) == (own_q > ZERO)) else own_q
+            upd[iid] = {"qty": _fmt_dec(q), "empty_rounds": 0}
+        _save_flatten_seen_best_effort(store, upd)
+    if not stuck_final:
+        return
+    was_ok = bool(fl.get("ok"))
+    fl["ok"] = False
+    prev_hr = str(fl.get("halt_reason") or "")
+    if not prev_hr or prev_hr.startswith("flatten_incomplete:"):
+        prev_stuck = prev_hr.removeprefix("flatten_incomplete:").split(",") if prev_hr else []
+        all_stuck = sorted({s for s in prev_stuck if s} | set(stuck_final))
+        fl["halt_reason"] = "flatten_incomplete:" + ",".join(all_stuck)
+    if was_ok:
+        store.log_event(
+            "error",
+            f"OKX Demo 平倉複核發現剩餘部位（{', '.join(stuck_final)}）",
+            {"kind": "flatten_incomplete", "reason": fl.get("reason"), "remaining_owned": merged_rem},
+        )
