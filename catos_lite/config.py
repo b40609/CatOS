@@ -34,8 +34,25 @@ HUNDRED = D("100")
 #   v2 (2026-12-25+ public beta):  10%/15% daily loss, carry 0% disabled.
 CONFIG_SCHEMA_VERSION = 2
 DEMO_INSTALL_META_KV = "install_meta_v1"
-INSTALL_MARKER_FIELD = "install_schema_version"
-INSTALL_DEFAULTS_FIELD = "install_defaults"
+# Required fields for a complete v2 persisted config / Demo install replica.
+REQUIRED_CONFIG_KEYS: frozenset[str] = frozenset(
+    {
+        "total_capital_usdt",
+        "preset_id",
+        "carry_spot_pct",
+        "reserve_pct",
+        "td_mode",
+        "contract_leverage",
+        "directional_multiplier",
+        "single_coin_dir_cap_pct",
+        "pause_new_entries",
+        "directional_weights",
+        "strategy_enabled",
+        "disaster_daily_loss_pct",
+        "hard_daily_loss_pct",
+        "max_total_short_pct",
+    }
+)
 # Pre-2026-12-25 legacy defaults for existing installations (before new installs were tightened to
 # 10%/15% daily loss and carry off). Used when decoding legacy/partial stored ledgers or a directory
 # that already has unmarked legacy Demo state without lite_paper.sqlite3, so existing installs never
@@ -453,29 +470,50 @@ class LitePortfolioConfig:
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
 
     @classmethod
-    def from_v2_meta(cls, meta: dict[str, Any] | None) -> LitePortfolioConfig:
-        """Restore effective config from v2 Demo install metadata, falling back to fresh v2 defaults."""
-        if not isinstance(meta, dict):
-            return cls()
-        raw_cfg = meta.get("effective_config")
-        if not isinstance(raw_cfg, dict) or not raw_cfg:
-            return cls()
+    def from_strict_v2_dict(cls, raw: Any, *, require_valid: bool = True) -> LitePortfolioConfig:
+        """Strictly decode a v2 persisted config; never backfills missing keys with legacy or fresh defaults."""
+        if not isinstance(raw, dict):
+            raise ValueError("v2 設定格式錯誤：必須為物件（dict）。")
+        missing = sorted(REQUIRED_CONFIG_KEYS - set(raw.keys()))
+        if missing:
+            raise ValueError(f"v2 設定缺少必要欄位：{', '.join(missing)}。")
+        raw_dw = raw.get("directional_weights")
+        if not isinstance(raw_dw, dict) or any(sid not in raw_dw for sid in DIRECTIONAL_STRATEGY_IDS):
+            raise ValueError("v2 設定缺少完整的 directional_weights 權重。")
+        raw_se = raw.get("strategy_enabled")
+        if not isinstance(raw_se, dict) or any(sid not in raw_se for sid in STRATEGY_IDS):
+            raise ValueError("v2 設定缺少完整的 strategy_enabled 策略開關。")
         ref = cls()
-        merged = dict(raw_cfg)
-        dw = dict(ref.directional_weights)
-        if isinstance(merged.get("directional_weights"), dict):
-            for sid in DIRECTIONAL_STRATEGY_IDS:
-                if sid in merged["directional_weights"]:
-                    dw[sid] = _d(merged["directional_weights"][sid])
-        se = dict(ref.strategy_enabled)
-        if isinstance(merged.get("strategy_enabled"), dict):
-            for sid in STRATEGY_IDS:
-                if sid in merged["strategy_enabled"]:
-                    se[sid] = _strict_bool(merged["strategy_enabled"][sid], f"strategy_enabled.{sid}")
-        soft = _d(merged.get("disaster_daily_loss_pct", ref.disaster_daily_loss_pct))
-        hard = _d(merged.get("hard_daily_loss_pct", ref.hard_daily_loss_pct))
-        restored = cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
-        return restored if not restored.validate() else ref
+        dw = {sid: _d(raw_dw[sid]) for sid in DIRECTIONAL_STRATEGY_IDS}
+        se = {sid: _strict_bool(raw_se[sid], f"strategy_enabled.{sid}") for sid in STRATEGY_IDS}
+        soft = _d(raw["disaster_daily_loss_pct"])
+        hard = _d(raw["hard_daily_loss_pct"])
+        cfg = cls._build_from_merged(raw, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
+        if require_valid:
+            errors = cfg.validate()
+            if errors:
+                raise ValueError("v2 設定驗證未過：" + "；".join(errors))
+        return cfg
+
+    @classmethod
+    def parse_v2_install_meta(cls, meta: Any) -> tuple[LitePortfolioConfig, int]:
+        """Strictly decode Demo ``install_meta_v1``; raises ValueError on version mismatch, truncation or invalid values."""
+        if not isinstance(meta, dict):
+            raise ValueError("install_meta_v1 格式錯誤：必須為物件（dict）。")
+        ver = meta.get("schema_version")
+        if type(ver) is not int or ver != CONFIG_SCHEMA_VERSION:
+            raise ValueError(f"不支援的 install_meta_v1 版本：{ver!r}（僅支援版本 {CONFIG_SCHEMA_VERSION}）。")
+        rev_raw = meta.get("config_rev", 0)
+        if type(rev_raw) is not int or rev_raw < 0:
+            raise ValueError(f"無效的 install_meta_v1.config_rev：{rev_raw!r}。")
+        cfg = cls.from_strict_v2_dict(meta.get("effective_config"), require_valid=True)
+        return cfg, rev_raw
+
+    @classmethod
+    def from_v2_meta(cls, meta: Any) -> LitePortfolioConfig:
+        """Strictly restore effective config from v2 Demo install metadata (never falls back to fresh defaults)."""
+        cfg, _ = cls.parse_v2_install_meta(meta)
+        return cfg
 
     @classmethod
     def apply_patch(cls, raw_patch: dict[str, Any], *, base: LitePortfolioConfig) -> LitePortfolioConfig:
@@ -618,10 +656,11 @@ class LitePortfolioConfig:
         return cls._build_from_merged(merged, ref=ref, dw=dw, se=se, soft=soft, hard=hard)
 
 
-def build_install_meta_payload(config: LitePortfolioConfig) -> dict[str, Any]:
+def build_install_meta_payload(config: LitePortfolioConfig, *, config_rev: int = 0) -> dict[str, Any]:
     """Structured v2 installation metadata persisted into lite_demo.sqlite3 (no DB schema change)."""
     return {
         "schema_version": CONFIG_SCHEMA_VERSION,
+        "config_rev": int(max(0, config_rev)),
         "effective_config": config.to_dict(),
         "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }

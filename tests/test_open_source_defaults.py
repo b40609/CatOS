@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import sqlite3
 import tempfile
 import threading
@@ -21,23 +22,28 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+from fastapi.testclient import TestClient
+
 from catos import kill_switch as shared_ks
 from catos import okx_demo, okx_demo_exchange, protection
-from catos_lite.api import LITE_VERSION, BacktestRequest
+from catos_lite.api import LITE_VERSION, BacktestRequest, create_lite_app
 from catos_lite.broker import CATOS_ORDER_TAG, OrderResult
 from catos_lite.config import (
+    CONFIG_SCHEMA_VERSION,
+    DEMO_INSTALL_META_KV,
     DIRECTIONAL_STRATEGY_IDS,
     LEGACY_HARD_DAILY_LOSS_PCT,
     PRESET_PROFILES,
     LitePortfolioConfig,
 )
 from catos_lite.demo_instances import INSTANCE_KV, load_instances, peek_instances
-from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
+from catos_lite.ledger import LedgerInitError, LitePaperEngine, MarketSeriesStore
 from catos_lite.okx_demo_client import OkxDemoBroker
 from catos_lite.okx_demo_execution import execute_demo_rebalance
 from catos_lite.okx_demo_reconcile import preflight_demo_account
 from catos_lite.okx_demo_store import DemoExecutionStore
 from catos_lite.okx_demo_types import PORTFOLIO_CREDENTIALS_ENV, DemoBrokerError, DemoCredentials, resolve_credentials_path
+from catos_lite.portfolio_daemon import DaemonStatus
 from catos_lite.portfolio_runtime import PortfolioRuntime
 from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
 
@@ -220,6 +226,7 @@ class DefaultMultiplierTests(unittest.TestCase):
                 mstore = MarketSeriesStore(data_dir=self.root / "none")
                 eng0 = LitePaperEngine(work_dir=wdir, market_store=mstore)
                 with eng0._connect() as conn:
+                    conn.execute("DELETE FROM kv_state WHERE k = 'config_schema_version'")
                     eng0._kv_set(conn, "config", stored_cfg)
                 eng_reopened = LitePaperEngine(work_dir=wdir, market_store=mstore)
                 got = eng_reopened.get_config()
@@ -270,6 +277,7 @@ class DefaultMultiplierTests(unittest.TestCase):
         wdir = self.root / "partial_minimal"
         eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
         with eng._connect() as conn:
+            conn.execute("DELETE FROM kv_state WHERE k = 'config_schema_version'")
             eng._kv_set(conn, "config", {"directional_multiplier": "2"})
         eng2 = LitePaperEngine(work_dir=wdir, market_store=mstore)
         c = eng2.get_config()
@@ -321,6 +329,7 @@ class DefaultMultiplierTests(unittest.TestCase):
                 ldir = self.root / f"partial_{label}"
                 e0 = LitePaperEngine(work_dir=ldir, market_store=mstore)
                 with e0._connect() as conn:
+                    conn.execute("DELETE FROM kv_state WHERE k = 'config_schema_version'")
                     e0._kv_set(conn, "config", stored)
                 got = LitePaperEngine(work_dir=ldir, market_store=mstore).get_config()
                 self.assertEqual((got.disaster_daily_loss_pct, got.hard_daily_loss_pct), (D("20.0"), D("30.0")))
@@ -630,14 +639,13 @@ class DefaultMultiplierTests(unittest.TestCase):
         self.assertFalse(c_new_only.strategy_enabled["carry_3_spot_swap"])
         self.assertEqual(c_new_only.carry_spot_pct, D("0"))
 
-        # 情境 B：僅複製新版 load_instances 產生的 strategy_instances_v1 到另一個空 Demo 目錄
-        d_new_inst_only = self.root / "m_new_inst_only"
-        ds_inst_only = DemoExecutionStore(d_new_inst_only)
-        ds_inst_only.kv_set(INSTANCE_KV, new_inst)
-        c_inst_only = LitePaperEngine(work_dir=d_new_inst_only, market_store=mstore).get_config()
-        self.assertEqual((c_inst_only.disaster_daily_loss_pct, c_inst_only.hard_daily_loss_pct), (D("10.0"), D("15.0")))
-        self.assertFalse(c_inst_only.strategy_enabled["carry_3_spot_swap"])
-        self.assertEqual(c_inst_only.carry_spot_pct, D("0"))
+        # 情境 B：只有無版本標記的裸實例紀錄（無 install_meta_v1）-> 依單一標記規則一律視為舊安裝（20/30），不再用實例欄位猜版本
+        d_unmarked_inst = self.root / "m_unmarked_inst_only"
+        ds_unmarked = DemoExecutionStore(d_unmarked_inst)
+        ds_unmarked.kv_set(INSTANCE_KV, new_inst)
+        c_unmarked = LitePaperEngine(work_dir=d_unmarked_inst, market_store=mstore).get_config()
+        self.assertEqual((c_unmarked.disaster_daily_loss_pct, c_unmarked.hard_daily_loss_pct), (D("20.0"), D("30.0")))
+        self.assertTrue(c_unmarked.strategy_enabled["carry_3_spot_swap"])
 
         # 情境 C：新版先調自訂日損 12%/18% 並寫過 Demo，之後部分還原只剩 Demo -> 恢復自訂 12%/18%
         d_new_custom = self.root / "m_new_custom"
@@ -655,6 +663,7 @@ class DefaultMultiplierTests(unittest.TestCase):
         d_paper_old = self.root / "m_paper_only_old"
         eng_po = LitePaperEngine(work_dir=d_paper_old, market_store=mstore)
         with eng_po._connect() as conn:
+            conn.execute("DELETE FROM kv_state WHERE k = 'config_schema_version'")
             eng_po._kv_set(conn, "config", {"directional_multiplier": "2"})
         c_po = LitePaperEngine(work_dir=d_paper_old, market_store=mstore).get_config()
         self.assertEqual((c_po.disaster_daily_loss_pct, c_po.hard_daily_loss_pct), (D("20.0"), D("30.0")))
@@ -836,6 +845,432 @@ class DefaultMultiplierTests(unittest.TestCase):
         self.assertTrue(rst_fix["ok"])
         self.assertEqual(eng.get_config().validate(), [])
         self.assertEqual((eng.get_config().disaster_daily_loss_pct, eng.get_config().hard_daily_loss_pct), (D("20"), D("30")))
+
+    @staticmethod
+    def _copy_sqlite_db(src: Path, dst: Path) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(sqlite3.connect(str(src))) as sc, contextlib.closing(sqlite3.connect(str(dst))) as dc:
+            sc.backup(dc)
+
+    def test_r3_1_non_loss_invalid_paper_field_never_blocks_demo_hard_stop_monitoring(self):
+        """第三輪複核 #1：Paper 本金等非日損欄位無效時，Demo 虧損 15% 仍必觸發硬鎖與 Kill-Switch；一般調倉仍被擋。"""
+        from tests.test_catos_lite_cut2 import FakeOkxDemoSender
+
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        ks_path = self.root / "r3_1_ks.jsonl"
+        wdir = self.root / "r3_1_work"
+        app = create_lite_app(
+            project_root=REPO,
+            data_dir=self.root / "none",
+            work_dir=wdir,
+            dist_dir=self.root / "no-dist",
+            external_kill_switch_path=ks_path,
+            demo_sender=sender,
+        )
+        client = TestClient(app)
+        rt = app.state.portfolio_runtime
+        self.assertEqual(client.post("/api/portfolio/account/refresh").status_code, 200)
+
+        # 刻意注入無效的非日損欄位（起始本金 99 < 100），但日損 10%/15% 有效
+        eng = rt.ctx()["engine"]
+        with eng._connect() as conn:
+            bad = eng.get_config().to_dict()
+            bad["total_capital_usdt"] = "99"
+            eng._kv_set(conn, "config", bad)
+        self.assertTrue(eng.get_config().validate())
+        self.assertEqual(eng.get_config().validate_daily_loss_thresholds(), [])
+
+        # 帳戶跌至 8500（精確 -15%）：監控刷新必須照常回 200、落盤硬鎖並拉起共用 Kill-Switch
+        sender.equity_usdt = "8500"
+        res = client.post("/api/portfolio/account/refresh")
+        self.assertEqual(res.status_code, 200, res.text)
+        acct = res.json()["account"]
+        self.assertTrue(acct["risk"]["hard_latched"])
+        self.assertTrue(rt.demo_store.kv_get("hard_latched"))
+        self.assertTrue(shared_ks.status(ks_path)["engaged"])
+        self.assertTrue(acct.get("config_warnings"))
+        self.assertTrue(acct.get("new_exposure_blocked"))
+
+        # 一般開倉調倉仍必須因全量設定無效被阻擋（不帶著無效設定開新曝險）
+        with self.assertRaises(DemoBrokerError):
+            rt.instances_rebalance("manual", dry_run=True)
+
+        # 日損線本身倒掛（40/30）時，監控拒絕猜值並回報錯誤
+        wdir_inv = self.root / "r3_1_inv"
+        sender_inv = FakeOkxDemoSender(equity_usdt="10000")
+        app_inv = create_lite_app(
+            project_root=REPO,
+            data_dir=self.root / "none",
+            work_dir=wdir_inv,
+            dist_dir=self.root / "no-dist",
+            external_kill_switch_path=self.root / "r3_1_inv_ks.jsonl",
+            demo_sender=sender_inv,
+        )
+        c_inv = TestClient(app_inv)
+        eng_inv = app_inv.state.portfolio_runtime.ctx()["engine"]
+        with eng_inv._connect() as conn:
+            d_inv = eng_inv.get_config().to_dict()
+            d_inv["disaster_daily_loss_pct"] = "40"
+            d_inv["hard_daily_loss_pct"] = "30"
+            eng_inv._kv_set(conn, "config", d_inv)
+        r_inv = c_inv.post("/api/portfolio/account/refresh")
+        self.assertEqual(r_inv.status_code, 400)
+
+    def test_r3_2_new_demo_with_heartbeat_only_never_falls_back_to_legacy_20_30(self):
+        """第三輪複核 #2：新版 PortfolioRuntime 建立 Demo 即寫入唯一版本標記；僅有心跳紀錄也絕不判成舊版 20/30。"""
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+
+        # 1) 新版 PortfolioRuntime 未建實例、未刷新帳戶，只寫一次心跳 -> 單獨還原 Demo 仍為 10/15、收租 0% 關
+        w_rt = self.root / "r3_2_rt"
+        rt = PortfolioRuntime(
+            project_root=REPO,
+            data_dir=self.root / "none",
+            work_dir=w_rt,
+            kill_switch_path=self.root / "r3_2_ks.jsonl",
+        )
+        rt.ctx()
+        DaemonStatus(rt, tick_seconds=5.0, heartbeat_seconds=10.0).beat()
+        w_rt_restored = self.root / "r3_2_rt_restored"
+        self._copy_sqlite_db(w_rt / "lite_demo.sqlite3", w_rt_restored / "lite_demo.sqlite3")
+        c_rt = LitePaperEngine(work_dir=w_rt_restored, market_store=mstore).get_config()
+        self.assertEqual((c_rt.disaster_daily_loss_pct, c_rt.hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        self.assertFalse(c_rt.strategy_enabled["carry_3_spot_swap"])
+        self.assertEqual(c_rt.carry_spot_pct, D("0"))
+
+        # 2) 單獨空 Demo 只含暫態心跳鍵（無實質業務紀錄、無版本標記）-> 不可視為舊安裝 20/30
+        w_hb = self.root / "r3_2_hb_only"
+        ds_hb = DemoExecutionStore(w_hb)
+        ds_hb.kv_set("portfolio_daemon_status_v1", {"mode": "external", "last_heartbeat_at": "2026-12-25T12:00:00Z"})
+        c_hb = LitePaperEngine(work_dir=w_hb, market_store=mstore).get_config()
+        self.assertEqual((c_hb.disaster_daily_loss_pct, c_hb.hard_daily_loss_pct), (D("10.0"), D("15.0")))
+        self.assertFalse(c_hb.strategy_enabled["carry_3_spot_swap"])
+
+    def test_r3_3_corrupt_or_incomplete_v2_marker_and_v2_paper_never_write_defaults(self):
+        """第三輪複核 #3：標記殘缺／倒掛／不支援版本，以及 v2 Paper 缺必要鍵皆須 fail-closed，絕不寫入 10/15 或補 30%。"""
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        valid_21_31 = {
+            **LitePortfolioConfig().to_dict(),
+            "disaster_daily_loss_pct": "21",
+            "hard_daily_loss_pct": "31",
+        }
+        bad_payloads = (
+            ("missing_effective_config", {"schema_version": CONFIG_SCHEMA_VERSION}),
+            ("partial_soft_only", {"schema_version": CONFIG_SCHEMA_VERSION, "effective_config": {"disaster_daily_loss_pct": "21"}}),
+            (
+                "inverted_21_15",
+                {
+                    "schema_version": CONFIG_SCHEMA_VERSION,
+                    "effective_config": {**valid_21_31, "hard_daily_loss_pct": "15"},
+                },
+            ),
+            ("unsupported_v3", {"schema_version": 3, "effective_config": {"foo": "bar"}}),
+            ("unsupported_v1", {"schema_version": 1, "effective_config": valid_21_31}),
+            ("missing_carry_subkey", {
+                "schema_version": CONFIG_SCHEMA_VERSION,
+                "effective_config": {
+                    **valid_21_31,
+                    "strategy_enabled": {"core_tsmom_1d": True, "donchian_ens_9": True, "xsmom_14d_stagger7": True},
+                },
+            }),
+        )
+        for label, bad_meta in bad_payloads:
+            with self.subTest(bad_demo_marker=label):
+                wdir = self.root / f"r3_3_{label}"
+                ds = DemoExecutionStore(wdir)
+                ds.kv_set(DEMO_INSTALL_META_KV, bad_meta)
+                with self.assertRaises(LedgerInitError):
+                    LitePaperEngine(work_dir=wdir, market_store=mstore)
+                # 確認未寫入 initialized 與 config
+                p_db = wdir / "lite_paper.sqlite3"
+                if p_db.exists():
+                    with contextlib.closing(sqlite3.connect(str(p_db))) as pc:
+                        kv = dict(pc.execute("SELECT k, v FROM kv_state").fetchall())
+                    self.assertNotIn("initialized", kv)
+                    self.assertNotIn("config", kv)
+                # 修復標記後重開必須恢復原 21/31
+                ds.kv_set(
+                    DEMO_INSTALL_META_KV,
+                    {"schema_version": CONFIG_SCHEMA_VERSION, "config_rev": 2, "effective_config": valid_21_31},
+                )
+                c_ok = LitePaperEngine(work_dir=wdir, market_store=mstore).get_config()
+                self.assertEqual((c_ok.disaster_daily_loss_pct, c_ok.hard_daily_loss_pct), (D("21"), D("31")))
+
+        # v2 Paper 缺 hard 鍵：無合法同版 Demo 副本時必報 LedgerInitError，絕不補 30%
+        w_p_only = self.root / "r3_3_v2_paper_no_demo"
+        e_po = LitePaperEngine(work_dir=w_p_only, market_store=mstore)
+        with e_po._connect() as conn:
+            d = e_po.get_config().to_dict()
+            d["disaster_daily_loss_pct"] = "12"
+            d.pop("hard_daily_loss_pct")
+            e_po._kv_set(conn, "config", d)
+        with self.assertRaises(LedgerInitError):
+            LitePaperEngine(work_dir=w_p_only, market_store=mstore).get_config()
+
+        # v2 Paper 缺 hard 鍵，但同目錄 Demo 有可證實同版次的合法 12/18 副本 -> 還原 12/18
+        w_p_with_demo = self.root / "r3_3_v2_paper_with_demo"
+        rt_d = PortfolioRuntime(
+            project_root=REPO,
+            data_dir=self.root / "none",
+            work_dir=w_p_with_demo,
+            kill_switch_path=self.root / "r3_3_ks.jsonl",
+        )
+        eng_d = rt_d.ctx()["engine"]
+        self.assertTrue(eng_d.apply_config({"disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "18"})["applied"])
+        with eng_d._connect() as conn:
+            d2 = eng_d.get_config().to_dict()
+            d2.pop("hard_daily_loss_pct")
+            eng_d._kv_set(conn, "config", d2)
+        c_rest = LitePaperEngine(work_dir=w_p_with_demo, market_store=mstore).get_config()
+        self.assertEqual((c_rest.disaster_daily_loss_pct, c_rest.hard_daily_loss_pct), (D("12"), D("18")))
+
+        # v2 Paper 缺 hard 鍵，若 Demo 副本版次落後於 Paper -> 不可拿舊版次冒充，必拋 LedgerInitError
+        with eng_d._connect() as conn:
+            d3 = c_rest.to_dict()
+            d3.pop("hard_daily_loss_pct")
+            eng_d._kv_set(conn, "config", d3)
+            eng_d._kv_set(conn, "config_rev", 99)
+        with self.assertRaises(LedgerInitError):
+            LitePaperEngine(work_dir=w_p_with_demo, market_store=mstore).get_config()
+
+    def test_r3_4_demo_write_lock_blocks_config_mutation_and_all_mutations_sync_replica(self):
+        """第三輪複核 #4：Demo 寫鎖期間所有設定寫入必回失敗且回滾 Paper，解鎖重試後兩本帳與單獨還原完全一致。"""
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        wdir = self.root / "r3_4_sync"
+        eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
+        ds = DemoExecutionStore(wdir)
+        self.assertTrue(eng.reset_paper(total_capital_usdt=D("1000"), preset_id="aggressive")["ok"])
+
+        # 驗證無鎖時先同步成功：單獨還原 Demo 必為 25/35 4x
+        r_agg = self.root / "r3_4_restored_agg"
+        self._copy_sqlite_db(ds.db_path, r_agg / "lite_demo.sqlite3")
+        c_agg = LitePaperEngine(work_dir=r_agg, market_store=mstore).get_config()
+        self.assertEqual((c_agg.disaster_daily_loss_pct, c_agg.hard_daily_loss_pct, c_agg.directional_multiplier), (D("25"), D("35"), D("4.00")))
+
+        # 持有 Demo SQLite 寫鎖（BEGIN IMMEDIATE）：reset / apply / pause / exit 全數必須回失敗且回滾 Paper
+        with contextlib.closing(sqlite3.connect(str(ds.db_path), isolation_level=None)) as wconn:
+            wconn.execute("BEGIN IMMEDIATE")
+            try:
+                with mock.patch.object(LitePaperEngine, "_DEMO_REPLICA_SYNC_TIMEOUT_S", 0.15, create=True):
+                    r_rst = eng.reset_paper(total_capital_usdt=D("1000"), preset_id="demo_first_1x")
+                    self.assertFalse(r_rst["ok"])
+                    self.assertEqual(r_rst["reason"], "demo_replica_sync_failed")
+
+                    r_ap = eng.apply_config({"disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "18"})
+                    self.assertFalse(r_ap["applied"])
+                    self.assertEqual(r_ap["reason"], "demo_replica_sync_failed")
+
+                    r_pause = eng.set_pause_new_entries(True)
+                    self.assertFalse(r_pause["ok"])
+                    self.assertEqual(r_pause["reason"], "demo_replica_sync_failed")
+
+                    r_exit = eng.exit_single_strategy("core_tsmom_1d")
+                    self.assertFalse(r_exit["ok"])
+                    self.assertEqual(r_exit["reason"], "demo_replica_sync_failed")
+            finally:
+                wconn.execute("ROLLBACK")
+
+        # 鎖定失敗期間 Paper 必維持原值 25/35 4x、未暫停、core_tsmom_1d 仍啟用
+        c_after_lock = eng.get_config()
+        self.assertEqual((c_after_lock.disaster_daily_loss_pct, c_after_lock.hard_daily_loss_pct), (D("25"), D("35")))
+        self.assertFalse(c_after_lock.pause_new_entries)
+        self.assertTrue(c_after_lock.strategy_enabled["core_tsmom_1d"])
+
+        # 驗證 HTTP API 在 Demo 寫鎖時回傳 503（絕不假報 200）
+        app_lock = create_lite_app(
+            project_root=REPO,
+            data_dir=self.root / "none",
+            work_dir=wdir,
+            dist_dir=self.root / "no-dist",
+            external_kill_switch_path=self.root / "r3_4_ks.jsonl",
+        )
+        c_lock_api = TestClient(app_lock)
+        with contextlib.closing(sqlite3.connect(str(ds.db_path), isolation_level=None)) as wconn:
+            wconn.execute("BEGIN IMMEDIATE")
+            try:
+                with mock.patch.object(LitePaperEngine, "_DEMO_REPLICA_SYNC_TIMEOUT_S", 0.15, create=True):
+                    self.assertEqual(
+                        c_lock_api.post("/api/lite/paper/reset", json={"total_capital_usdt": "1000", "preset_id": "demo_first_1x"}).status_code,
+                        503,
+                    )
+                    self.assertEqual(
+                        c_lock_api.post("/api/lite/config/apply", json={"patch": {"disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "18"}}).status_code,
+                        503,
+                    )
+                    self.assertEqual(
+                        c_lock_api.post("/api/lite/actions/pause", json={"paused": True}).status_code,
+                        503,
+                    )
+            finally:
+                wconn.execute("ROLLBACK")
+
+        # 解鎖後重試全部 4 種寫入：皆成功，且每次單獨還原 Demo 與 Paper 完全一致
+        self.assertTrue(eng.reset_paper(total_capital_usdt=D("1000"), preset_id="demo_first_1x")["ok"])
+        self.assertTrue(eng.apply_config({"disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "18"})["applied"])
+        self.assertTrue(eng.set_pause_new_entries(True)["ok"])
+        self.assertTrue(eng.exit_single_strategy("core_tsmom_1d")["ok"])
+
+        r_final = self.root / "r3_4_restored_final"
+        self._copy_sqlite_db(ds.db_path, r_final / "lite_demo.sqlite3")
+        c_paper = eng.get_config()
+        c_demo = LitePaperEngine(work_dir=r_final, market_store=mstore).get_config()
+        self.assertEqual(c_demo.to_dict(), c_paper.to_dict())
+        self.assertEqual((c_demo.disaster_daily_loss_pct, c_demo.hard_daily_loss_pct), (D("12"), D("18")))
+        self.assertTrue(c_demo.pause_new_entries)
+        self.assertFalse(c_demo.strategy_enabled["core_tsmom_1d"])
+
+    def test_r3_random_sequence_invariants_across_install_upgrade_sync_lock_corrupt_restore_restart(self):
+        """狀態規則表不變量隨機序列測試：新裝／升級／改設定／切檔／重設／單邊鎖定／單庫還原／標記損壞／重啟／停損監控。"""
+        from tests.test_catos_lite_cut2 import FakeOkxDemoSender
+
+        mstore = MarketSeriesStore(data_dir=self.root / "none")
+        presets = ("demo_first_1x", "demo_step_1_5x", "steady", "recommended", "aggressive")
+
+        for seed in range(6):
+            rng = random.Random(20261225 + seed)
+            wdir = self.root / f"rand_seed_{seed}"
+            ks_path = self.root / f"rand_ks_{seed}.jsonl"
+            sender = FakeOkxDemoSender(equity_usdt="10000")
+
+            # 一半種子從全新安裝開始，一半種子從舊版（v1 22/33 + 舊 Demo）升級開始
+            if seed % 2 == 0:
+                rt = PortfolioRuntime(
+                    project_root=REPO, data_dir=self.root / "none", work_dir=wdir, kill_switch_path=ks_path, demo_sender=sender, lazy=True
+                )
+                rt.ctx()
+            else:
+                eng_v1 = LitePaperEngine(work_dir=wdir, market_store=mstore)
+                with eng_v1._connect() as conn:
+                    conn.execute("DELETE FROM kv_state WHERE k = 'config_schema_version'")
+                    eng_v1._kv_set(
+                        conn,
+                        "config",
+                        {
+                            "total_capital_usdt": "1000.00",
+                            "preset_id": "steady",
+                            "carry_spot_pct": "10.00",
+                            "directional_multiplier": "2.00",
+                            "disaster_daily_loss_pct": "22",
+                            "hard_daily_loss_pct": "33",
+                        },
+                    )
+                ds_v1 = DemoExecutionStore(wdir)
+                ds_v1.kv_set(INSTANCE_KV, {"core_tsmom_1d": {"strategy_id": "core_tsmom_1d", "state": "running", "multiplier": "2.0"}})
+                rt = PortfolioRuntime(
+                    project_root=REPO, data_dir=self.root / "none", work_dir=wdir, kill_switch_path=ks_path, demo_sender=sender, lazy=True
+                )
+                rt.ctx()
+
+            expected = rt.config()
+            self.assertEqual(expected.validate(), [])
+
+            for step in range(14):
+                op = rng.choice((
+                    "patch_loss",
+                    "switch_preset",
+                    "reset_same",
+                    "pause_toggle",
+                    "locked_write",
+                    "restore_demo_only",
+                    "corrupt_marker_copy",
+                    "restart_both",
+                    "monitor_under_bad_capital",
+                ))
+                eng = rt.ctx()["engine"]
+
+                if op == "patch_loss":
+                    soft = rng.choice((10, 12, 15, 20, 22))
+                    hard = soft + rng.choice((5, 8, 10))
+                    ap = eng.apply_config({"disaster_daily_loss_pct": str(soft), "hard_daily_loss_pct": str(hard)})
+                    self.assertTrue(ap["applied"], (seed, step, ap))
+                    expected = eng.get_config()
+
+                elif op == "switch_preset":
+                    pid = rng.choice(presets)
+                    was_carry = expected.carry_effective_enabled
+                    ap = eng.apply_config({"preset_id": pid})
+                    self.assertTrue(ap["applied"], (seed, step, pid, ap))
+                    got = eng.get_config()
+                    if not was_carry:
+                        self.assertFalse(got.carry_effective_enabled, "switched preset re-enabled inactive carry")
+                    expected = got
+
+                elif op == "reset_same":
+                    cap = D(str(rng.choice((500, 1000, 2500))))
+                    rst = eng.reset_paper(total_capital_usdt=cap)
+                    self.assertTrue(rst["ok"], (seed, step, rst))
+                    got = eng.get_config()
+                    self.assertEqual(
+                        (got.disaster_daily_loss_pct, got.hard_daily_loss_pct),
+                        (expected.disaster_daily_loss_pct, expected.hard_daily_loss_pct),
+                    )
+                    expected = got
+
+                elif op == "pause_toggle":
+                    new_p = not expected.pause_new_entries
+                    r_p = eng.set_pause_new_entries(new_p)
+                    self.assertTrue(r_p["ok"], (seed, step, r_p))
+                    expected = eng.get_config()
+                    self.assertEqual(expected.pause_new_entries, new_p)
+
+                elif op == "locked_write":
+                    with contextlib.closing(sqlite3.connect(str(wdir / "lite_demo.sqlite3"), isolation_level=None)) as wc:
+                        wc.execute("BEGIN IMMEDIATE")
+                        try:
+                            with mock.patch.object(LitePaperEngine, "_DEMO_REPLICA_SYNC_TIMEOUT_S", 0.1, create=True):
+                                fail_r = eng.apply_config({"disaster_daily_loss_pct": "35", "hard_daily_loss_pct": "45"})
+                                self.assertFalse(fail_r["applied"])
+                                self.assertEqual(fail_r["reason"], "demo_replica_sync_failed")
+                        finally:
+                            wc.execute("ROLLBACK")
+                    # 寫鎖失敗不得改動原值或放寬停損
+                    self.assertEqual(eng.get_config().to_dict(), expected.to_dict())
+
+                elif op == "restore_demo_only":
+                    rdir = self.root / f"rand_rest_{seed}_{step}"
+                    self._copy_sqlite_db(wdir / "lite_demo.sqlite3", rdir / "lite_demo.sqlite3")
+                    restored = LitePaperEngine(work_dir=rdir, market_store=mstore).get_config()
+                    self.assertEqual(restored.to_dict(), expected.to_dict())
+
+                elif op == "corrupt_marker_copy":
+                    cdir = self.root / f"rand_corrupt_{seed}_{step}"
+                    self._copy_sqlite_db(wdir / "lite_demo.sqlite3", cdir / "lite_demo.sqlite3")
+                    DemoExecutionStore(cdir).kv_set(DEMO_INSTALL_META_KV, {"schema_version": 2, "effective_config": {"disaster_daily_loss_pct": "10"}})
+                    with self.assertRaises(LedgerInitError):
+                        LitePaperEngine(work_dir=cdir, market_store=mstore)
+
+                elif op == "restart_both":
+                    rt = PortfolioRuntime(
+                        project_root=REPO, data_dir=self.root / "none", work_dir=wdir, kill_switch_path=ks_path, demo_sender=sender, lazy=True
+                    )
+                    rt.ctx()
+                    self.assertEqual(rt.config().to_dict(), expected.to_dict())
+
+                elif op == "monitor_under_bad_capital":
+                    # 複製一份隔離目錄測日損監控在非日損欄位無效時仍必觸發硬鎖
+                    mdir = self.root / f"rand_mon_{seed}_{step}"
+                    self._copy_sqlite_db(wdir / "lite_paper.sqlite3", mdir / "lite_paper.sqlite3")
+                    self._copy_sqlite_db(wdir / "lite_demo.sqlite3", mdir / "lite_demo.sqlite3")
+                    mks = self.root / f"rand_mon_ks_{seed}_{step}.jsonl"
+                    msender = FakeOkxDemoSender(equity_usdt="10000")
+                    mrt = PortfolioRuntime(
+                        project_root=REPO, data_dir=self.root / "none", work_dir=mdir, kill_switch_path=mks, demo_sender=msender, lazy=True
+                    )
+                    meng = mrt.ctx()["engine"]
+                    mrt.refresh_account(wait=2.0)
+                    with meng._connect() as conn:
+                        bad_d = meng.get_config().to_dict()
+                        bad_d["total_capital_usdt"] = "99"
+                        meng._kv_set(conn, "config", bad_d)
+                    hard_pct = expected.hard_daily_loss_pct
+                    msender.equity_usdt = str(D("10000") * (D("100") - hard_pct) / D("100"))
+                    view = mrt.refresh_account(wait=2.0)
+                    self.assertTrue(view["risk"]["hard_latched"])
+                    self.assertTrue(shared_ks.status(mks)["engaged"])
+
+                # 每一步不變量檢查：使用者原值不變、有效門檻與期望一致
+                cur = rt.config()
+                self.assertEqual(cur.to_dict(), expected.to_dict())
+                self.assertEqual(cur.validate(), [])
 
 
 class DesktopKeyFileTests(unittest.TestCase):

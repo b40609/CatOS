@@ -616,7 +616,8 @@ def mount_portfolio_routes(
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"配置套用失敗：{exc}") from exc
             if not res["applied"]:
-                return JSONResponse(status_code=422, content=res)
+                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                return JSONResponse(status_code=status_code, content=res)
             return res
 
     @router.post("/paper/step")
@@ -638,7 +639,8 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=400, detail="無效的起始本金數字。") from exc
             res = eng.reset_paper(total_capital_usdt=cap, preset_id=req.preset_id)
             if not res.get("ok"):
-                return JSONResponse(status_code=422, content={"reset": res, "overview": eng.get_overview()})
+                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                return JSONResponse(status_code=status_code, content={"reset": res, "overview": eng.get_overview()})
             return {"reset": res, "overview": eng.get_overview()}
 
     @router.get("/trading")
@@ -651,6 +653,9 @@ def mount_portfolio_routes(
         with paper_lock:
             eng = _ctx()["engine"]
             res = eng.set_pause_new_entries(req.paused)
+            if not res.get("ok"):
+                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                return JSONResponse(status_code=status_code, content={"action": res, "trading": eng.get_trading_view()})
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/cancel-orders")
@@ -666,7 +671,8 @@ def mount_portfolio_routes(
             eng = _ctx()["engine"]
             res = eng.exit_single_strategy(req.strategy_id)
             if not res.get("ok"):
-                return JSONResponse(status_code=422, content=res)
+                status_code = 503 if res.get("reason") == "demo_replica_sync_failed" else 422
+                return JSONResponse(status_code=status_code, content=res)
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/flatten-all")

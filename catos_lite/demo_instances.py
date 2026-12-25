@@ -35,10 +35,7 @@ from typing import Any
 
 from .config import (
     ACCOUNTING_CTX,
-    CONFIG_SCHEMA_VERSION,
     DIRECTIONAL_STRATEGY_IDS,
-    INSTALL_DEFAULTS_FIELD,
-    INSTALL_MARKER_FIELD,
     STRATEGY_IDS,
     STRATEGY_LABELS,
     LitePortfolioConfig,
@@ -179,7 +176,7 @@ def _default_alloc(config: LitePortfolioConfig, sid: str) -> Decimal:
 
 
 def _blank_instance(config: LitePortfolioConfig, sid: str) -> dict[str, Any]:
-    rec: dict[str, Any] = {
+    return {
         "strategy_id": sid,
         "state": "stopped",
         "stop_mode": "flatten",
@@ -195,17 +192,7 @@ def _blank_instance(config: LitePortfolioConfig, sid: str) -> dict[str, Any]:
         "pnl_curve": [],
         "runs": [],
         "last_run": None,
-        INSTALL_MARKER_FIELD: CONFIG_SCHEMA_VERSION,
     }
-    if not config.validate():
-        rec[INSTALL_DEFAULTS_FIELD] = {
-            "preset_id": config.preset_id,
-            "disaster_daily_loss_pct": str(config.disaster_daily_loss_pct),
-            "hard_daily_loss_pct": str(config.hard_daily_loss_pct),
-            "carry_spot_pct": str(config.carry_spot_pct),
-            "carry_enabled": bool(config.strategy_enabled.get("carry_3_spot_swap", False)),
-        }
-    return rec
 
 
 def default_instances(
@@ -236,7 +223,7 @@ def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
         if hasattr(store, "sync_install_meta"):
-            store.sync_install_meta(config)
+            store.sync_install_meta(config, only_if_missing=True)
         return inst
     for sid in STRATEGY_IDS:
         if sid not in raw:

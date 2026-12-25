@@ -220,7 +220,13 @@ class PortfolioRuntime:
             if not self._ctx:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
                 eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
-                d_store = DemoExecutionStore(self.work_dir)
+                init_cfg = eng.get_config()
+                init_rev = eng.get_config_rev()
+                d_store = DemoExecutionStore(
+                    self.work_dir,
+                    initial_config=init_cfg if not init_cfg.validate() else None,
+                    config_rev=init_rev,
+                )
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
                 built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
                 if self._on_ctx is not None:
@@ -303,8 +309,18 @@ class PortfolioRuntime:
         return out
 
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
-        """Caller holds the exec lock and has checked ``rev`` is current."""
-        cfg = self.require_valid_config()
+        """Caller holds the exec lock and has checked ``rev`` is current.
+
+        Daily-loss monitoring depends ONLY on ``validate_daily_loss_thresholds()`` so an invalid
+        non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
+        """
+        cfg = self.config()
+        loss_errors = cfg.validate_daily_loss_thresholds()
+        if loss_errors:
+            raise DemoBrokerError(
+                "組合日損門檻無效，無法執行日損判斷（原始帳本已保留，請先修正日損門檻）：" + "；".join(loss_errors)
+            )
+        other_errors = [err for err in cfg.validate() if err not in loss_errors]
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -326,6 +342,9 @@ class PortfolioRuntime:
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
                 view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        if other_errors:
+            view["config_warnings"] = other_errors
+            view["new_exposure_blocked"] = True
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
@@ -334,8 +353,17 @@ class PortfolioRuntime:
             ACCOUNT_KV: view,
             EQUITY_CURVE_KV: curve,
             INSTANCE_KV: instances,
-            DEMO_INSTALL_META_KV: build_install_meta_payload(cfg),
         }
+        if not other_errors:
+            paper_rev = self.ctx()["engine"].get_config_rev()
+            existing_meta = store.kv_get(DEMO_INSTALL_META_KV)
+            existing_rev = (
+                int(existing_meta.get("config_rev") or 0)
+                if isinstance(existing_meta, dict) and isinstance(existing_meta.get("config_rev"), int)
+                else -1
+            )
+            if existing_meta is None or paper_rev >= existing_rev:
+                kv_updates[DEMO_INSTALL_META_KV] = build_install_meta_payload(cfg, config_rev=paper_rev)
         # B1 spec 2.1 (B03): persist daily equity history (>= 366d) and update 3-tier health monitor atomically.
         if eq > ZERO:
             daily_hist = update_daily_equity_history(

@@ -28,11 +28,17 @@ from .okx_demo_types import (
 class DemoExecutionStore:
     """Isolated SQLite WAL audit ledger for OKX Demo executions, Taipei daily risk state & funding bills."""
 
-    def __init__(self, work_dir: Path):
+    def __init__(
+        self,
+        work_dir: Path,
+        *,
+        initial_config: LitePortfolioConfig | None = None,
+        config_rev: int = 0,
+    ):
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.work_dir / "lite_demo.sqlite3"
-        self._init_db()
+        self._init_db(initial_config=initial_config, config_rev=config_rev)
 
     @contextmanager
     def _connect(self):
@@ -53,7 +59,12 @@ class DemoExecutionStore:
         finally:
             conn.close()
 
-    def _init_db(self) -> None:
+    def _init_db(
+        self,
+        *,
+        initial_config: LitePortfolioConfig | None = None,
+        config_rev: int = 0,
+    ) -> None:
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -112,6 +123,15 @@ class DemoExecutionStore:
             cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(demo_orders)").fetchall()}
             if "ref_px" not in cols:
                 conn.execute("ALTER TABLE demo_orders ADD COLUMN ref_px TEXT NOT NULL DEFAULT ''")
+            # Write the single v2 install marker inside the creation transaction (before any heartbeat/instance).
+            if initial_config is not None and not initial_config.validate():
+                existing = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (DEMO_INSTALL_META_KV,)).fetchone()
+                if existing is None:
+                    payload = build_install_meta_payload(initial_config, config_rev=config_rev)
+                    conn.execute(
+                        "INSERT INTO demo_kv (k, v) VALUES (?, ?)",
+                        (DEMO_INSTALL_META_KV, json.dumps(payload, ensure_ascii=False)),
+                    )
 
     def kv_get(self, key: str, default: Any = None) -> Any:
         with self._connect() as conn:
@@ -134,11 +154,33 @@ class DemoExecutionStore:
                     (key, json.dumps(value, ensure_ascii=False)),
                 )
 
-    def sync_install_meta(self, config: LitePortfolioConfig) -> bool:
-        """Persist v2 installation version & valid effective config snapshot into demo_kv without bumping account_rev."""
+    def sync_install_meta(
+        self,
+        config: LitePortfolioConfig,
+        *,
+        config_rev: int = 0,
+        only_if_missing: bool = False,
+    ) -> bool:
+        """Persist v2 install marker & valid config replica into demo_kv without bumping account_rev."""
         if config.validate():
             return False
-        self.kv_set(DEMO_INSTALL_META_KV, build_install_meta_payload(config))
+        with self._connect() as conn:
+            row = conn.execute("SELECT v FROM demo_kv WHERE k = ?", (DEMO_INSTALL_META_KV,)).fetchone()
+            if row is not None:
+                if only_if_missing:
+                    return False
+                try:
+                    existing = json.loads(row["v"])
+                    existing_rev = int(existing.get("config_rev") or 0) if isinstance(existing, dict) else 0
+                except (TypeError, ValueError):
+                    existing_rev = 0
+                if config_rev < existing_rev:
+                    return False
+            payload = build_install_meta_payload(config, config_rev=config_rev)
+            conn.execute(
+                "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                (DEMO_INSTALL_META_KV, json.dumps(payload, ensure_ascii=False)),
+            )
         return True
 
     # --- 2026-12-08 R1 B1: monotonic account-state revision ------------------------------------------
