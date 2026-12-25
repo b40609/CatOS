@@ -405,7 +405,7 @@ class LitePaperEngine:
             with self._connect() as conn:
                 conn.execute("PRAGMA synchronous=FULL")
                 conn.execute("BEGIN IMMEDIATE")
-                old_cfg, base_rev = self.config_store.load()
+                old_cfg, base_rev = self.config_store.load(wait_writer=True)
                 pending: list[tuple[LitePortfolioConfig, bool]] = []
 
                 def stage(cfg: LitePortfolioConfig, *, require_valid: bool = True) -> None:

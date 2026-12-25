@@ -366,13 +366,22 @@ class PortfolioConfigStore:
             merged = replace(merged, preset_id="custom")
         return merged, rev, "migrated_both_stricter", None
 
-    def load(self) -> tuple[LitePortfolioConfig, int]:
+    def load(self, *, wait_writer: bool = False) -> tuple[LitePortfolioConfig, int]:
         if self._degraded is not None:
             return self._degraded, 0
         try:
-            with closing(_open_sqlite(self.db_path, ro=True, timeout_s=self._PROBE_TIMEOUT_S)) as conn:
-                row = conn.execute(_SEL_CFG).fetchone()
+            timeout_s = self._WRITE_TIMEOUT_S if wait_writer else self._PROBE_TIMEOUT_S
+            with closing(_open_sqlite(self.db_path, ro=not wait_writer, timeout_s=timeout_s)) as conn:
+                if wait_writer:
+                    conn.execute("BEGIN IMMEDIATE")
+                try:
+                    row = conn.execute(_SEL_CFG).fetchone()
+                finally:
+                    if wait_writer and conn.in_transaction:
+                        conn.rollback()
         except (sqlite3.Error, OSError) as exc:
+            if wait_writer:
+                raise ConfigSyncError(f"設定檔正被寫入鎖定或無法讀取（{exc}），請重試。") from exc
             raise LedgerInitError(f"無法讀取設定檔（{self.db_path}：{exc}）。") from exc
         if row is None:
             raise LedgerInitError(f"設定檔（{self.db_path}）缺少設定列，請修復後重試。")
