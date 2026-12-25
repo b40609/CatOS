@@ -852,11 +852,19 @@ class DefaultMultiplierTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(str(src))) as sc, contextlib.closing(sqlite3.connect(str(dst))) as dc:
             sc.backup(dc)
 
+    def _isolate_demo_credentials(self):
+        # FakeOkxDemoSender 只替代傳輸層，連線前也必須隔離本機憑證載入。
+        self.enterContext(mock.patch(
+            "catos_lite.okx_demo_client.load_demo_credential_sets",
+            return_value=([DemoCredentials("K", "S", "P")], self.root / "fake-demo.json"),
+        ))
+
     def test_r3_1_non_loss_invalid_paper_field_never_blocks_demo_hard_stop_monitoring(self):
         """第三輪複核 #1：Paper 本金等非日損欄位無效時，Demo 虧損 15% 仍必觸發硬鎖與 Kill-Switch；一般調倉仍被擋。"""
         from tests.test_catos_lite_cut2 import FakeOkxDemoSender
 
         sender = FakeOkxDemoSender(equity_usdt="10000")
+        self._isolate_demo_credentials()
         ks_path = self.root / "r3_1_ks.jsonl"
         wdir = self.root / "r3_1_work"
         app = create_lite_app(
@@ -1120,6 +1128,7 @@ class DefaultMultiplierTests(unittest.TestCase):
 
     def test_r3_random_sequence_invariants_across_install_upgrade_sync_lock_corrupt_restore_restart(self):
         """狀態規則表不變量隨機序列測試：新裝／升級／改設定／切檔／重設／單邊鎖定／單庫還原／標記損壞／重啟／停損監控。"""
+        self._isolate_demo_credentials()
         from tests.test_catos_lite_cut2 import FakeOkxDemoSender
 
         mstore = MarketSeriesStore(data_dir=self.root / "none")
