@@ -31,7 +31,13 @@
 
 ## 快速開始
 
-需要 Windows、Python 3.11 以上、Node.js 18 以上（Node 只用來建置介面）。
+需要 Windows、Python 3.11 以上、Node.js 18 以上（Node 只用來建置介面）。開始前可在終端機確認：
+
+```bat
+git --version
+py -3 --version
+node --version
+```
 
 ```bash
 git clone https://github.com/b40609/CatOS.git
@@ -41,7 +47,7 @@ start.bat
 
 第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；我們實測約 7 分鐘，網路慢會更久，視窗會顯示每一步的進度，不要關掉它。之後只會啟動服務。在視窗按 Ctrl+C 停止。
 
-8770 被別的程式占用時，換一個埠：`start.bat -Port 8771`（下文的 8770 都換成你選的埠）。一台電腦只能跑一份 CatOS，換埠也一樣。
+8770 被別的程式占用時，換一個埠：`start.bat -Port 8771`（下文的 8770 都換成你選的埠；這只能避開其他程式占用，一台電腦仍只能跑一份 CatOS）。
 
 裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、目前的限制）見 `docs/selfhost-install.md`。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
 
@@ -112,7 +118,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## 手動安裝與啟動
 
-`start.bat`（呼叫 `scripts/start.ps1`）做的就是下面這些步驟；它只在 `.venv` 不存在、requirements 變更、介面未建置或原始碼比建置新時才重做，埠被別的程式占用時不接管。照這裡手動裝完，也可以用 `tools\selfhost_doctor.py` 自檢。
+`start.bat`（一鍵安裝）與下面的手動安裝**擇一**即可。手動裝完請直接用下表的 `.venv\Scripts\python.exe -B -m catos.workspace_api` 啟動；若改跑 `start.bat`，它會先核對已裝套件與鎖定檔（`requirements-lock.txt`、`package-lock.json`），版本完全相符就跳過重裝，有任何缺漏或不符才重新安裝。照這裡手動裝完，也可以用 `tools\selfhost_doctor.py` 自檢。
 
 後端（repo 根目錄）：
 
@@ -121,10 +127,10 @@ python -m venv .venv
 ```
 
 ```bash
-.venv/Scripts/python.exe -m pip install -r requirements-http.txt
+.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
 ```
 
-`requirements-http.txt` 會一併安裝 `requirements-research.txt`（optuna、mcp、tzdata）。`tzdata` 是 Windows 上 `Asia/Taipei` 時區的必要套件。
+`requirements-lock.txt` 鎖定了所有直接與間接套件版本（由 `requirements-http.txt`／`requirements-research.txt` 產生，包含 optuna、mcp 與 `tzdata`；`tzdata` 是 Windows 上 `Asia/Taipei` 時區的必要套件）。
 
 介面（建置到 `frontend/cat-os-vite/dist`，不進版控）：
 
@@ -138,7 +144,7 @@ npm --prefix frontend/cat-os-vite run build
 
 | 服務 | 埠 | 指令 |
 | --- | --- | --- |
-| CatOS（介面＋研究 API＋local-sim 控制面） | `127.0.0.1:8770` | `.venv/Scripts/python.exe -B -m catos.workspace_api`（換埠加 `--port 8771`） |
+| CatOS（介面＋研究 API＋local-sim 控制面） | `127.0.0.1:8770` | `.venv\Scripts\python.exe -B -m catos.workspace_api`（換埠加 `--port 8771`） |
 | 前端 Vite 開發伺服器（改前端時用，熱更新，代理到 8770） | `127.0.0.1:8890` | `npm --prefix frontend/cat-os-vite run dev` |
 | 整合測試隔離埠 | `18870`／`18890` | 由 `frontend/cat-os-vite/tests/simulation_integration_test.mjs` 自行啟停，不碰 8770／8890 |
 
@@ -161,7 +167,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 1. 登入 OKX 網頁，切到「模擬交易」，在 API 管理裡建立一把新的 API 金鑰。
 2. 權限勾「讀取」和「交易」，**不要勾「提幣」**。密碼（passphrase）自己設一組記下來。
 3. 在模擬交易的設定裡，持倉模式選「單向持倉」，帳戶模式選「單幣種保證金」。四大策略組合只接受這個模式；只跑單幣 Bot 時，「跨幣種保證金」也可以。
-4. 在 `C:\Users\<你的帳號>\.catos\` 建立 `okx-demo.json`（資料夾不存在就自己建），內容照下面填，存成 UTF-8：
+4. 在 `%USERPROFILE%\.catos\` 建立 `okx-demo.json`（資料夾不存在就自己建），內容照下面填，存成 UTF-8（若用記事本存檔，存檔類型請選「所有檔案」，避免變成 `okx-demo.json.txt`）：
 
 ```json
 {"api_key": "金鑰", "secret": "密鑰", "passphrase": "你設的密碼"}

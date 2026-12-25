@@ -62,7 +62,7 @@ class V2ShadowSignalProvider:
     def _dataset(self) -> V2Dataset:
         signature = archive_signature(self.data_dir)
         if self._v2_ds is None or signature != self._signature:
-            # load_v2_dataset falls back to other archives on this machine; a missing archive must stay missing.
+            # Require self.data_dir itself; never silently fall back to env var or repo data/.
             if not (self.data_dir / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
                 raise RuntimeError(f"archive missing: {self.data_dir}")
             self._v2_ds = load_v2_dataset(self.data_dir)
