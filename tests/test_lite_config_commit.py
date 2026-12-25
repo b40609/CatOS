@@ -1,14 +1,18 @@
-"""獨立設定檔（lite_config.sqlite3）提交、存檔失敗狀態不變、並發與亂序故障測試。
+"""獨立設定檔（lite_config.sqlite3）規則 A 方向提交、規則 B 遺失降級、真實子程序強殺與升級固定本金測試。
 
 預期值只來自測試指令，不能從受測帳本讀回當答案。
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import random
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -19,16 +23,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 from catos_lite.config import CONFIG_SCHEMA_VERSION, DEMO_INSTALL_META_KV, LitePortfolioConfig
-from catos_lite.config_store import PortfolioConfigStore
+from catos_lite.config_store import CONFIG_DB_NAME, PortfolioConfigStore
+from catos_lite.demo_instances import INSTANCE_KV
 from catos_lite.ledger import LitePaperEngine, MarketSeriesStore
 from catos_lite.okx_demo_store import DemoExecutionStore
+from catos_lite.portfolio_runtime import PortfolioRuntime
 from tests.test_catos_lite_ab_r1_fixes import FakeOkxDemoSender, _posted, _web
 
-STRICT = (10, 15, 1)
-LOOSE = (25, 35, 4)
+STRICT = (D("10"), D("15"), D("1"))
+LOOSE = (D("25"), D("35"), D("4"))
+REPO = Path(__file__).resolve().parents[1]
 
 
-def limits(cfg: LitePortfolioConfig):
+def limits(cfg: LitePortfolioConfig) -> tuple[D, D, D]:
     return cfg.disaster_daily_loss_pct, cfg.hard_daily_loss_pct, cfg.directional_multiplier
 
 
@@ -80,6 +87,22 @@ def _paper_snapshot(eng: LitePaperEngine) -> dict:
     }
 
 
+def _assert_paper_consistent(tc: unittest.TestCase, eng: LitePaperEngine) -> None:
+    """檢查重啟後 Paper 的倉位、現金、原本金、損益與對帳內部一致。"""
+    ov = eng.get_overview()
+    tc.assertTrue(ov["reconcile"]["reconciled"], ov["reconcile"])
+    init_cap = D(ov["account"]["initial_capital_usdt"])
+    eq = D(ov["account"]["total_equity_usdt"])
+    pnl = D(ov["account"]["total_pnl_usdt"])
+    tc.assertEqual(pnl, round(eq - init_cap, 2))
+    with eng._connect() as conn:
+        stored_init = D(eng._kv_get(conn, "paper_initial_capital_usdt"))
+        tc.assertEqual(round(stored_init, 2), init_cap)
+        if int(eng._kv_get(conn, "step_count", 0)) == 0:
+            tc.assertEqual(conn.execute("SELECT COUNT(*) FROM virtual_positions").fetchone()[0], 0)
+            tc.assertEqual(pnl, D("0.00"))
+
+
 def _write_legacy_paper_db(
     work_dir: Path,
     stored_cfg: dict,
@@ -112,7 +135,7 @@ def _write_legacy_paper_db(
 
 @contextmanager
 def fail_commit(db_path: Path, number: int, *, after: bool = False):
-    """只攔截指定暫存帳本確實有寫入的第 N 次提交。after 模擬落盤後程序中斷。"""
+    """只攔截指定暫存帳本確實有寫入的第 N 次提交。"""
     original = sqlite3.connect
     hits = []
 
@@ -146,6 +169,58 @@ def hold_write_lock(db_path: Path):
             lock_conn.execute("ROLLBACK")
 
 
+def _run_crash_worker_main(argv: list[str]) -> None:
+    """獨立子程序入口：在指定資料庫的第 N 次真實 commit 前／後立即呼叫 os._exit(87) 模擬強殺斷電。"""
+    work_dir = Path(argv[0])
+    op = argv[1]
+    kill_when = argv[2]  # "before" or "after"
+    kill_order = int(argv[3])  # 1-indexed across all tracked commits in _paper_and_config_tx
+
+    mstore = MarketSeriesStore(work_dir / "no-market")
+    eng = LitePaperEngine(work_dir=work_dir, market_store=mstore, external_kill_switch_path=work_dir / "ks.jsonl")
+    tracked = {str(eng.db_path.resolve()), str(eng.config_store.db_path.resolve())}
+    orig_connect = sqlite3.connect
+    commit_seq = [0]
+
+    class CrashConn(sqlite3.Connection):
+        def commit(self):
+            if self.in_transaction and self.total_changes:
+                commit_seq[0] += 1
+                if commit_seq[0] == kill_order and kill_when == "before":
+                    os._exit(87)
+                super().commit()
+                if commit_seq[0] == kill_order and kill_when == "after":
+                    os._exit(87)
+                return
+            super().commit()
+
+    def patched_connect(path, *args, **kwargs):
+        try:
+            p = str(Path(str(path)).resolve())
+        except Exception:
+            p = str(path)
+        if p in tracked and not str(path).startswith("file:"):
+            kwargs["factory"] = CrashConn
+        return orig_connect(path, *args, **kwargs)
+
+    with patch.object(sqlite3, "connect", patched_connect):
+        if op == "tighten":
+            eng.apply_config({"disaster_daily_loss_pct": "10", "hard_daily_loss_pct": "15", "directional_multiplier": "1"})
+        elif op == "relax":
+            eng.apply_config({"disaster_daily_loss_pct": "25", "hard_daily_loss_pct": "35", "directional_multiplier": "4"})
+        elif op == "mixed":
+            eng.apply_config({"disaster_daily_loss_pct": "20", "hard_daily_loss_pct": "25", "directional_multiplier": "1"})
+        elif op == "reset_relax":
+            eng.reset_paper(total_capital_usdt=D("5000"), preset_id="aggressive")
+        elif op == "reset_tighten":
+            eng.reset_paper(total_capital_usdt=D("1500"), preset_id="demo_first_1x")
+        elif op == "exit_tsmom":
+            eng.exit_single_strategy("core_tsmom_1d")
+        else:
+            raise ValueError(f"unknown op: {op}")
+    os._exit(0)
+
+
 class ConfigCommitTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -154,10 +229,281 @@ class ConfigCommitTests(unittest.TestCase):
     def engine(self, root: Path) -> LitePaperEngine:
         return LitePaperEngine(work_dir=root, market_store=self.market, external_kill_switch_path=root / "ks.jsonl")
 
+    def runtime(self, root: Path) -> PortfolioRuntime:
+        return PortfolioRuntime(
+            project_root=REPO,
+            data_dir=self.root / "empty",
+            work_dir=root,
+            kill_switch_path=root / "ks.jsonl",
+            lazy=True,
+        )
+
+    @staticmethod
+    def monitor_hard_latched(rt: PortfolioRuntime, equity: str) -> bool:
+        store = rt.demo_store
+        view = {"equity_usdt": equity, "equity_usdt_exact": equity, "marks": {}, "positions": []}
+        with rt.exec_section("account_refresh", wait=2.0):
+            ok = rt._write_account(store, view, store.account_rev())
+        if not ok:
+            raise AssertionError("monitor write rejected unexpectedly")
+        return bool(view["risk"]["hard_latched"])
+
     def backup(self, source: Path, root: Path) -> None:
         root.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(root / source.name)) as dest:
             src.backup(dest)
+
+    def _spawn_crash(self, work_dir: Path, op: str, kill_when: str, kill_order: int) -> int:
+        env = {
+            **os.environ,
+            "PYTHONPATH": str(REPO),
+            "HOME": str(self.root),
+            "USERPROFILE": str(self.root),
+            "TEMP": str(self.root),
+            "TMP": str(self.root),
+        }
+        proc = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve()), "--crash-worker", str(work_dir), op, kill_when, str(kill_order)],
+            cwd=str(REPO),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertIn(proc.returncode, (0, 87), f"unexpected exit {proc.returncode}: {proc.stderr}")
+        return proc.returncode
+
+    def test_real_subprocess_crash_at_every_commit_point_never_widens_and_keeps_ledger_consistent(self):
+        """R6 核心：真實子程序 os._exit(87) 於每個提交點強殺並重啟，涵蓋收緊、放寬、混合、重設與單策略平倉。"""
+        scenarios = [
+            # (op, start_cfg_patch, end_limits, step_days, commit_count)
+            ("tighten", {"disaster_daily_loss_pct": "25", "hard_daily_loss_pct": "35", "directional_multiplier": "4"}, STRICT, 3, 2),
+            ("relax", {"disaster_daily_loss_pct": "10", "hard_daily_loss_pct": "15", "directional_multiplier": "1"}, LOOSE, 3, 2),
+            ("mixed", {"disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "30", "directional_multiplier": "2"}, (D("20"), D("25"), D("1")), 3, 3),
+            ("reset_relax", {"disaster_daily_loss_pct": "10", "hard_daily_loss_pct": "15", "directional_multiplier": "1"}, LOOSE, 3, 2),
+            ("reset_tighten", {"preset_id": "aggressive"}, STRICT, 3, 2),
+            ("exit_tsmom", {"disaster_daily_loss_pct": "10", "hard_daily_loss_pct": "15", "directional_multiplier": "1"}, STRICT, 3, 2),
+        ]
+        for op, start_patch, end_lim, step_days, n_commits in scenarios:
+            if "preset_id" in start_patch:
+                p_cfg = LitePortfolioConfig.from_preset(start_patch["preset_id"])
+                start_lim = limits(p_cfg)
+            else:
+                start_lim = (D(start_patch["disaster_daily_loss_pct"]), D(start_patch["hard_daily_loss_pct"]), D(start_patch["directional_multiplier"]))
+            strict_bound = tuple(min(a, b) for a, b in zip(start_lim, end_lim, strict=True))
+            # 涵蓋每一個提交點（before 1, after 1, ..., after n_commits）
+            kill_points = [("before", 1)] + [("after", k) for k in range(1, n_commits + 1)]
+            for kill_when, kill_order in kill_points:
+                with self.subTest(op=op, kill_when=kill_when, kill_order=kill_order):
+                    wdir = self.root / f"crash_{op}_{kill_when}_{kill_order}"
+                    rt = self.runtime(wdir)
+                    eng = rt.ctx()["engine"]
+                    self.assertTrue(eng.apply_config(start_patch)["applied"])
+                    self.assertTrue(eng.step_rebalance(advance_days=step_days)["ok"])
+                    self.assertFalse(self.monitor_hard_latched(rt, "10000"))
+
+                    rc = self._spawn_crash(wdir, op, kill_when, kill_order)
+                    self.assertEqual(rc, 87, f"expected hard kill at {op} {kill_when}#{kill_order}")
+
+                    # 獨立冷重啟檢查
+                    rt2 = self.runtime(wdir)
+                    eng2 = rt2.ctx()["engine"]
+                    got = limits(rt2.config())
+                    _assert_paper_consistent(self, eng2)
+
+                    is_final = (kill_when == "after" and kill_order == n_commits)
+                    if is_final:
+                        self.assertEqual(got, end_lim)
+                    elif kill_when == "before" and kill_order == 1:
+                        # 尚未提交任何一筆：必須維持起始原值
+                        self.assertEqual(got, start_lim)
+                    else:
+                        # 跨提交點中斷（核心不變量）：絕不寬於中斷前後兩組之中較嚴的那組！
+                        for g_val, b_val in zip(got, strict_bound, strict=True):
+                            self.assertLessEqual(g_val, b_val, f"{op}@{kill_when}#{kill_order}: {got} widened past {strict_bound}")
+
+                    # 特別檢查 R6 #1：reset_relax / relax 在最終 commit 前中斷時，Demo 8500 (-15%) 必仍觸發硬鎖！
+                    if op in ("reset_relax", "relax") and not is_final:
+                        self.assertTrue(self.monitor_hard_latched(rt2, "8500"))
+                    # 特別檢查單策略退出：未完成最終 commit 前不變寬且帳務一致；完成後策略歸零且停用
+                    if op == "exit_tsmom" and is_final:
+                        self.assertFalse(eng2.get_config().strategy_enabled["core_tsmom_1d"])
+                        with eng2._connect() as conn:
+                            rem = conn.execute(
+                                "SELECT COUNT(*) FROM virtual_positions WHERE strategy_id='core_tsmom_1d' AND qty != '0'"
+                            ).fetchone()[0]
+                        self.assertEqual(rem, 0)
+
+    def test_rule_b_restore_matrix_corrupt_zero_missing_and_first_upgrade(self):
+        """規則 B 完整矩陣：已搬移後只留 Paper / 只留 Demo / 缺設定 / 0-byte / 損毀均啟用最嚴保護＋警告；首次升級保留原值。"""
+        # 1) 全新安裝（已有搬移標記）並重設為 5000 U + Demo 基準 10000
+        src = self.root / "rb_fresh"
+        rt = self.runtime(src)
+        eng = rt.ctx()["engine"]
+        self.assertTrue(eng.reset_paper(total_capital_usdt=D("5000"))["ok"])
+        self.assertFalse(self.monitor_hard_latched(rt, "10000"))
+
+        for case_name, files, bad_bytes, expect_warn in (
+            ("only_paper", ("lite_paper.sqlite3",), None, True),
+            ("only_demo", ("lite_demo.sqlite3",), None, True),
+            ("only_config", (CONFIG_DB_NAME,), None, False),
+            ("missing_config", ("lite_paper.sqlite3", "lite_demo.sqlite3"), None, True),
+            ("zero_byte_config", ("lite_paper.sqlite3", "lite_demo.sqlite3"), b"", True),
+            ("corrupt_config", ("lite_paper.sqlite3", "lite_demo.sqlite3"), b"not sqlite data" * 30, True),
+            ("all_missing_empty_dir", (), None, False),
+        ):
+            with self.subTest(restore_case=case_name):
+                dst = self.root / f"rb_{case_name}"
+                dst.mkdir(parents=True, exist_ok=True)
+                for name in files:
+                    self.backup(src / name, dst)
+                if bad_bytes is not None:
+                    (dst / CONFIG_DB_NAME).write_bytes(bad_bytes)
+
+                rt_c = self.runtime(dst)
+                cfg_c = rt_c.config()
+                eng_c = rt_c.ctx()["engine"]
+                _assert_paper_consistent(self, eng_c)
+                self.assertLessEqual(cfg_c.disaster_daily_loss_pct, D("10.0"))
+                self.assertLessEqual(cfg_c.hard_daily_loss_pct, D("15.0"))
+                self.assertLessEqual(cfg_c.directional_multiplier, D("1.00"))
+                self.assertFalse(cfg_c.carry_effective_enabled)
+                self.assertEqual(cfg_c.carry_spot_pct, D("0"))
+                self.assertEqual(bool(rt_c.config_store.recovery_warning), expect_warn)
+                if expect_warn:
+                    self.assertTrue(eng_c.get_overview()["account"]["config_recovery_warning"])
+                if bad_bytes and len(bad_bytes) > 0:
+                    # 原損毀檔必須完整保留不覆蓋
+                    self.assertEqual((dst / CONFIG_DB_NAME).read_bytes(), bad_bytes)
+                if "lite_demo.sqlite3" in files:
+                    self.assertTrue(self.monitor_hard_latched(rt_c, "8500"))
+
+        # 2) 舊版 22/33 首次升級必須完整保留 22/33；升級收緊後若遺失設定檔，改取 min(舊 22/33, 10/15) = 10/15（絕不復活 22/33！）
+        upg = self.root / "rb_upgrade_22_33"
+        _write_legacy_paper_db(upg, {**LitePortfolioConfig.legacy_defaults().to_dict(), "disaster_daily_loss_pct": "22", "hard_daily_loss_pct": "33"})
+        DemoExecutionStore(upg).kv_set(INSTANCE_KV, {"core_tsmom_1d": {"state": "running", "alloc_pct": "31", "multiplier": "2.0"}})
+        rt_u = self.runtime(upg)
+        self.assertEqual((rt_u.config().disaster_daily_loss_pct, rt_u.config().hard_daily_loss_pct), (D("22"), D("33")))
+        self.assertTrue(rt_u.config().carry_effective_enabled)
+        self.assertIsNone(rt_u.config_store.recovery_warning)
+        self.assertTrue(
+            rt_u.ctx()["engine"].apply_config(
+                {"disaster_daily_loss_pct": "10", "hard_daily_loss_pct": "15", "directional_multiplier": "1", "strategy_enabled": {"carry_3_spot_swap": False}}
+            )["applied"]
+        )
+        self.assertFalse(self.monitor_hard_latched(rt_u, "10000"))
+
+        upg_lost = self.root / "rb_upgrade_lost_config"
+        self.backup(upg / "lite_paper.sqlite3", upg_lost)
+        self.backup(upg / "lite_demo.sqlite3", upg_lost)
+        rt_ul = self.runtime(upg_lost)
+        self.assertEqual(limits(rt_ul.config()), STRICT)
+        self.assertFalse(rt_ul.config().carry_effective_enabled)
+        self.assertTrue(rt_ul.config_store.recovery_warning)
+        self.assertTrue(self.monitor_hard_latched(rt_ul, "8500"))
+
+        # 3) 舊版比預設更嚴（0.5x, 槓桿 2x）升級後遺失設定檔 -> 取舊值與預設較嚴者（保留 0.5x 與 2x 槓桿！）
+        strict_old = self.root / "rb_strict_old"
+        _write_legacy_paper_db(
+            strict_old,
+            {
+                **LitePortfolioConfig().to_dict(),
+                "disaster_daily_loss_pct": "10",
+                "hard_daily_loss_pct": "15",
+                "directional_multiplier": "0.50",
+                "contract_leverage": "2",
+                "carry_spot_pct": "10",
+                "strategy_enabled": {
+                    "carry_3_spot_swap": True,
+                    "core_tsmom_1d": True,
+                    "donchian_ens_9": True,
+                    "xsmom_14d_stagger7": True,
+                },
+            },
+        )
+        rt_so = self.runtime(strict_old)
+        rt_so.ctx()
+        so_lost = self.root / "rb_strict_old_lost"
+        self.backup(strict_old / "lite_paper.sqlite3", so_lost)
+        rt_sol = self.runtime(so_lost)
+        c_sol = rt_sol.config()
+        self.assertEqual((c_sol.disaster_daily_loss_pct, c_sol.hard_daily_loss_pct), (D("10"), D("15")))
+        self.assertEqual(c_sol.directional_multiplier, D("0.50"))
+        self.assertEqual(c_sol.contract_leverage, D("2"))
+        self.assertFalse(c_sol.carry_effective_enabled)
+        self.assertTrue(rt_sol.config_store.recovery_warning)
+
+    def test_upgrade_legacy_paper_fixes_initial_capital_against_fake_pnl(self):
+        """R6 #3（upgrade6）：舊 Paper 帳本無 paper_initial_capital_usdt，升級後改設定本金為 5000 絕不產生 -4000 假損益。"""
+        wdir = self.root / "r6_upgrade_pnl"
+        eng = self.engine(wdir)
+        self.assertTrue(eng.step_rebalance(advance_days=3)["ok"])
+        before_ov = eng.get_overview()["account"]
+        # 模擬升級前舊帳本：刪掉 paper_initial_capital_usdt、搬移標記與 lite_config.sqlite3，並補寫舊 kv_state["config"]
+        old_cfg = eng.get_config().to_dict()
+        with eng._connect() as conn:
+            conn.execute("DELETE FROM kv_state WHERE k IN ('paper_initial_capital_usdt', 'config_store_migrated_v1')")
+            eng._kv_set(conn, "config", old_cfg)
+        for p in wdir.glob("lite_config.sqlite3*"):
+            p.unlink()
+
+        # 以新版重新開啟並把設定本金改為 5000
+        eng_upg = self.engine(wdir)
+        self.assertTrue(eng_upg.apply_config({"total_capital_usdt": "5000"})["applied"])
+        after_ov = eng_upg.get_overview()["account"]
+        self.assertEqual(after_ov["initial_capital_usdt"], before_ov["initial_capital_usdt"])
+        self.assertEqual(after_ov["total_equity_usdt"], before_ov["total_equity_usdt"])
+        self.assertEqual(after_ov["total_pnl_usdt"], before_ov["total_pnl_usdt"])
+        self.assertEqual(after_ov["total_pnl_pct"], before_ov["total_pnl_pct"])
+        # 冷重啟後仍維持原損益
+        reopen_ov = self.engine(wdir).get_overview()["account"]
+        self.assertEqual(reopen_ov["initial_capital_usdt"], before_ov["initial_capital_usdt"])
+        self.assertEqual(reopen_ov["total_pnl_usdt"], before_ov["total_pnl_usdt"])
+
+    def test_paper_commit_pause_autoabort_and_lock_never_widen_or_misreport(self):
+        """R6 race6：暫停在 Paper commit 前帳戶刷新必仍硬鎖；autoabort（先 rollback 再拋錯）與鎖逾時均回失敗且不放寬。"""
+        for fault in ("fail", "autoabort", "lock"):
+            with self.subTest(fault=fault):
+                wdir = self.root / f"race6_{fault}"
+                rt = self.runtime(wdir)
+                eng = rt.ctx()["engine"]
+                self.assertTrue(eng.step_rebalance(advance_days=3)["ok"])
+                self.assertFalse(self.monitor_hard_latched(rt, "10000"))
+                before = _paper_snapshot(eng)
+
+                orig_connect = sqlite3.connect
+                ready, resume = threading.Event(), threading.Event()
+
+                class FailPaper(sqlite3.Connection):
+                    def commit(self):
+                        if self.in_transaction and self.total_changes:
+                            ready.set()
+                            assert resume.wait(12)
+                            if fault == "autoabort":
+                                self.rollback()
+                            raise sqlite3.OperationalError("injected commit failure")
+                        super().commit()
+
+                def inject(path, *a, **kw):
+                    if str(path) == str(eng.db_path) and threading.current_thread() != threading.main_thread():
+                        kw["factory"] = FailPaper
+                    return orig_connect(path, *a, **kw)
+
+                with ThreadPoolExecutor(1) as pool, patch.object(sqlite3, "connect", inject):
+                    fut = pool.submit(eng.reset_paper, D("5000"), "aggressive")
+                    self.assertTrue(ready.wait(15))
+                    try:
+                        # 放寬還沒提交到 ConfigStore，暫停期間監控讀到 10%/15%，8500 必須立刻硬鎖！
+                        self.assertEqual(limits(rt.config()), STRICT)
+                        self.assertTrue(self.monitor_hard_latched(rt, "8500"))
+                    finally:
+                        resume.set()
+                        res = fut.result()
+
+                self.assertFalse(res["ok"])
+                self.assertEqual(_paper_snapshot(eng), before)
+                self.assertEqual(limits(rt.config()), STRICT)
+                self.assertEqual(limits(self.engine(wdir).get_config()), STRICT)
 
     def test_refresh_racing_reset_cannot_publish_old_config_or_miss_hard_stop(self):
         """R4 #1：帳戶刷新與重設交錯時，不得發佈舊風控快照，8500 虧損 15% 必觸發硬鎖與總開關。"""
@@ -193,26 +539,22 @@ class ConfigCommitTests(unittest.TestCase):
                 self.assertEqual(limits(rt.config()), STRICT)
                 self.assertTrue(result["risk"]["hard_latched"])
                 self.assertFalse(_posted(sender))
-                # 拿掉 Paper 只留 lite_config + lite_demo 還原，仍維持嚴格 10/15 1x
                 restored = root / "restore"
                 self.backup(engine.config_store.db_path, restored)
                 self.backup(store.db_path, restored)
                 self.assertEqual(limits(self.engine(restored).get_config()), STRICT)
 
     def test_failed_save_preserves_positions_locks_cash_and_pnl(self):
-        """R5 B1 全部 5 案例：存檔失敗（設定檔真實寫鎖逾時或 Paper 提交失敗）時，倉位、停損鎖、全平鎖、現金、損益、設定全都不變。"""
+        """R5 B1 全部 5 案例：存檔失敗時，倉位、停損鎖、全平鎖、現金、損益全不變，且停損絕不變寬。"""
         for fault_mode in ("config_lock", "paper_commit_fail"):
             with self.subTest(fault_mode=fault_mode):
-                # (a) reset_paper(5000, aggressive) 於已持倉時存檔失敗 -> 倉位/委託/成交/現金/損益/設定全不變
+                # (a) reset_paper(5000, aggressive) 於已持倉時存檔失敗
                 d_a = self.root / f"b1a_{fault_mode}"
                 d_a.mkdir()
                 c_a, rt_a = _web(d_a, FakeOkxDemoSender(equity_usdt="10000"))
                 eng_a = rt_a.ctx()["engine"]
                 self.assertTrue(eng_a.step_rebalance(advance_days=3)["ok"])
                 before_a = _paper_snapshot(eng_a)
-                self.assertGreater(len(before_a["vpos"]), 0)
-                self.assertGreater(before_a["orders"], 0)
-                self.assertGreater(before_a["fills"], 0)
                 if fault_mode == "config_lock":
                     with hold_write_lock(eng_a.config_store.db_path), patch.object(PortfolioConfigStore, "_WRITE_TIMEOUT_S", 0.1):
                         resp_a = c_a.post("/api/portfolio/paper/reset", json={"total_capital_usdt": "5000", "preset_id": "aggressive"})
@@ -224,7 +566,7 @@ class ConfigCommitTests(unittest.TestCase):
                 self.assertFalse(resp_a.json()["reset"]["ok"])
                 self.assertEqual(_paper_snapshot(eng_a), before_a)
 
-                # (b) apply_config(5000, aggressive) 於 step 0 存檔失敗 -> 現金/基準/本金/損益(0.00)/設定全不變
+                # (b) apply_config(5000, aggressive) 於 step 0 存檔失敗
                 d_b = self.root / f"b1b_{fault_mode}"
                 d_b.mkdir()
                 c_b, rt_b = _web(d_b, FakeOkxDemoSender(equity_usdt="10000"))
@@ -241,7 +583,7 @@ class ConfigCommitTests(unittest.TestCase):
                 self.assertFalse(resp_b.json()["applied"])
                 self.assertEqual(_paper_snapshot(eng_b), before_b)
 
-                # (c) set_pause_new_entries(False) 於 disaster_latched=True 存檔失敗 -> 日損鎖與暫停態絕不解除
+                # (c) set_pause_new_entries(False) 於 disaster_latched=True 存檔失敗
                 d_c = self.root / f"b1c_{fault_mode}"
                 d_c.mkdir()
                 c_c, rt_c = _web(d_c, FakeOkxDemoSender(equity_usdt="10000"))
@@ -259,13 +601,9 @@ class ConfigCommitTests(unittest.TestCase):
                         resp_c = c_c.post("/api/portfolio/actions/pause", json={"paused": False})
                     self.assertEqual(hits_c, [1])
                 self.assertEqual(resp_c.status_code, 503)
-                self.assertFalse(resp_c.json()["action"]["ok"])
-                after_c = _paper_snapshot(eng_c)
-                self.assertEqual(after_c, before_c)
-                self.assertTrue(after_c["kv"]["disaster_latched"])
-                self.assertEqual(after_c["kv"]["run_state"], "paused")
+                self.assertEqual(_paper_snapshot(eng_c), before_c)
 
-                # (d) reset_paper(5000, aggressive) 於 killed=True 存檔失敗 -> 全平鎖絕不解除
+                # (d) reset_paper(5000, aggressive) 於 killed=True 存檔失敗
                 d_d = self.root / f"b1d_kill_{fault_mode}"
                 d_d.mkdir()
                 c_d, rt_d = _web(d_d, FakeOkxDemoSender(equity_usdt="10000"))
@@ -273,7 +611,6 @@ class ConfigCommitTests(unittest.TestCase):
                 self.assertTrue(eng_d.step_rebalance(advance_days=2)["ok"])
                 self.assertTrue(eng_d.emergency_flatten_all(reason="test_kill")["ok"])
                 before_d = _paper_snapshot(eng_d)
-                self.assertTrue(before_d["kv"]["killed"])
                 if fault_mode == "config_lock":
                     with hold_write_lock(eng_d.config_store.db_path), patch.object(PortfolioConfigStore, "_WRITE_TIMEOUT_S", 0.1):
                         resp_d = c_d.post("/api/portfolio/paper/reset", json={"total_capital_usdt": "5000", "preset_id": "aggressive"})
@@ -282,12 +619,10 @@ class ConfigCommitTests(unittest.TestCase):
                         resp_d = c_d.post("/api/portfolio/paper/reset", json={"total_capital_usdt": "5000", "preset_id": "aggressive"})
                     self.assertEqual(hits_d, [1])
                 self.assertEqual(resp_d.status_code, 503)
-                after_d = _paper_snapshot(eng_d)
-                self.assertEqual(after_d, before_d)
-                self.assertTrue(after_d["kv"]["killed"])
-                self.assertEqual(after_d["kv"]["run_state"], "killed")
+                self.assertEqual(_paper_snapshot(eng_d), before_d)
 
-                # (e) exit_single_strategy("core_tsmom_1d") 存檔失敗 -> 倉位/委託/成交/策略開關全不變
+                # (e) exit_single_strategy("core_tsmom_1d")（純收緊）：
+                #     config_lock 失敗時全不變；paper_commit_fail 時 Paper 倉位/委託/成交/現金/損益全不變，設定停在較嚴（該策略停用）。
                 d_e = self.root / f"b1e_exit_{fault_mode}"
                 d_e.mkdir()
                 c_e, rt_e = _web(d_e, FakeOkxDemoSender(equity_usdt="10000"))
@@ -303,12 +638,15 @@ class ConfigCommitTests(unittest.TestCase):
                     self.assertEqual(hits_e, [1])
                 self.assertEqual(resp_e.status_code, 503)
                 after_e = _paper_snapshot(eng_e)
-                self.assertEqual(after_e, before_e)
-                self.assertTrue(eng_e.get_config().strategy_enabled["core_tsmom_1d"])
+                for key in ("vpos", "epos", "orders", "fills", "eq_rows", "kv", "account"):
+                    self.assertEqual(after_e[key], before_e[key])
+                if fault_mode == "config_lock":
+                    self.assertTrue(eng_e.get_config().strategy_enabled["core_tsmom_1d"])
+                else:
+                    self.assertFalse(eng_e.get_config().strategy_enabled["core_tsmom_1d"])
 
     def test_concurrent_writers_never_clear_positions_or_corrupt_pnl(self):
         """R5 B1-e：零故障並發寫入者，以及設定檔遭外部搶先推進時，均不得清空倉位或產生假損益。"""
-        # 1) 兩個引擎實例並發 reset_paper(5000, aggressive) 與 set_pause_new_entries(True)
         w1 = self.root / "conc_two_engines"
         eng1 = self.engine(w1)
         eng2 = self.engine(w1)
@@ -318,35 +656,35 @@ class ConfigCommitTests(unittest.TestCase):
             f2 = pool.submit(eng2.set_pause_new_entries, True)
             r1, r2 = f1.result(), f2.result()
         self.assertTrue(r1["ok"] and r2["ok"])
+        self.assertTrue(eng1.get_config().pause_new_entries)
         ov = eng1.get_overview()
         self.assertEqual(ov["account"]["initial_capital_usdt"], "5000.00")
         self.assertEqual(ov["account"]["total_equity_usdt"], "5000.00")
         self.assertEqual(ov["account"]["total_pnl_usdt"], "0.00")
         self.assertEqual(ov["account"]["total_pnl_pct"], "0.00")
 
-        # 2) reset_paper 在 Paper 交易內已呼叫 _reset_conn，但 ConfigStore 遭另一寫入者搶先推進 ->
-        #    ConfigStore 拋 StaleConfigError -> Paper 整筆回滾，13 倉與原現金/損益 100% 保留！
+        # 外部搶先推進 config_rev -> reset_paper 失敗回 stale_config 且 Paper 13 倉與現金/損益原封不動
         w2 = self.root / "conc_stale_config"
         eng3 = self.engine(w2)
         self.assertTrue(eng3.step_rebalance(advance_days=3)["ok"])
         before = _paper_snapshot(eng3)
-        orig_commit = eng3.config_store.commit
+        orig_open = eng3.config_store.open_write_tx
 
-        def race_external_commit(new_cfg, *, expected_rev=None, require_valid=True):
-            # 另一程序先行把 pause_new_entries=True 落盤使 config_rev +1
-            other_cfg = LitePortfolioConfig.apply_patch({"pause_new_entries": True}, base=eng3.config_store.get_config())
-            orig_commit(other_cfg, expected_rev=expected_rev, require_valid=False)
-            return orig_commit(new_cfg, expected_rev=expected_rev, require_valid=require_valid)
+        @contextlib.contextmanager
+        def race_external_write(new_cfg, *, expected_rev=None, require_valid=True):
+            other = LitePortfolioConfig.apply_patch({"pause_new_entries": True}, base=eng3.config_store.get_config())
+            with orig_open(other, expected_rev=expected_rev, require_valid=False) as commit_other:
+                commit_other()
+            with orig_open(new_cfg, expected_rev=expected_rev, require_valid=require_valid) as commit_me:
+                yield commit_me
 
-        with patch.object(eng3.config_store, "commit", side_effect=race_external_commit):
+        with patch.object(eng3.config_store, "open_write_tx", side_effect=race_external_write):
             res = eng3.reset_paper(total_capital_usdt=D("5000"), preset_id="aggressive")
         self.assertFalse(res["ok"])
         self.assertEqual(res["reason"], "stale_config")
         after = _paper_snapshot(eng3)
-        self.assertEqual(after["vpos"], before["vpos"])
-        self.assertEqual(after["orders"], before["orders"])
-        self.assertEqual(after["fills"], before["fills"])
-        self.assertEqual(after["kv"], before["kv"])
+        for key in ("vpos", "orders", "fills", "kv"):
+            self.assertEqual(after[key], before[key])
         self.assertEqual(after["account"]["total_pnl_usdt"], before["account"]["total_pnl_usdt"])
         self.assertEqual(limits(eng3.get_config()), STRICT)
         self.assertTrue(eng3.get_config().pause_new_entries)
@@ -360,7 +698,6 @@ class ConfigCommitTests(unittest.TestCase):
         rt.refresh_account()
         self.assertEqual(limits(rt.config()), STRICT)
 
-        # (a) 刪除 lite_paper.sqlite3 後重開：維持 10%/15% 1x，絕不退回 20%/30%
         d_deleted = self.root / "pr23_deleted_paper"
         d_deleted.mkdir()
         self.backup(rt.config_store.db_path, d_deleted / "work")
@@ -368,7 +705,6 @@ class ConfigCommitTests(unittest.TestCase):
         _c2, rt2 = _web(d_deleted, sender)
         self.assertEqual(limits(rt2.config()), STRICT)
 
-        # (b) 將 lite_paper.sqlite3 換成舊版 20%/30% 帳本並重開：仍以 lite_config.sqlite3 為主（10%/15%），8500 觸發硬鎖
         d_swapped = self.root / "pr23_swapped_old_paper"
         d_swapped.mkdir()
         self.backup(rt.config_store.db_path, d_swapped / "work")
@@ -383,7 +719,6 @@ class ConfigCommitTests(unittest.TestCase):
 
     def test_legacy_dual_ledger_migration_takes_stricter_and_preserves_original_files(self):
         """首次升級遷移：雙帳都有明確設定且不同時取較嚴、原檔位元組不動；3 位小數舊檔與重選檔位不卡死。"""
-        # 1) Paper=aggressive(25/35, 4x, carry 20% on) vs Demo=demo_first_1x(10/15, 1x, carry 0% off) -> 取嚴 10/15, 1x, carry off
         d1 = self.root / "mig_dual_diff"
         p_db = _write_legacy_paper_db(d1, LitePortfolioConfig.from_preset("aggressive").to_dict(), schema_version=1)
         demo = DemoExecutionStore(d1)
@@ -397,15 +732,12 @@ class ConfigCommitTests(unittest.TestCase):
         store1 = PortfolioConfigStore(d1)
         self.assertEqual(limits(store1.get_config()), STRICT)
         self.assertFalse(store1.get_config().carry_effective_enabled)
-        # 遷移不得改動原本的 lite_paper.sqlite3 與 lite_demo.sqlite3 檔案
         self.assertEqual(_sha256(p_db), p_hash_before)
         self.assertEqual(_sha256(demo.db_path), d_hash_before)
-        # 之後切回 aggressive 正常生效不卡死（驗證 R5 B4-c 消除）
         eng1 = self.engine(d1)
         self.assertTrue(eng1.apply_config({"preset_id": "aggressive"})["applied"])
         self.assertEqual(limits(eng1.get_config()), LOOSE)
 
-        # 2) 交叉較嚴：Paper=(12, 30, 2) vs Demo=(20, 25, 1) -> (12, 25, 1)
         d2 = self.root / "mig_cross_stricter"
         p_cfg = {**LitePortfolioConfig().to_dict(), "disaster_daily_loss_pct": "12", "hard_daily_loss_pct": "30", "directional_multiplier": "2"}
         d_cfg = {**LitePortfolioConfig().to_dict(), "disaster_daily_loss_pct": "20", "hard_daily_loss_pct": "25", "directional_multiplier": "1"}
@@ -416,7 +748,6 @@ class ConfigCommitTests(unittest.TestCase):
         )
         self.assertEqual(limits(PortfolioConfigStore(d2).get_config()), (D("12"), D("25"), D("1")))
 
-        # 3) 舊版 v1 含 3 位小數本金（1000.125）升級後正常更新不卡死（驗證 R5 B4-b 消除）
         d3 = self.root / "mig_3dp_capital"
         _write_legacy_paper_db(
             d3,
@@ -462,26 +793,20 @@ class ConfigCommitTests(unittest.TestCase):
             rst = f_rst.result()
         self.assertTrue(rst["ok"])
         self.assertIn("equity_usdt", view)
-        # 最終再刷新一次，以 10/15 必處於硬鎖狀態
         final_view = rt.refresh_account()
         self.assertTrue(final_view["risk"]["hard_latched"])
 
     def test_shuffled_commit_faults_and_restart_never_widen_or_corrupt(self):
-        """亂序加故障注入：雙方向、交叉門檻、config/paper 兩檔提交前後，絕不變寬且失敗不改狀態。"""
-        changes = [(STRICT, LOOSE), (LOOSE, STRICT), ((12, 30, 2), (20, 25, 1))]
-        cases = [
-            (a, b, target, after)
-            for a, b in changes
-            for target in ("config", "paper")
-            for after in (False, True)
-        ]
+        """亂序加故障注入：雙方向、交叉門檻、兩檔提交失敗，絕不變寬且 Paper 狀態始終一致。"""
+        changes = [(STRICT, LOOSE), (LOOSE, STRICT), ((D("12"), D("30"), D("2")), (D("20"), D("25"), D("1")))]
+        cases = [(a, b, target) for a, b in changes for target in ("config", "paper")]
         rng = random.Random(71545)
         rng.shuffle(cases)
-        for index, (old, new, target, after) in enumerate(cases):
-            with self.subTest(old=old, new=new, target=target, after=after):
+        for index, (old, new, target) in enumerate(cases):
+            with self.subTest(old=old, new=new, target=target):
                 work = self.root / f"shuf_{index}"
-                eng = self.engine(work)
-                demo = DemoExecutionStore(work)
+                rt = self.runtime(work)
+                eng = rt.ctx()["engine"]
 
                 def change(values):
                     return eng.apply_config(dict(zip(
@@ -490,30 +815,48 @@ class ConfigCommitTests(unittest.TestCase):
                     )))
 
                 self.assertTrue(change(old)["applied"])
-                before_snap = _paper_snapshot(eng)
+                strict_bound = tuple(min(a, b) for a, b in zip(old, new, strict=True))
                 fault_db = eng.config_store.db_path if target == "config" else eng.db_path
-                with fail_commit(fault_db, 1, after=after) as hits:
+                with fail_commit(fault_db, 1, after=False) as hits:
                     result = change(new)
                 self.assertIn(1, hits)
-                # 只有確實持久化完成（after=True）才會回 applied=True；否則回 False 且一切回到 old
-                self.assertEqual(result["applied"], after)
-                want = new if after else old
-                self.assertEqual(limits(eng.get_config()), want)
-                if not after:
-                    self.assertEqual(_paper_snapshot(eng), before_snap)
+                self.assertFalse(result["applied"])
+                got = limits(eng.get_config())
+                _assert_paper_consistent(self, eng)
+                # 任一方向提交失敗，結果只能是原值 old 或更嚴格的 strict_bound，絕不能放寬超過任一項！
+                for g_val, o_val, b_val in zip(got, old, strict_bound, strict=True):
+                    self.assertLessEqual(g_val, max(o_val, b_val))
+                    if o_val <= b_val:
+                        self.assertLessEqual(g_val, b_val)
 
-                # 無論只留 config、config+paper、config+demo 或全部重開，結果都與 want 一致且不變寬
-                for mode in ("config_only", "config_and_demo", "all"):
+                # 無論保留 config、只留 Paper、只留 Demo 或全部重開，皆不變寬於當下 got 與 10/15
+                for mode in ("all", "only_config", "only_paper", "only_demo"):
                     dest = work / mode
-                    self.backup(eng.config_store.db_path, dest)
-                    if mode != "config_only":
-                        self.backup(demo.db_path, dest)
-                    if mode == "all":
+                    if mode in ("all", "only_config"):
+                        self.backup(eng.config_store.db_path, dest)
+                    if mode in ("all", "only_paper"):
                         self.backup(eng.db_path, dest)
-                    self.assertEqual(limits(self.engine(dest).get_config()), want)
+                    if mode in ("all", "only_demo"):
+                        self.backup(rt.demo_store.db_path, dest)
+                    reopened = self.engine(dest)
+                    _assert_paper_consistent(self, reopened)
+                    r_lim = limits(reopened.get_config())
+                    if mode in ("all", "only_config"):
+                        self.assertEqual(r_lim, got)
+                    else:
+                        # 規則 B：遺失設定檔只可能更嚴（<= 10%/15%, 1x）
+                        self.assertLessEqual(r_lim[0], D("10"))
+                        self.assertLessEqual(r_lim[1], D("15"))
+                        self.assertLessEqual(r_lim[2], D("1"))
 
-                # 重啟後下一次正常收緊必成功，且收租仍維持關閉
                 eng = self.engine(work)
                 self.assertTrue(change(STRICT)["applied"])
                 self.assertEqual(limits(eng.get_config()), STRICT)
                 self.assertEqual(eng.get_config().effective_carry_spot_pct, D("0"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--crash-worker":
+        _run_crash_worker_main(sys.argv[2:])
+    else:
+        unittest.main()

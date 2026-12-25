@@ -1082,15 +1082,23 @@ class DefaultMultiplierTests(unittest.TestCase):
         with self.assertRaises(LedgerInitError):
             LitePaperEngine(work_dir=w_p_stale_demo, market_store=mstore)
 
-        # lite_config.sqlite3 本身殘缺／版本不支援／檔案損毀 -> 必拋 LedgerInitError，絕不覆寫預設
+        # lite_config.sqlite3 本身殘缺／版本不支援（規則 B）：保留損毀原檔、程式照常啟動並啟用最嚴保護（<=10/15、收租關、低槓桿）＋警告
         w_cfg_bad = self.root / "r3_3_cfg_bad"
         LitePaperEngine(work_dir=w_cfg_bad, market_store=mstore)
-        self._overwrite_config_json(w_cfg_bad, d2)
-        with self.assertRaises(LedgerInitError):
-            LitePaperEngine(work_dir=w_cfg_bad, market_store=mstore)
-        self._overwrite_config_json(w_cfg_bad, d12_18, schema_version=3)
-        with self.assertRaises(LedgerInitError):
-            LitePaperEngine(work_dir=w_cfg_bad, market_store=mstore)
+        for label, bad_raw, bad_sv in (("missing_hard", d2, None), ("unsupported_v3", d12_18, 3)):
+            with self.subTest(degraded_config=label):
+                self._overwrite_config_json(w_cfg_bad, bad_raw, schema_version=bad_sv)
+                raw_before = (w_cfg_bad / "lite_config.sqlite3").read_bytes()
+                eng_deg = LitePaperEngine(work_dir=w_cfg_bad, market_store=mstore)
+                c_deg = eng_deg.get_config()
+                self.assertLessEqual(c_deg.disaster_daily_loss_pct, D("10.0"))
+                self.assertLessEqual(c_deg.hard_daily_loss_pct, D("15.0"))
+                self.assertFalse(c_deg.carry_effective_enabled)
+                self.assertEqual(c_deg.carry_spot_pct, D("0"))
+                self.assertTrue(eng_deg.config_store.recovery_warning)
+                self.assertEqual((w_cfg_bad / "lite_config.sqlite3").read_bytes(), raw_before)
+                # 損毀降級期間拒絕盲寫覆蓋原損毀檔
+                self.assertEqual(eng_deg.reset_paper(preset_id="aggressive")["reason"], "config_store_sync_failed")
 
     def test_r3_4_config_write_lock_blocks_config_mutation_and_keeps_single_source_consistent(self):
         """第三輪複核 #4：設定檔寫鎖期間所有設定寫入必回失敗（HTTP 503）且回滾 Paper，解鎖重試後兩邊完全一致。"""
@@ -1311,8 +1319,14 @@ class DefaultMultiplierTests(unittest.TestCase):
                     cdir = self.root / f"rand_corrupt_{seed}_{step}"
                     self._copy_sqlite_db(wdir / "lite_config.sqlite3", cdir / "lite_config.sqlite3")
                     self._overwrite_config_json(cdir, {"disaster_daily_loss_pct": "10"})
-                    with self.assertRaises(LedgerInitError):
-                        LitePaperEngine(work_dir=cdir, market_store=mstore)
+                    raw_corrupt = (cdir / "lite_config.sqlite3").read_bytes()
+                    eng_c = LitePaperEngine(work_dir=cdir, market_store=mstore)
+                    c_c = eng_c.get_config()
+                    self.assertLessEqual(c_c.disaster_daily_loss_pct, D("10.0"))
+                    self.assertLessEqual(c_c.hard_daily_loss_pct, D("15.0"))
+                    self.assertFalse(c_c.carry_effective_enabled)
+                    self.assertTrue(eng_c.config_store.recovery_warning)
+                    self.assertEqual((cdir / "lite_config.sqlite3").read_bytes(), raw_corrupt)
 
                 elif op == "restart_both":
                     rt = PortfolioRuntime(

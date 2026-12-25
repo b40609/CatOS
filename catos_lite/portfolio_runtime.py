@@ -25,8 +25,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from .config import DIRECTIONAL_STRATEGY_IDS
-from .config_store import PortfolioConfigStore
+from .config import CONFIG_SCHEMA_VERSION, DIRECTIONAL_STRATEGY_IDS
+from .config_store import CONFIG_MIGRATED_MARKER, PortfolioConfigStore
 from .demo_instances import (
     ACCOUNT_KV,
     DAEMON_STATUS_KV,
@@ -228,6 +228,13 @@ class PortfolioRuntime:
                     config_store=c_store,
                 )
                 d_store = DemoExecutionStore(self.work_dir)
+                if d_store.kv_get(CONFIG_MIGRATED_MARKER) is None:
+                    d_store.kv_set(
+                        CONFIG_MIGRATED_MARKER,
+                        {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")},
+                    )
+                if c_store.recovery_warning:
+                    d_store.log_event("warn", c_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
                 built = {
                     "market_store": m_store,
@@ -363,8 +370,10 @@ class PortfolioRuntime:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
                 view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
         if other_errors:
-            view["config_warnings"] = other_errors
+            view["config_warnings"] = list(other_errors)
             view["new_exposure_blocked"] = True
+        if self.config_store.recovery_warning:
+            view["config_warnings"] = [*view.get("config_warnings", []), self.config_store.recovery_warning]
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})

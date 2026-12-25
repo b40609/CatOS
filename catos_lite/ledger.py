@@ -25,16 +25,19 @@ from typing import Any
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
+    CONFIG_SCHEMA_VERSION,
     PRESET_PROFILES,
     STRATEGY_IDS,
     STRATEGY_LABELS,
     LitePortfolioConfig,
 )
 from .config_store import (
+    CONFIG_MIGRATED_MARKER,
     ConfigSyncError as ConfigSyncError,
     LedgerInitError as LedgerInitError,
     PortfolioConfigStore,
     StaleConfigError as StaleConfigError,
+    classify_config_change,
 )
 from .reconciler import is_kill_switch_engaged
 from .risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -393,40 +396,74 @@ class LitePaperEngine:
 
     @contextmanager
     def _paper_and_config_tx(self):
-        """Serialize Paper + ConfigStore writes with a single lock order: Paper then ConfigStore.
-
-        - If ConfigStore commit fails (lock / I/O / stale rev): Paper rolls back cleanly; positions,
-          daily-loss / kill latches, cash, PnL and config remain completely unchanged.
-        - If Paper commit fails before persisting (``conn.in_transaction`` is still True): Paper
-          rolls back and ConfigStore is compensated back to ``old_cfg`` via monotonic CAS.
+        """Rule A direction-safe commit order under one lock order (Paper -> ConfigStore):
+          - Tighten only: commit ConfigStore first, then Paper.
+          - Relax / neutral: acquire & stage ConfigStore first, commit Paper, finally commit ConfigStore.
+          - Mixed: commit per-field stricter guard -> commit Paper -> commit final relax.
         """
-        with self._connect() as conn:
-            conn.execute("PRAGMA synchronous=FULL")
-            conn.execute("BEGIN IMMEDIATE")
-            old_cfg, base_rev = self.config_store.load()
-            pending: list[tuple[LitePortfolioConfig, bool]] = []
+        try:
+            with self._connect() as conn:
+                conn.execute("PRAGMA synchronous=FULL")
+                conn.execute("BEGIN IMMEDIATE")
+                old_cfg, base_rev = self.config_store.load()
+                pending: list[tuple[LitePortfolioConfig, bool]] = []
 
-            def stage(cfg: LitePortfolioConfig, *, require_valid: bool = True) -> None:
-                pending.append((cfg, require_valid))
+                def stage(cfg: LitePortfolioConfig, *, require_valid: bool = True) -> None:
+                    pending.append((cfg, require_valid))
 
-            yield conn, old_cfg, base_rev, stage
-            if not pending:
-                return
-            new_cfg, require_valid = pending[-1]
-            new_rev = self.config_store.commit(new_cfg, expected_rev=base_rev, require_valid=require_valid)
-            try:
-                conn.commit()
-            except sqlite3.Error as exc:
-                if conn.in_transaction:
-                    conn.rollback()
-                    self.config_store.rollback_commit(old_cfg, expected_rev=new_rev)
-                    raise ConfigSyncError(f"Paper 帳本提交失敗，已還原設定（{exc}）。") from exc
+                yield conn, old_cfg, base_rev, stage
+                if not pending:
+                    return
+                new_cfg, require_valid = pending[-1]
+                if require_valid:
+                    errors = new_cfg.validate()
+                    if errors:
+                        raise ValueError("組合設定無效：" + "；".join(errors))
+                has_tighten, has_relax, guard_cfg = classify_config_change(old_cfg, new_cfg)
+                if has_tighten and has_relax:
+                    with self.config_store.open_write_tx(guard_cfg, expected_rev=base_rev, require_valid=False) as commit_guard:
+                        guard_rev = commit_guard()
+                    conn.commit()
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=guard_rev, require_valid=require_valid) as commit_final:
+                        commit_final()
+                elif has_tighten:
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=base_rev, require_valid=require_valid) as commit_cfg:
+                        commit_cfg()
+                        conn.commit()
+                else:
+                    with self.config_store.open_write_tx(new_cfg, expected_rev=base_rev, require_valid=require_valid) as commit_cfg:
+                        conn.commit()
+                        commit_cfg()
+        except (ConfigSyncError, StaleConfigError):
+            raise
+        except sqlite3.Error as exc:
+            raise ConfigSyncError(f"帳本寫入失敗（{exc}），請重試。") from exc
 
     def get_config_rev(self) -> int:
         return self.config_store.get_rev()
 
     def _load_config(self, _conn: sqlite3.Connection | None = None) -> LitePortfolioConfig:
         return self.config_store.get_config()
+
+    def _resolve_legacy_initial_capital(self, conn: sqlite3.Connection) -> Decimal:
+        """Fix original Paper initial capital on upgrade so future capital-config patches never fake PnL."""
+        raw_cfg = self._kv_get(conn, "config")
+        if isinstance(raw_cfg, dict) and raw_cfg.get("total_capital_usdt") is not None:
+            try:
+                val = D(str(raw_cfg["total_capital_usdt"]))
+                if val > ZERO:
+                    return val
+            except Exception:
+                pass
+        first_eq = conn.execute("SELECT total_equity FROM equity_curve ORDER BY id ASC LIMIT 1").fetchone()
+        if first_eq is not None:
+            try:
+                val = D(str(first_eq["total_equity"]))
+                if val > ZERO:
+                    return val
+            except Exception:
+                pass
+        return self.config_store.get_config().total_capital_usdt
 
     def _ensure_initialized(self) -> None:
         with self._connect() as conn:
@@ -436,6 +473,12 @@ class LitePaperEngine:
                     c = D(self._kv_get(conn, "carry_cash_usdt", "0"))
                     d = D(self._kv_get(conn, "directional_cash_usdt", "1000"))
                     self._kv_set(conn, "usdt_cash_usdt", str(c + d))
+                if self._kv_get(conn, "paper_initial_capital_usdt") is None:
+                    self._kv_set(conn, "paper_initial_capital_usdt", str(self._resolve_legacy_initial_capital(conn)))
+                if self._kv_get(conn, CONFIG_MIGRATED_MARKER) is None:
+                    self._kv_set(conn, CONFIG_MIGRATED_MARKER, {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": _now_utc_iso()})
+                if self.config_store.recovery_warning:
+                    self._log_event(conn, "warn", "config", self.config_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
                 rec = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec)
                 self._log_event(
@@ -447,6 +490,8 @@ class LitePaperEngine:
                 )
                 return
             self._reset_conn(conn, self.config_store.get_config())
+            if self.config_store.recovery_warning:
+                self._log_event(conn, "warn", "config", self.config_store.recovery_warning, {"kind": "config_recovery_strict_fallback"})
 
     def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
         for tbl in (
@@ -465,6 +510,7 @@ class LitePaperEngine:
         usdt_cash = cfg.total_capital_usdt - reserve_cash
 
         self._kv_set(conn, "initialized", True)
+        self._kv_set(conn, CONFIG_MIGRATED_MARKER, {"schema_version": CONFIG_SCHEMA_VERSION, "migrated_at": _now_utc_iso()})
         self._kv_set(conn, "bar_index", start_idx)
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
@@ -1664,6 +1710,7 @@ class LitePaperEngine:
                     "single_coin_dir_cap_pct": str(cfg.single_coin_dir_cap_pct),
                     "config_valid": len(cfg_errors) == 0,
                     "config_errors": cfg_errors,
+                    "config_recovery_warning": self.config_store.recovery_warning,
                 },
                 "pools": {
                     "carry_spot_pct": str(cfg.effective_carry_spot_pct),
