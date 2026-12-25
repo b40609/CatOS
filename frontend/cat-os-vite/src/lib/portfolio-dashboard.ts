@@ -59,6 +59,15 @@ export function fmtPct(value: number | null, opts: { sign?: boolean; digits?: nu
   return `${sign}${normalized.toFixed(digits)}%`;
 }
 
+/** 停損門檻統一格式：保留有效小數位並去尾零（如 10 -> 10%、10.25 -> 10.25%、15.45 -> 15.45%），全站跨卡片同口徑。 */
+export function fmtLimitPct(value: number | null): string | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  const fixed = Math.abs(value).toFixed(4).replace(/\.?0+$/, '');
+  const normalized = fixed === '' || fixed === '-0' ? '0' : fixed;
+  const sign = value < 0 && normalized !== '0' ? '-' : '';
+  return `${sign}${normalized}%`;
+}
+
 /** 依價格位階智慧格式化（避免 16 位浮點炸版，低價幣仍保留足夠精度） */
 export function fmtPrice(value: string | number | null | undefined): string | null {
   const n = typeof value === 'number' ? finite(value) : num(value);
@@ -414,6 +423,13 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
   }
 
   if (data.hard_latched) {
+    const openCnt = Math.max(
+      fig.openPositionCount,
+      (data.account?.positions?.length ?? 0) + (data.account?.spot?.length ?? 0),
+    );
+    const hasOpen = openCnt > 0;
+    const hardLabel = fmtLimitPct(fig.hardPct) ?? TEXT_NOT_FETCHED;
+    const softLabel = fmtLimitPct(fig.disasterPct) ?? TEXT_NOT_FETCHED;
     list.push({
       id: 'pf-hard-loss',
       sev: 'p0',
@@ -422,20 +438,26 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
       alert: true,
       timeIso: null,
       tag: '硬日損全平',
-      title: `當日虧損達全平線 ${fmtPct(fig.hardPct, { digits: 0 }) ?? TEXT_NOT_FETCHED}`,
-      symbol: '帳戶 · 全平鎖定',
-      brief: '已觸發硬日損只減倉全平並鎖定交易，須先解除總開關再人工解鎖',
+      title: `當日虧損達全平線 ${hardLabel}`,
+      symbol: hasOpen ? '帳戶 · 尚有剩餘持倉待清空' : '帳戶 · 硬日損鎖定',
+      brief: hasOpen
+        ? `硬日損全平線已觸發並鎖定，尚有 ${openCnt} 筆剩餘持倉待只減倉清空`
+        : '硬日損全平線已觸發並鎖定禁止開倉，須先解除總開關再人工解鎖',
       hero: { value: fmtPct(fig.dayPct, { sign: true }) ?? TEXT_NOT_FETCHED, tone: 'down' },
-      fact: '硬日損全平保護已鎖存：本引擎部位強制只減倉全平並拉起共用 Kill-Switch，跨日或重啟不自動解除',
+      fact: hasOpen
+        ? '硬日損全平保護已鎖存：禁止新開倉且尚有剩餘持倉待只減倉清空，跨日或重啟不自動解除'
+        : '硬日損全平保護已鎖存：禁止新開倉（以實際部位快照為準，硬鎖本身不等於已平倉），跨日或重啟不自動解除',
       metrics: [
-        { label: '停新增線', value: fmtPct(fig.disasterPct, { digits: 0 }) ?? TEXT_NOT_FETCHED },
-        { label: '全平線', value: fmtPct(fig.hardPct, { digits: 0 }) ?? TEXT_NOT_FETCHED, tone: 'down' },
+        { label: '停新增線', value: softLabel },
+        { label: '全平線', value: hardLabel, tone: 'down' },
         { label: '當日', value: fmtPct(fig.dayPct, { sign: true }) ?? TEXT_NOT_FETCHED, tone: 'down' },
       ],
       route: '/risk',
       routeLabel: '前往風控',
     });
   } else if (data.disaster_latched) {
+    const softLabel = fmtLimitPct(fig.disasterPct) ?? TEXT_NOT_FETCHED;
+    const hardLabel = fig.hardPct !== null ? fmtLimitPct(fig.hardPct) : null;
     list.push({
       id: 'pf-disaster',
       sev: 'p0',
@@ -444,14 +466,14 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
       alert: true,
       timeIso: null,
       tag: '日損停新增',
-      title: `當日虧損達停新增線 ${fmtPct(fig.disasterPct, { digits: 0 }) ?? TEXT_NOT_FETCHED}`,
+      title: `當日虧損達停新增線 ${softLabel}`,
       symbol: '帳戶 · 禁止新增曝險',
       brief: '已鎖住新增部位（含反手開倉段），減倉與平倉照常',
       hero: { value: fmtPct(fig.dayPct, { sign: true }) ?? TEXT_NOT_FETCHED, tone: 'down' },
       fact: '日損停新增保護已鎖存：禁止新增曝險、合法減倉與平倉仍允許；須由使用者人工解除',
       metrics: [
-        { label: '停新增線', value: fmtPct(fig.disasterPct, { digits: 0 }) ?? TEXT_NOT_FETCHED },
-        ...(fig.hardPct !== null ? [{ label: '全平線', value: fmtPct(fig.hardPct, { digits: 0 }) ?? TEXT_NOT_FETCHED }] : []),
+        { label: '停新增線', value: softLabel },
+        ...(hardLabel !== null ? [{ label: '全平線', value: hardLabel }] : []),
         { label: '當日', value: fmtPct(fig.dayPct, { sign: true }) ?? TEXT_NOT_FETCHED, tone: 'down' as const },
       ],
       route: '/risk',

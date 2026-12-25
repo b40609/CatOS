@@ -172,13 +172,18 @@ export function OkxDemoPortfolioRiskPanel() {
               },
               {
                 label: "組合鎖存與排程狀態",
-                value: data.kill_switch_engaged
-                  ? "Kill-Switch 鎖定"
-                  : data.hard_latched
-                  ? "硬日損全平鎖定"
-                  : data.disaster_latched
-                  ? "停新增日損鎖定"
-                  : "正常運作",
+                value:
+                  data.kill_switch_engaged && data.hard_latched
+                    ? "Kill-Switch + 硬日損鎖定"
+                    : data.kill_switch_engaged && data.disaster_latched
+                    ? "Kill-Switch + 停新增鎖定"
+                    : data.kill_switch_engaged
+                    ? "Kill-Switch 鎖定"
+                    : data.hard_latched
+                    ? "硬日損全平鎖定"
+                    : data.disaster_latched
+                    ? "停新增日損鎖定"
+                    : "正常運作",
                 tone:
                   data.kill_switch_engaged || data.hard_latched || data.disaster_latched ? "text-down" : "text-up",
                 sub: data.scheduler.thread_alive

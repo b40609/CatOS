@@ -297,10 +297,13 @@ class PortfolioRuntime:
         """Caller holds the exec lock and has checked ``rev`` is current."""
         cfg = self.config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
-        eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
-        eq = D(eq_exact_s)
-        if eq > ZERO:
+        # using unrounded Decimal precision (F04). Valid non-positive equity (<= 0) triggers hard line;
+        # missing/unknown equity (equity_known=False) is skipped for hard flatten and alerted.
+        eq_known = bool(view.get("equity_known", True))
+        eq_raw = view.get("equity_usdt_exact") if view.get("equity_usdt_exact") not in (None, "") else view.get("equity_usdt")
+        eq_exact_s = str(eq_raw if eq_raw not in (None, "") else "0")
+        eq = D(eq_exact_s) if eq_known else ZERO
+        if eq_known:
             risk = store.get_or_update_risk_state(
                 eq,
                 disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
@@ -317,6 +320,12 @@ class PortfolioRuntime:
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
                 view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        else:
+            store.log_event(
+                "warn",
+                "帳戶快照缺少有效 totalEq，跳過自動硬平並維持保守風控狀態",
+                {"kind": "equity_unknown_refresh"},
+            )
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})

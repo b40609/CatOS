@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ class DemoExecutionStore:
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.work_dir / "lite_demo.sqlite3"
+        self.fallback_latch_path = self.work_dir / "demo_risk_latch.fallback.json"
         self._init_db()
 
     @contextmanager
@@ -259,6 +261,152 @@ class DemoExecutionStore:
         with self._connect() as conn:
             return [dict(r) for r in conn.execute(sql).fetchall()]
 
+    def read_fallback_latch(self) -> dict[str, Any]:
+        """Read independent fail-closed risk-latch sidecar written when SQLite persistence fails."""
+        path = self.fallback_latch_path
+        if not path.exists():
+            return {"exists": False, "soft_latched": False, "hard_latched": False, "persist_failed": False}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict) or raw.get("schema") != "catos.demo_risk_latch_fallback.v1":
+                return {
+                    "exists": True, "soft_latched": True, "hard_latched": False,
+                    "persist_failed": True, "corrupt": True,
+                }
+            soft = bool(raw.get("soft_latched", False))
+            hard = bool(raw.get("hard_latched", False))
+            return {
+                "exists": True,
+                "soft_latched": soft or hard,
+                "hard_latched": hard,
+                "persist_failed": bool(raw.get("persist_failed", False)),
+                "taipei_day": raw.get("taipei_day"),
+                "day_baseline_equity": raw.get("day_baseline_equity"),
+                "reason": raw.get("reason", ""),
+            }
+        except (OSError, ValueError, TypeError):
+            # Unreadable or corrupt fallback file fails closed (blocks new exposure).
+            return {
+                "exists": True, "soft_latched": True, "hard_latched": False,
+                "persist_failed": True, "corrupt": True,
+            }
+
+    def write_fallback_latch(
+        self,
+        *,
+        soft_latched: bool,
+        hard_latched: bool,
+        persist_failed: bool,
+        taipei_day: str = "",
+        baseline_equity: Decimal | None = None,
+        snapshot_equity: Decimal | None = None,
+        dd_pct: Decimal | None = None,
+        reason: str = "",
+    ) -> bool:
+        """Atomically persist fallback risk latch outside SQLite (fsync + os.replace). Never raises."""
+        payload = {
+            "schema": "catos.demo_risk_latch_fallback.v1",
+            "soft_latched": bool(soft_latched or hard_latched),
+            "hard_latched": bool(hard_latched),
+            "persist_failed": bool(persist_failed),
+            "taipei_day": taipei_day,
+            "day_baseline_equity": _fmt_dec(baseline_equity) if baseline_equity is not None else None,
+            "snapshot_equity": _fmt_dec(snapshot_equity) if snapshot_equity is not None else None,
+            "dd_pct": _fmt_dec(dd_pct) if dd_pct is not None else None,
+            "reason": reason[:300],
+            "updated_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        tmp = self.fallback_latch_path.with_name(self.fallback_latch_path.name + ".tmp")
+        try:
+            self.work_dir.mkdir(parents=True, exist_ok=True)
+            data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            with tmp.open("wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.fallback_latch_path)
+            return True
+        except OSError:
+            return False
+
+    def effective_risk_flags(self) -> dict[str, bool]:
+        """Union of SQLite risk latches and independent fallback latch sidecar (fail-closed)."""
+        fb = self.read_fallback_latch()
+        db_unreadable = False
+        db_soft = False
+        db_hard = False
+        try:
+            db_soft = bool(self.kv_get("disaster_latched", False))
+            db_hard = bool(self.kv_get("hard_latched", False))
+        except (OSError, sqlite3.Error, ValueError):
+            db_unreadable = True
+        hard = db_hard or bool(fb.get("hard_latched", False))
+        soft = db_soft or bool(fb.get("soft_latched", False)) or hard or db_unreadable
+        persist_failed = bool(fb.get("persist_failed", False)) or db_unreadable
+        return {
+            "soft_latched": soft,
+            "hard_latched": hard,
+            "persist_failed": persist_failed,
+            "db_soft": db_soft,
+            "db_hard": db_hard,
+            "fallback_soft": bool(fb.get("soft_latched", False)),
+            "fallback_hard": bool(fb.get("hard_latched", False)),
+        }
+
+    def is_soft_latched(self) -> bool:
+        return self.effective_risk_flags()["soft_latched"]
+
+    def is_hard_latched(self) -> bool:
+        return self.effective_risk_flags()["hard_latched"]
+
+    def has_persist_failed_latch(self) -> bool:
+        return self.effective_risk_flags()["persist_failed"]
+
+    def ensure_day_baseline(self, current_equity_usdt: Decimal, *, taipei_day: str) -> Decimal:
+        """Persist Taipei-day baseline if missing or day rolled over; never weakens existing latches."""
+        with localcontext(ACCOUNTING_CTX):
+            saved_day = self.kv_get("taipei_day")
+            baseline_raw = self.kv_get("day_baseline_equity")
+            if saved_day != taipei_day or baseline_raw is None:
+                self.kv_set_many({"taipei_day": taipei_day, "day_baseline_equity": _fmt_dec(current_equity_usdt)})
+                return current_equity_usdt
+            return D(str(baseline_raw))
+
+    def heal_fallback_latch_to_db(self, *, bump_rev: bool = True) -> bool:
+        """When a prior write failed into fallback sidecar and SQLite is now writable, heal latches into DB."""
+        fb = self.read_fallback_latch()
+        if not fb.get("exists") or not (fb.get("soft_latched") or fb.get("hard_latched")):
+            return False
+        updates: dict[str, Any] = {}
+        try:
+            if fb.get("soft_latched") and not bool(self.kv_get("disaster_latched", False)):
+                updates["disaster_latched"] = True
+            if fb.get("hard_latched") and not bool(self.kv_get("hard_latched", False)):
+                updates["hard_latched"] = True
+                updates["disaster_latched"] = True
+            if updates:
+                ev = (
+                    "warn",
+                    "已將備援鎖檔中的停損鎖存補寫回主帳本 SQLite",
+                    {"healed": sorted(updates), "fallback_reason": fb.get("reason", "")},
+                )
+                if bump_rev:
+                    self.kv_set_and_bump_rev(updates, event=ev)
+                else:
+                    self.kv_set_many(updates)
+                    self.log_event(*ev)
+            if fb.get("persist_failed"):
+                self.write_fallback_latch(
+                    soft_latched=bool(fb.get("soft_latched")),
+                    hard_latched=bool(fb.get("hard_latched")),
+                    persist_failed=False,
+                    taipei_day=str(fb.get("taipei_day") or ""),
+                    reason="healed_to_sqlite",
+                )
+            return True
+        except (OSError, sqlite3.Error):
+            return False
+
     def get_or_update_risk_state(
         self,
         current_equity_usdt: Decimal,
@@ -274,10 +422,12 @@ class DemoExecutionStore:
         the hard line persists ``hard_latched`` (and the soft latch); neither is ever reset by a new day.
         """
         with localcontext(ACCOUNTING_CTX):
+            self.heal_fallback_latch_to_db(bump_rev=False)
+            flags = self.effective_risk_flags()
             today_tp = _taipei_today(now_utc)
             saved_day = self.kv_get("taipei_day")
-            latched = bool(self.kv_get("disaster_latched", False))
-            hard_latched = bool(self.kv_get("hard_latched", False))
+            latched = bool(flags["soft_latched"])
+            hard_latched = bool(flags["hard_latched"])
             baseline_raw = self.kv_get("day_baseline_equity")
 
             if saved_day != today_tp or baseline_raw is None:
@@ -373,10 +523,12 @@ class DemoExecutionStore:
         ``get_or_update_risk_state``: the same keys (``hard_latched``, ``newly_latched``, ``newly_hard_latched``)
         computed the same way, but nothing is persisted and no event is logged."""
         with localcontext(ACCOUNTING_CTX):
+            flags = self.effective_risk_flags()
             today_tp = _taipei_today(now_utc)
             saved_day = self.kv_get("taipei_day")
-            latched = bool(self.kv_get("disaster_latched", False))
-            hard_saved = bool(self.kv_get("hard_latched", False))
+            latched = bool(flags["soft_latched"])
+            hard_saved = bool(flags["hard_latched"])
+            pfail = bool(flags["persist_failed"])
             baseline_raw = self.kv_get("day_baseline_equity")
             has_baseline = saved_day == today_tp and baseline_raw is not None
             if current_equity_usdt is None:
@@ -387,12 +539,19 @@ class DemoExecutionStore:
                     "dd_pct": None,
                     "disaster_latched": latched,
                     "hard_latched": hard_saved,
+                    "persisted_disaster_latched": latched,
+                    "persisted_hard_latched": hard_saved,
+                    "projected_disaster_latched": latched,
+                    "projected_hard_latched": hard_saved,
+                    "latch_persist_failed": pfail,
                 }
             if not has_baseline:
                 baseline = current_equity_usdt
             else:
                 baseline = D(str(baseline_raw))
             dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
+            proj_soft = latched or (dd_pct >= disaster_daily_loss_pct)
+            proj_hard = hard_saved or (hard_daily_loss_pct is not None and dd_pct >= hard_daily_loss_pct)
             out = {
                 "taipei_day": today_tp,
                 "day_baseline_equity": baseline,
@@ -400,8 +559,13 @@ class DemoExecutionStore:
                 # current equity, so callers must not present it as a real day baseline.
                 "baseline_known": has_baseline,
                 "dd_pct": dd_pct,
-                "disaster_latched": latched or (dd_pct >= disaster_daily_loss_pct),
+                "disaster_latched": proj_soft,
                 "hard_latched": hard_saved,
+                "persisted_disaster_latched": latched,
+                "persisted_hard_latched": hard_saved,
+                "projected_disaster_latched": proj_soft or proj_hard,
+                "projected_hard_latched": proj_hard,
+                "latch_persist_failed": pfail,
             }
             if hard_daily_loss_pct is not None:
                 newly_hard = (not hard_saved) and dd_pct >= hard_daily_loss_pct
@@ -465,6 +629,26 @@ class DemoExecutionStore:
                     self._kv_put(conn, key, value)
                 self._bump_rev(conn)
                 rev = int(json.loads(conn.execute("SELECT v FROM demo_kv WHERE k = ?", (ACCOUNT_REV_KV,)).fetchone()["v"]))
+                # Sync cached account view in the same transaction so stale pre-rearm low equity
+                # never causes GET /instances or GET /status to project a cleared latch back to True.
+                acct_cached = self._kv_read(conn, "account_view_v1")
+                if isinstance(acct_cached, dict):
+                    acct_sync = dict(acct_cached)
+                    acct_sync["equity_usdt"] = str(round(current_equity_usdt, 2))
+                    acct_sync["equity_usdt_exact"] = _fmt_dec(current_equity_usdt)
+                    acct_sync["equity_known"] = True
+                    acct_sync["account_rev"] = rev
+                    if isinstance(acct_sync.get("risk"), dict):
+                        acct_sync["risk"] = {
+                            **acct_sync["risk"],
+                            "taipei_day": today_tp,
+                            "day_baseline_usdt": str(round(baseline, 2)),
+                            "dd_pct": str(round(max(ZERO, dd_pct), 4)),
+                            "disaster_latched": False,
+                            "hard_latched": False,
+                            "newly_hard_latched": False,
+                        }
+                    self._kv_put(conn, "account_view_v1", acct_sync)
                 conn.execute(
                     "INSERT INTO demo_events (ts_utc, level, title, detail_json) VALUES (?, ?, ?, ?)",
                     (
@@ -483,6 +667,18 @@ class DemoExecutionStore:
                         ),
                     ),
                 )
+            if self.fallback_latch_path.exists():
+                if not self.write_fallback_latch(
+                    soft_latched=False,
+                    hard_latched=False,
+                    persist_failed=False,
+                    taipei_day=today_tp,
+                    baseline_equity=baseline,
+                    snapshot_equity=current_equity_usdt,
+                    dd_pct=max(ZERO, dd_pct),
+                    reason="cleared_by_operator",
+                ):
+                    raise DemoBrokerError("無法清除備援風控鎖檔，解除未完成")
             return {
                 "taipei_day": today_tp,
                 "day_baseline_usdt": str(round(baseline, 2)),

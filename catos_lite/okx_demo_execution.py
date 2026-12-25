@@ -12,38 +12,20 @@ from typing import Any
 from .broker import assert_mode_authorized
 from .config import DIRECTIONAL_STRATEGY_IDS, LitePortfolioConfig
 from .health_monitor import DAILY_EQUITY_KV, HEALTH_MONITOR_KV, compute_health_status
-from .tail_guard import (
-    collect_incomplete_cap_reduces,
-    is_alt_swap,
-    live_check_tail_restrictions,
-)
+from .tail_guard import collect_incomplete_cap_reduces, is_alt_swap, live_check_tail_restrictions
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
 from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
 from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
-    ACCOUNTING_CTX,
-    HUNDRED,
-    KILL_SWITCH_ACTOR,
-    TWO,
-    ZERO,
-    D,
-    DemoBrokerError,
-    _dec,
-    _fmt_dec,
-    _next_run_key,
-    align_carry_pair_orders,
-    quantize_single_order,
+    ACCOUNTING_CTX, HUNDRED, KILL_SWITCH_ACTOR, TWO, ZERO, D, DemoBrokerError,
+    _dec, _fmt_dec, _next_run_key, align_carry_pair_orders, quantize_single_order,
 )
 from .reconciler import (
-    ReconcileConfig,
-    RiskState,
-    _execute_maker_chase,
-    hedge_safe_spot_sell_qty,
-    is_kill_switch_engaged,
-    net_filled_qty,
-    reconcile_targets,
+    ReconcileConfig, RiskState, _execute_maker_chase, hedge_safe_spot_sell_qty,
+    is_kill_switch_engaged, net_filled_qty, reconcile_targets,
 )
 from .risk import evaluate_config_and_stress
+from .risk_gate import DemoEntryRiskGate
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, TargetAllocation
 
 
@@ -170,10 +152,8 @@ def execute_demo_rebalance(
             broker, store, reason="kill_switch_engaged", kill_switch_path=kill_switch_path,
             engage_kill_switch=False, dry_run=dry_run,
         )
-    if bool(store.kv_get("hard_latched", False)):
-        # 2026-12-08 Obs-R2-2: an already persisted hard latch flattens BEFORE the freshness gate and the
-        # preflight, like the Kill-Switch above: a stale offline signal (or a preflight blocker) can never
-        # keep the engine's own positions on while the hard line is latched. The flatten uses no target.
+    if store.is_hard_latched():
+        # 2026-12-08 Obs-R2-2: an already persisted (or fallback) hard latch flattens BEFORE freshness & preflight.
         held = store.peek_risk_state(None, disaster_daily_loss_pct=config.disaster_daily_loss_pct, now_utc=now_utc)
         return _emergency_rebalance_result(
             broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
@@ -202,6 +182,7 @@ def execute_demo_rebalance(
         sync_adjustments=not dry_run,
         dry_run=dry_run,
         cancel_resting=not dry_run,
+        now_utc=now_utc,
     )
     order_extra_preview: dict[str, Decimal] = (
         {k: _dec(v, ZERO) for k, v in (pf.get("projected_owned_delta") or {}).items()} if dry_run else {}
@@ -211,12 +192,37 @@ def execute_demo_rebalance(
     )
     if adl_preview is not None:
         adl_preview["rows"] = adl_rows_preview
+    run_key = _next_run_key("dm")
+    gate = DemoEntryRiskGate(
+        store=store, config=config, kill_switch_path=kill_switch_path,
+        dry_run=dry_run, now_utc=now_utc, run_key=run_key, ks_engager=_engage_shared_kill_switch_record,
+    )
+
+    def _emergency_from_gate(dec: Any, snap_pos: dict[str, Decimal] | None = None) -> dict[str, Any]:
+        dry_owned = _project_dry_owned(store, adl_rows_preview, order_extra_preview) if dry_run else None
+        em_reason = "kill_switch_engaged" if dec.kill_switch_engaged and not dec.hard_latched else "hard_daily_loss_latched"
+        return _emergency_rebalance_result(
+            broker, store, reason=em_reason, kill_switch_path=kill_switch_path,
+            engage_kill_switch=bool(gate.newly_hard_latched) and not gate.kill_switch_engaged, dry_run=dry_run,
+            owned_override=dry_owned, snap_positions=snap_pos if dry_run else None,
+            extra={
+                "dd_pct": str(round(dec.dd_pct, 4)) if dec.dd_pct is not None else "0",
+                "taipei_day": dec.taipei_day,
+                "day_baseline_equity_usdt": str(round(dec.day_baseline_equity, 2)),
+                "latch_persist_failed": dec.latch_persist_failed,
+            },
+        )
+
+    pf_known = bool(pf.get("equity_known", True))
+    pf_eq = _dec(pf.get("equity_usdt_exact") or pf.get("equity_usdt"), ZERO) if pf_known else None
+    pf_dec = gate.check(pf_eq, equity_known=pf_known, stage="preflight")
+    if pf_dec.must_flatten:
+        return _emergency_from_gate(pf_dec)
+
     isolated: frozenset[str] = frozenset()
     if not pf["ready_to_trade"]:
         if not pf.get("isolatable_position_gap"):
             raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
-        # P1-3: an unexplained gap on one SWAP no longer freezes the whole book. That instrument gets no
-        # order at all (no takeover, no new risk) and every other instrument runs reduce-only.
         isolated = frozenset(pf["foreign_swaps"])
         if not dry_run:
             store.log_event(
@@ -225,46 +231,17 @@ def execute_demo_rebalance(
                 {"kind": "position_gap_isolated", "isolated": sorted(isolated), "blockers": pf["blockers"]},
             )
 
-    snap = broker.get_snapshot()
+    snap, pre_dec = gate.check_live(broker, stage="pre_reconcile")
     bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
-    # R2-B2: a dry run only counts the bills a real run would insert.
     new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
-
-    # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & -20% disaster latch!
-    # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
-    # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
-    if dry_run:
-        risk_persist = store.peek_risk_state(
-            snap.equity_usdt,
-            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct,
-            now_utc=now_utc,
-        )
-    else:
-        risk_persist = store.get_or_update_risk_state(
-            snap.equity_usdt,
-            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct,
-            now_utc=now_utc,
-        )
-    if risk_persist["hard_latched"]:
-        # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
-        dry_owned = (
-            _project_dry_owned(store, adl_rows_preview, order_extra_preview)
-            if dry_run
-            else None
-        )
-        return _emergency_rebalance_result(
-            broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
-            engage_kill_switch=bool(risk_persist.get("newly_hard_latched")), dry_run=dry_run,
-            owned_override=dry_owned,
-            snap_positions=snap.positions_qty if dry_run else None,
-            extra={
-                "dd_pct": str(round(risk_persist["dd_pct"], 4)),
-                "taipei_day": risk_persist["taipei_day"],
-                "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
-            },
-        )
+    risk_persist = {
+        "taipei_day": pre_dec.taipei_day, "day_baseline_equity": pre_dec.day_baseline_equity,
+        "dd_pct": pre_dec.dd_pct if pre_dec.dd_pct is not None else ZERO,
+        "disaster_latched": pre_dec.soft_latched, "hard_latched": pre_dec.hard_latched,
+        "newly_hard_latched": gate.newly_hard_latched,
+    }
+    if pre_dec.must_flatten:
+        return _emergency_from_gate(pre_dec, snap_pos=snap.positions_qty)
 
     builder_notes: list[str] = []
     builder_extra: dict[str, Any] = {}
@@ -372,7 +349,6 @@ def execute_demo_rebalance(
         else:
             quant_notes.append(f"{iid} 方向跳過（{q.reason}）")
 
-    run_key = _next_run_key("dm")
     # B1 spec 2.1 (B05): evaluate cumulative drawdown against immutable baseline MDD using THIS run's live equity
     # BEFORE planning any new risk (never rely solely on the stale post-trade monitor snapshot).
     prev_health = store.kv_get(HEALTH_MONITOR_KV) or {}
@@ -405,12 +381,20 @@ def execute_demo_rebalance(
             else None
         )
         store.kv_set_and_bump_rev({HEALTH_MONITOR_KV: hm_now}, event=ev_tuple)
+    if health_red_latched:
+        gate.add_block_reason("health_red_latched")
+    if stress_reduce_only:
+        gate.add_block_reason("stress_reduce_only")
+    if isolated:
+        gate.add_block_reason("isolated_position_gap")
     block_inc = (
         config.pause_new_entries
         or risk_persist["disaster_latched"]
         or health_red_latched
         or stress_reduce_only
         or bool(isolated)
+        or pre_dec.latch_persist_failed
+        or pre_dec.equity_unknown
     )
     short_cap = dict(builder_extra.get("short_cap") or {})
     alt_short_cap_info = dict(builder_extra.get("alt_short_cap") or {})
@@ -546,45 +530,62 @@ def execute_demo_rebalance(
             health_red_latched = True
         return health_red_latched
 
-    outcome = reconcile_targets(broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check)
+    gate.health_check = _live_health_check
+    outcome = reconcile_targets(
+        broker, targets, config=rec_cfg, risk_state=rstate, health_check=_live_health_check, entry_gate=gate
+    )
     for o in outcome.executed_orders:
         store.record_order(o)
-    eff_hard = bool(risk_persist["hard_latched"] or outcome.hard_latched or outcome.daily_loss_hard_triggered)
-    eff_soft = bool(risk_persist["disaster_latched"] or outcome.daily_loss_soft_triggered or eff_hard)
-    if not dry_run:
-        newly = store.persist_reconcile_daily_loss(
-            hard_triggered=eff_hard, soft_triggered=bool(outcome.daily_loss_soft_triggered),
-            already_hard=bool(risk_persist["hard_latched"]), already_soft=bool(risk_persist["disaster_latched"]),
-            taipei_day=risk_persist["taipei_day"], baseline_equity=risk_persist["day_baseline_equity"],
-            snapshot_equity=outcome.snapshot_equity_usdt if outcome.snapshot_equity_usdt is not None else snap.equity_usdt,
-            dd_pct=outcome.snapshot_dd_pct if outcome.snapshot_dd_pct is not None else ZERO,
-            soft_limit_pct=config.disaster_daily_loss_pct, run_key=run_key,
+
+    if not dry_run and gate.newly_hard_latched:
+        ks_note = gate.ks_engage_note or "checked"
+        flatten_done = not outcome.halted
+        ev_title = (
+            "調倉中觸發硬日損全平線：已確認全平本引擎部位並拉起共用總開關"
+            if flatten_done and not gate.latch_persist_failed
+            else f"調倉中觸發硬日損全平線（未完成：{outcome.halt_reason or 'latch_persist_failed'}，已拉起總開關並保留重試）"
         )
-        if newly == "hard":
-            ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
-            _note_hard_ks(store, ks_note, ks_rid)
+        try:
             store.log_event(
-                "error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
-                {"kill_switch": ks_note, "run_key": run_key,
+                "error", ev_title,
+                {"kill_switch": ks_note, "run_key": run_key, "flatten_complete": flatten_done,
+                 "latch_persist_failed": gate.latch_persist_failed,
                  "dd_pct": str(round(outcome.snapshot_dd_pct, 2)) if outcome.snapshot_dd_pct is not None else ""},
             )
+        except (OSError, sqlite3.Error):
+            gate.latch_persist_failed = True
 
-    snap_after = broker.get_snapshot() if not dry_run else snap
     post_fl: dict[str, Any] | None = None
-    if not dry_run and not eff_hard and not outcome.kill_switch_active and snap_after.equity_usdt > ZERO:
-        pr = store.get_or_update_risk_state(
-            snap_after.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
-        )
-        eff_soft = eff_soft or bool(pr["disaster_latched"])
-        if pr["hard_latched"]:
-            eff_hard = True
+    if dry_run:
+        snap_after = snap
+    else:
+        already_hard_before_post = gate.hard_latched or outcome.hard_latched or outcome.kill_switch_active
+        snap_after, post_dec = gate.check_live(broker, stage="post_trade")
+        if post_dec.equity_unknown:
+            outcome.equity_unknown = True
+            outcome.alerts.append("EQUITY_UNKNOWN:post_trade")
+        if post_dec.latch_persist_failed:
+            outcome.latch_persist_failed = True
+            outcome.alerts.append("LATCH_PERSIST_FAILED:post_trade")
+        if not already_hard_before_post and post_dec.hard_latched:
             post_fl = emergency_flatten_and_lock(
                 broker, store, reason="hard_daily_loss_latched", kill_switch_path=kill_switch_path,
-                engage_kill_switch=bool(pr.get("newly_hard_latched")),
-                extra={"dd_pct": str(round(pr["dd_pct"], 4)), "taipei_day": pr["taipei_day"], "run_key": run_key},
+                engage_kill_switch=not post_dec.kill_switch_engaged,
+                extra={"dd_pct": str(round(post_dec.dd_pct, 4)) if post_dec.dd_pct is not None else "0",
+                       "taipei_day": post_dec.taipei_day, "run_key": run_key},
             )
             snap_after = broker.get_snapshot()
+
+    eff_hard = bool(gate.hard_latched or outcome.hard_latched or (not dry_run and store.is_hard_latched()))
+    eff_soft = bool(gate.soft_latched or eff_hard or (not dry_run and store.is_soft_latched()))
+    eff_ks = bool(
+        is_kill_switch_engaged(kill_switch_path)
+        if not dry_run
+        else (gate.kill_switch_engaged or outcome.kill_switch_active)
+    )
+    latch_pfail = bool(
+        gate.latch_persist_failed or outcome.latch_persist_failed or (not dry_run and store.has_persist_failed_latch())
+    )
     # R2-B4: verify the result on the positions, not on the plan: a real run measures the engine's positions
     # as OKX shows them after the trades, a dry run the projection of its planned orders; both against this
     # run's cap. Whatever kept the book over it (frozen legs, isolation, min trade, rejects) is reported.
@@ -700,26 +701,35 @@ def execute_demo_rebalance(
         exec_rows.extend(post_fl.get("executed_orders") or [])
     em_fl = post_fl
     if outcome.hard_latched or outcome.kill_switch_active:
-        em_reason = "kill_switch_engaged" if outcome.kill_switch_active else "hard_daily_loss_latched"
+        em_reason = "kill_switch_engaged" if outcome.kill_switch_active and not eff_hard else "hard_daily_loss_latched"
         final_ok, final_halted = False, True
         final_hr = f"{em_reason}:{outcome.halt_reason}" if outcome.halt_reason else em_reason
         if not dry_run and em_fl is None:
-            em_fl = {"ok": not outcome.halted, "halt_reason": outcome.halt_reason or None, "reason": em_reason, "executed_orders": list(exec_rows)}
+            em_fl = {"ok": (not outcome.halted) and (not latch_pfail), "halt_reason": outcome.halt_reason or None,
+                     "reason": em_reason, "executed_orders": list(exec_rows), "latch_persist_failed": latch_pfail}
     elif post_fl is not None:
         final_ok, final_halted = False, True
         final_hr = f"hard_daily_loss_latched:{post_fl['halt_reason']}" if post_fl.get("halt_reason") else "hard_daily_loss_latched"
+    elif latch_pfail:
+        final_ok, final_halted = False, True
+        final_hr = outcome.halt_reason or "risk_latch_persist_failed"
     else:
         final_ok, final_halted, final_hr = not outcome.halted, outcome.halted, outcome.halt_reason
 
     if not dry_run:  # R2-B2: a dry run leaves no event behind
-        store.log_event(
-            "error" if final_halted else "info",
-            f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(exec_rows)} 筆）",
-            {"run_key": run_key, "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
-             "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
-             "stress_reduce_only": stress_reduce_only, "disaster_latched": eff_soft, "hard_latched": eff_hard,
-             "halted": final_halted, "halt_reason": final_hr, "equity_after": str(round(snap_after.equity_usdt, 2))},
-        )
+        try:
+            store.log_event(
+                "error" if final_halted else "info",
+                f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(exec_rows)} 筆）",
+                {"run_key": run_key, "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
+                 "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
+                 "stress_reduce_only": stress_reduce_only, "disaster_latched": eff_soft, "hard_latched": eff_hard,
+                 "kill_switch_engaged": eff_ks, "latch_persist_failed": latch_pfail,
+                 "halted": final_halted, "halt_reason": final_hr, "equity_after": str(round(snap_after.equity_usdt, 2))},
+            )
+        except (OSError, sqlite3.Error):
+            latch_pfail = True
+            final_ok, final_halted = False, True
     res_out: dict[str, Any] = {
         "ok": final_ok, "dry_run": dry_run, "run_key": run_key,
         "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
@@ -737,7 +747,8 @@ def execute_demo_rebalance(
         "mark_prices": {k: str(v) for k, v in snap.mark_prices.items()},
         "lot_steps": {i: _fmt_dec(s.lot_sz * s.ct_val if s.inst_type == "SWAP" else s.lot_sz) for i, s in specs.items()},
         "alerts": outcome.alerts, "new_funding_bills": new_bills, "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
-        "hard_latched": eff_hard, "kill_switch_engaged": bool(outcome.kill_switch_active),
+        "hard_latched": eff_hard, "kill_switch_engaged": eff_ks, "latch_persist_failed": latch_pfail,
+        "equity_unknown": bool(outcome.equity_unknown),
         "isolated_insts": sorted(isolated), "position_adjustments": pf.get("position_adjustments"),
         "short_cap": short_cap or None, "alt_short_cap": alt_short_cap_info or None,
         "health_red_latched": health_red_latched, "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
@@ -857,17 +868,27 @@ def emergency_flatten_and_lock(
     # A hard-line latch engages the shared switch exactly once (also when the breach was first seen by a
     # dry run or a monitor tick); after the user clears the switch it is not re-engaged until re-armed.
     is_hard = reason.startswith("hard")
-    if engage_kill_switch or (is_hard and not bool(store.kv_get("hard_ks_engaged", False))):
+    try:
+        already_ks_engaged = bool(store.kv_get("hard_ks_engaged", False))
+    except (OSError, sqlite3.Error):
+        already_ks_engaged = False
+    if engage_kill_switch or (is_hard and not already_ks_engaged):
         ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, reason)
         if is_hard:
-            _note_hard_ks(store, ks_note, ks_rid)
+            try:
+                _note_hard_ks(store, ks_note, ks_rid)
+            except (OSError, sqlite3.Error):
+                pass
     else:
         ks_note = "not_requested"
-    store.log_event(
-        "error",
-        f"組合引擎緊急只減倉全平啟動（{reason}）：只平本引擎歸屬部位，鎖定禁止新開倉直到使用者解除",
-        {"kind": "emergency_flatten", "reason": reason, "kill_switch": ks_note, **(extra or {})},
-    )
+    try:
+        store.log_event(
+            "error",
+            f"組合引擎緊急只減倉全平啟動（{reason}）：只平本引擎歸屬部位，鎖定禁止新開倉直到使用者解除",
+            {"kind": "emergency_flatten", "reason": reason, "kill_switch": ks_note, **(extra or {})},
+        )
+    except (OSError, sqlite3.Error):
+        pass
     res = flatten_demo_account(broker, store, reason=reason)
     res["kill_switch"] = ks_note
     res["reason"] = reason
@@ -920,32 +941,21 @@ def _emergency_rebalance_result(
             side = "sell" if own_q > ZERO else "buy"
         if close_qty <= ZERO:
             continue
-        planned.append(
-            {
-                "inst_id": iid,
-                "side": side,
-                "qty": _fmt_dec(close_qty),
-                "delta_usdt": "0",
-                "exec_mode": "TAKER",
-                "is_reduce": True,
-                "strategy_id": "emergency_flatten",
-                "note": reason,
-            }
-        )
+        planned.append({
+            "inst_id": iid, "side": side, "qty": _fmt_dec(close_qty), "delta_usdt": "0",
+            "exec_mode": "TAKER", "is_reduce": True, "strategy_id": "emergency_flatten", "note": reason,
+        })
+    persisted_hard = store.is_hard_latched()
+    persisted_soft = store.is_soft_latched()
+    ks_actual = is_kill_switch_engaged(kill_switch_path)
     base: dict[str, Any] = {
-        "ok": False,
-        "dry_run": dry_run,
-        "halted": True,
-        "halt_reason": reason,
-        "kill_switch_engaged": reason == "kill_switch_engaged",
-        "hard_latched": reason == "hard_daily_loss_latched",
-        "disaster_latched": reason == "hard_daily_loss_latched" or bool(store.kv_get("disaster_latched", False)),
-        "planned_orders": planned,
-        "executed_orders": [],
-        "skipped": [],
-        "strategy_virtual_targets": {},
-        "mark_prices": {},
-        "emergency_flatten": None,
+        "ok": False, "dry_run": dry_run, "halted": True, "halt_reason": reason,
+        "kill_switch_engaged": bool(ks_actual or reason == "kill_switch_engaged"),
+        "hard_latched": bool(persisted_hard or reason == "hard_daily_loss_latched"),
+        "disaster_latched": bool(persisted_soft or persisted_hard or reason == "hard_daily_loss_latched"),
+        "latch_persist_failed": bool(store.has_persist_failed_latch()),
+        "planned_orders": planned, "executed_orders": [], "skipped": [],
+        "strategy_virtual_targets": {}, "mark_prices": {}, "emergency_flatten": None,
         **(extra or {}),
     }
     if dry_run:
@@ -955,6 +965,10 @@ def _emergency_rebalance_result(
     )
     base["emergency_flatten"] = fl
     base["executed_orders"] = fl.get("executed_orders") or []
+    base["kill_switch_engaged"] = bool(is_kill_switch_engaged(kill_switch_path))
+    base["hard_latched"] = bool(store.is_hard_latched() or reason == "hard_daily_loss_latched")
+    base["disaster_latched"] = bool(store.is_soft_latched() or base["hard_latched"])
+    base["latch_persist_failed"] = bool(base.get("latch_persist_failed") or store.has_persist_failed_latch())
     if fl.get("halt_reason"):
         base["halt_reason"] = f"{reason}:{fl['halt_reason']}"
     return base
@@ -1006,21 +1020,14 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
     skipped_foreign_positions: dict[str, str] = {}
     hedge_spot_held: dict[str, str] = {}
     report: dict[str, Any] = {
-        "canceled_orders": canceled,
-        "unconfirmed_cancels": unconfirmed_cancels,
+        "canceled_orders": canceled, "unconfirmed_cancels": unconfirmed_cancels,
         "unresolved_orders": [f"{u['inst_id']}:{u['cl_ord_id']}({u['state']})" for u in unresolved],
         "skipped_foreign_orders": skipped_foreign_orders,
-        "skipped_foreign_positions": skipped_foreign_positions,
-        "hedge_spot_held": hedge_spot_held,
+        "skipped_foreign_positions": skipped_foreign_positions, "hedge_spot_held": hedge_spot_held,
     }
-
-    syms = sorted(
-        set(snap.positions_qty.keys()) | set(owned.keys()),
-        key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
-    )
+    syms = sorted(set(snap.positions_qty) | set(owned), key=lambda s: (0 if s.endswith("-SWAP") else 1, s))
     for sym in syms:
-        cur_q = snap.positions_qty.get(sym, ZERO)
-        own_q = owned.get(sym, ZERO)
+        cur_q, own_q = snap.positions_qty.get(sym, ZERO), owned.get(sym, ZERO)
         if cur_q == ZERO:
             continue
         same_sign = (cur_q > ZERO and own_q > ZERO) or (cur_q < ZERO and own_q < ZERO)
@@ -1039,35 +1046,21 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
             if close_qty <= ZERO:
                 continue
         ords, halted, hr = _execute_maker_chase(
-            broker,
-            inst_id=sym,
-            side=side,
-            qty=close_qty,
-            exec_mode="TAKER",
-            reduce_only=sym.endswith("-SWAP"),
-            run_key=run_key,
-            leg_tag="dflat",
+            broker, inst_id=sym, side=side, qty=close_qty, exec_mode="TAKER",
+            reduce_only=sym.endswith("-SWAP"), run_key=run_key, leg_tag="dflat",
         )
         if sym.endswith("-SWAP") and side == "buy":
             with localcontext(ACCOUNTING_CTX):
                 open_short[sym] = open_short.get(sym, ZERO) + max(ZERO, close_qty - net_filled_qty(ords))
         for o in ords:
             store.record_order(o)
-            executed.append(
-                {
-                    "cl_ord_id": o.cl_ord_id,
-                    "inst_id": o.inst_id,
-                    "side": o.side,
-                    "filled_qty": str(o.filled_qty),
-                    "avg_px": str(o.avg_fill_px),
-                    "state": o.state,
-                    "reason": o.reason,
-                }
-            )
+            executed.append({
+                "cl_ord_id": o.cl_ord_id, "inst_id": o.inst_id, "side": o.side,
+                "filled_qty": str(o.filled_qty), "avg_px": str(o.avg_fill_px), "state": o.state, "reason": o.reason,
+            })
         if halted:
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
-
     snap_after = broker.get_snapshot()
     owned_after = store.get_owned_positions_qty()
     rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if snap_after.positions_qty.get(k, ZERO) != ZERO}
@@ -1076,9 +1069,7 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
     detail = {"reason": reason, "remaining_owned": rem_owned, **report}
     if not stuck:
         store.log_event(
-            "warn",
-            f"已完成本組合引擎 OKX Demo 平倉（撤單 {canceled}、平倉 {len(executed)}、跳過外部倉位 {len(skipped_foreign_positions)}）",
-            detail,
+            "warn", f"已完成本組合引擎 OKX Demo 平倉（撤單 {canceled}、平倉 {len(executed)}、跳過外部倉位 {len(skipped_foreign_positions)}）", detail,
         )
     else:
         held = "、".join(f"{k} {v}" for k, v in sorted(hedge_spot_held.items()))
@@ -1088,10 +1079,7 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
             {**detail, "kind": "flatten_incomplete"},
         )
     return {
-        "ok": not stuck,
-        "halt_reason": halt_reason,
-        **report,
-        "executed_orders": executed,
-        "remaining_positions": rem_owned,
+        "ok": not stuck, "halt_reason": halt_reason, **report,
+        "executed_orders": executed, "remaining_positions": rem_owned,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
     }

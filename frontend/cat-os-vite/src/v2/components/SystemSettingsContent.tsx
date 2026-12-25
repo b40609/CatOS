@@ -457,7 +457,11 @@ export function SystemSettingsContent({
                 <StatusBadge
                   tone={ksEngaged || hardLatched || disasterLatched ? "bad" : "ok"}
                   label={
-                    ksEngaged
+                    ksEngaged && hardLatched
+                      ? "Kill-Switch + 硬日損鎖定"
+                      : ksEngaged && disasterLatched
+                      ? "Kill-Switch + 停新增鎖定"
+                      : ksEngaged
                       ? "Kill-Switch 鎖定"
                       : hardLatched
                       ? "硬日損全平鎖定"

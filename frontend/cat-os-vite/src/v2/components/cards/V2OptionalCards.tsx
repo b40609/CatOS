@@ -9,7 +9,7 @@ import {
 } from "@/adapters/pro-analytics-adapter";
 import { useStableSize } from "@/lib/sidebar-motion";
 import { toPlotNumber } from "@/lib/format";
-import { fmtPct, portfolioFigures } from "@/lib/portfolio-dashboard";
+import { fmtLimitPct, portfolioFigures } from "@/lib/portfolio-dashboard";
 import { V2CardHeader } from "./V2CardShell";
 
 function useCompactCardHeight(enterThreshold = 232, leaveThreshold = 248) {
@@ -182,12 +182,12 @@ export const V2RiskGuardCard = memo(function V2RiskGuardCard() {
                 <span style={{ color: "var(--bad)" }}>停新增已鎖定</span>
               ) : effectiveSoftPct !== null && effectiveHardPct !== null ? (
                 <span className="v2-num">
-                  -{fmtPct(effectiveSoftPct, { digits: 0 })} / -{fmtPct(effectiveHardPct, { digits: 0 })}
+                  -{fmtLimitPct(effectiveSoftPct)} / -{fmtLimitPct(effectiveHardPct)}
                 </span>
               ) : effectiveSoftPct !== null ? (
-                <span className="v2-num">停新增 -{fmtPct(effectiveSoftPct, { digits: 0 })}</span>
+                <span className="v2-num">停新增 -{fmtLimitPct(effectiveSoftPct)}</span>
               ) : effectiveHardPct !== null ? (
-                <span className="v2-num">全平 -{fmtPct(effectiveHardPct, { digits: 0 })}</span>
+                <span className="v2-num">全平 -{fmtLimitPct(effectiveHardPct)}</span>
               ) : (
                 "門檻未知"
               )}

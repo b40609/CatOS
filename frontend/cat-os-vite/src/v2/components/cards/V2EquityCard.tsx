@@ -8,6 +8,7 @@ import {
   STRATEGY_SHORT_NAME,
   coinOf,
   derivePortfolioFreshness,
+  fmtLimitPct,
   fmtPct,
   fmtUsdt,
   portfolioEquityCurve,
@@ -356,8 +357,7 @@ export function computeLeftDetailTier(
  * 需求 4（2A）：帳戶權益進階卡片（方案 A 靜謐雙欄精修 + 放大漸進細節 + 圖層選單 + 水下回撤副圖 + HWM + 成交打點 + Alpha）
  */
 function formatLimitPctClean(pct: number): string {
-  const rounded = Math.round(pct * 100) / 100;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+  return fmtLimitPct(pct) ?? `${pct}%`;
 }
 
 export interface EquityRiskMetrics {
@@ -423,7 +423,12 @@ export function computeEquityRiskMetrics(input: {
   };
 }
 
-export const V2EquityCard = memo(function V2EquityCard() {
+export interface V2EquityCardProps {
+  /** 可選初始容器尺寸（供 SSR / 測試指定視口，未傳時維持 720×380 預設值） */
+  initialCardSize?: { width: number; height: number };
+}
+
+export const V2EquityCard = memo(function V2EquityCard({ initialCardSize }: V2EquityCardProps = {}) {
   const pf = usePortfolioDashboard();
   const pfData = pf?.data ?? null;
   const fig = useMemo(() => (pfData ? portfolioFigures(pfData) : null), [pfData]);
@@ -538,7 +543,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const leftBoxRef = useRef<HTMLDivElement>(null);
   const chartBoxRef = useRef<HTMLDivElement>(null);
-  const stableCardSize = useStableSize(wrapRef, { width: 720, height: 380 }, 2);
+  const stableCardSize = useStableSize(wrapRef, initialCardSize ?? { width: 720, height: 380 }, 2);
   const stableChartSize = useStableSize(chartBoxRef, { width: 540, height: 250 }, 2);
   // 左欄高度直接用 useLayoutEffect + ResizeObserver 同步首測（首幀前完成分級，杜絕冷開 CLS 跳動，拖拉分割條每一幀跟手防裁切）
   const [leftLiveH, setLeftLiveH] = useState(300);
@@ -2010,7 +2015,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     className="font-medium"
                     style={{ color: riskTone.text }}
                   >
-                    {pf && pfData?.kill_switch_engaged ? (
+                    {pf && pfData?.kill_switch_engaged && pfData?.hard_latched ? (
+                      "總開關 + 硬日損鎖定"
+                    ) : pf && pfData?.kill_switch_engaged && pfData?.disaster_latched ? (
+                      "總開關 + 停新增鎖定"
+                    ) : pf && pfData?.kill_switch_engaged ? (
                       "Kill-Switch 鎖定"
                     ) : pf && pfData?.hard_latched ? (
                       "硬日損鎖定"
@@ -2097,7 +2106,11 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       className="font-medium whitespace-nowrap truncate"
                       style={{ color: riskTone.text }}
                     >
-                      {pf && pfData?.kill_switch_engaged ? (
+                      {pf && pfData?.kill_switch_engaged && pfData?.hard_latched ? (
+                        isNarrowLeftCol ? "總開關 + 硬日損鎖定" : "Kill-Switch + 硬日損已鎖定"
+                      ) : pf && pfData?.kill_switch_engaged && pfData?.disaster_latched ? (
+                        isNarrowLeftCol ? "總開關 + 停新增鎖定" : "Kill-Switch + 停新增已鎖定"
+                      ) : pf && pfData?.kill_switch_engaged ? (
                         "Kill-Switch 已鎖定"
                       ) : pf && pfData?.hard_latched ? (
                         "硬日損已鎖定"

@@ -25,10 +25,10 @@ function stripTags(html) {
 }
 
 function extractTestIdText(html, testId) {
-  const re = new RegExp(`data-testid="${testId}"[^>]*>([\\s\\S]*?)<\\/(?:div|span|button|p)>`);
+  const re = new RegExp(`<([a-z]+)[^>]*data-testid="${testId}"[^>]*>([\\s\\S]*?)<\\/\\1>`);
   const m = html.match(re);
   assert.ok(m, `應存在 data-testid="${testId}"`);
-  return stripTags(m[1]);
+  return stripTags(m[2]);
 }
 
 function buildPortfolioFixture(overrides = {}) {
@@ -325,4 +325,114 @@ test('Defect 3 同類路徑：V2EquityCard、V2RiskGuardCard、portfolioFigures 
   );
   assert.equal(extractTestIdText(htmlMissing, 'v2-equity-risk-limit'), '門檻未知');
   assert.ok(!htmlMissing.includes('-10%') && !htmlMissing.includes('-15%'));
+});
+
+test('PR25 複核修正：小數門檻 10.25%/15.45% 跨卡片一致、雙鎖並存同時顯示、硬鎖有剩倉不宣稱已全平、DOM 緩衝實測', async () => {
+  const { StaticPortfolioDashboardProvider } = await server.ssrLoadModule('/src/state/dashboardData.tsx');
+  const { V2EquityCard } = await server.ssrLoadModule('/src/v2/components/cards/V2EquityCard.tsx');
+  const { V2RiskGuardCard } = await server.ssrLoadModule('/src/v2/components/cards/V2OptionalCards.tsx');
+  const { portfolioActionItems } = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
+  const { buildSystemAlerts } = await server.ssrLoadModule('/src/v2/hooks/systemAlerts.ts');
+
+  // 1) 小數門檻 10.25% / 15.45% 在 V2EquityCard、V2RiskGuardCard 與 portfolioActionItems 必須完全保留一致有效位數
+  const decFixture = buildPortfolioFixture({
+    disaster_daily_loss_pct: '10.25',
+    hard_daily_loss_pct: '15.45',
+    disaster_latched: true,
+    hard_latched: true,
+  });
+  const htmlDecEq = renderToStaticMarkup(
+    React.createElement(StaticPortfolioDashboardProvider, { data: decFixture }, React.createElement(V2EquityCard)),
+  );
+  const limitDec = extractTestIdText(htmlDecEq, 'v2-equity-risk-limit');
+  assert.ok(
+    limitDec.includes('-10.25%') && limitDec.includes('-15.45%'),
+    `V2EquityCard 應保留小數門檻 -10.25% / -15.45%，實際：${limitDec}`,
+  );
+
+  const guardDecText = stripTags(
+    renderToStaticMarkup(
+      React.createElement(StaticPortfolioDashboardProvider, { data: decFixture }, React.createElement(V2RiskGuardCard)),
+    ),
+  );
+  // 未鎖定時檢查 V2RiskGuardCard 顯示小數門檻
+  const guardDecOpen = stripTags(
+    renderToStaticMarkup(
+      React.createElement(
+        StaticPortfolioDashboardProvider,
+        { data: buildPortfolioFixture({ disaster_daily_loss_pct: '10.25', hard_daily_loss_pct: '15.45' }) },
+        React.createElement(V2RiskGuardCard),
+      ),
+    ),
+  );
+  assert.ok(
+    guardDecOpen.includes('-10.25%') && guardDecOpen.includes('-15.45%'),
+    `V2RiskGuardCard 應保留小數門檻 -10.25% / -15.45%，實際：${guardDecOpen}`,
+  );
+  assert.ok(guardDecText.includes('硬日損'), `V2RiskGuardCard 硬鎖應標示硬日損，實際：${guardDecText}`);
+
+  const decActions = portfolioActionItems(decFixture);
+  const hardAction = decActions.find((a) => a.id === 'pf-hard-loss');
+  assert.ok(hardAction, '應有 pf-hard-loss 項目');
+  assert.ok(hardAction.title.includes('15.45%'), `portfolioActionItems 標題應保留 15.45%，實際：${hardAction.title}`);
+  assert.ok(
+    hardAction.metrics.some((m) => m.value.includes('10.25%')) && hardAction.metrics.some((m) => m.value.includes('15.45%')),
+    `portfolioActionItems metrics 應保留 10.25% 與 15.45%，實際：${JSON.stringify(hardAction.metrics)}`,
+  );
+
+  // 2) 硬鎖且仍有持倉時，系統告警與行動項目不得誤寫「已執行只減倉全平」把硬鎖當成已全平證據
+  assert.ok(
+    !hardAction.brief.includes('已觸發硬日損只減倉全平並鎖定'),
+    `尚有持倉時 brief 不應將硬鎖當成已完成全平：${hardAction.brief}`,
+  );
+  assert.ok(hardAction.brief.includes('尚有') || hardAction.brief.includes('剩餘'), `尚有持倉應明示剩餘持倉：${hardAction.brief}`);
+  const alertsHardOpen = buildSystemAlerts(null, { status: 'connected', detail: '' }, {
+    instances: decFixture,
+    demoBot: null,
+    opsStatus: null,
+    restartRequired: false,
+    intelCards: null,
+    intelStatus: null,
+    lastUpdated: null,
+  });
+  const hardAlert = alertsHardOpen.find((a) => a.id === 'portfolio-hard-latch');
+  assert.ok(hardAlert, '應有 portfolio-hard-latch 告警');
+  assert.ok(!hardAlert.detail.includes('已執行只減倉全平'), `尚有持倉時告警不可寫「已執行只減倉全平」：${hardAlert.detail}`);
+
+  // 3) kill_switch_engaged 與 hard_latched 同時為真時，V2EquityCard 必須同時顯示兩者，不可只寫 Kill-Switch
+  const bothLocked = buildPortfolioFixture({
+    disaster_daily_loss_pct: '10',
+    hard_daily_loss_pct: '15',
+    disaster_latched: true,
+    hard_latched: true,
+    kill_switch_engaged: true,
+  });
+  const htmlBoth = renderToStaticMarkup(
+    React.createElement(StaticPortfolioDashboardProvider, { data: bothLocked }, React.createElement(V2EquityCard)),
+  );
+  const bothUsage = extractTestIdText(htmlBoth, 'v2-equity-loss-usage');
+  assert.ok(
+    (bothUsage.includes('Kill-Switch') || bothUsage.includes('總開關')) && bothUsage.includes('硬日損'),
+    `雙鎖並存時應同時顯示總開關與硬日損，實際：${bothUsage}`,
+  );
+
+  // 4) DOM 實測 v2-equity-risk-buffer 金額與百分比（單欄窄寬視口讓 layoutLevel=6 必渲染緩衝列）
+  const htmlBuf15 = renderToStaticMarkup(
+    React.createElement(
+      StaticPortfolioDashboardProvider,
+      { data: buildPortfolioFixture({ disaster_daily_loss_pct: '10', hard_daily_loss_pct: '15' }) },
+      React.createElement(V2EquityCard, { initialCardSize: { width: 390, height: 520 } }),
+    ),
+  );
+  const htmlBuf30 = renderToStaticMarkup(
+    React.createElement(
+      StaticPortfolioDashboardProvider,
+      { data: buildPortfolioFixture({ disaster_daily_loss_pct: '10', hard_daily_loss_pct: '30' }) },
+      React.createElement(V2EquityCard, { initialCardSize: { width: 390, height: 520 } }),
+    ),
+  );
+  const buf15 = extractTestIdText(htmlBuf15, 'v2-equity-risk-buffer');
+  const buf30 = extractTestIdText(htmlBuf30, 'v2-equity-risk-buffer');
+  assert.ok(buf15.includes('$1,000') && buf15.includes('10.0%'), `10/15 DOM 緩衝應含 $1,000 (10.0%)，實際：${buf15}`);
+  assert.ok(buf30.includes('$2,500') && buf30.includes('25.0%'), `10/30 DOM 緩衝應含 $2,500 (25.0%)，實際：${buf30}`);
 });

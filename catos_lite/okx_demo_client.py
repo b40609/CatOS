@@ -65,6 +65,7 @@ from .okx_demo_types import (
     quantize_single_order,
 )
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
+from .risk_gate import parse_optional_decimal
 from .tail_guard import parse_closed_4h_bars, parse_funding_rate_info
 
 if TYPE_CHECKING:
@@ -262,30 +263,26 @@ class OkxDemoBroker:
         if not rows:
             raise DemoBrokerError("OKX account/balance 回應為空")
         top = rows[0]
-        total_eq = _dec(top.get("totalEq"), ZERO)
+        parsed_eq = parse_optional_decimal(top.get("totalEq"))
+        total_eq_known = parsed_eq is not None
+        total_eq = parsed_eq if parsed_eq is not None else ZERO
         details: dict[str, dict[str, Decimal]] = {}
         for d in top.get("details", []) or []:
             ccy = str(d.get("ccy", ""))
             if not ccy:
                 continue
             details[ccy] = {
-                "eq": _dec(d.get("eq"), ZERO),
-                "cash_bal": _dec(d.get("cashBal"), ZERO),
-                "avail_bal": _dec(d.get("availBal"), ZERO),
-                "avail_eq": _dec(d.get("availEq"), ZERO),
-                "eq_usd": _dec(d.get("eqUsd"), ZERO),
-                "frozen_bal": _dec(d.get("frozenBal"), ZERO),
+                "eq": _dec(d.get("eq"), ZERO), "cash_bal": _dec(d.get("cashBal"), ZERO),
+                "avail_bal": _dec(d.get("availBal"), ZERO), "avail_eq": _dec(d.get("availEq"), ZERO),
+                "eq_usd": _dec(d.get("eqUsd"), ZERO), "frozen_bal": _dec(d.get("frozenBal"), ZERO),
             }
         usdt = details.get(
             "USDT",
             {"eq": ZERO, "cash_bal": ZERO, "avail_bal": ZERO, "avail_eq": ZERO, "eq_usd": ZERO, "frozen_bal": ZERO},
         )
         return {
-            "total_eq_usd": total_eq,
-            "usdt_eq": usdt["eq"],
-            "usdt_avail": usdt["avail_bal"],
-            "usdt_cash_bal": usdt["cash_bal"],
-            "details": details,
+            "total_eq_usd": total_eq, "total_eq_known": total_eq_known,
+            "usdt_eq": usdt["eq"], "usdt_avail": usdt["avail_bal"], "usdt_cash_bal": usdt["cash_bal"], "details": details,
         }
 
     def get_raw_positions(self) -> list[dict[str, Any]]:
@@ -466,6 +463,7 @@ class OkxDemoBroker:
                 cash_usdt=bal["usdt_avail"],
                 positions_qty=positions_qty,
                 mark_prices=mark_prices,
+                equity_known=bool(bal.get("total_eq_known", True)),
             )
 
     def _query_order_result(

@@ -272,22 +272,131 @@ def flattening_instruments(instances: dict[str, dict[str, Any]]) -> frozenset[st
 
 def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal]) -> bool:
     """Remove per-strategy shares for instruments that are now flat in the engine ledger (e.g. after /demo/flatten)."""
+    return bool(sync_shares_after_flatten(instances, owned_qty=owned_qty)["changed"])
+
+
+def sync_shares_after_flatten(
+    instances: dict[str, dict[str, Any]],
+    *,
+    owned_qty: dict[str, Decimal],
+    executed_orders: list[dict[str, Any]] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
+) -> dict[str, Any]:
+    """Synchronize EVERY strategy's shares (including paused/stopped-keep) after a full or partial flatten.
+
+    - Instruments whose owned ledger qty is now 0 (and have no open/unknown flatten order) are cleared.
+    - Instruments partially flattened reduce matching-side holders pro rata by confirmed filled qty
+      (preserving whole lots via largest remainder when applicable, never flipping signs, never assuming
+      unconfirmed/UNKNOWN orders filled).
+    - Returns ``{"changed": bool, "aligned": bool, "mismatches": {inst: {"share_sum", "owned"}}}``.
+    """
     changed = False
-    for rec in instances.values():
-        last_qty = dict(rec.get("last_qty") or {})
-        last_marks = dict(rec.get("last_marks") or {})
-        removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= D("1e-12")]
-        if removed:
-            for inst in removed:
-                last_qty.pop(inst, None)
-                last_marks.pop(inst, None)
-            rec["last_qty"] = last_qty
-            rec["last_marks"] = last_marks
-            changed = True
-        if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten" and not last_qty and rec.get("pending_run"):
-            rec["pending_run"] = False
-            changed = True
-    return changed
+    eps = D("1e-12")
+    with localcontext(ACCOUNTING_CTX):
+        final_ords = _final_orders(executed_orders or [])
+        filled_by_inst_side: dict[tuple[str, str], Decimal] = {}
+        open_insts: set[str] = set()
+        for o in final_ords:
+            iid = str(o.get("inst_id") or "")
+            side = str(o.get("side") or "").lower()
+            if not iid:
+                continue
+            if str(o.get("state") or "") in OPEN_ORDER_STATES:
+                open_insts.add(iid)
+            fq = _d(o.get("filled_qty"))
+            if fq > ZERO and side in ("buy", "sell"):
+                filled_by_inst_side[(iid, side)] = filled_by_inst_side.get((iid, side), ZERO) + fq
+
+        # 1. Clear instruments that are completely flat in owned ledger and have no open/unknown orders
+        for rec in instances.values():
+            last_qty = dict(rec.get("last_qty") or {})
+            last_marks = dict(rec.get("last_marks") or {})
+            removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= eps and inst not in open_insts]
+            if removed:
+                for inst in removed:
+                    last_qty.pop(inst, None)
+                    last_marks.pop(inst, None)
+                rec["last_qty"] = last_qty
+                rec["last_marks"] = last_marks
+                changed = True
+
+        # 2. Pro-rata reduce shares for partial confirmed fills (buy reduces shorts, sell reduces longs)
+        for (inst, side), fill_qty in sorted(filled_by_inst_side.items()):
+            if fill_qty <= ZERO or (abs(_d(owned_qty.get(inst))) <= eps and inst not in open_insts):
+                continue
+            holders = {
+                sid: _d((rec.get("last_qty") or {}).get(inst))
+                for sid, rec in instances.items()
+                if (side == "buy" and _d((rec.get("last_qty") or {}).get(inst)) < ZERO)
+                or (side == "sell" and _d((rec.get("last_qty") or {}).get(inst)) > ZERO)
+            }
+            total = sum((abs(v) for v in holders.values()), ZERO)
+            take = min(fill_qty, total)
+            if take <= ZERO or total <= ZERO:
+                continue
+            cuts: dict[str, Decimal] = {}
+            lot = (lot_steps or {}).get(inst, ZERO)
+            whole = lot > ZERO and all((abs(v) / lot) == (abs(v) / lot).to_integral_value() for v in holders.values())
+            if whole and (take / lot) == (take / lot).to_integral_value():
+                units = int(take / lot)
+                ideal = {sid: D(units) * abs(v) / total for sid, v in holders.items()}
+                base = {sid: int(x.to_integral_value(rounding=ROUND_DOWN)) for sid, x in ideal.items()}
+                left = units - sum(base.values())
+                for sid in sorted(holders, key=lambda k: (-(ideal[k] - base[k]), k)):
+                    if left <= 0:
+                        break
+                    if (base[sid] + 1) * lot <= abs(holders[sid]):
+                        base[sid] += 1
+                        left -= 1
+                cuts = {sid: D(n) * lot for sid, n in base.items()}
+            else:
+                order = sorted(holders)
+                given = ZERO
+                for i, sid in enumerate(order):
+                    part = take - given if i == len(order) - 1 else round(take * abs(holders[sid]) / total, 10)
+                    cuts[sid] = min(part, abs(holders[sid]))
+                    given += cuts[sid]
+            for sid, cut in cuts.items():
+                if cut <= ZERO:
+                    continue
+                rec = instances[sid]
+                cur = holders[sid]
+                new = cur + cut if cur < ZERO else cur - cut
+                last_qty = dict(rec.get("last_qty") or {})
+                if abs(new) <= eps:
+                    last_qty.pop(inst, None)
+                    marks = dict(rec.get("last_marks") or {})
+                    marks.pop(inst, None)
+                    rec["last_marks"] = marks
+                else:
+                    last_qty[inst] = str(new)
+                rec["last_qty"] = last_qty
+                changed = True
+
+        # 3. Update stopped-flatten pending_run only when truly empty and no open orders remain
+        for rec in instances.values():
+            last_qty = rec.get("last_qty") or {}
+            if (
+                rec.get("state") == "stopped"
+                and rec.get("stop_mode") == "flatten"
+                and not last_qty
+                and rec.get("pending_run")
+                and not open_insts
+            ):
+                rec["pending_run"] = False
+                changed = True
+
+        # 4. Verify sum(shares) == owned_qty across every instrument
+        all_insts = set(owned_qty.keys())
+        for rec in instances.values():
+            all_insts |= set((rec.get("last_qty") or {}).keys())
+        mismatches: dict[str, dict[str, str]] = {}
+        for inst in sorted(all_insts):
+            s_sum = sum((_d((rec.get("last_qty") or {}).get(inst)) for rec in instances.values()), ZERO)
+            own = _d(owned_qty.get(inst))
+            if abs(s_sum - own) > D("1e-9"):
+                mismatches[inst] = {"share_sum": str(s_sum), "owned": str(own)}
+        return {"changed": changed, "aligned": len(mismatches) == 0, "mismatches": mismatches}
 
 
 def committed_alloc_pct(instances: dict[str, dict[str, Any]], *, exclude: str | None = None) -> Decimal:
@@ -1351,9 +1460,33 @@ def rebalance_instances(
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
         _catch_up_recorded_adl()
-        clear_flattened_shares(instances, store.get_owned_positions_qty())
+        em_orders = list(res.get("executed_orders") or [])
+        if not em_orders and isinstance(res.get("emergency_flatten"), dict):
+            em_orders = list(res["emergency_flatten"].get("executed_orders") or [])
+        lot_map: dict[str, Decimal] = {}
+        for inst_id, step_s in (res.get("lot_steps") or {}).items():
+            lot_map[inst_id] = _d(step_s)
+        sync_res = sync_shares_after_flatten(
+            instances,
+            owned_qty=store.get_owned_positions_qty(),
+            executed_orders=em_orders,
+            lot_steps=lot_map or None,
+        )
+        res["share_sync"] = sync_res
+        if not sync_res["aligned"]:
+            try:
+                store.log_event(
+                    "error",
+                    "緊急全平後策略份額加總與歸屬帳本未完全對齊，保留差異供人工覆核",
+                    {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
+                )
+            except (OSError, sqlite3.Error):
+                pass
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
-        _save()
+        try:
+            _save()
+        except (OSError, sqlite3.Error):
+            res["latch_persist_failed"] = True
         return res
     marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
     accrue_marks(instances, marks)
@@ -1372,6 +1505,8 @@ def _emergency_pending(store: Any, kill_switch_path: Path | None) -> bool:
 
         if is_kill_switch_engaged(kill_switch_path):
             return True
+        if hasattr(store, "is_hard_latched"):
+            return bool(store.is_hard_latched())
         return bool(store.kv_get("hard_latched", False))
     except Exception:  # unreadable: treat as emergency so the flatten path decides (fail closed)
         LOG.warning("emergency state unreadable; treating as emergency", exc_info=True)
@@ -1392,8 +1527,23 @@ def emergency_flatten_instances(
         broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
     )
     instances = load_instances(store, config)
-    if clear_flattened_shares(instances, store.get_owned_positions_qty()):
+    sync_res = sync_shares_after_flatten(
+        instances,
+        owned_qty=store.get_owned_positions_qty(),
+        executed_orders=list(res.get("executed_orders") or []),
+    )
+    res["share_sync"] = sync_res
+    if sync_res["changed"]:
         save_instances(store, instances)
+    if not sync_res["aligned"]:
+        try:
+            store.log_event(
+                "error",
+                "監控緊急全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+                {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
+            )
+        except (OSError, sqlite3.Error):
+            pass
     return res
 
 
@@ -1483,12 +1633,17 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             }
             for a in algos
         ]
-        total_eq = _d(top.get("totalEq"))
+        from .risk_gate import parse_optional_decimal
+
+        parsed_total_eq = parse_optional_decimal(top.get("totalEq"))
+        equity_known = parsed_total_eq is not None
+        total_eq = parsed_total_eq if parsed_total_eq is not None else ZERO
         imr = _d(top.get("imr"))
         return {
             "ts": _iso(_now_utc()),
             "equity_usdt": str(round(total_eq, 2)),
-            "equity_usdt_exact": str(total_eq),
+            "equity_usdt_exact": str(total_eq) if equity_known else "",
+            "equity_known": equity_known,
             "avail_usdt": str(round(_d(usdt.get("availBal")) or _d(usdt.get("availEq")), 2)),
             "imr_usdt": str(round(imr, 2)),
             "mmr_usdt": str(round(_d(top.get("mmr")), 2)),
@@ -1748,7 +1903,10 @@ class PortfolioScheduler:
                 LOG.warning("kill switch unreadable; treating as engaged", exc_info=True)
                 return "kill_switch_engaged"
         try:
-            if bool(self.get_store().kv_get("hard_latched", False)):
+            st_obj = self.get_store()
+            if hasattr(st_obj, "is_hard_latched") and bool(st_obj.is_hard_latched()):
+                return "hard_daily_loss_latched"
+            if bool(st_obj.kv_get("hard_latched", False)):
                 return "hard_daily_loss_latched"
         except (AttributeError, OSError, sqlite3.Error, ValueError):
             pass
