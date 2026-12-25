@@ -14,12 +14,14 @@ Hardened per Opus 5.5 xhigh verification Round 1 (P2-6) and 2026-12-25 strategy-
      and raw UTF-8 source bytes re-hashed inside the child before `compile`/`exec`.
   3. Security boundary honesty (NOT an OS sandbox): process/env separation, raw-byte hashing,
      private protocol framing, and AST allowlisting block accidental host-memory or credential-env
-     exposure, `.pyc` hash bypasses, output floods, protocol spoofing, and check-to-exec swaps.
-     However, this is NOT an OS/kernel container sandbox: strategy code shares the child Python
-     process with the runner wrapper and runs under the current OS user's permissions, so a
-     deliberately crafted Python escape could still attempt local file reads (including `~/.catos/`
-     credential files) or network access. Manual source review and hash-bound human approval
-     remain mandatory for any third-party strategy.
+     exposure, `.pyc` hash bypasses, output floods, accidental stdout corruption / missing-field
+     downgrades, and check-to-exec swaps. However, this is NOT an OS/kernel container sandbox:
+     strategy code shares the child Python process with the runner wrapper and runs under the
+     current OS user's permissions, so a deliberately crafted Python escape could still attempt
+     local file reads (including `~/.catos/` credential files), network access, or in-process
+     tampering with the runner reply (the protocol token/schema check prevents accidental stdout
+     interference and malformed replies, NOT cryptographic proof against an in-process escape).
+     Manual source review and hash-bound human approval remain mandatory for any third-party strategy.
   4. Hash-chained append-only approval ledger (`approvals.jsonl`) requires explicit human
      confirmation text ("核准策略" / "撤銷核准") and binds every approval to exact full 64-hex
      SHA-256 hashes of both `strategy.py` and `strategy.json`.
@@ -54,6 +56,121 @@ MAX_ISOLATED_OUTPUT_BYTES = 1024 * 1024
 MAX_ISOLATED_STDERR_BYTES = 64 * 1024
 MAX_ISOLATED_ERROR_CHARS = 512
 ISOLATED_SUBPROCESS_TIMEOUT_S = 15.0
+MANIFEST_INT_MIN = -1_000_000
+MANIFEST_INT_MAX = 1_000_000
+PORTFOLIO_APPROVALS_ENV = "CATOS_PORTFOLIO_STRATEGY_APPROVALS"
+
+
+class ManifestLookbackRangeError(ValueError):
+    """Raised when strategy.json lookback is a valid integer outside allowed bounds."""
+
+
+def resolve_portfolio_approvals_path(
+    *,
+    project_root: Path | None = None,
+    work_dir: Path | None = None,
+    explicit_path: str | Path | None = None,
+) -> Path:
+    """Single source of truth for CatOS Lite portfolio/shadow-follow approval ledger path."""
+    if explicit_path is not None and str(explicit_path).strip():
+        raw = Path(explicit_path).expanduser()
+        if not raw.is_absolute() and project_root is not None:
+            return (Path(project_root).resolve() / raw).resolve()
+        return raw.resolve()
+    env_override = (os.environ.get(PORTFOLIO_APPROVALS_ENV) or "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    if work_dir is not None:
+        return (Path(work_dir).resolve() / "strategy-approvals" / "approvals.jsonl").resolve()
+    base = Path(project_root).resolve() if project_root is not None else Path.cwd().resolve()
+    return (base / "outputs" / "core-portfolio" / "strategy-approvals" / "approvals.jsonl").resolve()
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"strategy.json 禁止非有限數值常數：{token}")
+
+
+def parse_strict_manifest_json(raw_bytes: bytes) -> dict[str, Any]:
+    """Decode strategy.json strictly: UTF-8 JSON object with no NaN/Infinity constants."""
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("strategy.json 必須為有效 UTF-8 編碼") from exc
+    try:
+        manifest = json.loads(text, parse_constant=_reject_json_constant)
+    except ValueError as exc:
+        raise ValueError(f"strategy.json 解析失敗：{exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("strategy.json 必須為 JSON 物件")
+    return manifest
+
+
+def parse_strict_int(
+    value: Any,
+    *,
+    field_name: str,
+    min_val: int = MANIFEST_INT_MIN,
+    max_val: int = MANIFEST_INT_MAX,
+) -> int:
+    """Accept ONLY true Python int (reject bool, float like 20.9/1e400/inf, str, None) within bounds."""
+    if type(value) is not int:
+        raise ValueError(f"strategy.json {field_name} 必須為整數（收到 {type(value).__name__}）")
+    if value < min_val or value > max_val:
+        raise ValueError(f"strategy.json {field_name} 超出允許整數範圍 [{min_val}, {max_val}]")
+    return value
+
+
+def parse_manifest_params_and_lookback(
+    manifest: dict[str, Any],
+    *,
+    slot_params: dict[str, Any] | None = None,
+    min_lookback: int = 1,
+    max_lookback: int = 512,
+    clamp_lookback: tuple[int, int] | None = None,
+) -> tuple[dict[str, int], int]:
+    """Shared strict parser for strategy.json parameters and lookback across verify/adapter/scan."""
+    if not isinstance(manifest, dict):
+        raise ValueError("strategy.json 必須為 JSON 物件")
+    raw_params = manifest.get("parameters")
+    if raw_params is not None and not isinstance(raw_params, list):
+        raise ValueError("strategy.json parameters 必須為陣列")
+    defaults: dict[str, int] = {}
+    for p in raw_params or []:
+        if not isinstance(p, dict):
+            raise ValueError("strategy.json parameters 項目必須為 JSON 物件")
+        raw_name = p.get("name")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise ValueError("strategy.json parameters[].name 必須為字串")
+        name = str(raw_name or "")
+        for bound_key in ("min", "max"):
+            if bound_key in p:
+                parse_strict_int(p[bound_key], field_name=f"參數 {name or '?'} {bound_key}")
+        if name and "default" in p:
+            defaults[name] = parse_strict_int(p["default"], field_name=f"參數 {name} 預設值")
+
+    effective_params: dict[str, int] = dict(defaults)
+    if slot_params:
+        for k, v in slot_params.items():
+            effective_params[str(k)] = parse_strict_int(v, field_name=f"覆寫參數 {k}")
+
+    lb_field = manifest.get("lookback")
+    if lb_field is None:
+        lookback = 60
+    elif type(lb_field) is int:
+        lookback = parse_strict_int(lb_field, field_name="lookback")
+    elif isinstance(lb_field, str) and lb_field in effective_params:
+        lookback = effective_params[lb_field]
+    else:
+        raise ValueError("strategy.json lookback 欄位無效（必須為整數或已定義的參數名稱）")
+
+    if clamp_lookback is not None:
+        lo, hi = clamp_lookback
+        lookback = max(lo, min(hi, lookback))
+    elif lookback < min_lookback or lookback > max_lookback:
+        raise ManifestLookbackRangeError(
+            f"lookback={lookback} 超出允許範圍 [{min_lookback}, {max_lookback}]。"
+        )
+    return defaults, lookback
 
 ALLOWED_ROOT_IMPORTS = frozenset({"collections", "decimal", "math", "typing", "dataclasses", "catos", "__future__"})
 FORBIDDEN_CALLS = frozenset(
@@ -169,11 +286,9 @@ def _locate_strategy_files(
         manifest_bytes = _read_bounded_regular_file(
             manifest_path, root=root, max_bytes=MAX_MANIFEST_BYTES, label="strategy.json"
         )
-        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        manifest = parse_strict_manifest_json(manifest_bytes)
     except Exception as exc:  # noqa: BLE001
-        return manifest_path, None, b"", None, f"strategy.json 解析失敗：{exc}"
-    if not isinstance(manifest, dict):
-        return manifest_path, None, manifest_bytes, None, "strategy.json 必須為 JSON 物件"
+        return manifest_path, None, b"", None, str(exc)
 
     src_file = strat_dir / "strategy.py"
     if not src_file.exists() and not src_file.is_symlink():
@@ -193,37 +308,7 @@ def _locate_strategy_files(
 
 
 def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    if not isinstance(manifest, dict):
-        raise ValueError("strategy.json 必須為 JSON 物件")
-    raw_params = manifest.get("parameters")
-    if raw_params is not None and not isinstance(raw_params, list):
-        raise ValueError("strategy.json parameters 必須為陣列")
-    params: dict[str, Any] = {}
-    for p in raw_params or []:
-        if not isinstance(p, dict):
-            raise ValueError("strategy.json parameters 項目必須為 JSON 物件")
-        name = str(p.get("name", ""))
-        if name and "default" in p:
-            val = p["default"]
-            if isinstance(val, bool):
-                raise ValueError(f"strategy.json 參數 {name} 預設值不得為布林值")
-            try:
-                params[name] = int(val)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"strategy.json 參數 {name} 預設值必須為整數") from exc
-    lb_field = manifest.get("lookback")
-    if isinstance(lb_field, bool):
-        raise ValueError("strategy.json lookback 不得為布林值")
-    if isinstance(lb_field, int):
-        lookback = lb_field
-    elif isinstance(lb_field, str) and lb_field in params:
-        lookback = int(params[lb_field])
-    elif lb_field is None:
-        lookback = 60
-    else:
-        raise ValueError("strategy.json lookback 欄位無效")
-    lookback = max(5, min(400, lookback))
-    return params, lookback
+    return parse_manifest_params_and_lookback(manifest, clamp_lookback=(5, 400))
 
 
 def inspect_strategy_folder(project_root: Path, folder_name: str) -> dict[str, Any]:
@@ -313,9 +398,10 @@ class IsolatedStrategyError(RuntimeError):
 # Compiles ONLY the exact UTF-8 source bytes received via stdin after re-verifying SHA-256:
 # NEVER uses importlib.util.spec_from_file_location / exec_module, so bundled __pycache__/*.pyc
 # files and post-check disk swaps (TOCTOU) are completely unreachable.
-# Moves the protocol pipe off fd 1 and redirects fd 1 / sys.stdout to os.devnull so strategy prints
-# consume zero memory and cannot spoof protocol JSON frames.
-# Note: this is process-level isolation, NOT an OS/kernel sandbox (strategy and wrapper share one Python process).
+# Moves the protocol pipe off fd 1 and redirects fd 1 / sys.stdout to os.devnull so ordinary strategy
+# prints consume zero memory and do not corrupt the JSON reply framing.
+# Note: this is process-level isolation, NOT an OS/kernel sandbox; strategy and wrapper share one
+# Python process, so framing/token checks do not provide cryptographic proof against an in-process escape.
 _SUBPROCESS_RUNNER = r"""
 import builtins, hashlib, inspect, json, os, sys, types
 from dataclasses import dataclass, replace
@@ -646,7 +732,7 @@ def _is_finite_decimal_str(val: Any) -> bool:
 
 
 def _validate_isolated_result(mode: str, payload: dict[str, Any], result: dict[str, Any]) -> None:
-    """Strict schema check on child subprocess results so spoofed or truncated replies fail closed."""
+    """Strict schema check on child subprocess results so malformed, empty, or truncated replies fail closed."""
     if mode == "restart_check":
         lookback = int(payload["lookback"])
         expected_bars = len(payload["candles"]) - (lookback + 20)
@@ -1032,7 +1118,9 @@ def verify_folder_strategy(
             "static_ok": False,
             "restart_consistent": False,
             "verifiable": False,
-            "issues": ["驗證期間策略檔案已變動（TOCTOU），已拒絕本次驗證結果"],
+            "hash_mismatch": True,
+            "changed_during_verification": True,
+            "issues": ["驗證期間策略檔案版本已變動（TOCTOU），已拒絕本次驗證結果；請重新整理並重看最新內容"],
             "bars_compared": 0,
             "mismatch_count": 0,
         }
@@ -1142,17 +1230,45 @@ class StrategyApprovalLedger:
         with _APPROVAL_LOCK:
             return self._load_records_unlocked()
 
+    @staticmethod
+    def _version_tuple(rec: dict[str, Any]) -> tuple[str, str, str]:
+        return (
+            str(rec.get("folder", "")),
+            str(rec.get("manifest_sha256", "")),
+            str(rec.get("source_sha256", "")),
+        )
+
+    @classmethod
+    def _replay_active_by_id(cls, records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Replay approve/revoke records; revoking an approval invalidates every active duplicate of that exact version."""
+        active_by_id: dict[str, dict[str, Any]] = {}
+        seen_approvals: dict[str, dict[str, Any]] = {}
+        for r in records:
+            aid = str(r.get("approval_id", ""))
+            action = r.get("action")
+            if action == "approve":
+                seen_approvals[aid] = r
+                active_by_id[aid] = r
+            elif action == "revoke":
+                revoked_rec = active_by_id.pop(aid, None) or seen_approvals.get(aid)
+                rev_ver: tuple[str, str, str] | None = None
+                if r.get("manifest_sha256") and r.get("source_sha256"):
+                    rev_ver = cls._version_tuple(r)
+                elif revoked_rec is not None:
+                    rev_ver = cls._version_tuple(revoked_rec)
+                if rev_ver is not None and rev_ver[1] and rev_ver[2]:
+                    stale_ids = [
+                        k for k, v in active_by_id.items() if cls._version_tuple(v) == rev_ver
+                    ]
+                    for k in stale_ids:
+                        active_by_id.pop(k, None)
+        return active_by_id
+
     def active_approvals(self) -> tuple[dict[str, dict[str, Any]], bool]:
         records, chain_ok = self.load_records()
         if not chain_ok:
             return {}, False  # the damaged line may have been a revocation
-        active_by_id: dict[str, dict[str, Any]] = {}
-        for r in records:
-            aid = str(r.get("approval_id", ""))
-            if r.get("action") == "approve":
-                active_by_id[aid] = r
-            elif r.get("action") == "revoke":
-                active_by_id.pop(aid, None)
+        active_by_id = self._replay_active_by_id(records)
         by_folder: dict[str, dict[str, Any]] = {}
         for rec in active_by_id.values():
             by_folder[str(rec["folder"])] = rec
@@ -1174,6 +1290,26 @@ class StrategyApprovalLedger:
             records, chain_ok = self._load_records_unlocked()
             if not chain_ok:
                 raise RuntimeError("核准紀錄雜湊鏈異常，已拒絕寫入。")
+            # Idempotency: if this exact strategy version is already actively approved, reuse it without duplicating.
+            active_by_id = self._replay_active_by_id(records)
+            target_identity = (
+                str(verification["folder"]),
+                str(verification["strategy_id"]),
+                str(verification["version"]),
+                str(verification["manifest_sha256"]),
+                str(verification["source_sha256"]),
+            )
+            for existing in reversed(list(active_by_id.values())):
+                existing_identity = (
+                    str(existing.get("folder", "")),
+                    str(existing.get("strategy_id", "")),
+                    str(existing.get("version", "")),
+                    str(existing.get("manifest_sha256", "")),
+                    str(existing.get("source_sha256", "")),
+                )
+                if existing_identity == target_identity:
+                    return dict(existing)
+
             prev_hash = str(records[-1]["record_hash"]) if records else "GENESIS"
             ts = _now_utc_iso()
             raw_id = f"{verification['strategy_id']}:{verification['manifest_sha256']}:{verification['source_sha256']}:{ts}"
@@ -1216,6 +1352,8 @@ class StrategyApprovalLedger:
                 "ts_utc": _now_utc_iso(),
                 "folder": target["folder"],
                 "strategy_id": target["strategy_id"],
+                "manifest_sha256": str(target.get("manifest_sha256", "")),
+                "source_sha256": str(target.get("source_sha256", "")),
                 "reason": reason.strip()[:200] or "operator_revoke",
                 "prev_hash": prev_hash,
             }

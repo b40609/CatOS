@@ -880,10 +880,12 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             "opened_at_ms": None,
         }
 
-        # 4a. Strategy writing huge stderr must be terminated on-the-fly with strategy_output_limit
+        # 4a. Strategy writing huge stderr must reach on_bar (has ready=True) and be killed with strategy_output_limit
         noisy_src = (
             "class Noisy:\n"
             "    def update_indicators(self, b): pass\n"
+            "    @property\n"
+            "    def ready(self): return True\n"
             "    def on_bar(self, b, a):\n"
             "        raise RuntimeError('X' * 200000)\n"
         )
@@ -903,7 +905,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                     "account_view": acct_wire,
                 }
             )
-        self.assertIn(ctx_err.exception.code, ("strategy_output_limit", "strategy_runtime_error"))
+        self.assertEqual(ctx_err.exception.code, "strategy_output_limit", str(ctx_err.exception))
         self.assertLessEqual(len(str(ctx_err.exception)), 600)
 
         # 4b. Strategy printing fake protocol JSON + huge stdout flood goes to os.devnull without spoofing or OOM
@@ -1183,6 +1185,284 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                 }
             )
         self.assertIn("import not in allowlist", str(ctx_imp.exception))
+
+    def test_approve_write_decoupled_from_scan_idempotent_and_revoke_invalidates_version(self) -> None:
+        """Round 2 #1 (High): Write result separated from scan, same-version approve idempotent, revoke clears version."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-sma-cross")
+            _copy_strategy(root, "example-dual-thrust")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+
+            item = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+            payload = {
+                "confirm_text": "核准策略",
+                "operator_note": "r2-idempotent-test",
+                "expected_source_sha256": item["source_sha256"],
+                "expected_manifest_sha256": item["manifest_sha256"],
+            }
+
+            # 1a. Post-write scan failure MUST NOT turn a committed approval into HTTP 500
+            from catos_lite import api as lite_api
+
+            with mock.patch.object(lite_api, "scan_folder_strategies", side_effect=RuntimeError("simulated scan crash")):
+                r1 = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=payload)
+            self.assertEqual(r1.status_code, 200, r1.text)
+            body1 = r1.json()
+            self.assertTrue(body1["ok"])
+            self.assertFalse(body1.get("folder_strategies_refreshed", True))
+            self.assertTrue(body1.get("scan_warning"))
+            aid1 = body1["approval"]["approval_id"]
+
+            # 1b. Retrying approval for the exact same version (even at a later timestamp) MUST be idempotent
+            with mock.patch.object(strategy_approval, "_now_utc_iso", return_value="2099-01-01T00:00:09Z"):
+                r2 = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=payload)
+            self.assertEqual(r2.status_code, 200, r2.text)
+            aid2 = r2.json()["approval"]["approval_id"]
+            self.assertEqual(aid1, aid2, "Re-approving same version must be idempotent and reuse the active approval_id")
+
+            approvals_file = root / "work" / "strategy-approvals" / "approvals.jsonl"
+            ledger = StrategyApprovalLedger(approvals_file)
+            recs, chain_ok = ledger.load_records()
+            self.assertTrue(chain_ok)
+            self.assertEqual(sum(1 for r in recs if r.get("action") == "approve"), 1)
+
+            # 1c. Revoke (even if scan fails right after revoke) returns 200 and completely invalidates slot eligibility
+            with mock.patch.object(lite_api, "scan_folder_strategies", side_effect=RuntimeError("scan crash on revoke")):
+                r_rev = client.post(
+                    f"/api/portfolio/strategies/folder/{aid2}/revoke",
+                    json={"confirm_text": "撤銷核准", "reason": "r2-revoke"},
+                )
+            self.assertEqual(r_rev.status_code, 200, r_rev.text)
+            self.assertFalse(r_rev.json().get("folder_strategies_refreshed", True))
+
+            slot = FolderSlotSpec(
+                slot_id="folder:example-sma-cross@4h",
+                folder="example-sma-cross",
+                timeframe="4h",
+                quantity=D("1"),
+                require_approval=True,
+            )
+            rep = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+            self.assertFalse(rep.ok, "Revoked version must NOT remain eligible")
+            self.assertEqual(rep.reason, "approval_missing_or_revoked")
+
+            # 1d. Legacy ledger containing 2 duplicate approve records for the same version: revoking 1 invalidates version
+            legacy_path = root / "legacy-dup-approvals.jsonl"
+            prev = "GENESIS"
+            dup_ids = []
+            for idx, ts in enumerate(("2026-12-25T01:00:00Z", "2026-12-25T01:00:05Z")):
+                aid = f"legacydup{idx:023d}"
+                dup_ids.append(aid)
+                body = {
+                    "approval_id": aid,
+                    "action": "approve",
+                    "ts_utc": ts,
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "version": "v1",
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "bars_compared": 20,
+                    "operator_note": f"dup-{idx}",
+                    "prev_hash": prev,
+                }
+                rec = {**body, "record_hash": strategy_approval._record_hash(body)}
+                prev = rec["record_hash"]
+                with legacy_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            legacy_ledger = StrategyApprovalLedger(legacy_path)
+            legacy_ledger.append_revoke(approval_id=dup_ids[-1], confirm_text="撤銷核准", reason="revoke-latest")
+            active_legacy, legacy_ok = legacy_ledger.active_approvals()
+            self.assertTrue(legacy_ok)
+            self.assertNotIn("example-sma-cross", active_legacy)
+            rep_legacy = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=legacy_ledger)
+            self.assertFalse(rep_legacy.ok)
+            self.assertEqual(rep_legacy.reason, "approval_missing_or_revoked")
+
+    def test_manifest_strict_integer_parsing_rejects_floats_and_overflow_without_500(self) -> None:
+        """Round 2 #2 (Medium): Non-integer defaults/lookbacks (20.9, 1e400, NaN) must be rejected per-folder, never 500."""
+        bad_cases = (
+            ("float_default", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":"slow","parameters":[{"name":"fast","default":20.9},{"name":"slow","default":50}]}'),
+            ("overflow_1e400", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":"slow","parameters":[{"name":"fast","default":1e400},{"name":"slow","default":50}]}'),
+            ("nan_default", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":"slow","parameters":[{"name":"fast","default":NaN},{"name":"slow","default":50}]}'),
+            ("float_lookback", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":20.9,"parameters":[{"name":"fast","default":20},{"name":"slow","default":50}]}'),
+            ("overflow_lookback", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":1e400,"parameters":[{"name":"fast","default":20},{"name":"slow","default":50}]}'),
+            ("str_default", '{"strategy_id":"example-sma-cross","version":"v1","entry":"SmaCross","lookback":"slow","parameters":[{"name":"fast","default":"20"},{"name":"slow","default":50}]}'),
+        )
+        for label, raw_json in bad_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                _copy_strategy(root, "example-dual-thrust")
+                (strat_dir / "strategy.json").write_text(raw_json, encoding="utf-8")
+
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    timeframe="4h",
+                    require_approval=False,
+                )
+                rep = folder_adapter.verify_folder_slot_integrity(root, slot)
+                self.assertFalse(rep.ok, f"{label} must fail integrity check")
+                self.assertEqual(rep.reason, "invalid_manifest", f"{label}: got {rep.reason}")
+
+                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                self.assertFalse(ver["static_ok"], f"{label} must fail verify static_ok")
+                self.assertFalse(ver["verifiable"], f"{label} must not be verifiable")
+
+                app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                client = TestClient(app)
+                r_ext = client.get("/api/portfolio/extensions")
+                self.assertEqual(r_ext.status_code, 200, f"{label} /extensions returned {r_ext.status_code}: {r_ext.text}")
+                by_folder = {x["folder"]: x for x in r_ext.json()["folder_strategies"]}
+                self.assertFalse(by_folder["example-sma-cross"]["static_ok"], f"{label} must mark broken folder invalid")
+                self.assertTrue(by_folder["example-dual-thrust"]["static_ok"], f"{label} must not break sibling folder")
+
+                r_boot = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "64750"})
+                self.assertEqual(r_boot.status_code, 200, f"{label} bootstrap returned {r_boot.status_code}: {r_boot.text}")
+                self.assertEqual(r_boot.json()["summary"]["total_slots"], 3)
+
+    def test_cli_api_and_shadow_follow_share_approval_path_resolution_and_display(self) -> None:
+        """Round 2 #4 (Medium): CLI, API, and shadow-follow share approval path resolution and print resolved path."""
+        import contextlib
+        import io
+        from catos_lite import cli as lite_cli
+        from catos_lite.portfolio_runtime import PortfolioRuntime
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "proj"
+            other_cwd = base / "elsewhere"
+            other_cwd.mkdir(parents=True)
+            _copy_strategy(root, "example-sma-cross")
+            custom_approvals = (base / "override" / "custom-approvals.jsonl").resolve()
+
+            # 4a. With env var set: PortfolioRuntime, resolve helper, and CLI all resolve to custom_approvals
+            with mock.patch.dict(os.environ, {"CATOS_PORTFOLIO_STRATEGY_APPROVALS": str(custom_approvals)}):
+                rt = PortfolioRuntime(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                self.assertEqual(rt.resolve_approvals().resolve(), custom_approvals)
+                self.assertEqual(
+                    strategy_approval.resolve_portfolio_approvals_path(project_root=root).resolve(),
+                    custom_approvals,
+                )
+
+                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                printed_before_input: list[str] = []
+                buf = io.StringIO()
+
+                def fake_input(prompt: str = "") -> str:
+                    printed_before_input.append(buf.getvalue())
+                    return "核准策略"
+
+                old_cwd = os.getcwd()
+                try:
+                    os.chdir(other_cwd)
+                    with (
+                        mock.patch.object(sys.stdin, "isatty", return_value=True),
+                        mock.patch("builtins.input", side_effect=fake_input),
+                        contextlib.redirect_stdout(buf),
+                    ):
+                        rc = lite_cli.main([
+                            "approve-strategy",
+                            "example-sma-cross",
+                            "--project-root",
+                            str(root),
+                            "--source-sha256",
+                            ver["source_sha256"],
+                            "--manifest-sha256",
+                            ver["manifest_sha256"],
+                        ])
+                finally:
+                    os.chdir(old_cwd)
+                self.assertEqual(rc, 0, buf.getvalue())
+                self.assertTrue(printed_before_input, "CLI must prompt for confirmation")
+                self.assertIn(
+                    str(custom_approvals),
+                    printed_before_input[0],
+                    f"CLI must display resolved approvals path before confirmation: {printed_before_input[0]}",
+                )
+                self.assertTrue(custom_approvals.is_file(), "CLI must write to CATOS_PORTFOLIO_STRATEGY_APPROVALS")
+                self.assertFalse((other_cwd / "outputs").exists(), "CLI must NOT write under unrelated cwd")
+
+                # Shadow-follow engine using the same resolved approvals file recognizes the approval
+                ledger = StrategyApprovalLedger(rt.resolve_approvals())
+                active, chain_ok = ledger.active_approvals()
+                self.assertTrue(chain_ok)
+                self.assertIn("example-sma-cross", active)
+                aid = active["example-sma-cross"]["approval_id"]
+
+                # Revoke via CLI with same env var must display path and revoke the same file
+                buf_rev = io.StringIO()
+                rev_before: list[str] = []
+
+                def fake_rev_input(prompt: str = "") -> str:
+                    rev_before.append(buf_rev.getvalue())
+                    return "撤銷核准"
+
+                old_cwd = os.getcwd()
+                try:
+                    os.chdir(other_cwd)
+                    with (
+                        mock.patch.object(sys.stdin, "isatty", return_value=True),
+                        mock.patch("builtins.input", side_effect=fake_rev_input),
+                        contextlib.redirect_stdout(buf_rev),
+                    ):
+                        rc_rev = lite_cli.main(["revoke-strategy", aid, "--project-root", str(root)])
+                finally:
+                    os.chdir(old_cwd)
+                self.assertEqual(rc_rev, 0, buf_rev.getvalue())
+                self.assertIn(str(custom_approvals), rev_before[0])
+                active_after, ok_after = ledger.active_approvals()
+                self.assertTrue(ok_after)
+                self.assertNotIn("example-sma-cross", active_after)
+
+            # 4b. Without env var: defaults under --project-root/outputs/core-portfolio/strategy-approvals/approvals.jsonl
+            clean_env = {k: v for k, v in os.environ.items() if k != "CATOS_PORTFOLIO_STRATEGY_APPROVALS"}
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                expected_default = (root / "outputs" / "core-portfolio" / "strategy-approvals" / "approvals.jsonl").resolve()
+                self.assertEqual(
+                    strategy_approval.resolve_portfolio_approvals_path(project_root=root).resolve(),
+                    expected_default,
+                )
+
+    def test_approve_api_returns_409_when_file_changes_mid_verification(self) -> None:
+        """Round 2 #5 (Low): File modification mid-verification during /approve must return 409 with version-changed detail."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            strat_dir = _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+
+            item = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+            real_sub = strategy_approval.run_isolated_strategy_subprocess
+
+            def swap_mid_verify(payload, **kwargs):
+                res = real_sub(payload, **kwargs)
+                src_p = strat_dir / "strategy.py"
+                src_p.write_text(src_p.read_text(encoding="utf-8") + "\n# mid-verify swap\n", encoding="utf-8")
+                return res
+
+            with mock.patch.object(strategy_approval, "run_isolated_strategy_subprocess", side_effect=swap_mid_verify):
+                r = client.post(
+                    "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                    json={
+                        "confirm_text": "核准策略",
+                        "operator_note": "mid-swap",
+                        "expected_source_sha256": item["source_sha256"],
+                        "expected_manifest_sha256": item["manifest_sha256"],
+                    },
+                )
+            self.assertEqual(r.status_code, 409, f"Expected 409 on mid-verification swap, got {r.status_code}: {r.text}")
+            self.assertIn("變動", r.json().get("detail", ""))
+            self.assertFalse((root / "work" / "strategy-approvals" / "approvals.jsonl").exists())
 
 
 if __name__ == "__main__":

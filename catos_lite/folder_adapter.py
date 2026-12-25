@@ -37,9 +37,12 @@ from .strategy_approval import (
     IsolatedStrategyError,
     MAX_MANIFEST_BYTES,
     MAX_SOURCE_BYTES,
+    ManifestLookbackRangeError,
     StrategyApprovalLedger,
     _ast_static_audit,
     _has_symlink_in_chain,
+    parse_manifest_params_and_lookback,
+    parse_strict_manifest_json,
     run_isolated_strategy_subprocess,
 )
 from .tail_guard import apply_alt_short_cap, is_alt_swap
@@ -383,20 +386,13 @@ def verify_folder_slot_integrity(
             )
 
     try:
-        manifest = json.loads(manifest_bytes.decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
+        manifest = parse_strict_manifest_json(manifest_bytes)
+    except ValueError as exc:
         return FolderIntegrityReport(
             ok=False,
             reason="invalid_manifest",
             folder=slot.folder,
-            issues=(f"strategy.json 解析失敗：{exc}",),
-        )
-    if not isinstance(manifest, dict):
-        return FolderIntegrityReport(
-            ok=False,
-            reason="invalid_manifest",
-            folder=slot.folder,
-            issues=("strategy.json 必須為 JSON 物件。",),
+            issues=(str(exc),),
         )
 
     strategy_id = str(manifest.get("strategy_id") or "")
@@ -418,78 +414,26 @@ def verify_folder_slot_integrity(
             issues=(f"manifest strategy_id ({strategy_id}) 與資料夾名 ({slot.folder}) 不符。",),
         )
 
-    raw_params = manifest.get("parameters")
-    if raw_params is not None and not isinstance(raw_params, list):
-        return FolderIntegrityReport(
-            ok=False,
-            reason="invalid_manifest",
-            folder=slot.folder,
-            issues=("strategy.json parameters 必須為陣列。",),
+    try:
+        defaults, lookback = parse_manifest_params_and_lookback(
+            manifest,
+            slot_params=slot.params,
+            min_lookback=1,
+            max_lookback=MAX_LOOKBACK_BARS,
         )
-    defaults: dict[str, int] = {}
-    for p in raw_params or []:
-        if not isinstance(p, dict):
-            return FolderIntegrityReport(
-                ok=False,
-                reason="invalid_manifest",
-                folder=slot.folder,
-                issues=("strategy.json parameters 項目必須為 JSON 物件。",),
-            )
-        name = str(p.get("name") or "")
-        if name and "default" in p:
-            raw_default = p["default"]
-            if isinstance(raw_default, bool):
-                return FolderIntegrityReport(
-                    ok=False,
-                    reason="invalid_manifest",
-                    folder=slot.folder,
-                    issues=(f"strategy.json 參數 {name} 預設值不得為布林值。",),
-                )
-            try:
-                defaults[name] = int(raw_default)
-            except (TypeError, ValueError):
-                return FolderIntegrityReport(
-                    ok=False,
-                    reason="invalid_manifest",
-                    folder=slot.folder,
-                    issues=(f"strategy.json 參數 {name} 預設值必須為整數。",),
-                )
-    effective_params = {**defaults, **slot.params}
-    lb_field = manifest.get("lookback")
-    if isinstance(lb_field, bool):
-        return FolderIntegrityReport(
-            ok=False,
-            reason="invalid_manifest",
-            folder=slot.folder,
-            issues=("strategy.json lookback 不得為布林值。",),
-        )
-    if isinstance(lb_field, int):
-        lookback = lb_field
-    elif isinstance(lb_field, str) and lb_field in effective_params:
-        try:
-            lookback = int(effective_params[lb_field])
-        except (TypeError, ValueError):
-            return FolderIntegrityReport(
-                ok=False,
-                reason="invalid_manifest",
-                folder=slot.folder,
-                issues=("strategy.json lookback 指向的參數非整數。",),
-            )
-    elif lb_field is None:
-        lookback = 60
-    else:
-        return FolderIntegrityReport(
-            ok=False,
-            reason="invalid_manifest",
-            folder=slot.folder,
-            issues=("strategy.json lookback 欄位無效。",),
-        )
-    if lookback < 1 or lookback > MAX_LOOKBACK_BARS:
+    except ManifestLookbackRangeError as exc:
         return FolderIntegrityReport(
             ok=False,
             reason="lookback_out_of_range",
             folder=slot.folder,
-            issues=(f"lookback={lookback} 超出 Phase 3 允許範圍 [1, {MAX_LOOKBACK_BARS}]。",),
+            issues=(str(exc),),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=(str(exc),),
         )
 
     try:

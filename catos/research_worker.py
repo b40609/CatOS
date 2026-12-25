@@ -32,7 +32,7 @@ def load_registered_optuna_dependency():
             "packaging", package_file, submodule_search_locations=[str(package_dir)]
         )
         if spec is None or spec.loader is None:
-            raise ModuleNotFoundError("packaging")
+            raise ModuleNotFoundError("packaging") from None
         package = importlib.util.module_from_spec(spec)
         sys.modules["packaging"] = package
         try:

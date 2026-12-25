@@ -325,4 +325,38 @@ test('資料夾策略核准 API 與設定頁入口綁定完整雙雜湊、處理
   const panelsSrc = await fs.readFile(path.join(frontend, 'src/components/catos/core-portfolio-panels.tsx'), 'utf8');
   assert.ok(panelsSrc.includes('approveModal.source_sha256') && panelsSrc.includes('approveModal.manifest_sha256'));
   assert.ok(panelsSrc.includes('status === 409'));
+
+  // Round 2 #3: 驗證結果快取必須以「資料夾名稱＋完整雙雜湊」索引，策略換版或 409 後不得殘留舊版「驗證通過」
+  assert.ok(
+    settingsSrc.includes('folderVerifyCacheKey'),
+    'SystemSettingsContent 必須以 folderVerifyCacheKey(folder, source_sha256, manifest_sha256) 索引驗證快取',
+  );
+  assert.ok(
+    panelsSrc.includes('folderVerifyCacheKey'),
+    'core-portfolio-panels 必須以 folderVerifyCacheKey(folder, source_sha256, manifest_sha256) 索引驗證快取',
+  );
+  assert.doesNotMatch(
+    settingsSrc,
+    /verifyMap\[fs\.folder\]/,
+    'SystemSettingsContent 不可只用 fs.folder 索引 verifyMap，以免換版後顯示舊版驗證通過',
+  );
+  assert.doesNotMatch(
+    panelsSrc,
+    /verifyMap\[fs\.folder\]/,
+    'core-portfolio-panels 不可只用 fs.folder 索引 verifyMap，以免換版後顯示舊版驗證通過',
+  );
+  // 動態驗證共用 helper 行為：A 版本通過 -> 換成 B 版本查不到舊快取 -> 清除該 folder 快取後徹底消失
+  const helperMod = await server.ssrLoadModule('/src/adapters/core-portfolio-adapter.ts');
+  assert.equal(typeof helperMod.folderVerifyCacheKey, 'function', '必須匯出 folderVerifyCacheKey helper');
+  assert.equal(typeof helperMod.pruneFolderVerifyCache, 'function', '必須匯出 pruneFolderVerifyCache helper');
+  const shaA = 'a'.repeat(64);
+  const shaB = 'b'.repeat(64);
+  const man1 = '1'.repeat(64);
+  const keyA = helperMod.folderVerifyCacheKey('demo-strat', shaA, man1);
+  const keyB = helperMod.folderVerifyCacheKey('demo-strat', shaB, man1);
+  assert.notEqual(keyA, keyB);
+  const cache = { [keyA]: { verifiable: true, bars_compared: 20 } };
+  assert.equal(cache[keyB], undefined, '換版成 B 雜湊後絕不可命中 A 版本驗證通過快取');
+  const pruned = helperMod.pruneFolderVerifyCache(cache, 'demo-strat');
+  assert.equal(Object.keys(pruned).length, 0, '409 或換版清除該 folder 後不得殘留任何舊驗證紀錄');
 });

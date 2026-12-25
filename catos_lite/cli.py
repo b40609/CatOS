@@ -10,7 +10,11 @@ import sys
 
 from .ledger import MarketSeriesStore
 from .runner import run_paper_cycle
-from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
+from .strategy_approval import (
+    StrategyApprovalLedger,
+    resolve_portfolio_approvals_path,
+    verify_folder_strategy,
+)
 
 
 def _is_sha256_hex(value: str) -> bool:
@@ -57,10 +61,8 @@ def main(argv=None) -> int:
     papp.add_argument("--note", default="", help="Optional operator note")
     papp.add_argument("--project-root", default=".")
     papp.add_argument("--data-dir", default="")
-    papp.add_argument(
-        "--approvals-path",
-        default="outputs/core-portfolio/strategy-approvals/approvals.jsonl",
-    )
+    papp.add_argument("--work-dir", default="")
+    papp.add_argument("--approvals-path", default="")
 
     prev = sub.add_parser(
         "revoke-strategy",
@@ -68,10 +70,9 @@ def main(argv=None) -> int:
     )
     prev.add_argument("approval_id", help="Approval ID to revoke")
     prev.add_argument("--reason", default="operator_cli_revoke")
-    prev.add_argument(
-        "--approvals-path",
-        default="outputs/core-portfolio/strategy-approvals/approvals.jsonl",
-    )
+    prev.add_argument("--project-root", default=".")
+    prev.add_argument("--work-dir", default="")
+    prev.add_argument("--approvals-path", default="")
 
     args = parser.parse_args(argv)
     if args.cmd in ("plan", "paper-run"):
@@ -141,15 +142,26 @@ def main(argv=None) -> int:
         if not sys.stdin.isatty():
             print("拒絕核准：approve-strategy 僅允許在互動終端由使用者本人手動輸入確認字。", file=sys.stderr)
             return 2
+        root = Path(args.project_root).resolve()
+        work_dir = (
+            (root / args.work_dir).resolve()
+            if args.work_dir and not Path(args.work_dir).is_absolute()
+            else (Path(args.work_dir).resolve() if args.work_dir else None)
+        )
+        approvals_path = resolve_portfolio_approvals_path(
+            project_root=root,
+            work_dir=work_dir,
+            explicit_path=args.approvals_path or None,
+        )
         print(f"即將核准組合／影子跟跑資料夾策略：{args.folder}")
         print(f"  strategy.py   SHA-256: {exp_src}")
         print(f"  strategy.json SHA-256: {exp_man}")
+        print(f"  核准紀錄檔路徑: {approvals_path}")
         print("提醒：策略將於獨立 Python 子行程執行（非作業系統沙盒），核准前請確認已人工檢視原始碼。")
         confirm_text = input("請由本人輸入「核准策略」四字以確認：").strip()
         if confirm_text != "核准策略":
             print("確認字不符，已取消核准。", file=sys.stderr)
             return 1
-        root = Path(args.project_root).resolve()
         data_dir = Path(args.data_dir) if args.data_dir else (root / "data" / "okx" / "btcdom-research")
         store = MarketSeriesStore(data_dir if data_dir.is_dir() else None)
         ver = verify_folder_strategy(
@@ -162,7 +174,7 @@ def main(argv=None) -> int:
         if ver.get("hash_mismatch") or not ver.get("verifiable"):
             print(json.dumps(ver, ensure_ascii=False, indent=2), file=sys.stderr)
             return 1
-        ledger = StrategyApprovalLedger(Path(args.approvals_path))
+        ledger = StrategyApprovalLedger(approvals_path)
         rec = ledger.append_approval(verification=ver, confirm_text=confirm_text, operator_note=args.note)
         print(json.dumps(rec, ensure_ascii=False, indent=2))
         return 0
@@ -171,11 +183,24 @@ def main(argv=None) -> int:
         if not sys.stdin.isatty():
             print("拒絕撤銷：revoke-strategy 僅允許在互動終端由使用者本人手動輸入確認字。", file=sys.stderr)
             return 2
+        root = Path(args.project_root).resolve()
+        work_dir = (
+            (root / args.work_dir).resolve()
+            if args.work_dir and not Path(args.work_dir).is_absolute()
+            else (Path(args.work_dir).resolve() if args.work_dir else None)
+        )
+        approvals_path = resolve_portfolio_approvals_path(
+            project_root=root,
+            work_dir=work_dir,
+            explicit_path=args.approvals_path or None,
+        )
+        print(f"即將撤銷組合／影子跟跑策略核准：{args.approval_id}")
+        print(f"  核准紀錄檔路徑: {approvals_path}")
         confirm_text = input(f"即將撤銷核准 {args.approval_id}，請輸入「撤銷核准」四字以確認：").strip()
         if confirm_text != "撤銷核准":
             print("確認字不符，已取消撤銷。", file=sys.stderr)
             return 1
-        ledger = StrategyApprovalLedger(Path(args.approvals_path))
+        ledger = StrategyApprovalLedger(approvals_path)
         try:
             rec = ledger.append_revoke(approval_id=args.approval_id, confirm_text=confirm_text, reason=args.reason)
         except (KeyError, ValueError, RuntimeError) as exc:

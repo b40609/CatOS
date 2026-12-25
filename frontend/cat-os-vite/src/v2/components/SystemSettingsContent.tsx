@@ -18,6 +18,8 @@ import {
 import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
 import {
   corePortfolioApi,
+  folderVerifyCacheKey,
+  pruneFolderVerifyCache,
   type FolderStrategyItem,
   type PortfolioExtensionsResponse,
   type PortfolioStrategiesResponse,
@@ -923,11 +925,36 @@ function FolderStrategyApprovalSection({
   const [revokeModal, setRevokeModal] = useState<FolderStrategyItem | null>(null);
   const [revokeConfirm, setRevokeConfirm] = useState("");
 
+  useEffect(() => {
+    const activeKeys = new Set(
+      folderStrategies
+        .map((fs) => folderVerifyCacheKey(fs.folder, fs.source_sha256, fs.manifest_sha256))
+        .filter(Boolean),
+    );
+    setVerifyMap((prev) => {
+      const entries = Object.entries(prev);
+      if (entries.every(([k]) => activeKeys.has(k))) {
+        return prev;
+      }
+      const next: Record<string, StrategyVerifyResponse> = {};
+      for (const [k, v] of entries) {
+        if (activeKeys.has(k)) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+  }, [folderStrategies]);
+
   const handleVerify = async (folder: string) => {
     setBusy(true);
     try {
       const res = await corePortfolioApi.verifyFolderStrategy(folder);
-      setVerifyMap((prev) => ({ ...prev, [folder]: res }));
+      const cacheKey = folderVerifyCacheKey(folder, res.source_sha256, res.manifest_sha256);
+      setVerifyMap((prev) => {
+        const cleaned = pruneFolderVerifyCache(prev, folder);
+        return cacheKey ? { ...cleaned, [cacheKey]: res } : cleaned;
+      });
       if (res.verifiable) {
         toast.success(`${folder} 通過隔離子行程重啟一致性檢查（比對 ${res.bars_compared} 根，0 偏差）`);
       } else {
@@ -943,10 +970,11 @@ function FolderStrategyApprovalSection({
 
   const handleConfirmApprove = async () => {
     if (!approveModal) return;
+    const targetFolder = approveModal.folder;
     setBusy(true);
     try {
-      await corePortfolioApi.approveFolderStrategy(
-        approveModal.folder,
+      const res = await corePortfolioApi.approveFolderStrategy(
+        targetFolder,
         approveConfirm,
         approveNote,
         approveModal.source_sha256,
@@ -955,11 +983,16 @@ function FolderStrategyApprovalSection({
       setApproveModal(null);
       setApproveConfirm("");
       setApproveNote("");
-      toast.success("已完成組合／影子跟跑資料夾策略本人核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已完成組合／影子跟跑資料夾策略本人核准");
+      }
       await onRefresh();
     } catch (err) {
       const status = (err as { status?: number })?.status;
       if (status === 409) {
+        setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
         setApproveModal(null);
         setApproveConfirm("");
         setApproveNote("");
@@ -979,12 +1012,18 @@ function FolderStrategyApprovalSection({
 
   const handleConfirmRevoke = async () => {
     if (!revokeModal) return;
+    const targetFolder = revokeModal.folder;
     setBusy(true);
     try {
-      await corePortfolioApi.revokeFolderStrategy(revokeModal.approval_id, revokeConfirm);
+      const res = await corePortfolioApi.revokeFolderStrategy(revokeModal.approval_id, revokeConfirm);
+      setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
       setRevokeModal(null);
       setRevokeConfirm("");
-      toast.success("已撤銷該筆組合／影子跟跑資料夾策略核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已撤銷該筆組合／影子跟跑資料夾策略核准");
+      }
       await onRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "撤銷失敗");
@@ -1020,7 +1059,8 @@ function FolderStrategyApprovalSection({
         <div className="space-y-2">
           {folderStrategies.map((fs) => {
             const approved = Boolean(fs.approved) && !fs.hash_changed;
-            const vr = verifyMap[fs.folder];
+            const verKey = folderVerifyCacheKey(fs.folder, fs.source_sha256, fs.manifest_sha256);
+            const vr = verKey ? verifyMap[verKey] : undefined;
             const hasFullHashes = fs.source_sha256.length === 64 && fs.manifest_sha256.length === 64;
             return (
               <div

@@ -28,7 +28,6 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 import importlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 import time
@@ -74,7 +73,7 @@ from .shadow_gate import (
     validate_allocation,
 )
 from .strategies import ALL_10_SWAPS
-from .strategy_approval import StrategyApprovalLedger
+from .strategy_approval import StrategyApprovalLedger, resolve_portfolio_approvals_path
 from .tail_guard import is_alt_swap
 
 D = Decimal
@@ -1448,9 +1447,9 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
     root = Path(__file__).resolve().parents[1]
     work_dir = root / args.work_dir
-    approvals = os.environ.get("CATOS_PORTFOLIO_STRATEGY_APPROVALS") or work_dir / "strategy-approvals" / "approvals.jsonl"
+    approvals = resolve_portfolio_approvals_path(project_root=root, work_dir=work_dir)
     eng = ShadowFollowEngine(
-        project_root=root, work_dir=work_dir, approval_ledger=StrategyApprovalLedger(Path(approvals))
+        project_root=root, work_dir=work_dir, approval_ledger=StrategyApprovalLedger(approvals)
     )
     if args.action == "bootstrap":
         eng.bootstrap_default_roster()

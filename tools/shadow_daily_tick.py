@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import sys
 import time
@@ -36,7 +35,7 @@ import shadow_archive_update as archive
 
 from catos_lite.process_lock import SingleInstanceLock
 from catos_lite.shadow_follow import ShadowFollowEngine
-from catos_lite.strategy_approval import StrategyApprovalLedger
+from catos_lite.strategy_approval import StrategyApprovalLedger, resolve_portfolio_approvals_path
 
 DAY_MS = archive.DAY_MS
 SOURCE = "live_okx"
@@ -66,15 +65,13 @@ def tick(*, root: Path, work_dir: Path, data_dir: Path, state_dir: Path, now_ms:
     out: dict = {"status": "current", "error": None, "day_close_utc": archive.okx.utc_iso(midnight), "ticked": {}}
     if not (work_dir / LEDGER).is_file():  # opening the engine would create an empty one
         return dict(out, status="no_slots", error="找不到影子帳本，還沒登記槽位")
-    approvals = os.environ.get("CATOS_PORTFOLIO_STRATEGY_APPROVALS")
+    approvals_path = resolve_portfolio_approvals_path(project_root=root, work_dir=work_dir)
     engine = ShadowFollowEngine(
         project_root=root,
         work_dir=work_dir,
         data_dir=data_dir,
         fetcher=fetcher,
-        approval_ledger=StrategyApprovalLedger(
-            Path(approvals) if approvals else work_dir / "strategy-approvals" / "approvals.jsonl"
-        ),
+        approval_ledger=StrategyApprovalLedger(approvals_path),
     )
 
     def survey() -> list[str]:

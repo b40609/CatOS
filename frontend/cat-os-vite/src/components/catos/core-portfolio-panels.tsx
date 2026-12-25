@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/dialog";
 import {
   corePortfolioApi,
+  folderVerifyCacheKey,
+  pruneFolderVerifyCache,
   type ConfigPreviewResponse,
   type CorePortfolioOverview,
   type FolderStrategyItem,
@@ -330,6 +332,29 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>({});
 
   const [verifyMap, setVerifyMap] = useState<Record<string, StrategyVerifyResponse>>({});
+
+  useEffect(() => {
+    const list = ext?.folder_strategies;
+    if (!list) return;
+    const activeKeys = new Set(
+      list
+        .map((item) => folderVerifyCacheKey(item.folder, item.source_sha256, item.manifest_sha256))
+        .filter(Boolean),
+    );
+    setVerifyMap((prev) => {
+      const entries = Object.entries(prev);
+      if (entries.every(([k]) => activeKeys.has(k))) {
+        return prev;
+      }
+      const next: Record<string, StrategyVerifyResponse> = {};
+      for (const [k, v] of entries) {
+        if (activeKeys.has(k)) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+  }, [ext?.folder_strategies]);
   const [approveModal, setApproveModal] = useState<FolderStrategyItem | null>(null);
   const [approveConfirm, setApproveConfirm] = useState("");
   const [approveNote, setApproveNote] = useState("");
@@ -434,7 +459,11 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
     setBusy(true);
     try {
       const res = await corePortfolioApi.verifyFolderStrategy(folder);
-      setVerifyMap((prev) => ({ ...prev, [folder]: res }));
+      const cacheKey = folderVerifyCacheKey(folder, res.source_sha256, res.manifest_sha256);
+      setVerifyMap((prev) => {
+        const cleaned = pruneFolderVerifyCache(prev, folder);
+        return cacheKey ? { ...cleaned, [cacheKey]: res } : cleaned;
+      });
       if (res.static_ok && res.restart_consistent) {
         toast.success(`${folder} 通過 AST 靜態檢核與雙跑冷重啟一致性驗證`);
       } else {
@@ -449,23 +478,31 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
 
   const handleConfirmApprove = async () => {
     if (!approveModal) return;
+    const targetFolder = approveModal.folder;
     setBusy(true);
     try {
       const res = await corePortfolioApi.approveFolderStrategy(
-        approveModal.folder,
+        targetFolder,
         approveConfirm,
         approveNote,
         approveModal.source_sha256,
         approveModal.manifest_sha256,
       );
-      setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      if (res.folder_strategies_refreshed !== false) {
+        setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      }
       setApproveModal(null);
       setApproveConfirm("");
       setApproveNote("");
-      toast.success("已完成策略本人簽章核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已完成策略本人簽章核准");
+      }
     } catch (err) {
       const status = (err as { status?: number })?.status;
       if (status === 409) {
+        setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
         setApproveModal(null);
         setApproveConfirm("");
         setApproveNote("");
@@ -490,16 +527,24 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
 
   const handleConfirmRevoke = async () => {
     if (!revokeModal) return;
+    const targetFolder = revokeModal.folder;
     setBusy(true);
     try {
       const res = await corePortfolioApi.revokeFolderStrategy(
         revokeModal.approval_id,
         revokeConfirm,
       );
-      setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
+      if (res.folder_strategies_refreshed !== false) {
+        setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      }
       setRevokeModal(null);
       setRevokeConfirm("");
-      toast.success("已撤銷該筆資料夾策略核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已撤銷該筆資料夾策略核准");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "撤銷失敗");
     } finally {
@@ -765,7 +810,8 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
               </thead>
               <tbody className="divide-y divide-border/40">
                 {ext.folder_strategies.map((item) => {
-                  const ver = verifyMap[item.folder];
+                  const verKey = folderVerifyCacheKey(item.folder, item.source_sha256, item.manifest_sha256);
+                  const ver = verKey ? verifyMap[verKey] : undefined;
                   return (
                     <tr key={item.folder}>
                       <td className="py-2 pr-3 font-mono whitespace-nowrap">
