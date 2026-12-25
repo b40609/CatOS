@@ -17,14 +17,17 @@ Locking model (replaces the single ``threading.RLock`` that made every read wait
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from . import okx_demo_broker as odb
 from .config import DIRECTIONAL_STRATEGY_IDS
 from .demo_instances import (
     ACCOUNT_KV,
@@ -33,7 +36,9 @@ from .demo_instances import (
     INSTANCE_KV,
     RUN_REQUEST_KV,
     SCHEDULER_KV,
+    XSMOM_KV,
     PortfolioScheduler,
+    _emergency_pending,
     accrue_marks,
     emergency_flatten_instances,
     fetch_account_view,
@@ -43,7 +48,11 @@ from .demo_instances import (
     record_failure,
     request_still_valid,
     save_instances,
+    is_flattening,
     scheduler_public_status,
+    spot_permission_missing,
+    stale_signal_reason,
+    validate_params,
 )
 from .health_monitor import (
     DAILY_EQUITY_KV,
@@ -66,7 +75,7 @@ from .okx_demo_broker import (
     ensure_hard_kill_switch,
     refresh_market_snapshot_from_okx,
 )
-from .okx_demo_reconcile import reconcile_unresolved_demo_orders
+from .okx_demo_reconcile import account_config_blockers, reconcile_unresolved_demo_orders
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
 from .reconciler import is_kill_switch_engaged
 from .strategy_approval import StrategyApprovalLedger
@@ -123,8 +132,8 @@ def get_cached_market_store(data_dir: Path) -> MarketSeriesStore:
     key = data_dir.resolve()
     with _MARKET_STORE_LOCK:
         cached = _MARKET_STORE_CACHE.get(key)
-        if cached is None:
-            cached = MarketSeriesStore(data_dir)
+        if cached is None or cached.signature != MarketSeriesStore.archive_signature(data_dir):
+            cached = MarketSeriesStore(data_dir, require_portfolio=True)
             _MARKET_STORE_CACHE[key] = cached
         return cached
 
@@ -170,6 +179,19 @@ class KillSwitchPreempted(Exception):
     """Kill-Switch engaged during a read-only scan. Not a ``DemoBrokerError``: per-coin handlers must not eat it."""
 
 
+@dataclass
+class ActivationCheck:
+    snap: dict[str, Any]
+    errors: list[str]
+    spot_missing: bool
+    stale: str | None
+    broker: Any = None
+
+    @property
+    def can_enable(self) -> bool:
+        return not self.errors
+
+
 class PortfolioRuntime:
     """Engine, stores and the money paths of one portfolio work dir, for one process."""
 
@@ -199,6 +221,8 @@ class PortfolioRuntime:
         self._on_ctx = on_ctx
         self._init_lock = threading.Lock()
         self._ctx: dict[str, Any] = {}
+        self._demo_store: DemoExecutionStore | None = None
+        self._last_valid_config: Any = None
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.exec_lock: ExecLock = exec_lock_for(self.work_dir / EXEC_LOCK_NAME)
 
@@ -213,27 +237,64 @@ class PortfolioRuntime:
             return Path(os.environ["CATOS_PORTFOLIO_STRATEGY_APPROVALS"])
         return self.work_dir / "strategy-approvals" / "approvals.jsonl"
 
+    def _get_demo_store(self) -> DemoExecutionStore:
+        if self._demo_store is None:
+            with self._init_lock:
+                if self._demo_store is None:
+                    self._demo_store = DemoExecutionStore(self.work_dir)
+        return self._demo_store
+
     def ctx(self) -> dict[str, Any]:
-        if self._ctx:
-            return self._ctx
+        current = self._ctx
+        if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
+            return current
         with self._init_lock:
-            if not self._ctx:
-                m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
-                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
-                d_store = DemoExecutionStore(self.work_dir)
-                a_ledger = StrategyApprovalLedger(self.resolve_approvals())
-                built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
-                if self._on_ctx is not None:
-                    self._on_ctx(built)
-                self._ctx.update(built)
-            return self._ctx
+            current = self._ctx
+            if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
+                return current
+            market = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir, require_portfolio=True)
+            if current:
+                # Single-file lite_paper.sqlite3: hot-reload only swaps market_store (never creates/renames a second book).
+                current["engine"].refresh_market_store(market)
+                built = dict(current, market_store=market)
+            else:
+                engine = LitePaperEngine(work_dir=self.work_dir, market_store=market, external_kill_switch_path=self.resolve_ks())
+                if self._demo_store is None:
+                    self._demo_store = DemoExecutionStore(self.work_dir)
+                built = {
+                    "market_store": market,
+                    "engine": engine,
+                    "demo_store": self._demo_store,
+                    "approval_ledger": StrategyApprovalLedger(self.resolve_approvals()),
+                }
+            if self._on_ctx is not None:
+                self._on_ctx(built)
+            self._ctx = built
+            return built
 
     @property
     def demo_store(self) -> DemoExecutionStore:
-        return self.ctx()["demo_store"]
+        if self._ctx and "demo_store" in self._ctx:
+            return self._ctx["demo_store"]
+        return self._get_demo_store()
 
     def config(self):
-        return self.ctx()["engine"].get_config()
+        cfg = self.ctx()["engine"].get_config()
+        self._last_valid_config = cfg
+        return cfg
+
+    def emergency_config(self):
+        """Read config for stop-loss/flatten; reuse last valid config if Paper SQLite is transiently locked."""
+        try:
+            if self._ctx and "engine" in self._ctx:
+                cfg = self._ctx["engine"].get_config()
+                self._last_valid_config = cfg
+                return cfg
+            return self.config()
+        except (sqlite3.Error, OSError):
+            if self._last_valid_config is not None:
+                return self._last_valid_config
+            raise
 
     def peek_instances(self) -> dict[str, dict[str, Any]]:
         """Lock-free, write-free view of the strategy instances."""
@@ -246,7 +307,7 @@ class PortfolioRuntime:
 
     # --- money paths (one implementation for web + daemon)
     def connect_demo(self):
-        cfg = self.config()
+        cfg = self.emergency_config()
         # P1-1 (2026-12-07): segmented post-only BBO follow, default 3 rounds x 15 s (env-tunable); the
         # in-memory test sender keeps 0 s waits.
         return connect_okx_demo(
@@ -260,11 +321,69 @@ class PortfolioRuntime:
             post_only_rounds=int(env_float("CATOS_PORTFOLIO_POST_ONLY_ROUNDS", DEFAULT_POST_ONLY_ROUNDS)),
         )
 
-    def latest_market_snap(self, broker: Any) -> dict[str, Any]:
+    def activation_check(
+        self, instances: dict[str, dict[str, Any]], sid: str, alloc: Decimal, mult: Decimal,
+        *, preview: bool = False, broker: Any = None, refreshed_snap: dict[str, Any] | None = None,
+    ) -> ActivationCheck:
+        """One gate for preview, intent commit and recovery.
+
+        Preview checks only local archive integrity (never calls OKX). Activation and recovery
+        verify OKX credentials and account mode first, backfill closed 1Dutc bars via
+        ``latest_market_snap``, and check signal freshness / XSMOM monotonicity last.
+        """
+        ctx = self.ctx()
+        market = ctx["market_store"]
+        store = ctx["demo_store"]
+        xsmom_state = store.kv_get(XSMOM_KV)
+        snap = refreshed_snap or market.snapshot_at(len(market.common_days) - 1)
+        errors = validate_params(instances, sid, alloc, mult)
+        integrity_ok, integrity_reason = odb.check_market_signal_freshness(snap, max_stale_days=10**9)
+        if not integrity_ok:
+            errors.append(integrity_reason)
+        stale = stale_signal_reason(xsmom_state, snap)
+        missing = sid == "carry_3_spot_swap" and spot_permission_missing(store)
+        if missing:
+            errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），請先開通現貨權限再啟用收租。")
+        if preview or errors:
+            return ActivationCheck(snap, errors, missing, stale, broker)
+        if broker is None:
+            try:
+                # Signed GET account/config only. Do not persist the intent before this succeeds.
+                broker, conn_info = self.connect_demo()
+            except DemoBrokerError as exc:
+                code = f"（OKX {exc.code}）" if isinstance(exc, odb.OkxDemoApiError) else ""
+                errors.append(f"無法驗證 OKX 模擬盤金鑰{code}，請檢查金鑰檔與連線後重新啟用。")
+                return ActivationCheck(snap, errors, missing, stale, broker)
+            acct_cfg = conn_info.get("account_config") if isinstance(conn_info, dict) else None
+            if isinstance(acct_cfg, dict):
+                errors.extend(account_config_blockers(acct_cfg))
+                if errors:
+                    return ActivationCheck(snap, errors, missing, stale, broker)
+        if refreshed_snap is None:
+            try:
+                snap = self.latest_market_snap(broker, xsmom_state=xsmom_state)
+            except DemoBrokerError as exc:
+                errors.append(f"線上補齊 OKX 日線失敗：{exc}")
+                return ActivationCheck(snap, errors, missing, stale, broker)
+        fresh, reason = odb.check_market_signal_freshness(snap)
+        stale = stale_signal_reason(xsmom_state, snap)
+        if not fresh:
+            errors.append(reason)
+        elif stale:
+            errors.append("本機行情早於上次調倉的訊號日，請補齊歷史行情後重新啟用。")
+        return ActivationCheck(snap, errors, missing, stale, broker)
+
+    def latest_market_snap(self, broker: Any, *, xsmom_state: dict[str, Any] | None = None) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
-        if self.demo_sender is None and market_store.source == "okx_local_archive":
+        local_snap = market_store.snapshot_at(len(market_store.common_days) - 1)
+        if market_store.source != "okx_local_archive":
+            return local_snap
+        if self.demo_sender is None:
             return refresh_market_snapshot_from_okx(broker, market_store)
-        return market_store.snapshot_at(len(market_store.common_days) - 1)
+        fresh, _ = odb.check_market_signal_freshness(local_snap)
+        if fresh and stale_signal_reason(xsmom_state, local_snap) is None:
+            return local_snap
+        return refresh_market_snapshot_from_okx(broker, market_store)
 
     def refresh_account(self, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
         """Read the live account (no lock: GETs only), then write it back inside the exec lock.
@@ -295,7 +414,7 @@ class PortfolioRuntime:
 
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
         """Caller holds the exec lock and has checked ``rev`` is current."""
-        cfg = self.config()
+        cfg = self.emergency_config()
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -383,11 +502,12 @@ class PortfolioRuntime:
     def emergency_flatten(self, reason: str, engage_kill_switch: bool, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
         """Scheduler hook: reduce-only flatten of this engine's positions (Kill-Switch / hard daily loss)."""
         with self.exec_section(f"emergency_flatten:{reason}", wait=wait):
+            cfg = self.emergency_config()
             broker, _ = self.connect_demo()
             res = emergency_flatten_instances(
                 broker,
                 self.demo_store,
-                config=self.config(),
+                config=cfg,
                 reason=reason,
                 kill_switch_path=self.resolve_ks(),
                 engage_kill_switch=engage_kill_switch,
@@ -404,6 +524,8 @@ class PortfolioRuntime:
         wait: float = SCHEDULER_LOCK_WAIT_S,
         request_entries: list[dict[str, Any]] | None = None,
         include_pending: bool = False,
+        verified_broker: Any = None,
+        verified_snap: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock).
 
@@ -415,7 +537,7 @@ class PortfolioRuntime:
         otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.emergency_config() if trigger == "stop_flatten" else self.config()
             instances = load_instances(store, cfg)
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
@@ -425,14 +547,54 @@ class PortfolioRuntime:
                         "ok": True, "stale_request": True, "trigger": trigger, "planned_orders": [],
                         "executed_orders": [], "entries": request_entries,
                     }
+            broker = verified_broker
+            snap = verified_snap
+            if not dry_run and not _emergency_pending(store, self.resolve_ks()):
+                for sid, rec in instances.items():
+                    if rec.get("state") != "running" or not rec.get("pending_run") or not rec.get("awaiting_activation"):
+                        continue
+                    check = self.activation_check(
+                        instances, sid, Decimal(rec["alloc_pct"]), Decimal(rec["multiplier"]),
+                        broker=broker, refreshed_snap=snap,
+                    )
+                    if not check.can_enable:
+                        # Revoke only this unexecuted intent. Never drop existing shares or a pending exit.
+                        msg = "；".join(check.errors)
+                        record_failure({sid: rec}, msg, trigger=trigger)
+                        rec.update(state="paused" if rec.get("last_qty") else "stopped", pending_run=False)
+                        rec.pop("awaiting_activation", None)
+                        self.cancel_run_request(sid, instances=instances)
+                        if trigger == "stop_flatten":
+                            continue
+                        raise DemoBrokerError(msg)
+                    broker = check.broker
+                    snap = check.snap
+                # Clear markers only after every pending activation has passed. A failed
+                # sibling must not commit the removal of another strategy's recovery check.
+                for rec in instances.values():
+                    if rec.get("state") == "running" and rec.get("pending_run"):
+                        rec.pop("awaiting_activation", None)
             try:
-                broker, _ = self.connect_demo()
-                snap = self.latest_market_snap(broker)
+                if broker is None:
+                    broker, _ = self.connect_demo()
             except DemoBrokerError as exc:
                 if not dry_run:
                     record_failure(instances, str(exc), trigger=trigger)
                     save_instances(store, instances)
                 raise
+            if snap is None:
+                try:
+                    snap = self.latest_market_snap(broker, xsmom_state=store.kv_get(XSMOM_KV))
+                except DemoBrokerError as exc:
+                    if any(is_flattening(r) for r in instances.values()):
+                        # Reduce-only exit does not need fresh signal bars; fall back to local snapshot.
+                        ms = self.ctx()["market_store"]
+                        snap = ms.snapshot_at(len(ms.common_days) - 1)
+                    else:
+                        if not dry_run:
+                            record_failure(instances, str(exc), trigger=trigger)
+                            save_instances(store, instances)
+                        raise
             res = rebalance_instances(
                 broker,
                 store,

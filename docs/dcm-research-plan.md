@@ -10,7 +10,7 @@
 - 使用者自寫 Pine 指標、社群主要使用 YouTube；可接受外部 AI 助手連接 CatOS。策略可演化，最終規則、回測與部署製品須一致。
 - 本次 DCM 允許隔夜持倉。其他持倉、風控及交易授權不變；前端不作本次評估依據。
 - 使用者本輪明確回答沒有本機資料，授權上網取得公開資料，並要求討論未來每次聊天如何回測。本輪限 BTC-USDT-SWAP、15m／1H／4H、公開歷史 K 線／資金費／mark K 線／合約規格；不讀帳戶、憑證、產品 DB，不接交易或服務控制案例。
-- 原始附件：`C:/Users/kai/.codex/attachments/e19b1134-3d30-4690-86bc-7ef8c7731371/貼上的文字.txt`；原始檔案 bytes SHA256：`d9dd24494d85d8f8f30c71da2586910bd3e04eb82f6dbadae611942cf3724195`。未修改附件；原始指標名稱為 `DCM lite`。附件不是正式策略製品，接入時須另保存可追溯來源。
+- 原始附件：`<本機指標附件>/貼上的文字.txt`；原始檔案 bytes SHA256：`d9dd24494d85d8f8f30c71da2586910bd3e04eb82f6dbadae611942cf3724195`。未修改附件；原始指標名稱為 `DCM lite`。附件不是正式策略製品，接入時須另保存可追溯來源。
 
 ## 指標性質與研究推導
 
@@ -168,7 +168,7 @@ DC 是前日典型價格，不是已證實的均衡價或必然回歸目標。5�
 ```powershell
 python -B -m catos.dcm_public_data --output artifacts/dcm-20261011-public-data --days 85
 # 最終市場成果；指標附件參數見製品 README 的封存版本
-python -B -m catos.dcm_study --snapshot artifacts/dcm-20261011-public-data --output artifacts/dcm-20261011-study-final --indicator-source "C:/Users/kai/.codex/attachments/e19b1134-3d30-4690-86bc-7ef8c7731371/貼上的文字.txt"
+python -B -m catos.dcm_study --snapshot artifacts/dcm-20261011-public-data --output artifacts/dcm-20261011-study-final --indicator-source "<path-to-indicator-source>"
 $env:PYTHONUTF8 = '1'
 python -B -m unittest discover -s tests -p test_dcm_study.py -v
 ```

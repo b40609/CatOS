@@ -345,7 +345,8 @@ class SchedulerModeTests(unittest.TestCase):
             self.assertTrue(body["queued_for_daemon"])
             self.assertEqual(body["request"]["trigger"], "start")
             self.assertIn("warning", body, "no daemon heartbeat yet: the user is told")
-            self.assertEqual(sender.requests, [], "the web process sent nothing to OKX")
+            self.assertEqual([(r["method"], r["target"]) for r in sender.requests],
+                             [("GET", "/api/v5/account/config")], "only verify credentials before queueing")
             store = DemoExecutionStore(root / "work")
             self.assertEqual(store.kv_get(RUN_REQUEST_KV)["seq"], 1)
 

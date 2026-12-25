@@ -148,18 +148,9 @@ def execute_demo_rebalance(
     | None = None,
     no_buffer_insts: set[str] | frozenset[str] | None = None,
     adl_preview: dict[str, Any] | None = None,
+    allow_stale_reduce_only: bool = False,
 ) -> dict[str, Any]:
-    """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance.
-
-    2026-12-08 R1 B7: a dry run never records ADL bills (pure read projection); the would-be rows are handed
-    to the builder through ``adl_preview["rows"]`` and added to the projected ownership instead. R1 B8: the
-    builder may return a 4th element ``{"no_buffer_insts": ..., "short_cap": {...}}``: instruments a hard cap
-    shrank skip the ordinary rebalance buffer, and an unavoidable short-cap breach blocks new short risk.
-
-    ``virtual_targets_builder(equity, marks)`` (2026-12-03, independent strategy instances) supplies the
-    per-strategy virtual targets instead of the all-in-one config; everything after it (stress gate,
-    proportional scaling, quantiser, reconciler, latches) is unchanged.
-    """
+    """Run preflight -> freshness -> Taipei daily loss -> stress/scale -> quantized -> reconciled Demo rebalance."""
     assert_mode_authorized(broker.mode)
     broker.bind_store(store)
     if is_kill_switch_engaged(kill_switch_path):
@@ -185,14 +176,20 @@ def execute_demo_rebalance(
             },
         )
 
-    # P1-4 FIX: Refuse synthetic fallback or stale offline signals BEFORE touching Demo!
+    # P1-4 FIX: Refuse synthetic fallback or stale offline signals BEFORE touching Demo (unless reduce-only exit).
     fresh_ok, fresh_msg = check_market_signal_freshness(
         market_snap, now_utc=now_utc, max_stale_days=max_stale_days
     )
+    stale_reduce_only = False
     if not fresh_ok:
-        if not dry_run:  # R2-B2: a dry run writes nothing, not even the audit event
-            store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
-        raise DemoBrokerError(fresh_msg)
+        if allow_stale_reduce_only:
+            stale_reduce_only = True
+            if not dry_run:
+                store.log_event("warn", "行情不完整，僅放行只減倉退出並攔截全部新增曝險", {"reason": fresh_msg})
+        else:
+            if not dry_run:  # R2-B2: a dry run writes nothing, not even the audit event
+                store.log_event("error", "Demo 調倉遭行情來源／新鮮度門禁擋下", {"reason": fresh_msg})
+            raise DemoBrokerError(fresh_msg)
 
     pf = preflight_demo_account(
         broker,
@@ -292,7 +289,7 @@ def execute_demo_rebalance(
             total_equity_usdt=snap.equity_usdt,
             raw_virtual=ev.virtual_targets,
         )
-        if scale_f is not None and ev_scaled is not None and not risk_persist["disaster_latched"]:
+        if scale_f is not None and ev_scaled is not None and not risk_persist["disaster_latched"] and not stale_reduce_only:
             stress_scaled_factor = scale_f
             ev = ev_scaled
             if virtual_targets_builder is not None:
@@ -410,6 +407,7 @@ def execute_demo_rebalance(
         or risk_persist["disaster_latched"]
         or health_red_latched
         or stress_reduce_only
+        or stale_reduce_only
         or bool(isolated)
     )
     short_cap = dict(builder_extra.get("short_cap") or {})

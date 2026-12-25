@@ -43,6 +43,7 @@ from .config import (
 from .ledger import DAY_MS
 from .okx_demo_broker import (
     DemoBrokerError,
+    check_market_signal_freshness,
     emergency_flatten_and_lock,
     execute_demo_rebalance,
 )
@@ -217,16 +218,30 @@ def default_instances(
     return out
 
 
+def _restore_instances(raw: dict[str, dict[str, Any]], config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
+    for sid in STRATEGY_IDS:
+        if sid not in raw:
+            raw[sid] = _blank_instance(config, sid)
+        rec = raw[sid]
+        # A failed first login persisted by an earlier release is not consent to retry.
+        last = rec.get("last_run") or {}
+        if (rec.get("state") == "running" and rec.get("pending_run") and not rec.get("last_qty")
+                and "awaiting_activation" not in rec):
+            if not last:
+                rec["awaiting_activation"] = True
+            elif (last.get("trigger") in ("start", "pending_retry", "daily") and last.get("ok") is False
+                  and any(token in str(last.get("error")) for token in ("金鑰", "50111", "synthetic_fallback", "acctLv", "net_mode"))):
+                rec.update(state="stopped", pending_run=False)
+    return raw
+
+
 def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
     raw = store.kv_get(INSTANCE_KV)
     if not isinstance(raw, dict) or not raw:
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
         return inst
-    for sid in STRATEGY_IDS:
-        if sid not in raw:
-            raw[sid] = _blank_instance(config, sid)
-    return raw
+    return _restore_instances(raw, config)
 
 
 def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
@@ -235,10 +250,7 @@ def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
     raw = store.kv_get(INSTANCE_KV)
     if not isinstance(raw, dict) or not raw:
         return default_instances(config, store.get_owned_positions_qty(), stamp_now=False)
-    for sid in STRATEGY_IDS:
-        if sid not in raw:
-            raw[sid] = _blank_instance(config, sid)
-    return raw
+    return _restore_instances(raw, config)
 
 
 def save_instances(store: Any, instances: dict[str, dict[str, Any]]) -> None:
@@ -509,6 +521,7 @@ def build_instance_targets(
     xsmom_out: dict[str, Any] | None = None,
     cap_out: dict[str, Any] | None = None,
     tail_restricted_insts: frozenset[str] = frozenset(),
+    freeze_running: bool = False,
 ) -> tuple[dict[str, dict[str, Decimal]], dict[str, str], list[str]]:
     """Merged per-strategy virtual targets for the reconciler, honouring each instance's own state.
 
@@ -529,7 +542,7 @@ def build_instance_targets(
         for sid in STRATEGY_IDS:
             rec = instances.get(sid) or {}
             state = rec.get("state", "stopped")
-            if state == "running":
+            if state == "running" and not freeze_running:
                 tranche_io: dict[str, Any] = {}
                 prev_tr = resolve_xsmom_prev_tranches(xsmom_state, market) if sid == "xsmom_14d_stagger7" else None
                 legs, em = single_strategy_targets(
@@ -690,6 +703,7 @@ def record_run(
     now_utc: datetime | None = None,
     owned_qty: dict[str, Decimal] | None = None,
     lot_steps: dict[str, Decimal] | None = None,
+    freeze_running: bool = False,
 ) -> None:
     """After a real (non-dry) run: store each strategy's new share, and clear finished flatten requests.
 
@@ -745,6 +759,7 @@ def record_run(
                 stressed=result.get("stress_scaled_factor") is not None,
                 lot_steps=eff_lots,
                 skipped=result.get("skipped") or [],
+                freeze_running=freeze_running,
             )
         for sid, rec in instances.items():
             touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec) or is_flattening(rec)
@@ -1018,6 +1033,7 @@ def _shares_after_run(
     stressed: bool = False,
     lot_steps: dict[str, Decimal] | None = None,
     skipped: list[str] | None = None,
+    freeze_running: bool = False,
 ) -> dict[str, dict[str, Decimal]]:
     """New share (base qty) of every re-targeted or flattening strategy after a successful run.
 
@@ -1031,9 +1047,9 @@ def _shares_after_run(
     flattening: set[str] = set()
     fixed: list[str] = []
     for sid, rec in instances.items():
-        if rec.get("state") == "running":
+        if rec.get("state") == "running" and not freeze_running:
             movers.append(sid)
-        elif stressed and is_active(rec):
+        elif stressed and is_active(rec) and not freeze_running:
             movers.append(sid)
             stress_frozen.add(sid)
         elif is_active(rec):
@@ -1282,8 +1298,14 @@ def rebalance_instances(
 
     # R1 B6 (2026-12-08): never trade a snapshot older than the bar the XSMOM book already traded on. The
     # Kill-Switch / hard-latch flatten paths do not use targets and still run (inside execute_demo_rebalance).
+    # When a strategy is stopping with mode='flatten' while market data is incomplete or stale, allow a strict
+    # reduce-only exit on its reconciled shares while freezing all running peers (zero new exposure).
+    emergency = _emergency_pending(store, kill_switch_path)
+    has_flattening = any(is_flattening(r) for r in instances.values())
+    fresh_ok, _ = check_market_signal_freshness(market_snap, now_utc=now_utc)
     stale = stale_signal_reason(xsmom_state, market_snap)
-    if stale is not None and not _emergency_pending(store, kill_switch_path):
+    reduce_only_exit = has_flattening and (not fresh_ok or stale is not None) and not emergency
+    if stale is not None and not emergency and not reduce_only_exit:
         msg = (
             f"行情快照（day_ms={market_snap.get('day_ms')}）早於 XSMOM 已交易的訊號日（day_ms="
             f"{(xsmom_state or {}).get('signal_day_ms')}），拒絕送單"
@@ -1312,7 +1334,7 @@ def rebalance_instances(
         virtual, modes, notes = build_instance_targets(
             config, market_snap, equity_usdt=equity, marks=marks, instances=instances,
             xsmom_state=xsmom_state, xsmom_out=xsmom_out, cap_out=cap_out,
-            tail_restricted_insts=tail_restricted,
+            tail_restricted_insts=tail_restricted, freeze_running=reduce_only_exit,
         )
         return virtual, modes, notes, cap_out
 
@@ -1329,6 +1351,7 @@ def rebalance_instances(
             virtual_targets_builder=_builder,
             no_buffer_insts=flattening_instruments(instances),
             adl_preview=adl_preview,
+            allow_stale_reduce_only=reduce_only_exit,
         )
     except DemoBrokerError as exc:
         if not dry_run:
@@ -1357,7 +1380,10 @@ def rebalance_instances(
         return res
     marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
     accrue_marks(instances, marks)
-    record_run(instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty())
+    record_run(
+        instances, res, marks, trigger=trigger, owned_qty=store.get_owned_positions_qty(),
+        freeze_running=reduce_only_exit,
+    )
     new_state = xsmom_out.get("state")
     if new_state is not None and not _xsmom_state_is_older(new_state, store.kv_get(XSMOM_KV)):
         store.kv_set(XSMOM_KV, new_state)

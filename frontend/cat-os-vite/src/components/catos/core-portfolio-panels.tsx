@@ -51,6 +51,7 @@ import {
   type StrategyVerifyResponse,
 } from "@/adapters/core-portfolio-adapter";
 import { formatDateTime, formatDecimal, toneOf } from "@/lib/format";
+import { FETCH_MULTI_RESEARCH_CMD } from "@/lib/builder-code";
 import { describeFlattenResult, portfolioPresetName } from "@/lib/portfolio-text";
 import { cn } from "@/lib/utils";
 
@@ -152,6 +153,50 @@ export function CorePortfolioOverviewBand() {
 
   if (!ov) return null;
 
+  if (ov.needs_market_data) {
+    return (
+      <section
+        data-testid="paper-needs-market-data"
+        className="rounded-md border border-warn/35 bg-surface overflow-hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-warn/15 px-2.5 py-0.5 text-t2 font-medium text-warn">
+              <AlertTriangle className="size-3.5 shrink-0" />
+              <span>請先下載本機 OKX 歷史行情</span>
+            </span>
+            <span className="text-t2 text-muted-foreground">
+              Paper 尚未建立帳本，不顯示合成損益
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void load()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-xs font-medium text-foreground hover:bg-white/[0.08] cursor-pointer"
+          >
+            <RefreshCw className="size-3" />
+            <span>重新整理行情</span>
+          </button>
+        </div>
+
+        <div className="p-4 space-y-2.5 text-xs leading-relaxed text-foreground">
+          <p className="text-muted-foreground">
+            首次啟動尚未找到完整的本機 OKX 歷史行情（10 檔永續與 3 檔現貨至少 380 個連續交易日與完整資金費）。
+            下載完成前，Paper 不會建立帳本或顯示合成績效，OKX 模擬盤組合也會暫停啟用。
+          </p>
+          <ol className="list-decimal pl-5 space-y-1 text-muted-foreground">
+            <li>在專案資料夾的終端機執行公開資料抓取指令（免金鑰、不碰帳戶，中斷可重跑續抓）：</li>
+            <li>下載完成後點擊上方「重新整理行情」或重新整理瀏覽器，系統將自動建立 Paper 帳本並開放啟用。</li>
+          </ol>
+          <code className="block rounded-lg bg-black/35 px-3 py-2 font-mono text-t1 text-foreground break-all select-all">
+            {FETCH_MULTI_RESEARCH_CMD}
+          </code>
+        </div>
+      </section>
+    );
+  }
+
   const acc = ov.account;
   const reconciled = ov.reconcile.reconciled;
   const presetName = portfolioPresetName(acc.preset_id);
@@ -228,6 +273,24 @@ export function CorePortfolioOverviewBand() {
             />
           </div>
 
+          {ov.legacy_synthetic_book && (
+            <div className="rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-2 text-t2 text-foreground break-words">
+              {safeText(
+                ov.legacy_synthetic_notice,
+                "此 Paper 帳本建立於舊版內建合成樣本，目前維持原檔不自動換檔或刪除；若要改用真實行情可於下載完成後手動重置。",
+              )}
+            </div>
+          )}
+
+          {ov.market_incomplete && (
+            <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2 text-t2 text-warn break-words">
+              {safeText(
+                ov.market_incomplete_notice,
+                "本機歷史行情不完整，已保留既有帳本與風控設定並暫停推進與開新倉；補齊行情後重新整理即可繼續。",
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -252,7 +315,7 @@ export function CorePortfolioOverviewBand() {
                 <button
                   key={cap}
                   type="button"
-                  disabled={busy}
+                  disabled={busy || Boolean(ov.market_incomplete)}
                   onClick={() => void handleQuickReset(cap)}
                   className={cn(
                     "h-7 rounded-lg px-2 font-mono text-t1 transition-colors cursor-pointer",
@@ -268,10 +331,10 @@ export function CorePortfolioOverviewBand() {
           </div>
         </div>
 
-        {/* 右欄：四大預設實證策略即時拆帳列 */}
+        {/* 右欄：內建四大預設策略即時拆帳列 */}
         <div className="lg:col-span-7 p-4 min-w-0">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
-            <span className="text-xs font-medium text-foreground">預設搭載四大實證策略（4.92 年真實數據驗證）</span>
+            <span className="text-xs font-medium text-foreground">內建四大預設策略（歷史回測不代表未來績效）</span>
             <span className="font-mono text-t1 text-muted-foreground">已推進 {ov.step_count} 步</span>
           </div>
           <div className="divide-y divide-white/[0.05]">
@@ -496,10 +559,10 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
     <div className="mb-4 space-y-3">
       {showConfig && (
       <Panel
-        title="開箱預設四大實證策略與全倉疊加配置"
+        title="內建四大策略與全倉疊加配置"
         meta={
           <span className="font-mono text-t1 text-primary">
-            4.92 年 OKX 真實歷史驗證 · 預設即啟用 · 免金鑰 Paper 與 OKX 模擬盤共用
+            內建四大預設策略 · 免金鑰 Paper 與 OKX 模擬盤共用（歷史回測僅供參考）
           </span>
         }
       >
@@ -966,7 +1029,7 @@ function DemoRunStatus({ hist }: { hist: PortfolioDemoLedger | null }) {
     <div className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 text-xs">
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="text-sm font-semibold text-foreground">運行狀態</span>
-        <span className="text-warn">不會自動調倉：每天要自己按一次「預覽 → 確認送單」</span>
+        <span className="text-muted-foreground">已啟用的策略會依排程每日 08:05（台北時間）自動調倉；下方可手動預檢與調倉</span>
       </div>
       <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
         <HairlineRow label="上次送單（台北）" value={lastTs ? formatDateTime(Date.parse(lastTs)) : "還沒送過"} />
@@ -1632,7 +1695,7 @@ export function CorePortfolioPaperReconcilePanel() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(tr.needs_market_data) || Boolean(tr.market_incomplete)}
             onClick={() => void handleStep(1)}
             className="rounded-lg bg-primary px-2.5 py-1 text-t2 font-semibold text-black hover:opacity-90 disabled:opacity-40 cursor-pointer"
           >
@@ -1640,7 +1703,7 @@ export function CorePortfolioPaperReconcilePanel() {
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(tr.needs_market_data) || Boolean(tr.market_incomplete)}
             onClick={() => void handleStep(5)}
             className="rounded-lg border border-border px-2.5 py-1 text-t2 text-foreground hover:bg-secondary/60 disabled:opacity-40 cursor-pointer"
           >
@@ -1649,7 +1712,37 @@ export function CorePortfolioPaperReconcilePanel() {
         </div>
       </div>
 
+      {tr.needs_market_data ? (
+        <div className="p-4 space-y-2 text-xs text-muted-foreground">
+          <div className="font-semibold text-warn">請先下載本機 OKX 歷史行情</div>
+          <p>
+            下載完成前 Paper 暫不建立帳本，亦不顯示合成損益或提供調倉推進。請先以公開資料抓取工具
+            <span className="mx-1 font-mono text-foreground">tools\fetch_okx_multi_research.py</span>
+            下載 10 檔永續與 3 檔現貨歷史行情（至少 380 個連續日與完整資金費），完成後重新整理頁面即可建立帳本。
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(FETCH_MULTI_RESEARCH_CMD);
+              toast.success("已複製歷史行情下載指令");
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-secondary/40 px-3 text-t2 font-medium text-foreground hover:border-primary/50 cursor-pointer"
+          >
+            <span>複製完整下載指令</span>
+          </button>
+        </div>
+      ) : (
       <div className="overflow-x-auto p-3">
+        {tr.legacy_synthetic_book && (
+          <div className="mb-2.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-2 text-t2 text-foreground break-words">
+            此 Paper 帳本建立於舊版內建合成樣本，目前維持原檔不自動換檔或刪除；若要改用真實行情，請下載歷史行情後手動重置 Paper 帳戶。
+          </div>
+        )}
+        {tr.market_incomplete && (
+          <div className="mb-2.5 rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-2 text-t2 text-warn break-words">
+            本機 OKX 歷史行情目前不完整，已保留既有帳本與風控設定並暫停推進與開新倉；補齊歷史行情後重新整理即可恢復。
+          </div>
+        )}
         {tr.reconcile_rows.length === 0 ? (
           <p className="py-4 text-center text-xs text-muted-foreground font-mono">
             目前 Paper 帳戶為全現金初始態，點右上「推進 1 日調倉」即可檢視四策略合併對帳明細
@@ -1687,6 +1780,7 @@ export function CorePortfolioPaperReconcilePanel() {
           </table>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -1790,9 +1884,9 @@ export function CorePortfolioRiskActionsPanel() {
         <div className="flex flex-wrap items-center gap-2 pb-3 border-b border-border/50">
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(tr.needs_market_data)}
             onClick={() => void handleTogglePause()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-border bg-secondary/40 px-3 text-xs font-medium text-foreground hover:border-primary/50 cursor-pointer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-border bg-secondary/40 px-3 text-xs font-medium text-foreground hover:border-primary/50 disabled:opacity-40 cursor-pointer"
           >
             <Pause className="size-3.5 text-warn" />
             <span>{tr.pause_new_entries ? "恢復允許新增部位" : "1. 暫停新增部位"}</span>
@@ -1800,9 +1894,9 @@ export function CorePortfolioRiskActionsPanel() {
 
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(tr.needs_market_data)}
             onClick={() => void handleCancelOrders()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-border bg-secondary/40 px-3 text-xs font-medium text-foreground hover:border-primary/50 cursor-pointer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-border bg-secondary/40 px-3 text-xs font-medium text-foreground hover:border-primary/50 disabled:opacity-40 cursor-pointer"
           >
             <XCircle className="size-3.5 text-muted-foreground" />
             <span>2. 撤銷全部掛單（{tr.open_orders_count}）</span>
@@ -1812,7 +1906,7 @@ export function CorePortfolioRiskActionsPanel() {
             <button
               key={s.id}
               type="button"
-              disabled={busy || tr.strategy_enabled[s.id] === false}
+              disabled={busy || Boolean(tr.needs_market_data) || tr.strategy_enabled[s.id] === false}
               onClick={() => void handleExitOne(s.id, s.label)}
               className="inline-flex h-8 items-center gap-1 rounded-xl border border-border/80 bg-background px-2.5 text-t2 text-muted-foreground hover:text-foreground hover:border-warn/50 disabled:opacity-40 cursor-pointer"
             >
@@ -1823,12 +1917,12 @@ export function CorePortfolioRiskActionsPanel() {
 
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || Boolean(tr.needs_market_data)}
             onClick={() => {
               setFlattenConfirm("");
               setFlattenOpen(true);
             }}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-down/50 bg-down/12 px-3 text-xs font-semibold text-down hover:bg-down/20 ml-auto cursor-pointer"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-down/50 bg-down/12 px-3 text-xs font-semibold text-down hover:bg-down/20 disabled:opacity-40 ml-auto cursor-pointer"
           >
             <AlertTriangle className="size-3.5" />
             <span>4. Paper 全平清倉</span>
@@ -1918,6 +2012,37 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
   const [busy, setBusy] = useState(false);
   const [btRes, setBtRes] = useState<PortfolioBacktestResponse | null>(null);
   const [optRes, setOptRes] = useState<PortfolioOptimizeResponse | null>(null);
+  const [marketSource, setMarketSource] = useState<{
+    data_source: string;
+    data_source_label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    corePortfolioApi
+      .health(ac.signal)
+      .then((res) => {
+        if (res?.data_source || res?.data_source_label) {
+          setMarketSource({
+            data_source: res.data_source ?? "",
+            data_source_label: res.data_source_label ?? "",
+          });
+        }
+      })
+      .catch(() => {
+        // 離線或後端尚未就緒時略過，待執行結果回傳再更新來源標籤
+      });
+    return () => ac.abort();
+  }, []);
+
+  const activeDataSource =
+    (mode === "backtest" ? btRes?.data_source : optRes?.data_source) ??
+    marketSource?.data_source ??
+    "";
+  const activeDataSourceLabel =
+    (mode === "backtest" ? btRes?.data_source_label : optRes?.data_source_label) ??
+    marketSource?.data_source_label ??
+    "";
 
   const handleRunBacktest = async () => {
     setBusy(true);
@@ -1976,15 +2101,32 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
       <Panel
         title={
           mode === "backtest"
-            ? "開箱預設四大策略 · 70/30 樣本內外純 Decimal 快速回測"
-            : "開箱預設四大策略 · 3×3 參數鄰近高原穩健度優化（防尖峰過擬合）"
+            ? "內建四大策略 · 70/30 樣本內外純 Decimal 快速回測"
+            : "內建四大策略 · 3×3 參數鄰近高原穩健度優化（防尖峰過擬合）"
         }
         meta={
           <span className="font-mono text-t1 text-primary">
-            與全倉執行引擎共用同一套 Decimal 算術與真實資金費資料
+            與全倉執行引擎共用同一套 Decimal 算術
+            {activeDataSourceLabel ? ` · 資料來源：${activeDataSourceLabel}` : ""}
           </span>
         }
       >
+        {activeDataSource === "synthetic_fallback" && (
+          <div
+            data-testid="portfolio-synthetic-data-banner"
+            className="mb-3 space-y-1 rounded-xl border border-warn/35 bg-warn/10 px-3 py-2 text-xs leading-relaxed text-foreground"
+          >
+            <div className="font-semibold text-warn">
+              目前使用內建合成體驗樣本（{activeDataSourceLabel || "synthetic_fallback"}）
+            </div>
+            <p className="text-muted-foreground">
+              本機尚未補齊 OKX 歷史行情，目前回測與優化結果僅供功能體驗，不代表真實市場績效；OKX 模擬盤組合也會擋下啟用。請先在終端機執行：
+            </p>
+            <code className="block rounded-lg bg-black/35 px-2.5 py-1.5 font-mono text-t1 text-foreground break-all select-all">
+              {FETCH_MULTI_RESEARCH_CMD}
+            </code>
+          </div>
+        )}
         <div className="flex flex-wrap items-end gap-2.5">
           <div className="space-y-1 min-w-[14rem] flex-1">
             <span className="block text-t2 text-muted-foreground">選擇開箱預設策略</span>
@@ -2061,6 +2203,9 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
               <div className="text-xs font-semibold text-foreground pb-1">
                 {btRes.strategy_label} · {safeText(btRes.period)}
               </div>
+              <div className="text-t1 text-muted-foreground pb-1">
+                資料來源：{safeText(btRes.data_source_label)}
+              </div>
               <HairlineRow
                 label="期末淨值 / 總報酬率"
                 value={`$${safeText(btRes.metrics.final_equity_usdt)}（${safeText(btRes.metrics.total_return_pct)}%）`}
@@ -2123,6 +2268,9 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div>
                 <span className="font-semibold text-foreground">{optRes.strategy_label}</span>
+                <span className="ml-2 font-mono text-t1 text-muted-foreground">
+                  資料來源：{safeText(optRes.data_source_label)}
+                </span>
                 <span className="ml-2 text-muted-foreground">{safeText(optRes.verdict_note)}</span>
               </div>
               {Object.keys(optRes.draft_patch).length > 0 && (

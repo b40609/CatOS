@@ -6,4 +6,6 @@ rem When started from a PowerShell 7 terminal, the inherited PSModulePath makes 
 rem PowerShell load incompatible modules (built-in cmdlets go missing). Clear it here.
 set "PSModulePath="
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\start.ps1" %*
-if errorlevel 1 pause
+set "EC=%ERRORLEVEL%"
+if not "%EC%"=="0" pause
+exit /b %EC%

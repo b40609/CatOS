@@ -604,6 +604,23 @@ def _sum_qty_maps(*maps: dict[str, Decimal]) -> dict[str, Decimal]:
     return {k: v for k, v in out.items() if v != ZERO}
 
 
+def account_config_blockers(acct_cfg: dict[str, Any]) -> list[str]:
+    """Shared account-mode and API-key permission check used by preflight and activation."""
+    blockers: list[str] = []
+    acct_lv = str(acct_cfg.get("acctLv") or "")
+    pos_mode = str(acct_cfg.get("posMode") or "")
+    perm = str(acct_cfg.get("perm") or "")
+    if acct_lv != "2":
+        blockers.append(f"OKX 帳戶模式為 acctLv={acct_lv}，CatOS-Lite 需要 acctLv=2（單幣種保證金模式）。")
+    if pos_mode != "net_mode":
+        blockers.append(f"OKX 持倉模式為 {pos_mode}，須為單向持倉 net_mode。")
+    if "withdraw" in perm.lower():
+        blockers.append("偵測到金鑰含提幣權限（withdraw），依資安底線拒絕使用，請移除提幣權限。")
+    if "trade" not in perm.lower():
+        blockers.append(f"金鑰權限為 {perm or '空'}，缺少交易權限 trade。")
+    return blockers
+
+
 def preflight_demo_account(
     broker: OkxDemoBroker,
     config: LitePortfolioConfig,
@@ -676,14 +693,7 @@ def preflight_demo_account(
                 f"本組合引擎尚有未確認終態之委託（{', '.join(unresolved_own)}），為防重複下單已暫停新增調倉；請稍後重試預檢自動補查或於 OKX 確認。"
             )
 
-        if acct_cfg["acctLv"] != "2":
-            blockers.append(f"OKX 帳戶模式為 acctLv={acct_cfg['acctLv']}，CatOS-Lite 需要 acctLv=2（單幣種保證金模式）。")
-        if acct_cfg["posMode"] != "net_mode":
-            blockers.append(f"OKX 持倉模式為 {acct_cfg['posMode']}，須為單向持倉 net_mode。")
-        if "withdraw" in acct_cfg["perm"].lower():
-            blockers.append("偵測到金鑰含提幣權限（withdraw），依資安底線拒絕使用，請移除提幣權限。")
-        if "trade" not in acct_cfg["perm"].lower():
-            blockers.append(f"金鑰權限為 {acct_cfg['perm'] or '空'}，缺少交易權限 trade。")
+        blockers.extend(account_config_blockers(acct_cfg))
         if snap.equity_usdt < D("100"):
             blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
 

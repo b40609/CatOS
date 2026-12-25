@@ -69,6 +69,11 @@ export interface CorePortfolioOverview {
   can_step_forward: boolean;
   data_source: string;
   data_source_label: string;
+  needs_market_data?: boolean;
+  market_incomplete?: boolean;
+  market_incomplete_notice?: string;
+  legacy_synthetic_book?: boolean;
+  legacy_synthetic_notice?: string;
   account: {
     acct_lv: number;
     td_mode: string;
@@ -210,6 +215,11 @@ export interface PortfolioTradingResponse {
   as_of_utc: string;
   run_state: "ready" | "running" | "paused" | "killed";
   pause_new_entries: boolean;
+  needs_market_data?: boolean;
+  market_incomplete?: boolean;
+  market_incomplete_notice?: string;
+  legacy_synthetic_book?: boolean;
+  legacy_synthetic_notice?: string;
   killed: boolean;
   open_orders_count: number;
   reconcile: ReconcileStatus;
@@ -566,6 +576,15 @@ export interface PortfolioFlattenResult {
 }
 
 export const corePortfolioApi = {
+  health: (signal?: AbortSignal) =>
+    requestPortfolioJson<{
+      status: string;
+      version: string;
+      data_source: string;
+      data_source_label: string;
+      days_available: number;
+      ui_ready: boolean;
+    }>(`${BASE}/health`, { signal }),
   overview: (signal?: AbortSignal) =>
     requestPortfolioJson<CorePortfolioOverview>(`${BASE}/overview`, { signal }),
   demoHistory: () => requestPortfolioJson<PortfolioDemoLedger>(`${BASE}/demo/history`),
