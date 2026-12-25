@@ -20,11 +20,13 @@ import os
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from . import okx_demo_broker as odb
 from .config import DIRECTIONAL_STRATEGY_IDS
 from .demo_instances import (
     ACCOUNT_KV,
@@ -33,7 +35,9 @@ from .demo_instances import (
     INSTANCE_KV,
     RUN_REQUEST_KV,
     SCHEDULER_KV,
+    XSMOM_KV,
     PortfolioScheduler,
+    _emergency_pending,
     accrue_marks,
     emergency_flatten_instances,
     fetch_account_view,
@@ -44,6 +48,9 @@ from .demo_instances import (
     request_still_valid,
     save_instances,
     scheduler_public_status,
+    spot_permission_missing,
+    stale_signal_reason,
+    validate_params,
 )
 from .health_monitor import (
     DAILY_EQUITY_KV,
@@ -123,8 +130,8 @@ def get_cached_market_store(data_dir: Path) -> MarketSeriesStore:
     key = data_dir.resolve()
     with _MARKET_STORE_LOCK:
         cached = _MARKET_STORE_CACHE.get(key)
-        if cached is None:
-            cached = MarketSeriesStore(data_dir)
+        if cached is None or cached.signature != MarketSeriesStore.archive_signature(data_dir):
+            cached = MarketSeriesStore(data_dir, require_portfolio=True)
             _MARKET_STORE_CACHE[key] = cached
         return cached
 
@@ -168,6 +175,19 @@ def _parse_iso(ts: Any) -> datetime | None:
 
 class KillSwitchPreempted(Exception):
     """Kill-Switch engaged during a read-only scan. Not a ``DemoBrokerError``: per-coin handlers must not eat it."""
+
+
+@dataclass
+class ActivationCheck:
+    snap: dict[str, Any]
+    errors: list[str]
+    spot_missing: bool
+    stale: str | None
+    broker: Any = None
+
+    @property
+    def can_enable(self) -> bool:
+        return not self.errors
 
 
 class PortfolioRuntime:
@@ -214,19 +234,24 @@ class PortfolioRuntime:
         return self.work_dir / "strategy-approvals" / "approvals.jsonl"
 
     def ctx(self) -> dict[str, Any]:
-        if self._ctx:
-            return self._ctx
+        current = self._ctx
+        if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
+            return current
         with self._init_lock:
-            if not self._ctx:
-                m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
-                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
-                d_store = DemoExecutionStore(self.work_dir)
-                a_ledger = StrategyApprovalLedger(self.resolve_approvals())
-                built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
-                if self._on_ctx is not None:
-                    self._on_ctx(built)
-                self._ctx.update(built)
-            return self._ctx
+            current = self._ctx
+            if current and current["market_store"].signature == MarketSeriesStore.archive_signature(self.data_dir):
+                return current
+            market = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir, require_portfolio=True)
+            engine = LitePaperEngine(work_dir=self.work_dir, market_store=market, external_kill_switch_path=self.resolve_ks())
+            # Replace the pair atomically. In-flight readers keep their original market and book.
+            built = dict(current, market_store=market, engine=engine)
+            if not current:
+                built["demo_store"] = DemoExecutionStore(self.work_dir)
+                built["approval_ledger"] = StrategyApprovalLedger(self.resolve_approvals())
+            if self._on_ctx is not None:
+                self._on_ctx(built)
+            self._ctx = built
+            return built
 
     @property
     def demo_store(self) -> DemoExecutionStore:
@@ -259,6 +284,34 @@ class PortfolioRuntime:
             ),
             post_only_rounds=int(env_float("CATOS_PORTFOLIO_POST_ONLY_ROUNDS", DEFAULT_POST_ONLY_ROUNDS)),
         )
+
+    def activation_check(
+        self, instances: dict[str, dict[str, Any]], sid: str, alloc: Decimal, mult: Decimal,
+        *, preview: bool = False, broker: Any = None,
+    ) -> ActivationCheck:
+        """One gate for preview, intent commit and recovery. Preview never calls OKX."""
+        ctx = self.ctx()
+        market = ctx["market_store"]
+        store = ctx["demo_store"]
+        snap = market.snapshot_at(len(market.common_days) - 1)
+        errors = validate_params(instances, sid, alloc, mult)
+        fresh, reason = odb.check_market_signal_freshness(snap)
+        stale = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
+        if not fresh:
+            errors.append(reason)
+        elif stale:
+            errors.append("本機行情早於上次調倉的訊號日，請補齊歷史行情後重新預覽。")
+        missing = sid == "carry_3_spot_swap" and spot_permission_missing(store)
+        if missing:
+            errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），請先開通現貨權限再啟用收租。")
+        if not errors and not preview and broker is None:
+            try:
+                # Signed GET account/config only. Do not persist the intent before this succeeds.
+                broker, _ = self.connect_demo()
+            except DemoBrokerError as exc:
+                code = f"（OKX {exc.code}）" if isinstance(exc, odb.OkxDemoApiError) else ""
+                errors.append(f"無法驗證 OKX 模擬盤金鑰{code}，請檢查金鑰檔與連線後重新啟用。")
+        return ActivationCheck(snap, errors, missing, stale, broker)
 
     def latest_market_snap(self, broker: Any) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
@@ -404,6 +457,7 @@ class PortfolioRuntime:
         wait: float = SCHEDULER_LOCK_WAIT_S,
         request_entries: list[dict[str, Any]] | None = None,
         include_pending: bool = False,
+        verified_broker: Any = None,
     ) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock).
 
@@ -425,8 +479,31 @@ class PortfolioRuntime:
                         "ok": True, "stale_request": True, "trigger": trigger, "planned_orders": [],
                         "executed_orders": [], "entries": request_entries,
                     }
+            broker = verified_broker
+            if not dry_run and not _emergency_pending(store, self.resolve_ks()):
+                for sid, rec in instances.items():
+                    if rec.get("state") != "running" or not rec.get("pending_run") or not rec.get("awaiting_activation"):
+                        continue
+                    check = self.activation_check(
+                        instances, sid, Decimal(rec["alloc_pct"]), Decimal(rec["multiplier"]), broker=broker,
+                    )
+                    if not check.can_enable:
+                        # Revoke only this unexecuted intent. Never drop existing shares or a pending exit.
+                        msg = "；".join(check.errors)
+                        record_failure({sid: rec}, msg, trigger=trigger)
+                        rec.update(state="paused" if rec.get("last_qty") else "stopped", pending_run=False)
+                        rec.pop("awaiting_activation", None)
+                        self.cancel_run_request(sid, instances=instances)
+                        raise DemoBrokerError(msg)
+                    broker = check.broker
+                # Clear markers only after every pending activation has passed. A failed
+                # sibling must not commit the removal of another strategy's recovery check.
+                for rec in instances.values():
+                    if rec.get("state") == "running" and rec.get("pending_run"):
+                        rec.pop("awaiting_activation", None)
             try:
-                broker, _ = self.connect_demo()
+                if broker is None:
+                    broker, _ = self.connect_demo()
                 snap = self.latest_market_snap(broker)
             except DemoBrokerError as exc:
                 if not dry_run:

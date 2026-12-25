@@ -217,16 +217,30 @@ def default_instances(
     return out
 
 
+def _restore_instances(raw: dict[str, dict[str, Any]], config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
+    for sid in STRATEGY_IDS:
+        if sid not in raw:
+            raw[sid] = _blank_instance(config, sid)
+        rec = raw[sid]
+        # A failed first login persisted by an earlier release is not consent to retry.
+        last = rec.get("last_run") or {}
+        if (rec.get("state") == "running" and rec.get("pending_run") and not rec.get("last_qty")
+                and "awaiting_activation" not in rec):
+            if not last:
+                rec["awaiting_activation"] = True
+            elif (last.get("trigger") in ("start", "pending_retry", "daily") and last.get("ok") is False
+                  and any(token in str(last.get("error")) for token in ("金鑰", "50111", "synthetic_fallback"))):
+                rec.update(state="stopped", pending_run=False)
+    return raw
+
+
 def load_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
     raw = store.kv_get(INSTANCE_KV)
     if not isinstance(raw, dict) or not raw:
         inst = default_instances(config, store.get_owned_positions_qty())
         store.kv_set(INSTANCE_KV, inst)
         return inst
-    for sid in STRATEGY_IDS:
-        if sid not in raw:
-            raw[sid] = _blank_instance(config, sid)
-    return raw
+    return _restore_instances(raw, config)
 
 
 def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[str, Any]]:
@@ -235,10 +249,7 @@ def peek_instances(store: Any, config: LitePortfolioConfig) -> dict[str, dict[st
     raw = store.kv_get(INSTANCE_KV)
     if not isinstance(raw, dict) or not raw:
         return default_instances(config, store.get_owned_positions_qty(), stamp_now=False)
-    for sid in STRATEGY_IDS:
-        if sid not in raw:
-            raw[sid] = _blank_instance(config, sid)
-    return raw
+    return _restore_instances(raw, config)
 
 
 def save_instances(store: Any, instances: dict[str, dict[str, Any]]) -> None:

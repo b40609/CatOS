@@ -44,7 +44,6 @@ from .demo_instances import (
     save_instances,
     single_strategy_targets,
     spot_permission_missing,
-    stale_signal_reason,
     validate_params,
 )
 from .health_monitor import (
@@ -136,16 +135,6 @@ def build_demo_48h_checklist(cfg: LitePortfolioConfig | None = None) -> list[dic
 
 
 DEMO_48H_CHECKLIST: list[dict[str, Any]] = build_demo_48h_checklist()
-
-
-def _missing_real_market_data_error(market_store: MarketSeriesStore) -> str | None:
-    if market_store.source in ("okx_local_archive", "okx_live_refreshed"):
-        return None
-    snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-    fresh_ok, fresh_msg = _odb.check_market_signal_freshness(snap)
-    if fresh_ok:
-        return None
-    return fresh_msg
 
 
 class ConfigPatchRequest(BaseModel):
@@ -579,9 +568,9 @@ def mount_portfolio_routes(
     def _now_iso() -> str:
         return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _run_after_change(trigger: str) -> dict[str, Any]:
+    def _run_after_change(trigger: str, broker: Any = None) -> dict[str, Any]:
         try:
-            res = _instances_rebalance(trigger)
+            res = runtime.instances_rebalance(trigger, wait=http_wait, verified_broker=broker)
             return {"ok": bool(res.get("ok")), "rebalance": res}
         except DemoBrokerError as exc:
             return {"ok": False, "error": str(exc)}
@@ -1018,22 +1007,18 @@ def mount_portfolio_routes(
         rec = _instance_or_404(instances, sid)
         alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
         mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
-        errors = validate_params(instances, sid, alloc, mult)
+        check = runtime.activation_check(instances, sid, alloc, mult, preview=True)
         account = store.kv_get(ACCOUNT_KV)
         equity = (
             D(str(account["equity_usdt"])) if account and account.get("equity_usdt") else cfg.total_capital_usdt
         )
-        market_store = c["market_store"]
-        data_err = _missing_real_market_data_error(market_store)
-        if data_err:
-            errors.append(data_err)
-        snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-        stale_reason = stale_signal_reason(store.kv_get(XSMOM_KV), snap)
-        legs, _ = single_strategy_targets(
-            cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
-            # read-only: the saved 7-tranche book is fed in, nothing is written back
-            xsmom_prev_tranches=resolve_xsmom_prev_tranches(store.kv_get(XSMOM_KV), snap),
-        )
+        snap = check.snap
+        legs = {}
+        if check.can_enable:
+            legs, _ = single_strategy_targets(
+                cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
+                xsmom_prev_tranches=resolve_xsmom_prev_tranches(store.kv_get(XSMOM_KV), snap),
+            )
         gross = sum((abs(v) for v in legs.values()), ZERO)
         swap_gross = sum((abs(v) for k, v in legs.items() if k.endswith("-SWAP")), ZERO)
         lev = cfg.contract_leverage
@@ -1048,16 +1033,17 @@ def mount_portfolio_routes(
                 {"inst_id": k, "notional_usdt": str(round(v, 2)), "side": "long" if v > ZERO else "short"}
                 for k, v in sorted(legs.items(), key=lambda kv: -abs(kv[1]))
             ],
-            "gross_usdt": str(round(gross, 2)),
-            "est_margin_usdt": str(round(swap_gross / lev, 2)) if lev > ZERO else "0",
-            "data_source": market_store.source,
-            "data_source_label": market_store.source_label,
+            "can_enable": check.can_enable,
+            "gross_usdt": str(round(gross, 2)) if check.can_enable else None,
+            "est_margin_usdt": str(round(swap_gross / lev, 2)) if check.can_enable and lev > ZERO else None,
+            "data_source": snap["source"],
+            "data_source_label": snap["source_label"],
             "signal_as_of_utc": snap.get("as_of_utc"),
             # R1 B6: the snapshot is older than the bar XSMOM already traded on; a real run refuses to send.
-            "stale_market_snapshot": stale_reason is not None,
-            "stale_reason": stale_reason,
-            "errors": errors,
-            "spot_permission_missing": sid == "carry_3_spot_swap" and spot_permission_missing(store),
+            "stale_market_snapshot": check.stale is not None,
+            "stale_reason": check.stale,
+            "errors": check.errors,
+            "spot_permission_missing": check.spot_missing,
             "alloc_used_by_others_pct": str(committed_alloc_pct(instances, exclude=sid)),
             "history_card": _history_card(sid),
         }
@@ -1076,14 +1062,9 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=409, detail="這個策略已經在運行中。")
             alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
             mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
-            errors = validate_params(instances, sid, alloc, mult)
-            data_err = _missing_real_market_data_error(c["market_store"])
-            if data_err:
-                errors.append(data_err)
-            if sid == "carry_3_spot_swap" and spot_permission_missing(store):
-                errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），收租會只剩空單腿；先到 OKX 開現貨權限再啟用。")
-            if errors:
-                raise HTTPException(status_code=422, detail="；".join(errors))
+            check = runtime.activation_check(instances, sid, alloc, mult)
+            if not check.can_enable:
+                raise HTTPException(status_code=422, detail="；".join(check.errors))
             now = _now_iso()
             if rec.get("state") == "stopped":
                 rec["pnl_usdt"] = "0"
@@ -1097,6 +1078,7 @@ def mount_portfolio_routes(
                     "alloc_pct": str(alloc),
                     "multiplier": str(mult),
                     "pending_run": True,
+                    "awaiting_activation": True,
                     "updated_at": now,
                 }
             )
@@ -1109,7 +1091,7 @@ def mount_portfolio_routes(
             )
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("start")
+            return _run_after_change("start", check.broker)
 
     @router.post("/instances/{sid}/pause")
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
@@ -1138,9 +1120,10 @@ def mount_portfolio_routes(
             rec = _instance_or_404(instances, sid)
             if rec.get("state") != "paused":
                 raise HTTPException(status_code=409, detail="只有已暫停的策略可以繼續。")
-            data_err = _missing_real_market_data_error(c["market_store"])
-            if data_err:
-                raise HTTPException(status_code=422, detail=data_err)
+            check = runtime.activation_check(instances, sid, D(rec["alloc_pct"]), D(rec["multiplier"]))
+            if not check.can_enable:
+                raise HTTPException(status_code=422, detail="；".join(check.errors))
+            rec["awaiting_activation"] = True
             rec["state"] = "running"
             rec["pending_run"] = True
             rec["updated_at"] = _now_iso()
@@ -1149,7 +1132,7 @@ def mount_portfolio_routes(
             store.log_event("info", f"繼續策略：{STRATEGY_LABELS.get(sid, sid)}", {})
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("resume")
+            return _run_after_change("resume", check.broker)
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:

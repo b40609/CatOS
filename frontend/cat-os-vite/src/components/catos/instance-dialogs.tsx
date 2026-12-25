@@ -155,6 +155,8 @@ export function EnableDialog({
   const { enabled: showcase } = useShowcaseMode();
   useEffect(() => {
     if (!open || showcase) return;
+    setPreview(null);
+    setConfirming(false);
     const id = ++reqId.current;
     const t = window.setTimeout(async () => {
       try {
@@ -165,12 +167,12 @@ export function EnableDialog({
         toast.error((e as Error).message);
       }
     }, 200);
-    return () => window.clearTimeout(t);
+    return () => { ++reqId.current; window.clearTimeout(t); };
   }, [open, alloc, mult, instance.strategy_id, isCarry, showcase]);
   useEffect(() => {
     if (!open) setConfirming(false);
   }, [open]);
-  const blocked = (preview?.errors.length ?? 0) > 0 || !!preview?.spot_permission_missing;
+  const blocked = !preview?.can_enable;
   const submit = async () => {
     setBusy(true);
     try {
@@ -245,24 +247,30 @@ export function EnableDialog({
           <aside className="space-y-3 border-t border-white/[0.07] bg-white/[0.015] px-5 py-4 md:border-l md:border-t-0">
             <div className="text-t3 font-semibold text-foreground">預覽</div>
             <Row label="投入" value={preview ? `${fmtUsd(toPlotNumber(preview.capital_usdt))} U` : "—"} />
-            <Row label="估算持倉價值（USDT）" value={preview ? `${fmtUsd(toPlotNumber(preview.gross_usdt))} U` : "—"} />
-            <Row label="所需保證金" value={preview ? `${fmtUsd(toPlotNumber(preview.est_margin_usdt))} U` : "—"} />
+            {preview?.can_enable && (
+              <>
+                <Row label="估算持倉價值（USDT）" value={`${fmtUsd(toPlotNumber(preview.gross_usdt))} U`} />
+                <Row label="所需保證金" value={`${fmtUsd(toPlotNumber(preview.est_margin_usdt))} U`} />
+              </>
+            )}
             <Row label="自動調倉" value={instance.meta?.schedule ?? "每天 08:05"} />
             {card && <Row label="歷史回測" value={`${card.return_4y ?? "—"} · 回撤 ${card.mdd ?? "—"}`} />}
-            <div>
-              <div className="mb-1 text-t2 text-muted-foreground">第一次會建立的部位</div>
-              <ul className="max-h-36 space-y-1 overflow-y-auto">
-                {(preview?.legs ?? []).length === 0 && <li className="text-t2 text-muted-foreground">目前訊號不持倉（空手）</li>}
-                {(preview?.legs ?? []).map((l) => (
-                  <li key={l.inst_id} className="flex justify-between text-t2">
-                    <span className={l.side === "long" ? "text-up" : "text-down"}>
-                      {coinOf(l.inst_id)} {l.side === "long" ? "多" : "空"}
-                    </span>
-                    <span className="font-mono text-foreground/85">{fmtUsd(Math.abs(toPlotNumber(l.notional_usdt)))} U</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {preview?.can_enable && (
+              <div>
+                <div className="mb-1 text-t2 text-muted-foreground">第一次會建立的部位</div>
+                <ul className="max-h-36 space-y-1 overflow-y-auto">
+                  {preview.legs.length === 0 && <li className="text-t2 text-muted-foreground">目前訊號不持倉（空手）</li>}
+                  {preview.legs.map((l) => (
+                    <li key={l.inst_id} className="flex justify-between text-t2">
+                      <span className={l.side === "long" ? "text-up" : "text-down"}>
+                        {coinOf(l.inst_id)} {l.side === "long" ? "多" : "空"}
+                      </span>
+                      <span className="font-mono text-foreground/85">{fmtUsd(Math.abs(toPlotNumber(l.notional_usdt)))} U</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {preview?.errors.map((e) => (
               <div key={e} className="rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-t2 text-bad break-words">
                 {e}
@@ -283,7 +291,7 @@ export function EnableDialog({
               </a>
             </div>
             {!confirming ? (
-              <button type="button" disabled={blocked || !preview} onClick={() => setConfirming(true)} className="h-10 w-full cursor-pointer rounded-full bg-primary text-t3 font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
+              <button type="button" disabled={blocked} onClick={() => setConfirming(true)} className="h-10 w-full cursor-pointer rounded-full bg-primary text-t3 font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 啟用
               </button>
             ) : (
@@ -297,7 +305,7 @@ export function EnableDialog({
                   <button type="button" onClick={() => setConfirming(false)} className="h-9 flex-1 cursor-pointer rounded-full border border-white/[0.12] text-t3 hover:bg-white/[0.05]">
                     返回修改
                   </button>
-                  <button type="button" disabled={busy} onClick={submit} className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-primary text-t3 font-semibold text-primary-foreground disabled:opacity-60">
+                  <button type="button" disabled={busy || blocked} onClick={submit} className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-primary text-t3 font-semibold text-primary-foreground disabled:opacity-60">
                     {busy && <Loader2 className="size-3.5 animate-spin" />} 確認啟用
                   </button>
                 </div>

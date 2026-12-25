@@ -13,13 +13,14 @@ Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
-from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
+from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any
 
@@ -66,7 +67,7 @@ def _quant(val: Decimal, places: str = "0.00000001") -> Decimal:
 class MarketSeriesStore:
     """Loads real OKX local archive or deterministic built-in 420-day fallback for zero-download start."""
 
-    def __init__(self, data_dir: Path | None = None):
+    def __init__(self, data_dir: Path | None = None, *, require_portfolio: bool = False):
         self.data_dir = data_dir
         self.source: str = "synthetic_fallback"
         self.source_label: str = "內建 420 日確定性體驗樣本（免下載大檔）"
@@ -74,80 +75,116 @@ class MarketSeriesStore:
         self.spot_closes: dict[str, dict[int, Decimal]] = {}
         self.daily_funding_by_coin: dict[str, dict[int, Decimal]] = {}
         self.common_days: list[int] = []
-        self._load()
+        self._load(require_portfolio)
 
-    def _load(self) -> None:
-        if self.data_dir and (self.data_dir / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
-            self._load_okx_archive(self.data_dir)
-            if len(self.common_days) >= 380:
-                self.source = "okx_local_archive"
-                self.source_label = "本機 OKX 真實歷史歸檔 (data/okx/btcdom-research)"
-                return
+    @staticmethod
+    def archive_signature(root: Path | None) -> tuple:
+        """Watch only the 23 input files, including missing files created by --resume."""
+        if root is None:
+            return ()
+        paths = [root / sym / "candles_4h.csv" for sym in ALL_10_SWAPS]
+        paths.extend(root / f"{coin}-USDT" / "candles_4h.csv" for coin in CARRY_3_COINS)
+        paths.extend(root / sym / "funding_full.csv" for sym in ALL_10_SWAPS)
+        result = []
+        for path in paths:
+            try:
+                stat = path.stat()
+                result.append((stat.st_size, stat.st_mtime_ns))
+            except OSError:
+                result.append(None)
+        return tuple(result)
+
+    def _load(self, require_portfolio: bool) -> None:
+        self.signature = self.archive_signature(self.data_dir)
+        if self.data_dir:
+            try:
+                if None not in self.signature:
+                    self._load_okx_archive(self.data_dir)
+                elif not require_portfolio and not all(
+                    (self.data_dir / f"{coin}-USDT" / "candles_4h.csv").is_file() for coin in CARRY_3_COINS
+                ):
+                    self._load_swap_series(self.data_dir)
+            except (OSError, ValueError, KeyError, TypeError, InvalidOperation, csv.Error):
+                # A file being written or a malformed row is never a tradable archive.
+                pass
+            else:
+                if len(self.common_days) >= 380 and self.signature == self.archive_signature(self.data_dir):
+                    self.source = "okx_local_archive"
+                    self.source_label = "本機 OKX 真實歷史歸檔 (data/okx/btcdom-research)"
+                    return
         self._build_synthetic_fallback()
 
-    def _load_okx_archive(self, root: Path) -> None:
-        bars_by_sym: dict[str, dict[int, DailyBar]] = {}
+    def _load_swap_series(self, root: Path) -> None:
+        """Swap-only research and shadow readers validate their own universe and funding
+        windows. Expose the raw series for those checks, never a portfolio snapshot."""
+        bars = {}
         for sym in ALL_10_SWAPS:
-            cpath = root / sym / "candles_4h.csv"
-            if not cpath.is_file():
+            path = root / sym / "candles_4h.csv"
+            if path.is_file():
+                bars[sym] = self._read_daily(path)
+        if bars:
+            self.common_days = sorted(set.intersection(*(set(series) for series in bars.values())))[-1600:]
+            self.daily_bars = {sym: [series[d] for d in self.common_days] for sym, series in bars.items()}
+
+    @staticmethod
+    def _read_daily(path: Path) -> dict[int, DailyBar]:
+        four_hours = DAY_MS // 6
+        buckets: dict[int, list[tuple[int, Decimal, Decimal, Decimal, Decimal]]] = {}
+        with path.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                ms = int(row["open_time_ms"])
+                prices = tuple(D(row[k]) for k in ("open", "high", "low", "close"))
+                if ms % four_hours or any(not p.is_finite() or p <= ZERO for p in prices):
+                    raise ValueError("invalid candle")
+                buckets.setdefault(ms // DAY_MS * DAY_MS, []).append((ms, *prices))
+        bars = {}
+        for day, pts in buckets.items():
+            if len(pts) < 6:
                 continue
-            buckets: dict[int, list[tuple[int, Decimal, Decimal, Decimal, Decimal]]] = {}
-            with cpath.open("r", encoding="utf-8", newline="") as f:
-                for row in csv.DictReader(f):
-                    ms = int(row["open_time_ms"])
-                    day = (ms // DAY_MS) * DAY_MS
-                    buckets.setdefault(day, []).append(
-                        (ms, D(row["open"]), D(row["high"]), D(row["low"]), D(row["close"]))
-                    )
-            day_map: dict[int, DailyBar] = {}
-            for day in sorted(buckets):
-                pts = sorted(buckets[day], key=lambda x: x[0])
-                if len(pts) < 6:
-                    continue
-                day_map[day] = DailyBar(
-                    open_time_ms=day,
-                    open=pts[0][1],
-                    high=max(p[2] for p in pts),
-                    low=min(p[3] for p in pts),
-                    close=pts[-1][4],
-                )
-            bars_by_sym[sym] = day_map
+            pts.sort()
+            if [p[0] for p in pts] != [day + i * four_hours for i in range(6)]:
+                continue
+            bars[day] = DailyBar(day, pts[0][1], max(p[2] for p in pts), min(p[3] for p in pts), pts[-1][4])
+        return bars
 
-            fpath = root / sym / "funding_full.csv"
-            coin = sym.split("-")[0]
-            if fpath.is_file():
-                fmap: dict[int, Decimal] = {}
-                with fpath.open("r", encoding="utf-8", newline="") as f:
-                    for row in csv.DictReader(f):
-                        ms = int(row["funding_time_ms"])
-                        day = (ms // DAY_MS) * DAY_MS
-                        fmap[day] = fmap.get(day, ZERO) + D(row["funding_rate"])
-                self.daily_funding_by_coin[coin] = fmap
-
-        if "BTC-USDT-SWAP" not in bars_by_sym:
+    def _load_okx_archive(self, root: Path) -> None:
+        spots = [f"{coin}-USDT" for coin in CARRY_3_COINS]
+        bars = {sym: self._read_daily(root / sym / "candles_4h.csv") for sym in [*ALL_10_SWAPS, *spots]}
+        if not all(bars.values()):
+            return
+        # A partial first/last UTC day is normal. Never shorten the tail to hide a lagging
+        # instrument or compact a gap in the middle into two apparently consecutive days.
+        last = max(max(series) for series in bars.values())
+        first = max(max(min(series) for series in bars.values()), last - 1599 * DAY_MS)
+        days = list(range(first, last + DAY_MS, DAY_MS))
+        required = set(days)
+        if any(not required.issubset(series) for series in bars.values()):
             return
 
-        common = set(bars_by_sym["BTC-USDT-SWAP"].keys())
-        for dmap in bars_by_sym.values():
-            common &= set(dmap.keys())
-        sorted_days = sorted(common)
-        if len(sorted_days) > 1600:
-            sorted_days = sorted_days[-1600:]
-        self.common_days = sorted_days
-        for sym, dmap in bars_by_sym.items():
-            self.daily_bars[sym] = [dmap[d] for d in sorted_days]
+        funding = {}
+        hour = 3_600_000
+        for sym in ALL_10_SWAPS:
+            rates = {}
+            with (root / sym / "funding_full.csv").open("r", encoding="utf-8", newline="") as f:
+                for row in csv.DictReader(f):
+                    # Same settlement jitter tolerance as tools/shadow_archive_update.py.
+                    ms = (int(row["funding_time_ms"]) + hour // 2) // hour * hour
+                    rate = D(row["funding_rate"])
+                    if not rate.is_finite() or ms in rates:
+                        return
+                    rates[ms] = rate
+            if any(t not in rates for t in range(first, last + DAY_MS, 8 * hour)):
+                return
+            daily = {}
+            for ms, rate in rates.items():
+                day = ms // DAY_MS * DAY_MS
+                daily[day] = daily.get(day, ZERO) + rate
+            funding[sym.split("-")[0]] = daily
 
-        for coin in CARRY_3_COINS:
-            sp = f"{coin}-USDT"
-            cpath = root / sp / "candles_4h.csv"
-            smap: dict[int, Decimal] = {}
-            if cpath.is_file():
-                with cpath.open("r", encoding="utf-8", newline="") as f:
-                    for row in csv.DictReader(f):
-                        ms = int(row["open_time_ms"])
-                        day = (ms // DAY_MS) * DAY_MS
-                        smap[day] = D(row["close"])
-            self.spot_closes[sp] = smap
+        self.daily_bars = {sym: [bars[sym][d] for d in days] for sym in ALL_10_SWAPS}
+        self.spot_closes = {sp: {d: bars[sp][d].close for d in days} for sp in spots}
+        self.daily_funding_by_coin = funding
+        self.common_days = days
 
     def _build_synthetic_fallback(self) -> None:
         with localcontext(ACCOUNTING_CTX):
@@ -198,6 +235,8 @@ class MarketSeriesStore:
         return max(366, len(self.common_days) - 10)
 
     def snapshot_at(self, bar_index: int) -> dict[str, Any]:
+        if not self.spot_closes:
+            raise ValueError("僅含永續行情的研究資料不可用於組合估值")
         idx = max(366, min(bar_index, len(self.common_days) - 1))
         day_ms = self.common_days[idx]
         as_of_utc = datetime.fromtimestamp((day_ms + DAY_MS) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -257,11 +296,38 @@ class LitePaperEngine:
         assert_mode_authorized(self.mode)
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = self.work_dir / "lite_paper.sqlite3"
         self.market_store = market_store
+        self.db_path = self._paper_path()
         self.external_kill_switch_path = external_kill_switch_path
         self._init_db()
         self._ensure_initialized()
+
+    def _paper_path(self) -> Path:
+        """Never open an unbound, incompatible or out-of-window ledger for writing."""
+        stem = f"lite_paper_{self.market_store.source}"
+        generation = 0
+        while True:
+            suffix = f"_{generation}" if generation else ""
+            path = self.work_dir / f"{stem}{suffix}.sqlite3"
+            if not path.exists():
+                return path
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                conn.row_factory = sqlite3.Row
+                binding = self._kv_get(conn, "paper_market", {})
+                if (binding.get("source") == self.market_store.source
+                        and binding.get("day_ms") in self.market_store.common_days[366:]):
+                    return path
+            generation += 1
+
+    def _paper_index(self, conn: sqlite3.Connection) -> int:
+        binding = self._kv_get(conn, "paper_market")
+        if binding["source"] != self.market_store.source:
+            raise ValueError("Paper 帳本與行情來源不符")
+        return self.market_store.common_days.index(binding["day_ms"], 366)
+
+    def _bind_day(self, conn: sqlite3.Connection, snap: dict[str, Any]) -> None:
+        self._kv_set(conn, "paper_market", {"source": snap["source"], "day_ms": snap["day_ms"]})
+        self._kv_set(conn, "bar_index", snap["bar_index"])
 
     @contextmanager
     def _connect(self):
@@ -400,7 +466,20 @@ class LitePaperEngine:
                     rec,
                 )
                 return
-            self._reset_conn(conn, LitePortfolioConfig())
+            # Config is shared with Demo. Seed only the settings, never balances, positions
+            # or a numeric cursor from a previous source or the unbound legacy book.
+            previous = [
+                p for p in self.work_dir.glob("lite_paper*.sqlite3")
+                if p != self.db_path and not p.is_symlink()
+                and re.fullmatch(r"lite_paper(?:_(?:synthetic_fallback|okx_local_archive)(?:_\d+)?)?\.sqlite3", p.name)
+            ]
+            cfg = LitePortfolioConfig()
+            if previous:
+                old = max(previous, key=lambda p: p.stat().st_mtime_ns)
+                with closing(sqlite3.connect(old.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+                    src.row_factory = sqlite3.Row
+                    cfg = LitePortfolioConfig.from_dict(self._kv_get(src, "config", {}))
+            self._reset_conn(conn, cfg)
 
     def _reset_conn(self, conn: sqlite3.Connection, cfg: LitePortfolioConfig) -> None:
         for tbl in (
@@ -420,7 +499,7 @@ class LitePaperEngine:
 
         self._kv_set(conn, "initialized", True)
         self._kv_set(conn, "config", cfg.to_dict())
-        self._kv_set(conn, "bar_index", start_idx)
+        self._bind_day(conn, snap)
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
         self._kv_set(conn, "xsmom_tranches", [])
@@ -570,7 +649,7 @@ class LitePaperEngine:
         with self._connect() as conn:
             cur_cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             cand_cfg = LitePortfolioConfig.from_dict(raw_patch, base=cur_cfg)
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             pools = self._compute_pool_equities(conn, snap["latest_prices"])
             tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
@@ -1047,7 +1126,7 @@ class LitePaperEngine:
 
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
             step_count = int(self._kv_get(conn, "step_count", 0))
-            cur_idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            cur_idx = self._paper_index(conn)
             max_idx = len(self.market_store.common_days) - 1
 
             iterations = 1 if step_count == 0 else max(1, days)
@@ -1162,7 +1241,7 @@ class LitePaperEngine:
                 total_orders += len(res["executed_orders"])
                 step_count += 1
                 self._kv_set(conn, "step_count", step_count)
-                self._kv_set(conn, "bar_index", cur_idx)
+                self._bind_day(conn, snap)
                 self._kv_set(conn, "run_state", "paused" if (cfg.pause_new_entries or disaster_latched) else "running")
                 self._kv_set(conn, "xsmom_tranches", [{k: str(v) for k, v in tr.items()} for tr in new_tranches])
 
@@ -1211,7 +1290,7 @@ class LitePaperEngine:
             self._kv_set(conn, "config", updated.to_dict())
             disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
             if not paused and disaster_latched:
-                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+                idx = self._paper_index(conn)
                 snap = self.market_store.snapshot_at(idx)
                 pools = self._compute_pool_equities(conn, snap["latest_prices"])
                 today = _taipei_today()
@@ -1257,7 +1336,7 @@ class LitePaperEngine:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
@@ -1347,7 +1426,7 @@ class LitePaperEngine:
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
 
@@ -1414,7 +1493,7 @@ class LitePaperEngine:
     def get_overview(self) -> dict[str, Any]:
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
@@ -1548,7 +1627,7 @@ class LitePaperEngine:
     def get_trading_view(self) -> dict[str, Any]:
         with self._connect() as conn:
             cfg = LitePortfolioConfig.from_dict(self._kv_get(conn, "config", {}))
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            idx = self._paper_index(conn)
             snap = self.market_store.snapshot_at(idx)
             prices = snap["latest_prices"]
             rec = self._reconcile_conn(conn)

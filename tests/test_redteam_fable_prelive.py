@@ -265,7 +265,7 @@ def _px(inst: str, day_ms: int) -> Decimal:
 
 
 def _write_archive(root: Path, last_day: datetime, n_days: int = 420) -> None:
-    """本機歸檔（data/okx/btcdom-research 的格式）：每個合約一份 4H K 線 CSV，到 last_day 為止。"""
+    """完整本機歸檔，含 4H K 線與永續資金費，讓測試能走到日線回補與缺口檢查。"""
     last = _day_ms(last_day)
     for inst in _SYMS:
         folder = root / inst
@@ -277,6 +277,11 @@ def _write_archive(root: Path, last_day: datetime, n_days: int = 420) -> None:
                 p = _px(inst, day)
                 for h in range(6):
                     f.write(f"{day + h * 4 * 3_600_000},{p},{p},{p},{p}\n")
+        if inst.endswith("-SWAP"):
+            with (folder / "funding_full.csv").open("w", encoding="utf-8", newline="") as f:
+                f.write("funding_time_ms,funding_rate,source\n")
+                for ts in range(last - (n_days - 1) * DAY_MS, last + DAY_MS, DAY_MS // 3):
+                    f.write(f"{ts},0.0001,fixture\n")
 
 
 class _CandleOkx:
