@@ -783,9 +783,17 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             # Approval & tamper invalidation & revoke
             bad_app = client.post("/api/lite/strategies/folder/core-tsmom-1d/approve", json={"confirm_text": "nope"})
             self.assertEqual(bad_app.status_code, 400)
+            core_item = next(
+                x for x in client.get("/api/lite/extensions").json()["folder_strategies"] if x["folder"] == "core-tsmom-1d"
+            )
             ok_app = client.post(
                 "/api/lite/strategies/folder/core-tsmom-1d/approve",
-                json={"confirm_text": "核准策略", "operator_note": "test"},
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "test",
+                    "expected_source_sha256": core_item["source_sha256"],
+                    "expected_manifest_sha256": core_item["manifest_sha256"],
+                },
             )
             self.assertEqual(ok_app.status_code, 200)
             aid = ok_app.json()["approval"]["approval_id"]

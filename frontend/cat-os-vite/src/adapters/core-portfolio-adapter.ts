@@ -663,14 +663,25 @@ export const corePortfolioApi = {
         body: JSON.stringify({}),
       },
     ),
-  approveFolderStrategy: (folder: string, confirm_text: string, operator_note = "") =>
+  approveFolderStrategy: (
+    folder: string,
+    confirm_text: string,
+    operator_note: string,
+    expected_source_sha256: string,
+    expected_manifest_sha256: string,
+  ) =>
     requestPortfolioJson<{
       ok: boolean;
       approval: Record<string, unknown>;
       folder_strategies: FolderStrategyItem[];
     }>(`${BASE}/strategies/folder/${encodeURIComponent(folder)}/approve`, {
       method: "POST",
-      body: JSON.stringify({ confirm_text, operator_note }),
+      body: JSON.stringify({
+        confirm_text,
+        operator_note,
+        expected_source_sha256,
+        expected_manifest_sha256,
+      }),
     }),
   revokeFolderStrategy: (approval_id: string, confirm_text: string, reason = "operator_ui_revoke") =>
     requestPortfolioJson<{ ok: boolean; folder_strategies: FolderStrategyItem[] }>(

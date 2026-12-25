@@ -72,19 +72,60 @@ class FullMatrixBacktestTests(unittest.TestCase):
         ] * 3
         bars = [_bar(i, p, str(D(p) + D("2")), str(D(p) - D("2")), p) for i, p in enumerate(prices)]
 
-        pairs = [
-            (fm.FastSmaCross(5, 15, D("2")), fm.SmaCross(5, 15, D("2"))),
-            (fm.FastRsiReversion(4, 20, 20, 80, D("2")), fm.RsiReversion(4, 20, 20, 80, D("2"))),
-            (fm.FastVolTargetRebalance(12, 150, 600, D("2")), fm.VolTargetRebalance(12, 150, 600, D("2"))),
+        cases = [
+            (
+                "example-sma-cross",
+                fm.FastSmaCross(5, 15, D("2")),
+                {"fast": 5, "slow": 15},
+                D("2"),
+            ),
+            (
+                "example-rsi-reversion",
+                fm.FastRsiReversion(4, 20, 20, 80, D("2")),
+                {"rsi_period": 4, "trend_bars": 20, "oversold": 20, "overbought": 80},
+                D("2"),
+            ),
+            (
+                "example-vol-rebalance",
+                fm.FastVolTargetRebalance(12, 150, 600, D("2")),
+                {"vol_bars": 12, "band_bps": 150, "max_vol_bps": 600},
+                D("2"),
+            ),
+            (
+                "example-dual-thrust",
+                fm.FastDualThrust(10, 5000, D("2")),
+                {"range_bars": 10, "k_bps": 5000},
+                D("2"),
+            ),
+            (
+                "core-tsmom-1d",
+                fm.FastCoreTsmom1D(3, 6, 12, 5, 25, 45, D("1000")),
+                {
+                    "fast_days": 3,
+                    "mid_days": 6,
+                    "slow_bars": 12,
+                    "vol_days": 5,
+                    "target_vol_pct": 25,
+                    "max_lev_pct": 45,
+                },
+                D("1000"),
+            ),
         ]
 
-        for fast_s, ref_s in pairs:
+        for folder_name, fast_s, params, qty in cases:
+            ref_ready, ref_targets = fm.run_folder_strategy_signals_isolated(
+                folder_name,
+                bars,
+                params=params,
+                quantity=qty,
+                step_ms=HOUR_MS,
+            )
             pos = ZERO
-            for b in bars:
+            for idx, b in enumerate(bars):
                 fast_s.update_indicators(b)
-                ref_s.update_indicators(b)
-                self.assertEqual(fast_s.ready, ref_s.ready)
+                self.assertEqual(fast_s.ready, ref_ready[idx], f"ready mismatch on {folder_name} bar {idx}")
                 if not fast_s.ready:
+                    self.assertIsNone(ref_targets[idx])
                     continue
                 acc = research.AccountView(
                     time_ms=b.open_time_ms + HOUR_MS,
@@ -98,8 +139,7 @@ class FullMatrixBacktestTests(unittest.TestCase):
                     funding_paid=ZERO,
                 )
                 d_fast = fast_s.on_bar(b, acc)
-                d_ref = ref_s.on_bar(b, acc)
-                self.assertEqual(d_fast, d_ref, f"mismatch on {type(fast_s).__name__} at {b.open_time_ms}")
+                self.assertEqual(d_fast, ref_targets[idx], f"mismatch on {folder_name} at {b.open_time_ms}")
                 if d_fast is not None:
                     pos = d_fast
 

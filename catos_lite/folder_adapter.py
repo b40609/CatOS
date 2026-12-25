@@ -391,10 +391,25 @@ def verify_folder_slot_integrity(
             folder=slot.folder,
             issues=(f"strategy.json 解析失敗：{exc}",),
         )
+    if not isinstance(manifest, dict):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json 必須為 JSON 物件。",),
+        )
 
     strategy_id = str(manifest.get("strategy_id") or "")
     version = str(manifest.get("version") or "v1")
-    entry_class = str(manifest.get("entry") or "").split(":")[-1]
+    raw_entry = manifest.get("entry")
+    if raw_entry is not None and not isinstance(raw_entry, str):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json entry 必須為字串。",),
+        )
+    entry_class = str(raw_entry or "").split(":")[-1]
     if strategy_id != slot.folder:
         return FolderIntegrityReport(
             ok=False,
@@ -403,19 +418,72 @@ def verify_folder_slot_integrity(
             issues=(f"manifest strategy_id ({strategy_id}) 與資料夾名 ({slot.folder}) 不符。",),
         )
 
+    raw_params = manifest.get("parameters")
+    if raw_params is not None and not isinstance(raw_params, list):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json parameters 必須為陣列。",),
+        )
     defaults: dict[str, int] = {}
-    for p in manifest.get("parameters") or []:
+    for p in raw_params or []:
+        if not isinstance(p, dict):
+            return FolderIntegrityReport(
+                ok=False,
+                reason="invalid_manifest",
+                folder=slot.folder,
+                issues=("strategy.json parameters 項目必須為 JSON 物件。",),
+            )
         name = str(p.get("name") or "")
         if name and "default" in p:
-            defaults[name] = int(p["default"])
+            raw_default = p["default"]
+            if isinstance(raw_default, bool):
+                return FolderIntegrityReport(
+                    ok=False,
+                    reason="invalid_manifest",
+                    folder=slot.folder,
+                    issues=(f"strategy.json 參數 {name} 預設值不得為布林值。",),
+                )
+            try:
+                defaults[name] = int(raw_default)
+            except (TypeError, ValueError):
+                return FolderIntegrityReport(
+                    ok=False,
+                    reason="invalid_manifest",
+                    folder=slot.folder,
+                    issues=(f"strategy.json 參數 {name} 預設值必須為整數。",),
+                )
     effective_params = {**defaults, **slot.params}
     lb_field = manifest.get("lookback")
+    if isinstance(lb_field, bool):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json lookback 不得為布林值。",),
+        )
     if isinstance(lb_field, int):
         lookback = lb_field
     elif isinstance(lb_field, str) and lb_field in effective_params:
-        lookback = int(effective_params[lb_field])
-    else:
+        try:
+            lookback = int(effective_params[lb_field])
+        except (TypeError, ValueError):
+            return FolderIntegrityReport(
+                ok=False,
+                reason="invalid_manifest",
+                folder=slot.folder,
+                issues=("strategy.json lookback 指向的參數非整數。",),
+            )
+    elif lb_field is None:
         lookback = 60
+    else:
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json lookback 欄位無效。",),
+        )
     if lookback < 1 or lookback > MAX_LOOKBACK_BARS:
         return FolderIntegrityReport(
             ok=False,
@@ -752,18 +820,26 @@ def _evaluate_in_isolated_subprocess(
         },
     }
     reply = run_isolated_strategy_subprocess(payload, timeout_s=ISOLATED_SUBPROCESS_TIMEOUT_S)
-    status = str(reply.get("status") or "")
+    if not isinstance(reply, dict) or "status" not in reply or "target" not in reply:
+        raise IsolatedStrategyError("strategy_protocol_error", "子行程回傳缺少必要欄位 status 或 target")
+    status = reply["status"]
+    raw_val = reply["target"]
     if status == "not_ready":
+        if raw_val is not None:
+            raise IsolatedStrategyError("strategy_protocol_error", "not_ready 狀態下 target 必須為 None")
         return "not_ready", None
     if status == "invalid_target_type":
+        if raw_val is not None:
+            raise IsolatedStrategyError("strategy_protocol_error", "invalid_target_type 狀態下 target 必須為 None")
         return "invalid_target_type", None
     if status != "ok":
         raise IsolatedStrategyError("strategy_protocol_error", f"未知子行程狀態：{status}")
-    raw_val = reply.get("target")
     if raw_val is None:
         return "ok", None
+    if not isinstance(raw_val, str) or not raw_val:
+        raise IsolatedStrategyError("strategy_protocol_error", f"無效目標張數型別：{type(raw_val).__name__}")
     try:
-        dec = D(str(raw_val))
+        dec = D(raw_val)
     except Exception as exc:  # noqa: BLE001
         raise IsolatedStrategyError("strategy_protocol_error", f"無效目標張數：{raw_val}") from exc
     if not dec.is_finite():

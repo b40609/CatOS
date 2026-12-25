@@ -32,23 +32,27 @@ import tempfile
 import unittest
 from unittest import mock
 
-from fastapi.testclient import TestClient
-from shadow_archive_fixture import END_MS, write_archive
+REPO = Path(__file__).resolve().parents[1]
+for _p in (str(REPO), str(REPO / "tests")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-from catos.research import Candle
-from catos_lite import folder_adapter, strategy_approval
-from catos_lite.api import create_lite_app
-from catos_lite.folder_adapter import (
+from fastapi.testclient import TestClient  # noqa: E402
+from shadow_archive_fixture import END_MS, write_archive  # noqa: E402
+
+from catos.research import Candle  # noqa: E402
+from catos_lite import folder_adapter, shadow_follow, strategy_approval  # noqa: E402
+from catos_lite.api import create_lite_app  # noqa: E402
+from catos_lite.folder_adapter import (  # noqa: E402
     TIMEFRAME_MS,
     FolderSlotSpec,
     VirtualSlotPosition,
     evaluate_folder_slot,
 )
-from catos_lite.ledger import MarketSeriesStore
-from catos_lite.shadow_follow import ShadowFollowEngine, ShadowSlotConfig
-from catos_lite.strategy_approval import StrategyApprovalLedger, verify_folder_strategy
+from catos_lite.ledger import MarketSeriesStore  # noqa: E402
+from catos_lite.shadow_follow import ShadowFollowEngine, ShadowSlotConfig  # noqa: E402
+from catos_lite.strategy_approval import StrategyApprovalLedger, verify_folder_strategy  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[1]
 D = Decimal
 
 
@@ -187,8 +191,13 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             slot_ids = [s["slot_id"] for s in r_boot.json()["slots"]]
             self.assertNotIn("folder:example-sma-cross@4h", slot_ids)
 
-            with mock.patch.object(
-                folder_adapter, "evaluate_folder_slot", side_effect=AssertionError("unapproved folder must not execute")
+            with (
+                mock.patch.object(
+                    folder_adapter, "evaluate_folder_slot", side_effect=AssertionError("unapproved folder must not execute")
+                ),
+                mock.patch.object(
+                    shadow_follow, "evaluate_folder_slot", side_effect=AssertionError("unapproved folder must not execute")
+                ),
             ):
                 r_tick = client.post("/api/portfolio/shadow-follow/tick", json={"source": "local_archive"})
             self.assertEqual(r_tick.status_code, 200)
@@ -278,11 +287,11 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             )
 
             captured_calls: list[dict] = []
-            real_run = subprocess.run
+            real_popen = subprocess.Popen
 
-            def spy_run(cmd, *args, **kwargs):
+            def spy_popen(cmd, *args, **kwargs):
                 captured_calls.append({"cmd": list(cmd), "env": dict(kwargs.get("env") or {}), "cwd": kwargs.get("cwd")})
-                return real_run(cmd, *args, **kwargs)
+                return real_popen(cmd, *args, **kwargs)
 
             fake_secrets = {
                 "OKX_API_KEY": "FAKE_OKX_KEY_NEVER_PASS",
@@ -292,7 +301,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             }
             with (
                 mock.patch.dict(os.environ, fake_secrets),
-                mock.patch.object(strategy_approval.subprocess, "run", side_effect=spy_run),
+                mock.patch.object(strategy_approval.subprocess, "Popen", side_effect=spy_popen),
             ):
                 res = evaluate_folder_slot(
                     root,
@@ -311,7 +320,10 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             self.assertEqual(len(captured_calls), 1, "evaluate_folder_slot must run in isolated child subprocess")
             call = captured_calls[0]
             self.assertIn("-I", call["cmd"])
+            self.assertIn("-S", call["cmd"])
             self.assertIn("-B", call["cmd"])
+            self.assertIn("-X", call["cmd"])
+            self.assertIn("utf8", call["cmd"])
             child_env_upper = {k.upper() for k in call["env"]}
             for forbidden in (
                 "OKX_API_KEY",
@@ -446,72 +458,131 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             self.assertFalse(marker.exists(), "Post-approval swapped strategy.py must never execute!")
 
     def test_toctou_swap_between_check_and_execution_in_folder_adapter(self) -> None:
-        """Swapping strategy.py after verify_folder_slot_integrity and before execution must never run swapped bytes."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            strat_dir = _copy_strategy(root, "example-sma-cross")
-            marker = root / "marker_toctou_adapter.txt"
-            ledger, ver, _ = self._approve_strategy(root, "example-sma-cross")
-            bars = _make_candles(80, "4h")
-            now_ms = bars[-1].open_time_ms + TIMEFRAME_MS["4h"] + 1000
-            slot = FolderSlotSpec(
-                slot_id="folder:example-sma-cross@4h",
-                folder="example-sma-cross",
-                inst_id="BTC-USDT-SWAP",
-                timeframe="4h",
-                alloc_pct=D("5"),
-                max_leverage=D("1.0"),
-                quantity=D("1"),
-                params={"fast": 20, "slow": 50},
-                require_approval=True,
-                pinned_source_sha256=ver["source_sha256"],
-                pinned_manifest_sha256=ver["manifest_sha256"],
-            )
-
-            real_validate = folder_adapter.validate_closed_candles
-
-            def swap_on_disk_after_integrity_check(*args, **kwargs):
-                # Integrity check already passed; attacker swaps strategy.py before execution starts!
-                (strat_dir / "strategy.py").write_text(_harmless_marker_source(marker), encoding="utf-8")
-                return real_validate(*args, **kwargs)
-
-            with mock.patch.object(folder_adapter, "validate_closed_candles", side_effect=swap_on_disk_after_integrity_check):
-                ev = evaluate_folder_slot(
-                    root,
-                    slot,
-                    candles=bars,
-                    position=VirtualSlotPosition(balance=D("1000"), equity=D("1000")),
-                    portfolio_equity_usdt=D("20000"),
-                    now_ms=now_ms,
-                    approval_ledger=ledger,
+        """Swapping strategy.py (both disallowed and valid-AST alternatives) after check must never run swapped bytes."""
+        valid_alt_source = (
+            "from collections import deque\n"
+            "from decimal import Decimal\n"
+            "from catos.research import AccountView, Candle, Strategy\n"
+            "class SmaCross(Strategy):\n"
+            "    def __init__(self, fast: int, slow: int, quantity: Decimal):\n"
+            "        self.closes = deque(maxlen=slow)\n"
+            "        self.quantity = quantity\n"
+            "    def update_indicators(self, bar: Candle) -> None:\n"
+            "        self.closes.append(bar.close)\n"
+            "    @property\n"
+            "    def ready(self) -> bool:\n"
+            "        return len(self.closes) == self.closes.maxlen\n"
+            "    def on_bar(self, bar: Candle, account: AccountView) -> Decimal | None:\n"
+            "        return -self.quantity * Decimal('99')\n"
+        )
+        for case_name, use_valid_alt in (("marker_payload", False), ("valid_ast_alternative", True)):
+            with self.subTest(swap_kind=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                marker = root / f"marker_toctou_adapter_{case_name}.txt"
+                ledger, ver, _ = self._approve_strategy(root, "example-sma-cross")
+                bars = _make_candles(80, "4h")
+                now_ms = bars[-1].open_time_ms + TIMEFRAME_MS["4h"] + 1000
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    inst_id="BTC-USDT-SWAP",
+                    timeframe="4h",
+                    alloc_pct=D("5"),
+                    max_leverage=D("1.0"),
+                    quantity=D("1"),
+                    params={"fast": 20, "slow": 50},
+                    require_approval=True,
+                    pinned_source_sha256=ver["source_sha256"],
+                    pinned_manifest_sha256=ver["manifest_sha256"],
                 )
 
-            self.assertFalse(marker.exists(), "TOCTOU swapped file executed in folder_adapter!")
-            self.assertFalse(ev.ok, "TOCTOU swap during evaluation must fail closed")
-            self.assertFalse(ev.should_trade)
-            self.assertIsNone(ev.allocation)
-            self.assertEqual(ev.status, "blocked")
+                real_validate = folder_adapter.validate_closed_candles
+                real_iso = folder_adapter.run_isolated_strategy_subprocess
+                seen_shas: list[str] = []
+
+                def swap_on_disk_after_integrity_check(*args, **kwargs):
+                    new_src = valid_alt_source if use_valid_alt else _harmless_marker_source(marker)
+                    (strat_dir / "strategy.py").write_text(new_src, encoding="utf-8")
+                    return real_validate(*args, **kwargs)
+
+                def spy_iso(payload, *args, **kwargs):
+                    seen_shas.append(str(payload.get("expected_source_sha256")))
+                    return real_iso(payload, *args, **kwargs)
+
+                with (
+                    mock.patch.object(
+                        folder_adapter, "validate_closed_candles", side_effect=swap_on_disk_after_integrity_check
+                    ),
+                    mock.patch.object(folder_adapter, "run_isolated_strategy_subprocess", side_effect=spy_iso),
+                ):
+                    ev = evaluate_folder_slot(
+                        root,
+                        slot,
+                        candles=bars,
+                        position=VirtualSlotPosition(balance=D("1000"), equity=D("1000")),
+                        portfolio_equity_usdt=D("20000"),
+                        now_ms=now_ms,
+                        approval_ledger=ledger,
+                    )
+
+                self.assertFalse(marker.exists(), "TOCTOU swapped file executed in folder_adapter!")
+                self.assertEqual(seen_shas, [ver["source_sha256"]], "Child must receive only the pre-swap verified hash")
+                self.assertFalse(ev.ok, "TOCTOU swap during evaluation must fail closed")
+                self.assertFalse(ev.should_trade)
+                self.assertIsNone(ev.allocation)
+                self.assertEqual(ev.status, "blocked")
+                self.assertEqual(ev.reason, "source_changed_during_execution")
 
     def test_toctou_swap_between_ast_audit_and_subprocess_in_strategy_approval(self) -> None:
-        """Swapping strategy.py after AST audit and before subprocess launch must never run swapped bytes."""
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            strat_dir = _copy_strategy(root, "example-sma-cross")
-            marker = root / "marker_toctou_approval.txt"
+        """Swapping strategy.py (disallowed or valid-AST) after AST audit must run only original bytes and reject."""
+        valid_alt_source = (
+            "from collections import deque\n"
+            "from decimal import Decimal\n"
+            "from catos.research import AccountView, Candle, Strategy\n"
+            "class SmaCross(Strategy):\n"
+            "    def __init__(self, fast: int, slow: int, quantity: Decimal):\n"
+            "        self.closes = deque(maxlen=slow)\n"
+            "    def update_indicators(self, bar: Candle) -> None:\n"
+            "        self.closes.append(bar.close)\n"
+            "    @property\n"
+            "    def ready(self) -> bool:\n"
+            "        return len(self.closes) == self.closes.maxlen\n"
+            "    def on_bar(self, bar: Candle, account: AccountView) -> Decimal | None:\n"
+            "        return None\n"
+        )
+        for case_name, use_valid_alt in (("marker_payload", False), ("valid_ast_alternative", True)):
+            with self.subTest(swap_kind=case_name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                orig_sha = strategy_approval.hashlib.sha256((strat_dir / "strategy.py").read_bytes()).hexdigest()
+                marker = root / f"marker_toctou_approval_{case_name}.txt"
 
-            real_audit = strategy_approval._ast_static_audit
+                real_audit = strategy_approval._ast_static_audit
+                real_iso = strategy_approval.run_isolated_strategy_subprocess
+                seen_shas: list[str] = []
 
-            def swap_after_ast(src_text: str) -> list[str]:
-                issues = real_audit(src_text)
-                (strat_dir / "strategy.py").write_text(_harmless_marker_source(marker), encoding="utf-8")
-                return issues
+                def swap_after_ast(src_text: str) -> list[str]:
+                    issues = real_audit(src_text)
+                    new_src = valid_alt_source if use_valid_alt else _harmless_marker_source(marker)
+                    (strat_dir / "strategy.py").write_text(new_src, encoding="utf-8")
+                    return issues
 
-            with mock.patch.object(strategy_approval, "_ast_static_audit", side_effect=swap_after_ast):
-                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                def spy_iso(payload, *args, **kwargs):
+                    seen_shas.append(str(payload.get("expected_source_sha256")))
+                    return real_iso(payload, *args, **kwargs)
 
-            self.assertFalse(marker.exists(), "TOCTOU swapped file executed in verify_folder_strategy!")
-            self.assertFalse(ver["verifiable"], "TOCTOU swap during verification must not be verifiable")
-            self.assertFalse(ver["restart_consistent"])
+                with (
+                    mock.patch.object(strategy_approval, "_ast_static_audit", side_effect=swap_after_ast),
+                    mock.patch.object(strategy_approval, "run_isolated_strategy_subprocess", side_effect=spy_iso),
+                ):
+                    ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+
+                self.assertFalse(marker.exists(), "TOCTOU swapped file executed in verify_folder_strategy!")
+                self.assertEqual(seen_shas, [orig_sha], "Child must receive only the pre-swap verified hash")
+                self.assertFalse(ver["verifiable"], "TOCTOU swap during verification must not be verifiable")
+                self.assertFalse(ver["restart_consistent"])
+                self.assertTrue(any("TOCTOU" in i or "變動" in i for i in ver["issues"]), ver["issues"])
 
     def test_all_four_examples_and_core_tsmom_work_after_approval_and_write_no_pyc(self) -> None:
         """All 4 example strategies + core-tsmom-1d pass verify, approve, and isolated evaluation with 0 .pyc."""
@@ -564,21 +635,37 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                     self.assertEqual(list(strat_dir.rglob("*.pyc")), [])
                     self.assertFalse((strat_dir / "__pycache__").exists())
 
-    def test_full_matrix_backtest_loader_ignores_bundled_pyc(self) -> None:
-        """Offline tools/full_matrix_backtest.py _load_module must compile raw .py bytes and ignore .pyc."""
-        from tools import full_matrix_backtest as fm
+    def test_full_matrix_backtest_import_never_execs_strategy_files_and_ignores_pyc(self) -> None:
+        """High 1: Importing tools/full_matrix_backtest must execute ZERO strategy.py files in the host process."""
+        probe = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "exec_hits = []\n"
+            "def hook(event, args):\n"
+            "    if event == 'exec':\n"
+            "        code = args[0]\n"
+            "        fn = getattr(code, 'co_filename', '')\n"
+            "        if 'strategy.py' in str(fn):\n"
+            "            exec_hits.append(str(fn))\n"
+            "sys.addaudithook(hook)\n"
+            "import tools.full_matrix_backtest as fm\n"
+            "print(json.dumps({'exec_hits': exec_hits, 'has_isolated_runner': hasattr(fm, 'run_folder_strategy_signals_isolated')}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(REPO)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(data["exec_hits"], [], f"Importing full_matrix_backtest executed strategy files: {data['exec_hits']}")
+        self.assertTrue(data["has_isolated_runner"], "full_matrix_backtest must expose isolated folder signal runner")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            strat_dir = _copy_strategy(root, "example-sma-cross")
-            marker = root / "marker_full_matrix_pyc.txt"
-            _write_harmless_marker_pyc(strat_dir, marker, mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
-            mod = fm._load_module("test_fm_sma_no_pyc", strat_dir / "strategy.py")
-            self.assertFalse(marker.exists(), "tools/full_matrix_backtest._load_module executed bundled .pyc!")
-            self.assertTrue(hasattr(mod, "SmaCross"))
-
-    def test_ast_blocks_relative_imports_and_entry_path_traversal(self) -> None:
-        """Relative imports (`from .decimal import ...`) and manifest entry path traversal fail closed."""
+    def test_ast_blocks_relative_imports_and_entry_path_traversal_against_real_files(self) -> None:
+        """Relative imports and entry path traversal fail closed even when external sibling targets exist on disk."""
         rel_issues = strategy_approval._ast_static_audit("from .decimal import Decimal\n")
         self.assertTrue(rel_issues, "Relative import must be rejected by AST audit")
         dot_issues = strategy_approval._ast_static_audit("from . import helper\n")
@@ -586,6 +673,16 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            # Create real sibling files outside strategies/ so failure proves boundary rejection, not missing file
+            (root / "evil.py").write_text("class Evil:\n    pass\n", encoding="utf-8")
+            sibling_prefix_dir = root / "strategies_evil" / "escape"
+            sibling_prefix_dir.mkdir(parents=True)
+            (sibling_prefix_dir / "strategy.json").write_text(
+                json.dumps({"strategy_id": "escape", "version": "v1", "entry": "Evil", "lookback": 10}),
+                encoding="utf-8",
+            )
+            (sibling_prefix_dir / "strategy.py").write_text("class Evil:\n    pass\n", encoding="utf-8")
+
             strat_dir = root / "strategies" / "escape-entry"
             strat_dir.mkdir(parents=True)
             (strat_dir / "strategy.json").write_text(
@@ -595,6 +692,426 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             ver = verify_folder_strategy(root, "escape-entry", MarketSeriesStore(None))
             self.assertFalse(ver["static_ok"])
             self.assertFalse(ver["verifiable"])
+            self.assertTrue(any("非法" in i or "路徑" in i for i in ver["issues"]), ver["issues"])
+
+            with self.assertRaisesRegex(ValueError, "非法"):
+                verify_folder_strategy(root, "../strategies_evil/escape", MarketSeriesStore(None))
+
+    def test_host_process_audit_hook_records_zero_strategy_exec_during_verify_and_evaluate(self) -> None:
+        """Independently verify via sys.addaudithook in a fresh process that host exec count for strategy.py is 0."""
+        probe = (
+            "import json, shutil, sys, tempfile\n"
+            "from decimal import Decimal\n"
+            "from pathlib import Path\n"
+            "sys.path[:0] = [sys.argv[1], sys.argv[2]]\n"
+            "repo = Path(sys.argv[1])\n"
+            "from catos_lite.folder_adapter import FolderSlotSpec, TIMEFRAME_MS, VirtualSlotPosition, evaluate_folder_slot\n"
+            "from catos_lite.ledger import MarketSeriesStore\n"
+            "from catos_lite.strategy_approval import StrategyApprovalLedger, verify_folder_strategy\n"
+            "from test_strategy_isolation_security import _make_candles\n"
+            "exec_hits = []\n"
+            "def hook(event, args):\n"
+            "    if event == 'exec' and 'strategy.py' in str(getattr(args[0], 'co_filename', '')):\n"
+            "        exec_hits.append(str(getattr(args[0], 'co_filename', '')))\n"
+            "sys.addaudithook(hook)\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    root = Path(td)\n"
+            "    shutil.copytree(repo / 'strategies' / 'example-sma-cross', root / 'strategies' / 'example-sma-cross',\n"
+            "                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))\n"
+            "    ver = verify_folder_strategy(root, 'example-sma-cross', MarketSeriesStore(None))\n"
+            "    ledger = StrategyApprovalLedger(root / 'approvals.jsonl')\n"
+            "    ledger.append_approval(verification=ver, confirm_text='核准策略')\n"
+            "    bars = _make_candles(80, '4h')\n"
+            "    slot = FolderSlotSpec(slot_id='folder:example-sma-cross@4h', folder='example-sma-cross',\n"
+            "                          timeframe='4h', quantity=Decimal('1'), require_approval=True,\n"
+            "                          pinned_source_sha256=ver['source_sha256'], pinned_manifest_sha256=ver['manifest_sha256'])\n"
+            "    ev = evaluate_folder_slot(root, slot, candles=bars, position=VirtualSlotPosition(),\n"
+            "                              portfolio_equity_usdt=Decimal('20000'),\n"
+            "                              now_ms=bars[-1].open_time_ms + TIMEFRAME_MS['4h'] + 1000, approval_ledger=ledger)\n"
+            "print(json.dumps({'ver_ok': ver['verifiable'], 'ev_ok': ev.ok, 'exec_hits': exec_hits}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(REPO), str(REPO / "tests")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["ver_ok"])
+        self.assertTrue(data["ev_ok"])
+        self.assertEqual(data["exec_hits"], [], f"Host process executed strategy.py: {data['exec_hits']}")
+
+    def test_replay_consistency_binds_hashes_and_runs_in_isolated_worker(self) -> None:
+        """High 2: catos/replay_consistency must bind replay hashes and never exec strategy.py in host process."""
+        probe = (
+            "import asyncio, json, os, shutil, sys, tempfile\n"
+            "from decimal import Decimal\n"
+            "from pathlib import Path\n"
+            "from unittest import mock\n"
+            "sys.path[:0] = [sys.argv[1], sys.argv[2]]\n"
+            "repo = Path(sys.argv[1])\n"
+            "from catos import account_lock, local_sim_replay, replay_consistency, research, research_catalog, strategy_approvals, strategy_folder\n"
+            "exec_hits = []\n"
+            "def hook(event, args):\n"
+            "    if event == 'exec' and 'strategy.py' in str(getattr(args[0], 'co_filename', '')):\n"
+            "        exec_hits.append(str(getattr(args[0], 'co_filename', '')))\n"
+            "with tempfile.TemporaryDirectory() as td:\n"
+            "    root = Path(td)\n"
+            "    dst = root / 'strategies' / 'example-sma-cross'\n"
+            "    shutil.copytree(repo / 'strategies' / 'example-sma-cross', dst, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))\n"
+            "    env = {strategy_folder.HOME_ENV: str(root), strategy_approvals.ENV_PATH: str(root / 'approvals.jsonl')}\n"
+            "    with mock.patch.dict(os.environ, env), mock.patch.object(account_lock, 'LOCK_DIRECTORY', root / 'locks'):\n"
+            "        profile = {\n"
+            "            'schema': 'catos.strategy-deployment', 'schema_version': 1,\n"
+            "            'strategy_id': 'example-sma-cross', 'version': 'v1',\n"
+            "            'parameters': {'fast': 5, 'slow': 10}, 'quantity': '2',\n"
+            "            'inst_id': 'BTC-USDT-SWAP', 'timeframe_ms': 900000, 'warmup_bars': 10,\n"
+            "            'initial_balance': '10000', 'fee_rate': '0.0005', 'slippage_bps': '2',\n"
+            "        }\n"
+            "        artifact, _ = strategy_approvals.deployment_identity(profile)\n"
+            "        rec = strategy_approvals.approve(strategy_id='example-sma-cross', version='v1',\n"
+            "                                         sha256=artifact['sha256'], profile=profile, confirm=lambda *a: True)\n"
+            "        series = tuple(research.Candle(1_704_067_200_000 + i * 900_000, Decimal(p), Decimal(p)+Decimal('2'), Decimal(p)-Decimal('2'), Decimal(p))\n"
+            "                       for i, p in enumerate(['100']*12 + ['110']*8 + ['95']*8 + ['115']*8))\n"
+            "        run_dir = root / 'replay'\n"
+            "        asyncio.run(local_sim_replay.replay_bars(record=rec, contract=research_catalog.SYNTHETIC_CONTRACT, bars=series, output_dir=run_dir))\n"
+            "        sys.addaudithook(hook)\n"
+            "        rep = replay_consistency.compare_run(run_dir, series, research_catalog.SYNTHETIC_CONTRACT)\n"
+            "        # Now test TOCTOU swap between compare_run's pre-check and research_run execution\n"
+            "        real_facts = replay_consistency.ledger_facts\n"
+            "        def swap_after_precheck(db):\n"
+            "            orig = (dst / 'strategy.py').read_text(encoding='utf-8')\n"
+            "            (dst / 'strategy.py').write_text(orig + '\\n# swapped after precheck\\n', encoding='utf-8')\n"
+            "            return real_facts(db)\n"
+            "        toctou_rejected = False\n"
+            "        with mock.patch.object(replay_consistency, 'ledger_facts', side_effect=swap_after_precheck):\n"
+            "            try:\n"
+            "                replay_consistency.compare_run(run_dir, series, research_catalog.SYNTHETIC_CONTRACT)\n"
+            "            except ValueError as err:\n"
+            "                toctou_rejected = 'strategy_source_changed_since_replay' in str(err)\n"
+            "print(json.dumps({'passed': rep['passed'], 'exec_hits': exec_hits, 'toctou_rejected': toctou_rejected}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-B", "-c", probe, str(REPO), str(REPO / "tests")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=90,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(data["passed"])
+        self.assertEqual(data["exec_hits"], [], f"replay_consistency executed strategy.py in host process: {data['exec_hits']}")
+        self.assertTrue(data["toctou_rejected"], "replay_consistency failed to reject file swap after pre-check!")
+
+    def test_approve_api_binds_expected_hashes_and_rejects_stale_with_409(self) -> None:
+        """High 3: /strategies/folder/{folder}/approve must bind full 64-hex hashes and return 409 on edit without running."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            strat_dir = _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+
+            ext = client.get("/api/portfolio/extensions").json()
+            item = next(x for x in ext["folder_strategies"] if x["folder"] == "example-sma-cross")
+            self.assertEqual(len(item["source_sha256"]), 64, "scan_folder_strategies must return full 64-char source_sha256")
+            self.assertEqual(len(item["manifest_sha256"]), 64, "scan_folder_strategies must return full 64-char manifest_sha256")
+
+            # Missing expected hashes -> 400 (never approves blindly)
+            r_missing = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={"confirm_text": "核准策略", "operator_note": "missing-hash"},
+            )
+            self.assertEqual(r_missing.status_code, 400, r_missing.text)
+
+            # Edit strategy.py after the user loaded the listing -> stale hashes must return 409 with ZERO subprocess runs
+            src_path = strat_dir / "strategy.py"
+            src_path.write_text(src_path.read_text(encoding="utf-8") + "\n# edited after user inspected\n", encoding="utf-8")
+            with mock.patch.object(
+                strategy_approval, "run_isolated_strategy_subprocess", side_effect=AssertionError("stale approve must not run code")
+            ):
+                r_stale = client.post(
+                    "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                    json={
+                        "confirm_text": "核准策略",
+                        "operator_note": "stale-hash",
+                        "expected_source_sha256": item["source_sha256"],
+                        "expected_manifest_sha256": item["manifest_sha256"],
+                    },
+                )
+            self.assertEqual(r_stale.status_code, 409, r_stale.text)
+            self.assertFalse((root / "work" / "strategy-approvals" / "approvals.jsonl").exists())
+
+            # Reload fresh hashes -> approve succeeds with exact new hash
+            ext2 = client.get("/api/portfolio/extensions").json()
+            item2 = next(x for x in ext2["folder_strategies"] if x["folder"] == "example-sma-cross")
+            self.assertNotEqual(item2["source_sha256"], item["source_sha256"])
+            r_ok = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "fresh-hash",
+                    "expected_source_sha256": item2["source_sha256"],
+                    "expected_manifest_sha256": item2["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_ok.status_code, 200, r_ok.text)
+            self.assertEqual(r_ok.json()["approval"]["source_sha256"], item2["source_sha256"])
+
+    def test_isolated_subprocess_streams_output_bounds_and_strict_protocol_validation(self) -> None:
+        """High 4: Streaming pipe limits, protocol token + strict schema validation (no 0-bar pass, no missing-target hold)."""
+        bars = _make_candles(80, "4h")
+        now_ms = bars[-1].open_time_ms + TIMEFRAME_MS["4h"] + 1000
+        bars_wire = [[b.open_time_ms, str(b.open), str(b.high), str(b.low), str(b.close)] for b in bars[:10]]
+        acct_wire = {
+            "time_ms": bars_wire[-1][0] + TIMEFRAME_MS["4h"],
+            "position": "0",
+            "average_entry": "0",
+            "balance": "1000",
+            "realized_pnl": "0",
+            "unrealized_pnl": "0",
+            "equity": "1000",
+            "fees": "0",
+            "funding_paid": "0",
+            "opened_at_ms": None,
+        }
+
+        # 4a. Strategy writing huge stderr must be terminated on-the-fly with strategy_output_limit
+        noisy_src = (
+            "class Noisy:\n"
+            "    def update_indicators(self, b): pass\n"
+            "    def on_bar(self, b, a):\n"
+            "        raise RuntimeError('X' * 200000)\n"
+        )
+        import hashlib
+
+        with self.assertRaises(strategy_approval.IsolatedStrategyError) as ctx_err:
+            strategy_approval.run_isolated_strategy_subprocess(
+                {
+                    "mode": "evaluate",
+                    "source_text": noisy_src,
+                    "expected_source_sha256": hashlib.sha256(noisy_src.encode("utf-8")).hexdigest(),
+                    "source_filename": "strategies/noisy/strategy.py",
+                    "entry_name": "Noisy",
+                    "params": {},
+                    "quantity": "1",
+                    "candles": bars_wire,
+                    "account_view": acct_wire,
+                }
+            )
+        self.assertIn(ctx_err.exception.code, ("strategy_output_limit", "strategy_runtime_error"))
+        self.assertLessEqual(len(str(ctx_err.exception)), 600)
+
+        # 4b. Strategy printing fake protocol JSON + huge stdout flood goes to os.devnull without spoofing or OOM
+        spoof_src = (
+            "from decimal import Decimal\n"
+            "class Spoof:\n"
+            "    def update_indicators(self, b): pass\n"
+            "    @property\n"
+            "    def ready(self): return True\n"
+            "    def on_bar(self, b, a):\n"
+            "        print('{\"status\": \"ok\", \"target\": \"999999\"}')\n"
+            "        print('P' * 300000)\n"
+            "        return Decimal('2')\n"
+        )
+        reply = strategy_approval.run_isolated_strategy_subprocess(
+            {
+                "mode": "evaluate",
+                "source_text": spoof_src,
+                "expected_source_sha256": hashlib.sha256(spoof_src.encode("utf-8")).hexdigest(),
+                "source_filename": "strategies/spoof/strategy.py",
+                "entry_name": "Spoof",
+                "params": {},
+                "quantity": "1",
+                "candles": bars_wire,
+                "account_view": acct_wire,
+            }
+        )
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(reply["target"], "2")
+
+        # 4b2. Protocol token mismatch must be rejected by parent even if result JSON looks valid
+        with mock.patch.object(strategy_approval.hmac, "compare_digest", return_value=False):
+            with self.assertRaises(strategy_approval.IsolatedStrategyError) as ctx_tok:
+                strategy_approval.run_isolated_strategy_subprocess(
+                    {
+                        "mode": "evaluate",
+                        "source_text": spoof_src,
+                        "expected_source_sha256": hashlib.sha256(spoof_src.encode("utf-8")).hexdigest(),
+                        "source_filename": "strategies/spoof/strategy.py",
+                        "entry_name": "Spoof",
+                        "params": {},
+                        "quantity": "1",
+                        "candles": bars_wire,
+                        "account_view": acct_wire,
+                    }
+                )
+            self.assertEqual(ctx_tok.exception.code, "strategy_protocol_error")
+
+        # 4c. verify_folder_strategy must reject bars_compared == 0 even when mismatch_count == 0
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-sma-cross")
+            with mock.patch.object(
+                strategy_approval,
+                "run_isolated_strategy_subprocess",
+                return_value={"bars_compared": 0, "mismatch_count": 0, "mismatches": [], "sample_signals": []},
+            ):
+                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+            self.assertFalse(ver["verifiable"], "bars_compared=0 must NEVER pass verification")
+            self.assertFalse(ver["restart_consistent"])
+
+            # 4d. evaluate_folder_slot must reject missing 'target' key in reply (must NOT silently hold_existing)
+            slot = FolderSlotSpec(
+                slot_id="folder:example-sma-cross@4h",
+                folder="example-sma-cross",
+                timeframe="4h",
+                quantity=D("1"),
+                require_approval=False,
+            )
+            with mock.patch.object(
+                folder_adapter,
+                "run_isolated_strategy_subprocess",
+                return_value={"status": "ok"},  # missing required 'target' key!
+            ):
+                ev = evaluate_folder_slot(
+                    root,
+                    slot,
+                    candles=bars,
+                    position=VirtualSlotPosition(balance=D("1000"), equity=D("1000")),
+                    portfolio_equity_usdt=D("20000"),
+                    now_ms=now_ms,
+                )
+            self.assertFalse(ev.ok, "Reply missing 'target' must fail closed, not hold_existing")
+            self.assertFalse(ev.should_trade)
+            self.assertEqual(ev.status, "blocked")
+
+    def test_cp950_chinese_strategy_source_and_error_message_work(self) -> None:
+        """Medium 5: Traditional Chinese comments and Chinese exceptions must work even without PYTHONUTF8."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            strat_dir = _copy_strategy(root, "example-sma-cross")
+            src_path = strat_dir / "strategy.py"
+            src_path.write_text("# 中文註解，使用收盤價\n" + src_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+            env_no_utf8 = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONUTF8"}
+            with mock.patch.dict(os.environ, env_no_utf8, clear=True):
+                ver = verify_folder_strategy(root, "example-sma-cross", MarketSeriesStore(None))
+                self.assertTrue(ver["static_ok"], str(ver))
+                self.assertTrue(ver["restart_consistent"], str(ver))
+                self.assertTrue(ver["verifiable"], str(ver))
+
+                bars = _make_candles(80, "4h")
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    timeframe="4h",
+                    quantity=D("1"),
+                    require_approval=False,
+                )
+                ev = evaluate_folder_slot(
+                    root,
+                    slot,
+                    candles=bars,
+                    position=VirtualSlotPosition(balance=D("1000"), equity=D("1000")),
+                    portfolio_equity_usdt=D("20000"),
+                    now_ms=bars[-1].open_time_ms + TIMEFRAME_MS["4h"] + 1000,
+                )
+                self.assertTrue(ev.ok, str(ev))
+
+                # Chinese runtime error message must come back cleanly (no cp950 UnicodeEncodeError)
+                err_dir = root / "strategies" / "zh-err"
+                err_dir.mkdir(parents=True)
+                (err_dir / "strategy.json").write_text(
+                    json.dumps({"strategy_id": "zh-err", "version": "v1", "entry": "ZhErr", "lookback": 10}),
+                    encoding="utf-8",
+                )
+                (err_dir / "strategy.py").write_text(
+                    "from catos.research import Strategy\n"
+                    "class ZhErr(Strategy):\n"
+                    "    def update_indicators(self, bar): pass\n"
+                    "    @property\n"
+                    "    def ready(self): return True\n"
+                    "    def on_bar(self, bar, account): raise ValueError('中文策略例外訊息')\n",
+                    encoding="utf-8",
+                )
+                ver_err = verify_folder_strategy(root, "zh-err", MarketSeriesStore(None))
+                self.assertFalse(ver_err["verifiable"])
+                self.assertTrue(any("中文策略例外訊息" in msg for msg in ver_err["issues"]), ver_err["issues"])
+
+    def test_malformed_manifest_does_not_crash_bootstrap_or_scan(self) -> None:
+        """Medium 6: Non-object or malformed strategy.json must fail closed as invalid_manifest, never crash bootstrap."""
+        for label, bad_json in (("empty_array", "[]"), ("number", "123"), ("bad_params_type", '{"strategy_id":"example-sma-cross","parameters":"oops"}')):
+            with self.subTest(bad_manifest=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                strat_dir = _copy_strategy(root, "example-sma-cross")
+                (strat_dir / "strategy.json").write_text(bad_json, encoding="utf-8")
+
+                slot = FolderSlotSpec(
+                    slot_id="folder:example-sma-cross@4h",
+                    folder="example-sma-cross",
+                    timeframe="4h",
+                    require_approval=False,
+                )
+                rep = folder_adapter.verify_folder_slot_integrity(root, slot)
+                self.assertFalse(rep.ok)
+                self.assertEqual(rep.reason, "invalid_manifest")
+
+                app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+                client = TestClient(app)
+                r_boot = client.post("/api/portfolio/shadow-follow/bootstrap", json={"base_nav_usdt": "64750"})
+                self.assertEqual(r_boot.status_code, 200, r_boot.text)
+                self.assertEqual(r_boot.json()["summary"]["total_slots"], 3)
+
+                r_ext = client.get("/api/portfolio/extensions")
+                self.assertEqual(r_ext.status_code, 200, r_ext.text)
+                item = next(x for x in r_ext.json()["folder_strategies"] if x["folder"] == "example-sma-cross")
+                self.assertFalse(item["static_ok"])
+
+    def test_cli_verify_strategy_exists_and_honest_isolation_wording(self) -> None:
+        """Medium 7: verify-strategy CLI exists and public notes must not overclaim OS-level hard credential isolation."""
+        proc_help = subprocess.run(
+            [sys.executable, "-B", "-m", "catos_lite", "--help"],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
+        self.assertIn("verify-strategy", proc_help.stdout)
+        self.assertIn("approve-strategy", proc_help.stdout)
+
+        proc_ver = subprocess.run(
+            [sys.executable, "-B", "-m", "catos_lite", "verify-strategy", "example-sma-cross"],
+            cwd=str(REPO),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc_ver.returncode, 0, proc_ver.stderr)
+        ver_out = json.loads(proc_ver.stdout)
+        self.assertTrue(ver_out["verifiable"])
+        self.assertEqual(len(ver_out["source_sha256"]), 64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            note = client.get("/api/portfolio/extensions").json()["agent_mcp"]["approval_gate_note"]
+            self.assertNotIn("始終硬隔離", note)
+            self.assertIn("獨立 Python", note)
+
+        blueprint = (REPO / "docs" / "catos-lite-blueprint.md").read_text(encoding="utf-8")
+        self.assertNotIn("下單憑證硬隔離", blueprint)
 
     def test_symlink_strategy_dir_or_file_fails_closed(self) -> None:
         """Symlinked strategy directories or files fail closed in both verify and integrity checks."""

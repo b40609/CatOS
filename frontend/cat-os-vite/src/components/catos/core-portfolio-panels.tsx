@@ -455,6 +455,8 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
         approveModal.folder,
         approveConfirm,
         approveNote,
+        approveModal.source_sha256,
+        approveModal.manifest_sha256,
       );
       setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
       setApproveModal(null);
@@ -462,7 +464,25 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
       setApproveNote("");
       toast.success("已完成策略本人簽章核准");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "核准失敗");
+      const status = (err as { status?: number })?.status;
+      if (status === 409) {
+        setApproveModal(null);
+        setApproveConfirm("");
+        setApproveNote("");
+        try {
+          const fresh = await corePortfolioApi.extensions();
+          setExt(fresh);
+        } catch {
+          // ignore refresh error; surface the 409 conflict notice
+        }
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "策略檔案內容在檢視後已變動，已重新整理清單，請重看最新內容後再核准",
+        );
+      } else {
+        toast.error(err instanceof Error ? err.message : "核准失敗");
+      }
     } finally {
       setBusy(false);
     }
@@ -817,11 +837,15 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
           <DialogHeader>
             <DialogTitle>本人核准資料夾策略：{approveModal?.folder}</DialogTitle>
             <DialogDescription>
-              系統將同步執行雙跑冷重啟一致性檢核並鎖定來源 SHA256（{safeText(approveModal?.source_sha256)}
-              ）。請由你本人輸入「核准策略」四字完成簽章。
+              本次核准僅對下列完整雜湊有效；若檔案在檢視後已改動，系統將拒絕核准並請你重看。策略在獨立 Python
+              子行程執行，非作業系統層級沙盒，第三方策略請先人工檢視原始碼，再由本人輸入「核准策略」四字完成簽章。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5 py-2">
+            <div className="rounded-lg border border-border bg-black/25 p-2.5 text-t1 font-mono text-muted-foreground space-y-1">
+              <div className="break-all">strategy.py: {safeText(approveModal?.source_sha256)}</div>
+              <div className="break-all">strategy.json: {safeText(approveModal?.manifest_sha256)}</div>
+            </div>
             <input
               type="text"
               value={approveConfirm}

@@ -330,9 +330,19 @@ class WeakGateAndShadowFollowTests(unittest.TestCase):
             self.assertEqual(r_boot_unapproved.json()["summary"]["folder_adapter_slots"], [])
 
             # Explicit operator approval enables the example-sma-cross folder slot
+            sma_item = next(
+                x
+                for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
             r_app = client.post(
                 "/api/portfolio/strategies/folder/example-sma-cross/approve",
-                json={"confirm_text": "核准策略", "operator_note": "phase3-api-test"},
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "phase3-api-test",
+                    "expected_source_sha256": sma_item["source_sha256"],
+                    "expected_manifest_sha256": sma_item["manifest_sha256"],
+                },
             )
             self.assertEqual(r_app.status_code, 200, r_app.text)
 

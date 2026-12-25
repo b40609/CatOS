@@ -308,3 +308,21 @@ test('v2 唯一啟動入口 src/v2/main.tsx 於 mount 前呼叫 installShowcaseW
   const mountIdx = mainSrc.indexOf('ReactDOM.createRoot');
   assert.ok(callIdx >= 0 && mountIdx > callIdx, 'installShowcaseWriteGuard() 必須在 ReactDOM.createRoot 前執行');
 });
+
+test('資料夾策略核准 API 與設定頁入口綁定完整雙雜湊、處理 409 且誠實標示非 OS 沙盒', async () => {
+  const adapterSrc = await fs.readFile(path.join(frontend, 'src/adapters/core-portfolio-adapter.ts'), 'utf8');
+  assert.match(adapterSrc, /expected_source_sha256:\s*string/);
+  assert.match(adapterSrc, /expected_manifest_sha256:\s*string/);
+
+  const settingsSrc = await fs.readFile(path.join(frontend, 'src/v2/components/SystemSettingsContent.tsx'), 'utf8');
+  assert.ok(settingsSrc.includes('corePortfolioApi.verifyFolderStrategy'), '設定頁必須提供組合資料夾驗證入口');
+  assert.ok(settingsSrc.includes('corePortfolioApi.approveFolderStrategy'), '設定頁必須提供組合資料夾核准入口');
+  assert.ok(settingsSrc.includes('corePortfolioApi.revokeFolderStrategy'), '設定頁必須提供組合資料夾撤銷入口');
+  assert.ok(settingsSrc.includes('approveModal.source_sha256') && settingsSrc.includes('approveModal.manifest_sha256'));
+  assert.ok(settingsSrc.includes('status === 409'), '遇 409 雜湊變動必須重新整理並請使用者重看');
+  assert.ok(settingsSrc.includes('非作業系統層級沙盒') || settingsSrc.includes('不是作業系統層級沙盒'));
+
+  const panelsSrc = await fs.readFile(path.join(frontend, 'src/components/catos/core-portfolio-panels.tsx'), 'utf8');
+  assert.ok(panelsSrc.includes('approveModal.source_sha256') && panelsSrc.includes('approveModal.manifest_sha256'));
+  assert.ok(panelsSrc.includes('status === 409'));
+});

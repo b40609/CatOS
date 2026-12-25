@@ -18,9 +18,19 @@ import {
 import { researchApi, type ResearchVersion } from "@/adapters/research-api-adapter";
 import {
   corePortfolioApi,
+  type FolderStrategyItem,
   type PortfolioExtensionsResponse,
   type PortfolioStrategiesResponse,
+  type StrategyVerifyResponse,
 } from "@/adapters/core-portfolio-adapter";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { instancesApi, type InstancesResponse } from "@/adapters/strategy-instances-adapter";
 import { fetchDemoBotOverview } from "@/adapters/demo-bot-api-adapter";
 import {
@@ -843,6 +853,12 @@ export function SystemSettingsContent({
                 label="MCP 啟動指令"
                 value={mcp.stdio_command}
               />
+              {mcp.verify_cli_command && (
+                <MetricRow
+                  label="本機驗證指令（CLI）"
+                  value={<span className="break-all">{mcp.verify_cli_command}</span>}
+                />
+              )}
               <MetricRow
                 label="核准閘門狀態"
                 value={mcp.approval_gate_status === "operator_ui_enabled" ? "介面＋CLI 雙軌核准啟用" : mcp.approval_gate_status}
@@ -874,53 +890,293 @@ export function SystemSettingsContent({
         )}
       </section>
 
-      <section>
-        <SectionHead
-          icon={FolderCode}
-          title={`strategies/ 資料夾策略（${folderStrategies.length} 個）`}
-          right={
+      <FolderStrategyApprovalSection
+        folderStrategies={folderStrategies}
+        onRefresh={() => data.refresh(false)}
+        onOpenSingleBotCenter={() => {
+          setPendingStrategyTab("catalog");
+          goTo("/strategies");
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * 組合／影子跟跑（CatOS Lite）資料夾策略核准區塊（獨立核准帳本 outputs/core-portfolio/strategy-approvals/approvals.jsonl）。
+ * 單幣 Bot 部署核准仍走策略中心（outputs/strategy-approvals/approvals.jsonl），兩者分開標示避免混淆。
+ */
+function FolderStrategyApprovalSection({
+  folderStrategies,
+  onRefresh,
+  onOpenSingleBotCenter,
+}: {
+  folderStrategies: FolderStrategyItem[];
+  onRefresh: () => Promise<void>;
+  onOpenSingleBotCenter: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [verifyMap, setVerifyMap] = useState<Record<string, StrategyVerifyResponse>>({});
+  const [approveModal, setApproveModal] = useState<FolderStrategyItem | null>(null);
+  const [approveConfirm, setApproveConfirm] = useState("");
+  const [approveNote, setApproveNote] = useState("");
+  const [revokeModal, setRevokeModal] = useState<FolderStrategyItem | null>(null);
+  const [revokeConfirm, setRevokeConfirm] = useState("");
+
+  const handleVerify = async (folder: string) => {
+    setBusy(true);
+    try {
+      const res = await corePortfolioApi.verifyFolderStrategy(folder);
+      setVerifyMap((prev) => ({ ...prev, [folder]: res }));
+      if (res.verifiable) {
+        toast.success(`${folder} 通過隔離子行程重啟一致性檢查（比對 ${res.bars_compared} 根，0 偏差）`);
+      } else {
+        toast.error(`${folder} 驗證未通過：${res.issues.join("；") || "請檢查策略狀態"}`);
+      }
+      await onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "策略驗證失敗");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmApprove = async () => {
+    if (!approveModal) return;
+    setBusy(true);
+    try {
+      await corePortfolioApi.approveFolderStrategy(
+        approveModal.folder,
+        approveConfirm,
+        approveNote,
+        approveModal.source_sha256,
+        approveModal.manifest_sha256,
+      );
+      setApproveModal(null);
+      setApproveConfirm("");
+      setApproveNote("");
+      toast.success("已完成組合／影子跟跑資料夾策略本人核准");
+      await onRefresh();
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      if (status === 409) {
+        setApproveModal(null);
+        setApproveConfirm("");
+        setApproveNote("");
+        await onRefresh();
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "策略檔案內容已變動，已重新整理清單，請重看最新雜湊與原始碼後再核准",
+        );
+      } else {
+        toast.error(err instanceof Error ? err.message : "核准失敗");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (!revokeModal) return;
+    setBusy(true);
+    try {
+      await corePortfolioApi.revokeFolderStrategy(revokeModal.approval_id, revokeConfirm);
+      setRevokeModal(null);
+      setRevokeConfirm("");
+      toast.success("已撤銷該筆組合／影子跟跑資料夾策略核准");
+      await onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "撤銷失敗");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section>
+      <SectionHead
+        icon={FolderCode}
+        title={`strategies/ 資料夾策略（${folderStrategies.length} 個 · 組合／影子跟跑核准）`}
+        right={
+          <button
+            type="button"
+            onClick={onOpenSingleBotCenter}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-t1 font-medium transition-colors hover:bg-white/[0.06] cursor-pointer"
+            style={{ color: "var(--v2-accent)" }}
+          >
+            <span>單幣 Bot 核准請去策略中心</span>
+            <ArrowUpRight className="size-3.5" />
+          </button>
+        }
+      />
+      <p className="mb-2.5 text-t1 text-muted-foreground leading-relaxed">
+        此處核准專供「組合／影子跟跑」使用（寫入組合核准雜湊鏈）；與策略中心的「單幣 Bot」核准帳本分開管理。
+        第三方資料夾策略在獨立 Python 子行程執行（非作業系統層級沙盒），核准前請先人工檢視原始碼並比對雜湊。
+      </p>
+      {folderStrategies.length === 0 ? (
+        <p className="py-2 text-t2 text-muted-foreground">尚未掃描到資料夾策略。</p>
+      ) : (
+        <div className="space-y-2">
+          {folderStrategies.map((fs) => {
+            const approved = Boolean(fs.approved) && !fs.hash_changed;
+            const vr = verifyMap[fs.folder];
+            const hasFullHashes = fs.source_sha256.length === 64 && fs.manifest_sha256.length === 64;
+            return (
+              <div
+                key={fs.folder}
+                className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg px-3 py-2.5 text-t2"
+                style={{ background: "rgba(255,255,255,0.02)", border: "1px solid var(--v2-border)" }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-medium text-foreground truncate">{fs.strategy_id || fs.folder}</span>
+                    <StatusBadge
+                      tone={fs.hash_changed ? "warn" : approved ? "ok" : "muted"}
+                      label={fs.hash_changed ? "雜湊已變動" : approved ? "已核准（組合）" : "未核准（僅研究）"}
+                    />
+                  </div>
+                  <div className="v2-num text-t1 text-muted-foreground truncate mt-0.5">
+                    {fs.folder} · {fs.version ? (fs.version.startsWith("v") ? fs.version : `v${fs.version}`) : "—"} · py: {fs.source_sha256 ? fs.source_sha256.slice(0, 12) : "—"} · json: {fs.manifest_sha256 ? fs.manifest_sha256.slice(0, 12) : "—"}
+                  </div>
+                  <div className="text-t1 text-muted-foreground mt-0.5 break-words">
+                    {vr
+                      ? vr.verifiable
+                        ? `最近驗證通過：比對 ${vr.bars_compared} 根，0 偏差`
+                        : `最近驗證未過：${vr.issues.join("；")}`
+                      : fs.status_note}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleVerify(fs.folder)}
+                    className="rounded-md px-2.5 py-1 text-t1 font-medium text-foreground/90 transition-colors hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer"
+                    style={{ border: "1px solid var(--v2-border-strong)" }}
+                  >
+                    驗證一致性
+                  </button>
+                  {approved ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setRevokeModal(fs);
+                        setRevokeConfirm("");
+                      }}
+                      className="rounded-md px-2.5 py-1 text-t1 font-medium text-rose-300 transition-colors hover:bg-rose-500/15 disabled:opacity-40 cursor-pointer"
+                      style={{ border: "1px solid rgba(244,63,94,0.35)" }}
+                    >
+                      撤銷核准
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || !fs.static_ok || !hasFullHashes}
+                      onClick={() => {
+                        setApproveModal(fs);
+                        setApproveConfirm("");
+                        setApproveNote("");
+                      }}
+                      className="rounded-md px-2.5 py-1 text-t1 font-semibold text-black transition-colors disabled:opacity-40 cursor-pointer"
+                      style={{ background: "var(--v2-accent)" }}
+                    >
+                      本人核准
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <Dialog open={Boolean(approveModal)} onOpenChange={(o) => !o && setApproveModal(null)}>
+        <DialogContent onInteractOutside={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle>本人核准組合／影子跟跑策略：{approveModal?.folder}</DialogTitle>
+            <DialogDescription>
+              本次核准嚴格綁定下方完整 64 碼 SHA-256；若磁碟檔案在檢視後已變動，後端將拒絕（HTTP 409）且不執行程式碼。
+              隔離子行程不是作業系統層級沙盒，請確認已人工檢視原始碼，再輸入「核准策略」四字。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2.5 py-2">
+            <div className="rounded-lg border border-border bg-black/30 p-2.5 text-xs font-mono text-muted-foreground space-y-1">
+              <div className="break-all">strategy.py: {approveModal?.source_sha256 ?? "—"}</div>
+              <div className="break-all">strategy.json: {approveModal?.manifest_sha256 ?? "—"}</div>
+            </div>
+            <input
+              type="text"
+              value={approveConfirm}
+              onChange={(e) => setApproveConfirm(e.target.value)}
+              placeholder="請輸入：核准策略"
+              className="w-full h-10 rounded-xl border border-border bg-background px-3 text-base md:text-sm font-mono"
+            />
+            <input
+              type="text"
+              value={approveNote}
+              onChange={(e) => setApproveNote(e.target.value)}
+              placeholder="備註（選填）"
+              className="w-full h-10 rounded-xl border border-border bg-background px-3 text-base md:text-sm"
+            />
+          </div>
+          <DialogFooter>
             <button
               type="button"
-              onClick={() => {
-                setPendingStrategyTab("catalog");
-                goTo("/strategies");
-              }}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-t1 font-medium transition-colors hover:bg-white/[0.06] cursor-pointer"
-              style={{ color: "var(--v2-accent)" }}
+              onClick={() => setApproveModal(null)}
+              className="h-9 rounded-xl border border-border px-3.5 text-xs text-muted-foreground cursor-pointer"
             >
-              <span>前往策略中心驗證與核准</span>
-              <ArrowUpRight className="size-3.5" />
+              取消返回
             </button>
-          }
-        />
-        {folderStrategies.length === 0 ? (
-          <p className="py-2 text-t2 text-muted-foreground">尚未掃描到資料夾策略。</p>
-        ) : (
-          <div className="space-y-1.5">
-            {folderStrategies.map((fs) => {
-              const approved = Boolean(fs.approved) && !fs.hash_changed;
-              return (
-                <div
-                  key={fs.folder}
-                  className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-t2"
-                  style={{ background: "rgba(255,255,255,0.02)", border: "1px solid var(--v2-border)" }}
-                >
-                  <div className="min-w-0">
-                    <div className="font-medium text-foreground truncate">{fs.strategy_id || fs.folder}</div>
-                    <div className="v2-num text-t1 text-muted-foreground truncate">
-                      {fs.folder} · {fs.version ? (fs.version.startsWith("v") ? fs.version : `v${fs.version}`) : "—"} · {fs.source_sha256 ? fs.source_sha256.slice(0, 12) : "未計算雜湊"}
-                    </div>
-                  </div>
-                  <StatusBadge
-                    tone={fs.hash_changed ? "warn" : approved ? "ok" : "muted"}
-                    label={fs.hash_changed ? "雜湊已變動" : approved ? "已核准" : "僅研究"}
-                  />
-                </div>
-              );
-            })}
+            <button
+              type="button"
+              disabled={busy || approveConfirm.trim() !== "核准策略"}
+              onClick={() => void handleConfirmApprove()}
+              className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-black disabled:opacity-40 cursor-pointer"
+            >
+              確認核准策略
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(revokeModal)} onOpenChange={(o) => !o && setRevokeModal(null)}>
+        <DialogContent onInteractOutside={(e) => e.preventDefault()}>
+          <DialogHeader>
+            <DialogTitle>撤銷組合／影子跟跑策略核准：{revokeModal?.folder}</DialogTitle>
+            <DialogDescription>
+              請由本人輸入「撤銷核准」四字寫入組合核准雜湊鏈撤銷紀錄。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2">
+            <input
+              type="text"
+              value={revokeConfirm}
+              onChange={(e) => setRevokeConfirm(e.target.value)}
+              placeholder="請輸入：撤銷核准"
+              className="w-full h-10 rounded-xl border border-border bg-background px-3 text-base md:text-sm font-mono"
+            />
           </div>
-        )}
-      </section>
-    </div>
+          <DialogFooter>
+            <button
+              type="button"
+              onClick={() => setRevokeModal(null)}
+              className="h-9 rounded-xl border border-border px-3.5 text-xs text-muted-foreground cursor-pointer"
+            >
+              取消返回
+            </button>
+            <button
+              type="button"
+              disabled={busy || revokeConfirm.trim() !== "撤銷核准"}
+              onClick={() => void handleConfirmRevoke()}
+              className="h-9 rounded-xl bg-rose-500 px-4 text-xs font-semibold text-white disabled:opacity-40 cursor-pointer"
+            >
+              確認撤銷核准
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
   );
 }

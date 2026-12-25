@@ -1,22 +1,28 @@
 """Isolated AI Agent Strategy Verifier (Allowlist AST + Subprocess Execution) & Approval Ledger.
 
-Hardened per Opus 5.5 xhigh verification Round 1 (P2-6) and 2026-12-25 strategy-isolation fix:
+Hardened per Opus 5.5 xhigh verification Round 1 (P2-6) and 2026-12-25 strategy-isolation fixes:
   1. Static AST audit uses a STRICT IMPORT ALLOWLIST (`collections`, `decimal`, `math`,
      `typing`, `dataclasses`, `catos.research`), rejects relative imports (`level != 0`), and blocks
      dunder escapes (`__builtins__`, `__float__`, `__subclasses__`, etc.), `getattr`/`globals`/
      `locals`/`eval`/`exec`/`open`/`float`.
   2. Candidate strategy code is NEVER loaded via `exec_module` / `spec_from_file_location`
      (so bundled `__pycache__/*.pyc` files are NEVER read) and NEVER executes inside the FastAPI
-     server process: both cold-restart verification and folder-slot evaluation run in a shared
-     dedicated child Python subprocess (`-I -S -B`) with scrubbed env vars, compiling ONLY the exact
-     hash-verified UTF-8 source bytes piped over stdin (eliminating .pyc bypass and TOCTOU file swaps).
-  3. Security boundary honesty: process + env isolation + raw-byte compile + AST allowlist stops
-     accidental host-memory/credential-env exposure, `.pyc` hash bypasses, and check-to-exec swaps,
-     but it is NOT an OS/kernel container sandbox (a deliberately crafted local Python program that
-     escapes Python-level restrictions still runs under the current OS user). Explicit human review
-     and approval remain mandatory.
+     server process: cold-restart verification, folder-slot evaluation, and offline benchmark
+     sequence comparison all run in a shared dedicated child Python subprocess (`-I -S -B -X utf8`)
+     with scrubbed env vars, streaming stdout/stderr byte caps, a per-invocation 256-bit protocol
+     token on a private duplicated pipe fd (with fd 1 / `sys.stdout` redirected to `os.devnull`),
+     and raw UTF-8 source bytes re-hashed inside the child before `compile`/`exec`.
+  3. Security boundary honesty (NOT an OS sandbox): process/env separation, raw-byte hashing,
+     private protocol framing, and AST allowlisting block accidental host-memory or credential-env
+     exposure, `.pyc` hash bypasses, output floods, protocol spoofing, and check-to-exec swaps.
+     However, this is NOT an OS/kernel container sandbox: strategy code shares the child Python
+     process with the runner wrapper and runs under the current OS user's permissions, so a
+     deliberately crafted Python escape could still attempt local file reads (including `~/.catos/`
+     credential files) or network access. Manual source review and hash-bound human approval
+     remain mandatory for any third-party strategy.
   4. Hash-chained append-only approval ledger (`approvals.jsonl`) requires explicit human
-     confirmation text ("核准策略" / "撤銷核准") and binds every approval to exact SHA256 hashes.
+     confirmation text ("核准策略" / "撤銷核准") and binds every approval to exact full 64-hex
+     SHA-256 hashes of both `strategy.py` and `strategy.json`.
 """
 
 from __future__ import annotations
@@ -24,11 +30,13 @@ from __future__ import annotations
 import ast
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import threading
@@ -43,6 +51,8 @@ ZERO = D("0")
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 256 * 1024
 MAX_ISOLATED_OUTPUT_BYTES = 1024 * 1024
+MAX_ISOLATED_STDERR_BYTES = 64 * 1024
+MAX_ISOLATED_ERROR_CHARS = 512
 ISOLATED_SUBPROCESS_TIMEOUT_S = 15.0
 
 ALLOWED_ROOT_IMPORTS = frozenset({"collections", "decimal", "math", "typing", "dataclasses", "catos", "__future__"})
@@ -183,20 +193,100 @@ def _locate_strategy_files(
 
 
 def _build_default_params(manifest: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    if not isinstance(manifest, dict):
+        raise ValueError("strategy.json 必須為 JSON 物件")
+    raw_params = manifest.get("parameters")
+    if raw_params is not None and not isinstance(raw_params, list):
+        raise ValueError("strategy.json parameters 必須為陣列")
     params: dict[str, Any] = {}
-    for p in manifest.get("parameters", []) or []:
+    for p in raw_params or []:
+        if not isinstance(p, dict):
+            raise ValueError("strategy.json parameters 項目必須為 JSON 物件")
         name = str(p.get("name", ""))
         if name and "default" in p:
-            params[name] = p["default"]
+            val = p["default"]
+            if isinstance(val, bool):
+                raise ValueError(f"strategy.json 參數 {name} 預設值不得為布林值")
+            try:
+                params[name] = int(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"strategy.json 參數 {name} 預設值必須為整數") from exc
     lb_field = manifest.get("lookback")
+    if isinstance(lb_field, bool):
+        raise ValueError("strategy.json lookback 不得為布林值")
     if isinstance(lb_field, int):
         lookback = lb_field
     elif isinstance(lb_field, str) and lb_field in params:
         lookback = int(params[lb_field])
-    else:
+    elif lb_field is None:
         lookback = 60
+    else:
+        raise ValueError("strategy.json lookback 欄位無效")
     lookback = max(5, min(400, lookback))
     return params, lookback
+
+
+def inspect_strategy_folder(project_root: Path, folder_name: str) -> dict[str, Any]:
+    """Bounded, symlink-safe, read-only inspection of one `strategies/<folder>/` directory."""
+    if "/" in folder_name or "\\" in folder_name or ".." in folder_name:
+        return {"ok": False, "folder": folder_name, "error": "非法策略資料夾名稱"}
+    strat_base = project_root / "strategies"
+    try:
+        base_dir = strat_base.resolve()
+    except OSError:
+        return {"ok": False, "folder": folder_name, "error": "找不到 strategies 目錄"}
+    raw_strat_dir = strat_base / folder_name
+    if _has_symlink_in_chain(raw_strat_dir, strat_base):
+        return {"ok": False, "folder": folder_name, "error": "策略資料夾禁止使用符號連結"}
+    try:
+        strat_dir = raw_strat_dir.resolve()
+        strat_dir.relative_to(base_dir)
+    except (OSError, ValueError):
+        return {"ok": False, "folder": folder_name, "error": "非法策略資料夾路徑"}
+    if not strat_dir.is_dir():
+        return {"ok": False, "folder": folder_name, "error": f"找不到策略資料夾：{folder_name}"}
+
+    manifest_path, src_file, m_bytes, manifest, err = _locate_strategy_files(strat_dir, base_dir=base_dir)
+    m_sha = hashlib.sha256(m_bytes).hexdigest() if m_bytes else ""
+    if err or manifest_path is None or src_file is None or manifest is None:
+        return {
+            "ok": False,
+            "folder": folder_name,
+            "manifest_path": manifest_path,
+            "source_path": src_file,
+            "manifest": manifest if isinstance(manifest, dict) else None,
+            "manifest_sha256": m_sha,
+            "source_sha256": "",
+            "source_bytes": b"",
+            "error": err or "缺少檔案",
+        }
+    try:
+        s_bytes = _read_bounded_regular_file(
+            src_file, root=base_dir, max_bytes=MAX_SOURCE_BYTES, label="strategy.py"
+        )
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "folder": folder_name,
+            "manifest_path": manifest_path,
+            "source_path": src_file,
+            "manifest": manifest,
+            "manifest_sha256": m_sha,
+            "source_sha256": "",
+            "source_bytes": b"",
+            "error": str(exc),
+        }
+    return {
+        "ok": True,
+        "folder": folder_name,
+        "manifest_path": manifest_path,
+        "source_path": src_file,
+        "manifest": manifest,
+        "manifest_sha256": m_sha,
+        "source_sha256": hashlib.sha256(s_bytes).hexdigest(),
+        "source_bytes": s_bytes,
+        "error": "",
+    }
 
 
 def _isolated_subprocess_env() -> dict[str, str]:
@@ -219,20 +309,47 @@ class IsolatedStrategyError(RuntimeError):
         self.code = code
 
 
-# Shared isolated child runner executed in a separate subprocess (`-I -S -B`) with scrubbed env vars.
+# Shared isolated child runner executed in a separate subprocess (`-I -S -B -X utf8`) with scrubbed env vars.
 # Compiles ONLY the exact UTF-8 source bytes received via stdin after re-verifying SHA-256:
 # NEVER uses importlib.util.spec_from_file_location / exec_module, so bundled __pycache__/*.pyc
 # files and post-check disk swaps (TOCTOU) are completely unreachable.
+# Moves the protocol pipe off fd 1 and redirects fd 1 / sys.stdout to os.devnull so strategy prints
+# consume zero memory and cannot spoof protocol JSON frames.
+# Note: this is process-level isolation, NOT an OS/kernel sandbox (strategy and wrapper share one Python process).
 _SUBPROCESS_RUNNER = r"""
-import builtins, hashlib, inspect, io, json, sys, types
+import builtins, hashlib, inspect, json, os, sys, types
 from dataclasses import dataclass, replace
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
+
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 D = Decimal
 ZERO = D("0")
 CTX = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 CTX.traps[FloatOperation] = True
 ALLOWED_ROOT_IMPORTS = frozenset({"collections", "decimal", "math", "typing", "dataclasses", "catos", "__future__"})
+
+def _setup_private_protocol_channel():
+    proto_fd = os.dup(1)
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull_fd, 1)
+    finally:
+        os.close(devnull_fd)
+    devnull_stream = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = devnull_stream
+    sys.__stdout__ = devnull_stream
+    return proto_fd
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            break
+        written += n
 
 @dataclass(frozen=True)
 class LiteContractSpec:
@@ -349,9 +466,12 @@ def _parse_contract_spec(raw):
     )
 
 def _run():
-    proto_out = sys.stdout
-    sys.stdout = io.StringIO()
-    payload = json.loads(sys.stdin.read())
+    proto_fd = _setup_private_protocol_channel()
+    raw_in = sys.stdin.buffer.read()
+    payload = json.loads(raw_in.decode("utf-8"))
+    protocol_token = payload.pop("_protocol_token", None)
+    if not isinstance(protocol_token, str) or len(protocol_token) < 32:
+        raise RuntimeError("missing_protocol_token")
     mode = payload.get("mode", "restart_check")
     cls = _compile_verified_strategy_class(
         payload["source_text"],
@@ -368,6 +488,8 @@ def _run():
         lookback = int(payload["lookback"])
         quantity = payload.get("quantity", "10")
         restart_idx = lookback + 20
+        if restart_idx >= len(candles):
+            raise RuntimeError("insufficient_candles_for_restart_check")
         mismatches = []
         sample_signals = []
         with localcontext(CTX):
@@ -456,11 +578,51 @@ def _run():
                     result = {"status": "ok", "target": str(raw_target)}
                 else:
                     result = {"status": "invalid_target_type", "target": None}
+    elif mode == "sequence":
+        quantity = payload["quantity"]
+        step_ms = int(payload.get("step_ms", 3_600_000))
+        equity = D(str(payload.get("equity", "10000")))
+        avg_when_pos = D(str(payload.get("average_entry_when_pos", "100")))
+        ready_flags = []
+        targets = []
+        with localcontext(CTX):
+            inst = _build_instance(cls, params, quantity, contract_spec)
+            pos = ZERO
+            for bar in candles:
+                inst.update_indicators(bar)
+                is_ready = bool(inst.ready)
+                ready_flags.append(is_ready)
+                if not is_ready:
+                    targets.append(None)
+                    continue
+                acct = LiteAccountView(
+                    time_ms=bar.open_time_ms + step_ms,
+                    position=pos,
+                    average_entry=avg_when_pos if pos != ZERO else ZERO,
+                    balance=equity,
+                    realized_pnl=ZERO,
+                    unrealized_pnl=ZERO,
+                    equity=equity,
+                    fees=ZERO,
+                    funding_paid=ZERO,
+                    cash=equity,
+                )
+                out = inst.on_bar(bar, acct)
+                if out is not None and (not isinstance(out, Decimal) or not out.is_finite()):
+                    raise TypeError(f"策略輸出必須是有限 Decimal 或 None，收到 {type(out).__name__}")
+                targets.append(None if out is None else str(out))
+                if out is not None:
+                    pos = out
+        result = {"ready_flags": ready_flags, "targets": targets}
     else:
         raise RuntimeError(f"unknown isolated mode: {mode}")
 
-    proto_out.write(json.dumps(result, ensure_ascii=False))
-    proto_out.flush()
+    envelope = {"protocol_token": protocol_token, "mode": mode, "result": result}
+    wire_out = (json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        _write_all(proto_fd, wire_out)
+    finally:
+        os.close(proto_fd)
 
 _run()
 """
@@ -474,56 +636,187 @@ def _neutral_subprocess_cwd() -> str:
     return str(Path(sys.executable).resolve().parent)
 
 
+def _is_finite_decimal_str(val: Any) -> bool:
+    if not isinstance(val, str) or not val:
+        return False
+    try:
+        return D(val).is_finite()
+    except (InvalidOperation, ValueError):
+        return False
+
+
+def _validate_isolated_result(mode: str, payload: dict[str, Any], result: dict[str, Any]) -> None:
+    """Strict schema check on child subprocess results so spoofed or truncated replies fail closed."""
+    if mode == "restart_check":
+        lookback = int(payload["lookback"])
+        expected_bars = len(payload["candles"]) - (lookback + 20)
+        bars_compared = result.get("bars_compared")
+        mismatch_count = result.get("mismatch_count")
+        mismatches = result.get("mismatches")
+        sample_signals = result.get("sample_signals")
+        if type(bars_compared) is not int or expected_bars < 1 or bars_compared != expected_bars:
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 bars_compared 與預期不符")
+        if type(mismatch_count) is not int or mismatch_count < 0 or mismatch_count > bars_compared:
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 mismatch_count 無效")
+        if not isinstance(mismatches, list):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 mismatches 格式無效")
+        if mismatch_count == 0 and len(mismatches) != 0:
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 mismatch 筆數矛盾")
+        if mismatch_count > 0 and not (1 <= len(mismatches) <= min(mismatch_count, 5)):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 mismatch 明細異常")
+        if not isinstance(sample_signals, list) or not all(isinstance(s, str) for s in sample_signals):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 sample_signals 格式無效")
+    elif mode == "evaluate":
+        if "status" not in result or "target" not in result:
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳缺少必要欄位 status 或 target")
+        status = result["status"]
+        target = result["target"]
+        if status not in ("ok", "not_ready", "invalid_target_type"):
+            raise IsolatedStrategyError("strategy_protocol_error", f"未知子行程狀態：{status}")
+        if status == "ok":
+            if target is not None and not _is_finite_decimal_str(target):
+                raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳無效 target 字串")
+        elif target is not None:
+            raise IsolatedStrategyError("strategy_protocol_error", "非 ok 狀態下 target 必須為 None")
+    elif mode == "sequence":
+        n = len(payload["candles"])
+        ready_flags = result.get("ready_flags")
+        targets = result.get("targets")
+        if not isinstance(ready_flags, list) or len(ready_flags) != n or not all(type(f) is bool for f in ready_flags):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 ready_flags 格式無效")
+        if not isinstance(targets, list) or len(targets) != n:
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 targets 長度無效")
+        if not all(t is None or _is_finite_decimal_str(t) for t in targets):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳 targets 含非法數值")
+    else:
+        raise IsolatedStrategyError("strategy_protocol_error", f"未知子行程模式：{mode}")
+
+
 def run_isolated_strategy_subprocess(
     payload: dict[str, Any],
     *,
     timeout_s: float = ISOLATED_SUBPROCESS_TIMEOUT_S,
 ) -> dict[str, Any]:
-    """Execute verified strategy source bytes in an isolated `-I -S -B` child Python subprocess."""
-    wire_in = json.dumps(payload, ensure_ascii=False)
+    """Execute verified strategy source bytes in an isolated `-I -S -B -X utf8` child Python subprocess."""
+    expected_mode = str(payload.get("mode") or "restart_check")
+    expected_token = secrets.token_hex(32)
+    wire_payload = dict(payload)
+    wire_payload["_protocol_token"] = expected_token
+    wire_bytes = json.dumps(wire_payload, ensure_ascii=False).encode("utf-8")
     safe_env = _isolated_subprocess_env()
     # Neutral CWD outside the untrusted strategy folder and repository tree (zero disk writes).
     neutral_cwd = _neutral_subprocess_cwd()
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-B", "-X", "utf8", "-c", _SUBPROCESS_RUNNER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=safe_env,
+        cwd=neutral_cwd,
+        creationflags=creationflags,
+    )
+    chunks: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+    overflow = threading.Event()
+
+    def _drain(stream: Any, name: str, limit: int) -> None:
+        while True:
+            block = stream.read(8192)
+            if not block:
+                return
+            room = limit - len(chunks[name])
+            if room > 0:
+                chunks[name].extend(block[:room])
+            if len(block) > room:
+                overflow.set()
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                return
+
+    readers: list[threading.Thread] = []
+    timed_out = False
     try:
-        proc = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", "-c", _SUBPROCESS_RUNNER],
-            input=wire_in,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            timeout=timeout_s,
-            env=safe_env,
-            cwd=neutral_cwd,
-            creationflags=creationflags,
-        )
-    except subprocess.TimeoutExpired as exc:
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        for stream, name, limit in (
+            (proc.stdout, "stdout", MAX_ISOLATED_OUTPUT_BYTES),
+            (proc.stderr, "stderr", MAX_ISOLATED_STDERR_BYTES),
+        ):
+            t = threading.Thread(target=_drain, args=(stream, name, limit), daemon=True)
+            t.start()
+            readers.append(t)
+        try:
+            proc.stdin.write(wire_bytes)
+            proc.stdin.flush()
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for t in readers:
+            t.join(timeout=2.0)
+        for s in (proc.stdout, proc.stderr):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    if timed_out:
         raise IsolatedStrategyError(
             "strategy_timeout", f"隔離子行程執行逾時（超過 {timeout_s:g} 秒）"
-        ) from exc
+        )
+    if overflow.is_set():
+        raise IsolatedStrategyError("strategy_output_limit", "隔離子行程輸出超過大小上限")
 
+    stdout_text = bytes(chunks["stdout"]).decode("utf-8", errors="replace")
+    stderr_text = bytes(chunks["stderr"]).decode("utf-8", errors="replace")
     if proc.returncode != 0:
-        err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        msg = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
+        err_lines = [ln for ln in (stderr_text or stdout_text).strip().splitlines() if ln.strip()]
+        msg = err_lines[-1] if err_lines else f"exit code {proc.returncode}"
+        if len(msg) > MAX_ISOLATED_ERROR_CHARS:
+            msg = msg[:MAX_ISOLATED_ERROR_CHARS] + "…"
         raise IsolatedStrategyError("strategy_runtime_error", msg)
 
-    stdout = proc.stdout or ""
-    if len(stdout.encode("utf-8")) > MAX_ISOLATED_OUTPUT_BYTES:
-        raise IsolatedStrategyError("strategy_output_limit", "隔離子行程輸出超過大小上限")
     try:
-        parsed = json.loads(stdout.strip())
+        envelope = json.loads(stdout_text.strip())
     except ValueError as exc:
         raise IsolatedStrategyError("strategy_protocol_error", f"隔離子行程回傳格式無效：{exc}") from exc
-    if not isinstance(parsed, dict):
+    if not isinstance(envelope, dict):
         raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳必須為 JSON 物件")
-    return parsed
+    got_token = envelope.get("protocol_token")
+    if not isinstance(got_token, str) or not hmac.compare_digest(got_token, expected_token):
+        raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程協定權杖驗證失敗")
+    if envelope.get("mode") != expected_mode:
+        raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳模式不符")
+    result = envelope.get("result")
+    if not isinstance(result, dict):
+        raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳結果必須為 JSON 物件")
+    _validate_isolated_result(expected_mode, payload, result)
+    return result
 
 
 def verify_folder_strategy(
     project_root: Path,
     folder_name: str,
     market_store: MarketSeriesStore,
+    *,
+    expected_source_sha256: str | None = None,
+    expected_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Run strict allowlist AST check + isolated-subprocess two-pass cold-restart verification."""
     if "/" in folder_name or "\\" in folder_name or ".." in folder_name:
@@ -581,6 +874,25 @@ def verify_folder_strategy(
     ver = str(manifest.get("version") or "v1")
     entry_name = str(manifest.get("entry") or "")
 
+    # Pre-execution hash binding: if caller passed the hashes the user inspected, refuse BEFORE running any code.
+    if (expected_source_sha256 is not None and s_sha != expected_source_sha256) or (
+        expected_manifest_sha256 is not None and m_sha != expected_manifest_sha256
+    ):
+        return {
+            "folder": folder_name,
+            "strategy_id": sid,
+            "version": ver,
+            "manifest_sha256": m_sha,
+            "source_sha256": s_sha,
+            "static_ok": False,
+            "restart_consistent": False,
+            "verifiable": False,
+            "hash_mismatch": True,
+            "issues": ["策略檔案內容已變動，與畫面檢視的雜湊不符，請重新整理並重看內容後再核准"],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
+
     try:
         src_text = s_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -615,7 +927,22 @@ def verify_folder_strategy(
         }
 
     raw_bars = market_store.daily_bars.get("BTC-USDT-SWAP", [])
-    params, lookback = _build_default_params(manifest)
+    try:
+        params, lookback = _build_default_params(manifest)
+    except ValueError as exc:
+        return {
+            "folder": folder_name,
+            "strategy_id": sid,
+            "version": ver,
+            "manifest_sha256": m_sha,
+            "source_sha256": s_sha,
+            "static_ok": False,
+            "restart_consistent": False,
+            "verifiable": False,
+            "issues": [str(exc)],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
     need_bars = lookback + 40
     if len(raw_bars) < need_bars:
         return {
@@ -665,6 +992,26 @@ def verify_folder_strategy(
             "mismatch_count": 0,
         }
 
+    # Defense-in-depth schema check on caller side as well (guards against empty/forged results).
+    try:
+        if not isinstance(res, dict):
+            raise IsolatedStrategyError("strategy_protocol_error", "隔離子行程回傳必須為 JSON 物件")
+        _validate_isolated_result("restart_check", payload, res)
+    except IsolatedStrategyError as exc:
+        return {
+            "folder": folder_name,
+            "strategy_id": sid,
+            "version": ver,
+            "manifest_sha256": m_sha,
+            "source_sha256": s_sha,
+            "static_ok": True,
+            "restart_consistent": False,
+            "verifiable": False,
+            "issues": [f"隔離子行程驗證失敗：{exc}"],
+            "bars_compared": 0,
+            "mismatch_count": 0,
+        }
+
     # Post-execution TOCTOU check: ensure files on disk did not change while verification was running.
     try:
         post_m = _read_bounded_regular_file(
@@ -692,7 +1039,7 @@ def verify_folder_strategy(
 
     bars_compared = int(res["bars_compared"])
     mismatch_count = int(res["mismatch_count"])
-    consistent = mismatch_count == 0
+    consistent = bars_compared >= 1 and mismatch_count == 0
     return {
         "folder": folder_name,
         "strategy_id": sid,

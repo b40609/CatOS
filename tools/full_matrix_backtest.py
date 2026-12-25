@@ -22,17 +22,22 @@ from decimal import (
     Context, Decimal, FloatOperation, ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR,
     ROUND_HALF_EVEN, localcontext,
 )
+import hashlib
 import json
 from pathlib import Path
 import sys
 import time
-import types
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from catos import research, research_daily, research_donchian, research_intraday, research_robustness  # noqa: E402
+from catos_lite.strategy_approval import (  # noqa: E402
+    _ast_static_audit,
+    inspect_strategy_folder,
+    run_isolated_strategy_subprocess,
+)
 from tools import btcdom_backtest as bb  # noqa: E402
 from tools import core_engines_eval as ce  # noqa: E402
 
@@ -64,43 +69,226 @@ ACCOUNTING_CTX.traps[FloatOperation] = True
 
 
 # ---------------------------------------------------------------------------
-# Strategy Loader (dynamically imports strategies/*/strategy.py for exact reuse)
+# Pinned Reference Folder Strategies (NEVER executed at import time or in host process)
 # ---------------------------------------------------------------------------
 
-def _load_module(name: str, path: Path):
-    """Compile and execute raw .py source bytes directly so bundled __pycache__/*.pyc is never read."""
-    source_bytes = path.read_bytes()
-    mod = types.ModuleType(name)
-    mod.__file__ = str(path)
-    prev = sys.modules.get(name)
-    sys.modules[name] = mod
-    try:
-        exec(compile(source_bytes, str(path), "exec"), mod.__dict__)
-    finally:
-        if prev is None:
-            sys.modules.pop(name, None)
-        else:
-            sys.modules[name] = prev
-    return mod
+PINNED_BENCHMARK_STRATEGIES: dict[str, dict[str, str]] = {
+    "core-tsmom-1d": {
+        "entry": "CoreTsmom1D",
+        "source_sha256": "53d24bc9ff042c95cc6d20a1bda9b89141f2ed12b3dc32075aab1bf56e84032c",
+        "manifest_sha256": "75643a51a038e10d13b0902c306ab894c99745713711b35c569493c06016cf41",
+    },
+    "example-rsi-reversion": {
+        "entry": "RsiReversion",
+        "source_sha256": "fa8602ee5eccdbd63748fcf8e3b30308e2f0bf9d52ef4c351fb35eeebf3b261d",
+        "manifest_sha256": "83a434bac66f410c35b1897e338d211f36b4d76ff3e751fe6dd6dfa99a85ca99",
+    },
+    "example-dual-thrust": {
+        "entry": "DualThrust",
+        "source_sha256": "883bce6848e54eac76fc50a95c913928b6e2692f5f3d8d246d3107ebe6dcc44c",
+        "manifest_sha256": "76afa4a1759bac68a8a32365e36c26c03fba140598c27c782dfce61376319b90",
+    },
+    "example-vol-rebalance": {
+        "entry": "VolTargetRebalance",
+        "source_sha256": "5b32902563d999668a86ff090279a4faa902bb2938e91a47d31961ca6d624a82",
+        "manifest_sha256": "3b24a0827f4415ced19b30f37bbd2058928b79d4390d1a53a58b7057b905c277",
+    },
+    "example-sma-cross": {
+        "entry": "SmaCross",
+        "source_sha256": "b7b9151a3076bc1fdd4da42603060ef6868f7e1c74731bace9bf5c0f506bfbaf",
+        "manifest_sha256": "5d173e50bf720c33bdddab23315b83cccfebf8158d7a84649d462d47f134e940",
+    },
+}
 
 
-_MOD_CORE_TSMOM = _load_module("strat_core_tsmom", ROOT / "strategies/core-tsmom-1d/strategy.py")
-_MOD_RSI = _load_module("strat_rsi_rev", ROOT / "strategies/example-rsi-reversion/strategy.py")
-_MOD_DT = _load_module("strat_dual_thrust", ROOT / "strategies/example-dual-thrust/strategy.py")
-_MOD_VOL = _load_module("strat_vol_rebal", ROOT / "strategies/example-vol-rebalance/strategy.py")
-_MOD_SMA = _load_module("strat_sma_cross", ROOT / "strategies/example-sma-cross/strategy.py")
+def run_folder_strategy_signals_isolated(
+    folder_name: str,
+    bars: list[research.Candle],
+    *,
+    params: dict[str, int],
+    quantity: Decimal,
+    step_ms: int = 3_600_000,
+    equity: Decimal = INITIAL_BALANCE,
+    average_entry_when_pos: Decimal = HUNDRED,
+    project_root: Path = ROOT,
+) -> tuple[list[bool], list[Decimal | None]]:
+    """Run a hash-pinned reference folder strategy inside the isolated `-I -S -B -X utf8` child process.
 
-CoreTsmom1D = _MOD_CORE_TSMOM.CoreTsmom1D
-RsiReversion = _MOD_RSI.RsiReversion
-DualThrust = _MOD_DT.DualThrust
-VolTargetRebalance = _MOD_VOL.VolTargetRebalance
-SmaCross = _MOD_SMA.SmaCross
+    Verifies exact pinned SHA-256 of both `strategy.py` and `strategy.json` and runs static AST
+    allowlist auditing before piping raw UTF-8 source bytes into the child subprocess (never
+    executes strategy files in the host process and never reads `__pycache__/*.pyc`).
+    """
+    pinned = PINNED_BENCHMARK_STRATEGIES.get(folder_name)
+    if pinned is None:
+        raise ValueError(f"unpinned_benchmark_strategy:{folder_name}")
+    snap = inspect_strategy_folder(project_root, folder_name)
+    if not snap.get("ok"):
+        raise ValueError(f"strategy_folder_unreadable:{snap.get('error')}")
+    if snap["source_sha256"] != pinned["source_sha256"] or snap["manifest_sha256"] != pinned["manifest_sha256"]:
+        raise ValueError(f"pinned_benchmark_hash_mismatch:{folder_name}")
+    source_bytes: bytes = snap["source_bytes"]
+    source_text = source_bytes.decode("utf-8")
+    issues = _ast_static_audit(source_text)
+    if issues:
+        raise ValueError(f"pinned_benchmark_ast_failed:{issues[0]}")
+    res = run_isolated_strategy_subprocess(
+        {
+            "mode": "sequence",
+            "source_text": source_text,
+            "expected_source_sha256": pinned["source_sha256"],
+            "source_filename": f"strategies/{folder_name}/strategy.py",
+            "entry_name": pinned["entry"],
+            "params": dict(params),
+            "quantity": str(quantity),
+            "step_ms": int(step_ms),
+            "equity": str(equity),
+            "average_entry_when_pos": str(average_entry_when_pos),
+            "candles": [
+                [b.open_time_ms, str(b.open), str(b.high), str(b.low), str(b.close)]
+                for b in bars
+            ],
+        }
+    )
+    # Post-execution TOCTOU check on pinned files
+    post = inspect_strategy_folder(project_root, folder_name)
+    if (
+        not post.get("ok")
+        or post["source_sha256"] != pinned["source_sha256"]
+        or post["manifest_sha256"] != pinned["manifest_sha256"]
+        or hashlib.sha256(source_bytes).hexdigest() != pinned["source_sha256"]
+    ):
+        raise ValueError(f"pinned_benchmark_changed_during_run:{folder_name}")
+    ready_flags = list(res["ready_flags"])
+    targets = [None if t is None else D(t) for t in res["targets"]]
+    return ready_flags, targets
 
 
 # ---------------------------------------------------------------------------
-# O(1) Fast Exact-Decimal Equivalents for High-Bar-Count 5m/15m Sweeps
-# (Unit-tested to produce bit-identical signals against strategies/*/strategy.py)
+# Fast Exact-Decimal Equivalents for Offline Matrix Benchmarks
+# (Unit-tested via isolated subprocess to produce bit-identical signals vs strategies/*/strategy.py)
 # ---------------------------------------------------------------------------
+
+class FastDualThrust(research.Strategy):
+    """Exact Decimal equivalent of strategies/example-dual-thrust."""
+
+    def __init__(self, range_bars: int, k_bps: int, quantity: Decimal):
+        self.bars: deque[research.Candle] = deque(maxlen=range_bars)
+        self.k = D(k_bps) / BPS
+        self.quantity = quantity
+
+    def update_indicators(self, bar: research.Candle) -> None:
+        self.bars.append(bar)
+
+    @property
+    def ready(self) -> bool:
+        return len(self.bars) == self.bars.maxlen
+
+    def on_bar(self, bar: research.Candle, account: research.AccountView) -> Decimal | None:
+        prior = list(self.bars)[:-1]
+        if not prior:
+            return None
+        hh = max(item.high for item in prior)
+        ll = min(item.low for item in prior)
+        hc = max(item.close for item in prior)
+        lc = min(item.close for item in prior)
+        span = max(hh - lc, hc - ll)
+        if span <= ZERO:
+            return None
+        offset = span * self.k
+        upper = bar.open + offset
+        lower = bar.open - offset
+        if bar.close > upper:
+            return self.quantity
+        if bar.close < lower:
+            return -self.quantity
+        return None
+
+
+class FastCoreTsmom1D(research.Strategy):
+    """Exact Decimal equivalent of strategies/core-tsmom-1d."""
+
+    _THREE = D("3")
+    _DAYS_PER_YEAR = D("365")
+    _CONTRACT_BTC = D("0.01")
+    _REBALANCE_BAND = D("0.20")
+
+    def __init__(
+        self,
+        fast_days: int,
+        mid_days: int,
+        slow_bars: int,
+        vol_days: int,
+        target_vol_pct: int,
+        max_lev_pct: int,
+        quantity: Decimal,
+    ):
+        self.fast_days = fast_days
+        self.mid_days = mid_days
+        self.slow_bars = slow_bars
+        self.vol_days = vol_days
+        self.target_vol = D(target_vol_pct) / HUNDRED
+        self.max_lev = D(max_lev_pct) / HUNDRED
+        self.quantity = quantity
+        self.closes: deque[Decimal] = deque(maxlen=slow_bars)
+
+    def update_indicators(self, bar: research.Candle) -> None:
+        self.closes.append(bar.close)
+
+    @property
+    def ready(self) -> bool:
+        return len(self.closes) == self.closes.maxlen
+
+    @staticmethod
+    def _sign(value: Decimal) -> Decimal:
+        if value > ZERO:
+            return ONE
+        if value < ZERO:
+            return -ONE
+        return ZERO
+
+    def _annualized_vol(self, closes: list[Decimal]) -> Decimal:
+        window = closes[-(self.vol_days + 1):]
+        returns = [(curr / prev) - ONE for prev, curr in zip(window, window[1:]) if prev > ZERO]
+        count = len(returns)
+        if count < 2:
+            return ZERO
+        mean = sum(returns, ZERO) / D(count)
+        variance = sum(((ret - mean) ** 2 for ret in returns), ZERO) / D(count - 1)
+        return (variance * self._DAYS_PER_YEAR).sqrt() if variance > ZERO else ZERO
+
+    def on_bar(self, bar: research.Candle, account: research.AccountView) -> Decimal | None:
+        closes = list(self.closes)
+        last = closes[-1]
+        if last <= ZERO or account.equity <= ZERO:
+            return ZERO if account.position != ZERO else None
+
+        p_fast = closes[-1 - self.fast_days]
+        p_mid = closes[-1 - self.mid_days]
+        p_slow = closes[0]
+        if p_fast <= ZERO or p_mid <= ZERO or p_slow <= ZERO:
+            return None
+
+        score = (
+            self._sign(last / p_fast - ONE)
+            + self._sign(last / p_mid - ONE)
+            + self._sign(last / p_slow - ONE)
+        ) / self._THREE
+
+        ann_vol = self._annualized_vol(closes)
+        leverage = self.max_lev if ann_vol == ZERO else min(self.max_lev, self.target_vol / ann_vol)
+        notional = account.equity * score * leverage
+        raw_contracts = notional / (last * self._CONTRACT_BTC)
+        target = raw_contracts.to_integral_value(rounding=ROUND_DOWN)
+        target = max(-self.quantity, min(self.quantity, target))
+
+        position = account.position
+        if target == position:
+            return None
+        if target == ZERO or position == ZERO or (target > ZERO) != (position > ZERO):
+            return target
+        if abs(target - position) > abs(position) * self._REBALANCE_BAND:
+            return target
+        return None
 
 class FastSmaCross(research.Strategy):
     """Exact Decimal O(1)-per-bar equivalent of strategies/example-sma-cross."""
@@ -1164,7 +1352,7 @@ def run_matrix_a_btc_timeframes(data_root: Path) -> dict:
             "dual_thrust": (
                 "突破",
                 "Dual Thrust 波動突破 (25, k=0.5, 0.5x)",
-                lambda: NotionalScaledWrapper(DualThrust(25, 5000, unit), spec),
+                lambda: NotionalScaledWrapper(FastDualThrust(25, 5000, unit), spec),
             ),
             "sma_cross": (
                 "趨勢",
@@ -1212,7 +1400,7 @@ def run_matrix_a_btc_timeframes(data_root: Path) -> dict:
             factories["core_tsmom_1d"] = (
                 "趨勢旗艦",
                 "Core TSMOM 1D 實盤版（0.45x上限, 1D掛單窗）",
-                lambda: CoreTsmom1D(30, 91, 366, 60, 25, 45, D("100000")),
+                lambda: FastCoreTsmom1D(30, 91, 366, 60, 25, 45, D("100000")),
             )
 
         tf_res: dict[str, dict] = {}
@@ -1309,7 +1497,7 @@ def run_matrix_b_10coins(data_root: Path) -> dict:
         if skey == "donchian_4h_60_20":
             return lambda: NotionalScaledWrapper(research_donchian.RegisteredDonchian(60, 20, unit), spec)
         if skey == "dual_thrust_4h":
-            return lambda: NotionalScaledWrapper(DualThrust(25, 5000, unit), spec)
+            return lambda: NotionalScaledWrapper(FastDualThrust(25, 5000, unit), spec)
         if skey == "rsi_reversion_4h":
             return lambda: NotionalScaledWrapper(FastRsiReversion(4, 60, 15, 85, unit), spec)
         if skey == "vol_rebalance_4h":
@@ -2142,7 +2330,7 @@ def run_dual_thrust_audit(data_root: Path) -> dict:
                 w = max(60, next(i for i, b in enumerate(bars) if b.open_time_ms >= FULL_START_MS))
 
             def fac(s=spec, _rb=rb, _k=kbps, _d=delay):
-                inner = NotionalScaledWrapper(DualThrust(_rb, _k, unit), s)
+                inner = NotionalScaledWrapper(FastDualThrust(_rb, _k, unit), s)
                 return research_robustness.Delayed(inner) if _d else inner
 
             c, sm = run_single_contract_exec(
