@@ -865,22 +865,18 @@ def run_demo_min_roundtrip_test(
         store.log_event("error", f"Demo 最小實機開倉失敗（{inst_id}）", {"state": open_res.state, "reason": open_res.reason})
         raise DemoBrokerError(f"Demo 最小開倉未完全成交：{open_res.state} ({open_res.reason})")
 
-    snap_mid = broker.get_snapshot()
-    mid_pos = snap_mid.positions_qty.get(inst_id, ZERO)
-
-    # Closing leg for already-opened test order is reduce-only cleanup and must never be blocked.
-    cl_close = make_cl_ord_id("dmc", inst_id, run_key, "close")
-    close_res = broker.place_market(
-        inst_id=inst_id,
-        side="sell",
-        qty=open_res.filled_qty,
-        cl_ord_id=cl_close,
-        reduce_only=(spec.inst_type == "SWAP"),
-    )
-    store.record_order(close_res)
-    snap_after = broker.get_snapshot()
-    after_known = bool(getattr(snap_after, "equity_known", True))
-    gate.check(snap_after.equity_usdt if after_known else None, equity_known=after_known, stage="roundtrip_post")
+    try:
+        snap_mid, _ = gate.check_live(broker, stage="roundtrip_after_open")
+        mid_pos = snap_mid.positions_qty.get(inst_id, ZERO)
+    finally:
+        # Even a failed observation must not strand the confirmed test fill.
+        close_res = broker.place_market(
+            inst_id=inst_id, side="sell", qty=open_res.filled_qty,
+            cl_ord_id=make_cl_ord_id("dmc", inst_id, run_key, "close"),
+            reduce_only=(spec.inst_type == "SWAP"),
+        )
+        store.record_order(close_res)
+    snap_after, _ = gate.check_live(broker, stage="roundtrip_post")
     after_pos = snap_after.positions_qty.get(inst_id, ZERO)
 
     ok = close_res.state == "FILLED" and after_pos == ZERO

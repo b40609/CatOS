@@ -370,12 +370,14 @@ class DemoLastSnapshotStopLossTests(unittest.TestCase):
             self.assertEqual(r_inst.status_code, 200)
             body = r_inst.json()
             self.assertFalse(body["disaster_latched"], "exact equity 800.004 vs 1000 is 19.9996% < 20%; 2dp rounding must not false-trigger")
+            self.assertFalse(body["projected_disaster_latched"])
             self.assertEqual(D(body["hard_daily_loss_pct"]), D("30"))
             self.assertFalse(body["hard_latched"])
 
             r_status = client.get("/api/lite/status")
             self.assertEqual(r_status.status_code, 200)
             self.assertFalse(r_status.json()["disaster_latched"])
+            self.assertFalse(r_status.json()["projected_disaster_latched"])
 
             # Preflight reports hard_latched when live equity crosses hard line (explicit 10%/15% and 20%/30%)
             sender = FakeOkxDemoSender(equity_usdt="700")

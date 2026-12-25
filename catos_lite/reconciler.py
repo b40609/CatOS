@@ -46,6 +46,8 @@ class ReconcileConfig:
     block_short_increase: bool = False
     # 2026-12-19 B1 (spec 2.2): per-instrument directional short block (altcoin short cap / TAIL_RESTRICTED).
     blocked_short_insts: frozenset[str] = frozenset()
+    # Demo must journal ordinary fills before closing against a fresh ownership snapshot.
+    defer_emergency_flatten: bool = False
 
 
 @dataclass
@@ -289,6 +291,9 @@ def _execute_emergency_flatten(
 ) -> ReconcileOutcome:
     """Reduce-only emergency flatten (SWAP before SPOT, owned positions only, never leaves naked short)."""
     outcome.alerts.append(f"EMERGENCY_FLATTEN:{reason}")
+    if config.defer_emergency_flatten and not config.dry_run:
+        outcome.halted, outcome.halt_reason = True, reason
+        return outcome
     eff_owned = config.owned_qty if owned_override is None else owned_override
     flatten_syms = sorted(
         (s for s, q in snap.positions_qty.items() if q != ZERO and s not in config.excluded_insts),
@@ -424,6 +429,9 @@ def reconcile_targets(
             block_increase = block_increase or (not dec.allow_increase)
         else:
             outcome.kill_switch_active = kill_active
+            if risk_state.day_baseline_equity <= ZERO:
+                block_increase = True
+                outcome.alerts.append("BASELINE_UNAVAILABLE")
             if not snap_known:
                 outcome.equity_unknown = True
                 outcome.alerts.append("EQUITY_UNKNOWN:reconcile_start")
@@ -608,7 +616,6 @@ def reconcile_targets(
         )
         spot_filled_delta: dict[str, Decimal] = {}
         swap_filled_delta: dict[str, Decimal] = {}
-        any_order_sent = False
         mid_must_flatten = False
         mid_flatten_snap: AccountSnapshot | None = None
         mid_flatten_reason = ""
@@ -620,7 +627,7 @@ def reconcile_targets(
                 return not block_increase
             if block_increase or mid_must_flatten:
                 return False
-            if not (any_order_sent or force_live_read):
+            if not (outcome.executed_orders or force_live_read):
                 if is_kill_switch_engaged(config.kill_switch_path):
                     kill_active = True
                     outcome.kill_switch_active = True
@@ -720,22 +727,18 @@ def reconcile_targets(
                 return False
             return True
 
+        def _finish_emergency() -> ReconcileOutcome:
+            assert mid_flatten_snap is not None
+            return _execute_emergency_flatten(
+                broker, mid_flatten_snap, config=config, outcome=outcome, reason=mid_flatten_reason,
+                owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
+            )
+
         for po in ordered_reduces + ordered_increases:
             eff_po = po
             if not eff_po.is_reduce and not _check_before_new_exposure(f"pre_inc:{eff_po.inst_id}"):
                 if mid_must_flatten and mid_flatten_snap is not None:
-                    _execute_emergency_flatten(
-                        broker,
-                        mid_flatten_snap,
-                        config=config,
-                        outcome=outcome,
-                        reason=mid_flatten_reason,
-                        owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
-                    )
-                    if outcome.latch_persist_failed and not outcome.halted:
-                        outcome.halted = True
-                        outcome.halt_reason = "risk_latch_persist_failed"
-                    return outcome
+                    return _finish_emergency()
                 skip_tag = "soft_latched_blocked_reversal_open" if "reversal_open" in eff_po.note else "soft_latched_blocked_increase"
                 outcome.skipped.append(f"{eff_po.inst_id}:{skip_tag}")
                 continue
@@ -834,7 +837,6 @@ def reconcile_targets(
                 fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
                 pre_submit_gate=chase_gate,
             )
-            any_order_sent = any_order_sent or bool(ords)
             outcome.executed_orders.extend(ords)
             seen_fill: dict[str, Decimal] = {}
             for o in ords:
@@ -853,18 +855,7 @@ def reconcile_targets(
             if h_reason in ("entry_gate_blocked_requote", "entry_gate_blocked_chase"):
                 outcome.skipped.append(f"{eff_po.inst_id}:{h_reason}")
                 if mid_must_flatten and mid_flatten_snap is not None:
-                    _execute_emergency_flatten(
-                        broker,
-                        mid_flatten_snap,
-                        config=config,
-                        outcome=outcome,
-                        reason=mid_flatten_reason,
-                        owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
-                    )
-                    if outcome.latch_persist_failed and not outcome.halted:
-                        outcome.halted = True
-                        outcome.halt_reason = "risk_latch_persist_failed"
-                    return outcome
+                    return _finish_emergency()
 
         # 4. Paired Spot+Swap Carry execution with strict leg ordering & rollback protection
         for coin in sorted(carry_coins):
@@ -903,18 +894,7 @@ def reconcile_targets(
             is_closing = tgt_sp_notional == ZERO or abs(tgt_sp_notional) < abs(cur_sp * sp_px)
             if not is_closing and (block_increase or not _check_before_new_exposure(f"pre_carry:{coin}")):
                 if mid_must_flatten and mid_flatten_snap is not None:
-                    _execute_emergency_flatten(
-                        broker,
-                        mid_flatten_snap,
-                        config=config,
-                        outcome=outcome,
-                        reason=mid_flatten_reason,
-                        owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
-                    )
-                    if outcome.latch_persist_failed and not outcome.halted:
-                        outcome.halted = True
-                        outcome.halt_reason = "risk_latch_persist_failed"
-                    return outcome
+                    return _finish_emergency()
                 outcome.skipped.append(f"{coin}_carry:soft_latched_blocked_increase")
                 continue
 
@@ -939,6 +919,7 @@ def reconcile_targets(
                     for o in ords:
                         seen_close_sw[o.cl_ord_id] = max(seen_close_sw.get(o.cl_ord_id, ZERO), o.filled_qty)
                     actual_sw_closed = sum(seen_close_sw.values(), ZERO)
+                    swap_filled_delta[swap_sym] = actual_sw_closed
                     if halted:
                         outcome.halted, outcome.halt_reason = True, hr
                         outcome.alerts.append(f"HALTED:{hr}")
@@ -964,6 +945,7 @@ def reconcile_targets(
                     reduce_only=False, run_key=config.run_key, leg_tag=f"c_{coin}_sp",
                 )
                 outcome.executed_orders.extend(ords)
+                spot_filled_delta[spot_sym] = -net_filled_qty(ords)
                 if halted:
                     outcome.halted, outcome.halt_reason = True, hr
                     outcome.alerts.append(f"HALTED:{hr}")
@@ -981,39 +963,34 @@ def reconcile_targets(
                     reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sp",
                     pre_submit_gate=(lambda stg: _check_before_new_exposure(stg, force_live_read=True)),
                 )
-                any_order_sent = any_order_sent or bool(sp_ords)
                 outcome.executed_orders.extend(sp_ords)
                 if halted:
                     outcome.halted, outcome.halt_reason = True, hr
                     outcome.alerts.append(f"HALTED:{hr}")
                     return outcome
-                # Match actual filled spot base quantity so net delta stays ~0
-                seen_cl: dict[str, Decimal] = {}
-                for o in sp_ords:
-                    seen_cl[o.cl_ord_id] = max(seen_cl.get(o.cl_ord_id, ZERO), o.filled_qty)
-                actual_sp_filled = sum(seen_cl.values(), ZERO)
-                spot_filled_delta[spot_sym] = spot_filled_delta.get(spot_sym, ZERO) + actual_sp_filled
+                actual_sp_filled = net_filled_qty(sp_ords)
+                spot_filled_delta[spot_sym] = actual_sp_filled
+                if mid_must_flatten:
+                    return _finish_emergency()
                 if actual_sp_filled <= ZERO:
                     outcome.skipped.append(f"{coin}_carry:spot_zero_fill")
-                    if mid_must_flatten and mid_flatten_snap is not None:
-                        _execute_emergency_flatten(
-                            broker, mid_flatten_snap, config=config, outcome=outcome, reason=mid_flatten_reason,
-                            owned_override=_current_owned_with_fills(config.owned_qty, spot_filled_delta, swap_filled_delta),
-                        )
-                        return outcome
                     continue
 
-                # Required hedge leg for already-filled spot (never blocked by soft latch to avoid naked exposure)
-                sw_ords, sw_halted, sw_hr = _execute_maker_chase(
-                    broker, inst_id=swap_sym, side="sell", qty=actual_sp_filled, exec_mode="MAKER_CHASE",
-                    reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sw",
-                )
-                outcome.executed_orders.extend(sw_ords)
-                seen_sw: dict[str, Decimal] = {}
-                for o in sw_ords:
-                    seen_sw[o.cl_ord_id] = max(seen_sw.get(o.cl_ord_id, ZERO), o.filled_qty)
-                actual_sw_filled = sum(seen_sw.values(), ZERO)
-                swap_filled_delta[swap_sym] = swap_filled_delta.get(swap_sym, ZERO) - actual_sw_filled
+                # The hedge is also an opening order. If blocked, unwind the unhedged
+                # spot instead. A hard stop always takes over both legs, even mid-chase.
+                sw_ords: list[OrderResult] = []
+                sw_halted = False
+                if _check_before_new_exposure(f"pre_hedge:{coin}"):
+                    sw_ords, sw_halted, sw_hr = _execute_maker_chase(
+                        broker, inst_id=swap_sym, side="sell", qty=actual_sp_filled, exec_mode="MAKER_CHASE",
+                        reduce_only=False, run_key=config.run_key, leg_tag=f"o_{coin}_sw",
+                        pre_submit_gate=_check_before_new_exposure,
+                    )
+                    outcome.executed_orders.extend(sw_ords)
+                actual_sw_filled = net_filled_qty(sw_ords)
+                swap_filled_delta[swap_sym] = -actual_sw_filled
+                if mid_must_flatten:
+                    return _finish_emergency()
 
                 if sw_halted:
                     outcome.halted, outcome.halt_reason = True, sw_hr
@@ -1022,11 +999,12 @@ def reconcile_targets(
 
                 # Legging rollback: if swap under-filled (>5% unhedged), immediately sell excess spot!
                 unhedged = actual_sp_filled - actual_sw_filled
-                if unhedged > actual_sp_filled * D("0.05"):
+                if unhedged > (ZERO if block_increase else actual_sp_filled * D("0.05")):
                     outcome.alerts.append(f"LEGGED_ROLLBACK:{coin}:unhedged={round(unhedged, 6)}")
                     rb_cl = make_cl_ord_id("rbk", spot_sym, config.run_key, f"rb_{coin}")
                     rb_res = broker.place_market(inst_id=spot_sym, side="sell", qty=unhedged, cl_ord_id=rb_cl)
                     outcome.executed_orders.append(rb_res)
+                    spot_filled_delta[spot_sym] -= rb_res.filled_qty
                     if rb_res.state != "FILLED":
                         outcome.halted = True
                         outcome.halt_reason = f"rollback_failed:{coin}"

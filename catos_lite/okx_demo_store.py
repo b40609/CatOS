@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from .broker import CATOS_ORDER_TAG, OrderResult
+from .config import LitePortfolioConfig
+from .risk_gate import DemoEntryRiskGate, _engage_shared_kill_switch_record, parse_optional_decimal
 from .okx_demo_types import (
     ACCOUNT_REV_KV,
     ACCOUNTING_CTX,
@@ -264,22 +266,30 @@ class DemoExecutionStore:
     def read_fallback_latch(self) -> dict[str, Any]:
         """Read independent fail-closed risk-latch sidecar written when SQLite persistence fails."""
         path = self.fallback_latch_path
-        if not path.exists():
-            return {"exists": False, "soft_latched": False, "hard_latched": False, "persist_failed": False}
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            # A failed fsync/replace leaves the staged file. An unfinished clear must never
+            # supersede a previously committed hard latch.
+            try:
+                path.with_name(path.name + ".tmp").stat()
+                pending = True
+            except FileNotFoundError:
+                pending = False
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return {"exists": pending, "soft_latched": pending, "hard_latched": False, "persist_failed": pending}
             if not isinstance(raw, dict) or raw.get("schema") != "catos.demo_risk_latch_fallback.v1":
                 return {
                     "exists": True, "soft_latched": True, "hard_latched": False,
                     "persist_failed": True, "corrupt": True,
                 }
-            soft = bool(raw.get("soft_latched", False))
+            soft = pending or bool(raw.get("soft_latched", False))
             hard = bool(raw.get("hard_latched", False))
             return {
                 "exists": True,
                 "soft_latched": soft or hard,
                 "hard_latched": hard,
-                "persist_failed": bool(raw.get("persist_failed", False)),
+                "persist_failed": pending or bool(raw.get("persist_failed", False)),
                 "taipei_day": raw.get("taipei_day"),
                 "day_baseline_equity": raw.get("day_baseline_equity"),
                 "reason": raw.get("reason", ""),
@@ -335,14 +345,16 @@ class DemoExecutionStore:
         db_unreadable = False
         db_soft = False
         db_hard = False
+        pending = None
         try:
+            pending = self.kv_get("risk_latch_pending")
             db_soft = bool(self.kv_get("disaster_latched", False))
             db_hard = bool(self.kv_get("hard_latched", False))
         except (OSError, sqlite3.Error, ValueError):
             db_unreadable = True
-        hard = db_hard or bool(fb.get("hard_latched", False))
-        soft = db_soft or bool(fb.get("soft_latched", False)) or hard or db_unreadable
-        persist_failed = bool(fb.get("persist_failed", False)) or db_unreadable
+        hard = db_hard or pending == "hard" or bool(fb.get("hard_latched", False))
+        persist_failed = bool(fb.get("persist_failed", False)) or db_unreadable or pending is not None
+        soft = db_soft or bool(fb.get("soft_latched", False)) or hard or persist_failed
         return {
             "soft_latched": soft,
             "hard_latched": hard,
@@ -367,18 +379,36 @@ class DemoExecutionStore:
         with localcontext(ACCOUNTING_CTX):
             saved_day = self.kv_get("taipei_day")
             baseline_raw = self.kv_get("day_baseline_equity")
-            if saved_day != taipei_day or baseline_raw is None:
-                self.kv_set_many({"taipei_day": taipei_day, "day_baseline_equity": _fmt_dec(current_equity_usdt)})
-                return current_equity_usdt
-            return D(str(baseline_raw))
+            if saved_day == taipei_day:
+                baseline = parse_optional_decimal(baseline_raw)
+                if baseline is None or baseline <= ZERO:
+                    raise ValueError("invalid_saved_day_baseline")
+                return baseline
+            if not current_equity_usdt.is_finite() or current_equity_usdt <= ZERO:
+                raise ValueError("invalid_initial_equity")
+            self.kv_set_many({"taipei_day": taipei_day, "day_baseline_equity": _fmt_dec(current_equity_usdt)})
+            return current_equity_usdt
+
+    def begin_risk_latch(self, *, hard: bool) -> None:
+        """Commit the required protection before the latch transaction or its fallback can fail."""
+        with self._connect() as conn:
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("BEGIN IMMEDIATE")
+            if self._kv_read(conn, "risk_latch_pending") != "hard":
+                self._kv_put(conn, "risk_latch_pending", "hard" if hard else "soft")
 
     def heal_fallback_latch_to_db(self, *, bump_rev: bool = True) -> bool:
         """When a prior write failed into fallback sidecar and SQLite is now writable, heal latches into DB."""
         fb = self.read_fallback_latch()
-        if not fb.get("exists") or not (fb.get("soft_latched") or fb.get("hard_latched")):
-            return False
         updates: dict[str, Any] = {}
         try:
+            pending = self.kv_get("risk_latch_pending")
+            if pending is not None:
+                updates.update(disaster_latched=True, risk_latch_pending=None)
+                if pending == "hard":
+                    updates["hard_latched"] = True
+            elif not (fb.get("soft_latched") or fb.get("hard_latched")):
+                return False
             if fb.get("soft_latched") and not bool(self.kv_get("disaster_latched", False)):
                 updates["disaster_latched"] = True
             if fb.get("hard_latched") and not bool(self.kv_get("hard_latched", False)):
@@ -387,7 +417,7 @@ class DemoExecutionStore:
             if updates:
                 ev = (
                     "warn",
-                    "已將備援鎖檔中的停損鎖存補寫回主帳本 SQLite",
+                    "已將未完成或備援的停損鎖存補寫回主帳本 SQLite",
                     {"healed": sorted(updates), "fallback_reason": fb.get("reason", "")},
                 )
                 if bump_rev:
@@ -414,100 +444,40 @@ class DemoExecutionStore:
         disaster_daily_loss_pct: Decimal,
         now_utc: datetime | None = None,
         hard_daily_loss_pct: Decimal | None = None,
+        kill_switch_path: Path | None = None,
     ) -> dict[str, Any]:
-        """P1-1 FIX: Persist Taipei-day (UTC+8) baseline equity & disaster_latched across runs.
-
-        2026-12-07 Phase A (P0-2): also called by the 5-minute monitor, so the first observation after
-        Taipei 00:00 fixes the day baseline (never the 08:05 run). With ``hard_daily_loss_pct`` a breach of
-        the hard line persists ``hard_latched`` (and the soft latch); neither is ever reset by a new day.
-        """
-        with localcontext(ACCOUNTING_CTX):
-            self.heal_fallback_latch_to_db(bump_rev=False)
-            flags = self.effective_risk_flags()
-            today_tp = _taipei_today(now_utc)
-            saved_day = self.kv_get("taipei_day")
-            latched = bool(flags["soft_latched"])
-            hard_latched = bool(flags["hard_latched"])
-            baseline_raw = self.kv_get("day_baseline_equity")
-
-            if saved_day != today_tp or baseline_raw is None:
-                baseline = current_equity_usdt
-                self.kv_set_many({"taipei_day": today_tp, "day_baseline_equity": _fmt_dec(baseline)})
-            else:
-                baseline = D(str(baseline_raw))
-
-            dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
-            newly_latched = False
-            if dd_pct >= disaster_daily_loss_pct and not latched:
-                latched = True
-                newly_latched = True
-                self.kv_set("disaster_latched", True)
-                self.log_event(
-                    "error",
-                    f"OKX Demo 觸發極端日損防線（-{round(dd_pct, 2)}% >= -{disaster_daily_loss_pct}%），已落盤鎖定暫停新增部位（合法減倉照常）",
-                    {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
-                )
-            newly_hard = False
-            if hard_daily_loss_pct is not None and dd_pct >= hard_daily_loss_pct and not hard_latched:
-                hard_latched = True
-                newly_hard = True
-                latched = True
-                self.kv_set_many({"hard_latched": True, "disaster_latched": True})
-                self.log_event(
-                    "error",
-                    f"OKX Demo 觸發硬日損全平線（-{round(dd_pct, 2)}% >= -{hard_daily_loss_pct}%），"
-                    "已鎖定：只減倉全平本引擎部位並拉起共用總開關，跨日不自動解除",
-                    {"taipei_day": today_tp, "baseline": str(round(baseline, 2)), "equity": str(round(current_equity_usdt, 2))},
-                )
-            return {
-                "taipei_day": today_tp,
-                "day_baseline_equity": baseline,
-                "dd_pct": dd_pct,
-                "disaster_latched": latched,
-                "newly_latched": newly_latched,
-                "hard_latched": hard_latched,
-                "newly_hard_latched": newly_hard,
-            }
+        # The monitor owns the execution lock. Its final kv_set_if_rev commits the revision.
+        gate = DemoEntryRiskGate(
+            store=self, now_utc=now_utc, kill_switch_path=kill_switch_path, bump_rev=False,
+            ks_engager=_engage_shared_kill_switch_record,
+            config=LitePortfolioConfig(disaster_daily_loss_pct=disaster_daily_loss_pct,
+                                       hard_daily_loss_pct=hard_daily_loss_pct or ZERO),
+        )
+        dec = gate.check(current_equity_usdt, stage="account_refresh")
+        return {
+            "taipei_day": dec.taipei_day, "day_baseline_equity": dec.day_baseline_equity,
+            "dd_pct": dec.dd_pct, "disaster_latched": dec.soft_latched, "hard_latched": dec.hard_latched,
+            "newly_latched": gate.newly_soft_latched, "newly_hard_latched": gate.newly_hard_latched,
+            "latch_persist_failed": dec.latch_persist_failed, "kill_switch": dec.ks_engage_note,
+        }
 
     def persist_reconcile_daily_loss(
-        self,
-        *,
-        hard_triggered: bool,
-        soft_triggered: bool,
-        already_hard: bool,
-        already_soft: bool,
-        taipei_day: str,
-        baseline_equity: Decimal,
-        snapshot_equity: Decimal,
-        dd_pct: Decimal,
-        soft_limit_pct: Decimal,
-        run_key: str,
-    ) -> str | None:
-        """Persist soft/hard daily-loss latch triggered on the final reconcile snapshot.
-
-        Returns ``"hard"``, ``"soft"``, or ``None`` (nothing newly latched). Non-loss blocks
-        (pause / stress / isolated / health) never call this with ``soft_triggered=True``.
-        """
-        if hard_triggered and not already_hard:
-            self.kv_set_and_bump_rev({"hard_latched": True, "disaster_latched": True})
-            return "hard"
-        if soft_triggered and not already_soft:
-            self.kv_set_and_bump_rev(
-                {"disaster_latched": True},
-                event=(
-                    "error",
-                    f"OKX Demo 調倉中最新快照觸發極端日損防線（-{round(dd_pct, 2)}% >= -{soft_limit_pct}%），"
-                    "已落盤鎖定暫停新增部位（合法減倉照常）",
-                    {
-                        "taipei_day": taipei_day,
-                        "baseline": str(round(baseline_equity, 2)),
-                        "equity": str(round(snapshot_equity, 2)),
-                        "run_key": run_key,
-                    },
-                ),
-            )
-            return "soft"
-        return None
+        self, *, hard_triggered: bool, taipei_day: str, baseline_equity: Decimal,
+        snapshot_equity: Decimal, dd_pct: Decimal, run_key: str, bump_rev: bool,
+    ) -> None:
+        values = {"disaster_latched": True, "risk_latch_pending": None}
+        if hard_triggered:
+            values["hard_latched"] = True
+        action = "硬日損全平" if hard_triggered else "停止新增曝險"
+        event = ("error", f"OKX Demo 觸發{action}（日損 {round(dd_pct, 2)}%）", {
+            "taipei_day": taipei_day, "baseline": str(baseline_equity),
+            "equity": str(snapshot_equity), "run_key": run_key,
+        })
+        if bump_rev:
+            self.kv_set_and_bump_rev(values, event=event)
+        else:
+            self.kv_set_many(values)
+            self.log_event(*event)
 
     def peek_risk_state(
         self,
@@ -530,7 +500,8 @@ class DemoExecutionStore:
             hard_saved = bool(flags["hard_latched"])
             pfail = bool(flags["persist_failed"])
             baseline_raw = self.kv_get("day_baseline_equity")
-            has_baseline = saved_day == today_tp and baseline_raw is not None
+            parsed = parse_optional_decimal(baseline_raw)
+            has_baseline = saved_day == today_tp and parsed is not None and parsed > ZERO
             if current_equity_usdt is None:
                 return {
                     "taipei_day": today_tp,
@@ -608,8 +579,12 @@ class DemoExecutionStore:
                 conn.execute("BEGIN IMMEDIATE")
                 saved_day = self._kv_read(conn, "taipei_day")
                 baseline_raw = self._kv_read(conn, "day_baseline_equity")
-                if saved_day == today_tp and baseline_raw is not None:
-                    baseline = D(str(baseline_raw))
+                if not current_equity_usdt.is_finite() or current_equity_usdt <= ZERO:
+                    raise DemoBrokerError("權益無效，禁止解除停損鎖定")
+                if saved_day == today_tp:
+                    baseline = parse_optional_decimal(baseline_raw)
+                    if baseline is None or baseline <= ZERO:
+                        raise DemoBrokerError("當日基準無效，禁止解除停損鎖定")
                     dd_pct = ((baseline - current_equity_usdt) / baseline * HUNDRED) if baseline > ZERO else ZERO
                     if dd_pct >= disaster_daily_loss_pct:
                         raise DemoBrokerError(
@@ -622,6 +597,7 @@ class DemoExecutionStore:
                     self._kv_put(conn, "taipei_day", today_tp)
                     self._kv_put(conn, "day_baseline_equity", _fmt_dec(baseline))
 
+                self._kv_put(conn, "risk_latch_pending", None)
                 self._kv_put(conn, "disaster_latched", False)
                 # The hard latch is cleared only here, after the caller has confirmed the shared Kill-Switch is clear.
                 self._kv_put(conn, "hard_latched", False)
@@ -667,7 +643,7 @@ class DemoExecutionStore:
                         ),
                     ),
                 )
-            if self.fallback_latch_path.exists():
+            if self.read_fallback_latch()["exists"]:
                 if not self.write_fallback_latch(
                     soft_latched=False,
                     hard_latched=False,

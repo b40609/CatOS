@@ -301,13 +301,15 @@ class PortfolioRuntime:
         # missing/unknown equity (equity_known=False) is skipped for hard flatten and alerted.
         eq_known = bool(view.get("equity_known", True))
         eq_raw = view.get("equity_usdt_exact") if view.get("equity_usdt_exact") not in (None, "") else view.get("equity_usdt")
-        eq_exact_s = str(eq_raw if eq_raw not in (None, "") else "0")
-        eq = D(eq_exact_s) if eq_known else ZERO
+        eq_known = eq_known and eq_raw not in (None, "")
+        eq_exact_s = str(eq_raw) if eq_known else "0"
+        eq = D(eq_exact_s)
         if eq_known:
             risk = store.get_or_update_risk_state(
                 eq,
                 disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
                 hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+                kill_switch_path=self.resolve_ks(),
             )
             view["risk"] = {
                 "taipei_day": risk["taipei_day"],
@@ -316,10 +318,11 @@ class PortfolioRuntime:
                 "disaster_latched": bool(risk["disaster_latched"]),
                 "hard_latched": bool(risk["hard_latched"]),
                 "newly_hard_latched": bool(risk["newly_hard_latched"]),
+                "latch_persist_failed": risk["latch_persist_failed"],
             }
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
-                view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+                view["risk"]["kill_switch"] = risk["kill_switch"] or ensure_hard_kill_switch(store, self.resolve_ks())
         else:
             store.log_event(
                 "warn",

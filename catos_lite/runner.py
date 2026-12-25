@@ -273,8 +273,10 @@ def _run_one_sleeve(
         meta_payload = {
             "sleeve": sleeve_name,
             "as_of_utc": market["as_of_utc"],
-            "taipei_day": risk_state.taipei_day,
-            "day_baseline_equity": base_s or "0",
+            # A new day starts at its first positive observation. Preserve any existing
+            # same-day evidence and all latches while waiting for that observation.
+            "taipei_day": risk_state.taipei_day if risk_state.day_baseline_equity > ZERO else saved_taipei_day,
+            "day_baseline_equity": base_s if risk_state.day_baseline_equity > ZERO or saved_taipei_day == taipei_today else None,
             "soft_latched": risk_state.soft_latched,
             "hard_latched": risk_state.hard_latched,
             "xsmom_tranches": [{k: str(v) for k, v in tr.items()} for tr in new_tranches],

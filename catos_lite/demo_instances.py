@@ -1331,6 +1331,37 @@ def record_failure(instances: dict[str, dict[str, Any]], message: str, *, trigge
 # ---------------------------------------------------------------- one rebalance of the instance book
 
 
+def _allocate_before_flatten(instances: dict[str, Any], result: dict[str, Any],
+                             lot_steps: dict[str, Decimal]) -> None:
+    """Allocate confirmed normal fills against ownership just before emergency orders."""
+    emergency = result["emergency_flatten"]
+    close_ids = {o["cl_ord_id"] for o in emergency.get("executed_orders", [])}
+    normal = [o for o in result.get("executed_orders", []) if o["cl_ord_id"] not in close_ids]
+    traded = _traded_instruments(normal)
+    if not traded or "owned_before" not in emergency:
+        return
+    marks = {k: _d(v) for k, v in result["mark_prices"].items()}
+    before = {k: _d(v) for k, v in emergency["owned_before"].items()}
+    with localcontext(ACCOUNTING_CTX):
+        shares = _shares_after_run(
+            instances, result["strategy_virtual_targets"], marks, normal, before,
+            stressed=result.get("stress_scaled_factor") is not None, lot_steps=lot_steps,
+            skipped=result.get("skipped"),
+        )
+        for sid, legs in shares.items():
+            rec = instances[sid]
+            qty = rec.setdefault("last_qty", {})
+            prices = rec.setdefault("last_marks", {})
+            for iid in traded:
+                if iid not in legs:
+                    qty.pop(iid, None)
+                    prices.pop(iid, None)
+                else:
+                    qty[iid] = str(legs[iid])
+                    if marks.get(iid, ZERO) > ZERO:
+                        prices[iid] = str(marks[iid])
+
+
 def rebalance_instances(
     broker: Any,
     store: Any,
@@ -1460,20 +1491,15 @@ def rebalance_instances(
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
         _catch_up_recorded_adl()
-        em_orders = list(res.get("executed_orders") or [])
-        if not em_orders and isinstance(res.get("emergency_flatten"), dict):
-            em_orders = list(res["emergency_flatten"].get("executed_orders") or [])
-        lot_map: dict[str, Decimal] = {}
-        for inst_id, step_s in (res.get("lot_steps") or {}).items():
-            lot_map[inst_id] = _d(step_s)
+        lot_map = {iid: _d(v) for iid, v in (res.get("lot_steps") or {}).items()}
+        _allocate_before_flatten(instances, res, lot_map)
         sync_res = sync_shares_after_flatten(
-            instances,
-            owned_qty=store.get_owned_positions_qty(),
-            executed_orders=em_orders,
-            lot_steps=lot_map or None,
+            instances, owned_qty=store.get_owned_positions_qty(),
+            executed_orders=res["emergency_flatten"].get("executed_orders"), lot_steps=lot_map,
         )
         res["share_sync"] = sync_res
         if not sync_res["aligned"]:
+            store.kv_set("share_sync_mismatch", sync_res["mismatches"])
             try:
                 store.log_event(
                     "error",
@@ -1485,6 +1511,8 @@ def rebalance_instances(
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         try:
             _save()
+            if sync_res["aligned"] and store.kv_get("share_sync_mismatch"):
+                store.kv_set("share_sync_mismatch", {})
         except (OSError, sqlite3.Error):
             res["latch_persist_failed"] = True
         return res
@@ -1533,8 +1561,7 @@ def emergency_flatten_instances(
         executed_orders=list(res.get("executed_orders") or []),
     )
     res["share_sync"] = sync_res
-    if sync_res["changed"]:
-        save_instances(store, instances)
+    store.kv_set_many({INSTANCE_KV: instances, "share_sync_mismatch": sync_res["mismatches"]})
     if not sync_res["aligned"]:
         try:
             store.log_event(

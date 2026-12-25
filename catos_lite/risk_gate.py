@@ -123,7 +123,7 @@ def _check_kill_switch(path: Path | None) -> bool:
     return bool(kill_switch_status(path)["engaged"])
 
 
-def _engage_shared_ks(kill_switch_path: Path | None, reason: str) -> tuple[str, str | None]:
+def _engage_shared_kill_switch_record(kill_switch_path: Path | None, reason: str) -> tuple[str, str | None]:
     if kill_switch_path is None:
         return "no_kill_switch_path", None
     from catos.kill_switch import KillSwitchError
@@ -177,6 +177,7 @@ class DemoEntryRiskGate:
         now_utc: datetime | None = None,
         run_key: str = "",
         extra_block_reasons: tuple[str, ...] = (),
+        bump_rev: bool = True,
         health_check: Callable[[Decimal], bool] | None = None,
         ks_engager: Callable[[Path | None, str], tuple[str, str | None]] | None = None,
     ) -> None:
@@ -186,9 +187,10 @@ class DemoEntryRiskGate:
         self.dry_run = dry_run
         self.now_utc = now_utc
         self.run_key = run_key
+        self.bump_rev = bump_rev
         self._extra_reasons: list[str] = [r for r in extra_block_reasons if r]
         self.health_check = health_check
-        self._ks_engager = ks_engager or _engage_shared_ks
+        self._ks_engager = ks_engager or _engage_shared_kill_switch_record
 
         self.taipei_day: str = _taipei_today(now_utc)
         self.day_baseline_equity: Decimal = ZERO
@@ -214,6 +216,8 @@ class DemoEntryRiskGate:
         """Return ``(soft, hard, persist_failed, baseline, baseline_known)`` fail-closed."""
         try:
             flags = self.store.effective_risk_flags()
+            if self.store.kv_get("share_sync_mismatch"):
+                self.add_block_reason("share_sync_mismatch")
             soft = bool(flags.get("soft_latched", False))
             hard = bool(flags.get("hard_latched", False))
             pfail = bool(flags.get("persist_failed", False))
@@ -224,11 +228,14 @@ class DemoEntryRiskGate:
         try:
             saved_day = self.store.kv_get("taipei_day")
             raw_base = self.store.kv_get("day_baseline_equity")
-            if saved_day == self.taipei_day and raw_base is not None:
+            if saved_day == self.taipei_day:
                 parsed = parse_optional_decimal(raw_base)
-                if parsed is not None:
+                if parsed is not None and parsed > ZERO:
                     baseline = parsed
                     baseline_known = True
+                else:
+                    # A damaged same-day baseline cannot be treated as a fresh start.
+                    self.add_block_reason("invalid_day_baseline")
         except (OSError, sqlite3.Error, ValueError):
             pfail = True
             soft = True
@@ -243,56 +250,44 @@ class DemoEntryRiskGate:
         except (OSError, sqlite3.Error):
             self.latch_persist_failed = True
 
-    def _persist_breach_or_fallback(
-        self,
-        *,
-        hard_hit: bool,
-        soft_hit: bool,
-        already_hard: bool,
-        already_soft: bool,
-        equity_usdt: Decimal,
-        dd_pct: Decimal,
-        stage: str,
-    ) -> None:
+    def _persist_breach_or_fallback(self, ev: DailyLossEval, stage: str) -> None:
+        assert ev.equity_usdt is not None and ev.dd_pct is not None
+        hard = ev.hard_triggered or self.hard_latched
+        self.newly_soft_latched |= not self.soft_latched
+        self.newly_hard_latched |= hard and not self.hard_latched
+        self.hard_latched |= hard
+        self.soft_latched = True
         if self.dry_run:
             return
-        # 1. Hard breach engages shared Kill-Switch independently BEFORE or regardless of SQLite failure.
-        if hard_hit and not self._ks_attempted_for_hard:
+        if hard and self.newly_hard_latched and not self._ks_attempted_for_hard:
             self._ks_attempted_for_hard = True
             note, rid = self._ks_engager(self.kill_switch_path, f"hard_daily_loss:{stage}")
             self.ks_engage_note = note
             self._note_hard_ks_best_effort(note, rid)
-        # 2. Persist soft/hard latch into SQLite; on ANY write error, write atomic fallback sidecar.
         try:
-            newly = self.store.persist_reconcile_daily_loss(
-                hard_triggered=hard_hit,
-                soft_triggered=soft_hit,
-                already_hard=already_hard,
-                already_soft=already_soft,
-                taipei_day=self.taipei_day,
-                baseline_equity=self.day_baseline_equity,
-                snapshot_equity=equity_usdt,
-                dd_pct=dd_pct,
-                soft_limit_pct=self.config.disaster_daily_loss_pct,
-                run_key=self.run_key or stage,
+            self.store.begin_risk_latch(hard=hard)
+            self.store.persist_reconcile_daily_loss(
+                hard_triggered=hard, taipei_day=self.taipei_day, baseline_equity=self.day_baseline_equity,
+                snapshot_equity=ev.equity_usdt, dd_pct=ev.dd_pct, run_key=self.run_key or stage,
+                bump_rev=self.bump_rev,
             )
-            if newly == "hard":
-                self.newly_hard_latched = True
-                self.newly_soft_latched = True
-            elif newly == "soft":
-                self.newly_soft_latched = True
-        except (OSError, sqlite3.Error) as exc:
-            self.latch_persist_failed = True
-            self.store.write_fallback_latch(
-                soft_latched=True,
-                hard_latched=hard_hit or self.hard_latched,
-                persist_failed=True,
-                taipei_day=self.taipei_day,
-                baseline_equity=self.day_baseline_equity,
-                snapshot_equity=equity_usdt,
-                dd_pct=dd_pct,
-                reason=f"{stage}:{type(exc).__name__}:{exc}",
-            )
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._fallback(ev.equity_usdt, ev.dd_pct, stage, exc)
+
+    def _fallback(self, equity: Decimal, dd: Decimal, stage: str, exc: Exception) -> None:
+        self.latch_persist_failed = self.soft_latched = True
+        saved = self.store.write_fallback_latch(
+            soft_latched=True, hard_latched=self.hard_latched, persist_failed=True,
+            taipei_day=self.taipei_day, baseline_equity=self.day_baseline_equity,
+            snapshot_equity=equity, dd_pct=dd, reason=f"{stage}:{type(exc).__name__}:{exc}",
+        )
+        if not saved:
+            self.add_block_reason("latch_fallback_failed")
+            # Do not clear the committed intent, even if storage recovers in this run.
+            try:
+                self.store.begin_risk_latch(hard=self.hard_latched)
+            except (OSError, sqlite3.Error, ValueError):
+                self.add_block_reason("latch_storage_unavailable")
 
     def check(
         self,
@@ -324,29 +319,19 @@ class DemoEntryRiskGate:
                 self.last_equity_usdt = equity_usdt
                 # Establish Taipei-day baseline if not yet persisted for today.
                 if not db_base_known and self.day_baseline_equity <= ZERO:
-                    self.day_baseline_equity = equity_usdt
-                    if not self.dry_run:
+                    if equity_usdt <= ZERO or db_pfail or "invalid_day_baseline" in self._extra_reasons:
+                        self.add_block_reason("baseline_unavailable")
+                    elif self.dry_run:
+                        self.day_baseline_equity = equity_usdt
+                    else:
                         try:
-                            self.store.ensure_day_baseline(
-                                equity_usdt,
-                                taipei_day=self.taipei_day,
+                            self.day_baseline_equity = self.store.ensure_day_baseline(
+                                equity_usdt, taipei_day=self.taipei_day,
                             )
-                        except (OSError, sqlite3.Error) as exc:
-                            self.latch_persist_failed = True
-                            self.soft_latched = True
-                            self.store.write_fallback_latch(
-                                soft_latched=True,
-                                hard_latched=self.hard_latched,
-                                persist_failed=True,
-                                taipei_day=self.taipei_day,
-                                baseline_equity=equity_usdt,
-                                snapshot_equity=equity_usdt,
-                                dd_pct=ZERO,
-                                reason=f"baseline_{stage}:{type(exc).__name__}:{exc}",
-                            )
-                # Heal any fallback latch back into SQLite if DB recovered.
+                        except (OSError, sqlite3.Error, ValueError) as exc:
+                            self._fallback(equity_usdt, ZERO, f"baseline_{stage}", exc)
                 if not self.dry_run and (db_soft or db_hard):
-                    self.store.heal_fallback_latch_to_db()
+                    self.store.heal_fallback_latch_to_db(bump_rev=self.bump_rev)
 
                 ev = evaluate_daily_loss_snapshot(
                     equity_usdt,
@@ -356,40 +341,11 @@ class DemoEntryRiskGate:
                     hard_limit_pct=self.config.hard_daily_loss_pct,
                 )
                 self.last_dd_pct = ev.dd_pct
-                if ev.hard_triggered:
-                    already_hard = self.hard_latched and db_hard
-                    already_soft = self.soft_latched and db_soft
-                    self.hard_latched = True
-                    self.soft_latched = True
-                    self.daily_loss_hard_triggered = True
+                if ev.soft_triggered:
                     self.daily_loss_soft_triggered = True
-                    if self.dry_run and not already_hard:
-                        self.newly_hard_latched = True
-                        self.newly_soft_latched = True
-                    self._persist_breach_or_fallback(
-                        hard_hit=True,
-                        soft_hit=True,
-                        already_hard=already_hard,
-                        already_soft=already_soft,
-                        equity_usdt=equity_usdt,
-                        dd_pct=ev.dd_pct if ev.dd_pct is not None else ZERO,
-                        stage=stage,
-                    )
-                elif ev.soft_triggered:
-                    already_soft = self.soft_latched and db_soft
-                    self.soft_latched = True
-                    self.daily_loss_soft_triggered = True
-                    if self.dry_run and not already_soft:
-                        self.newly_soft_latched = True
-                    self._persist_breach_or_fallback(
-                        hard_hit=False,
-                        soft_hit=True,
-                        already_hard=db_hard,
-                        already_soft=already_soft,
-                        equity_usdt=equity_usdt,
-                        dd_pct=ev.dd_pct if ev.dd_pct is not None else ZERO,
-                        stage=stage,
-                    )
+                    self.daily_loss_hard_triggered |= ev.hard_triggered
+                    if not db_soft or (ev.hard_triggered and not db_hard) or db_pfail:
+                        self._persist_breach_or_fallback(ev, stage)
 
                 if self.health_check is not None:
                     try:
@@ -496,11 +452,12 @@ def evaluate_paper_entry_gate(
         disaster_latched = bool(kv_get(conn, "disaster_latched", False))
 
         if saved_day != today_tp or baseline_raw is None:
-            kv_set(conn, "taipei_day", today_tp)
-            baseline = equity_usdt
-            kv_set(conn, "day_baseline_equity", _fmt_dec(baseline))
+            baseline = max(equity_usdt, ZERO)
+            if baseline > ZERO:
+                kv_set(conn, "taipei_day", today_tp)
+                kv_set(conn, "day_baseline_equity", _fmt_dec(baseline))
         else:
-            baseline = D(str(baseline_raw))
+            baseline = parse_optional_decimal(baseline_raw) or ZERO
 
         ev = evaluate_daily_loss_snapshot(
             equity_usdt,
@@ -522,6 +479,8 @@ def evaluate_paper_entry_gate(
             )
 
         reasons: list[str] = []
+        if baseline <= ZERO:
+            reasons.append("baseline_unavailable")
         if killed:
             reasons.append("killed")
         if ext_ks:
