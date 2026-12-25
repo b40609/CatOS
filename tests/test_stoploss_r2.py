@@ -1,6 +1,7 @@
 """PR 25 第二輪。只用假的成交、合成行情與隔離帳本。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 import json
 from pathlib import Path
@@ -9,14 +10,18 @@ import tempfile
 import unittest
 from unittest import mock
 
+from fastapi.testclient import TestClient
+
 from catos_lite import demo_instances, okx_demo_broker as odb
-from catos_lite.broker import OrderResult
+from catos_lite.api import create_lite_app
+from catos_lite.broker import AccountSnapshot, OrderResult, PaperBroker
 from catos_lite.config import LitePortfolioConfig
-from catos_lite.demo_instances import rebalance_instances
+from catos_lite.demo_instances import PortfolioScheduler, emergency_flatten_instances, rebalance_instances
 from catos_lite.ledger import LitePaperEngine
 from catos_lite.okx_demo_execution import execute_demo_rebalance, flatten_demo_account
 from catos_lite.okx_demo_store import DemoExecutionStore
 from catos_lite.portfolio_runtime import PortfolioRuntime
+from catos_lite.reconciler import ReconcileConfig, RiskState, reconcile_targets
 from catos_lite.risk_gate import DemoEntryRiskGate
 from catos_lite.runner import _run_one_sleeve
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
@@ -327,3 +332,281 @@ class StopLossR2(unittest.TestCase):
             fills = conn.execute("SELECT inst_id, side, qty FROM fills ORDER BY rowid").fetchall()
         self.assertEqual([(r["inst_id"], r["side"]) for r in fills], [("BTC-USDT", "buy"), ("BTC-USDT", "sell")])
         self.assertEqual(D(fills[0]["qty"]), D(fills[1]["qty"]))
+
+
+class StopLossR3(unittest.TestCase):
+    """PR #25 第三輪獨立複核回歸測試：快照漏報／矛盾不留裸空不誤報成功，與手動全平對齊後清旗標。"""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ks = self.root / "kill.jsonl"
+        self.store = DemoExecutionStore(self.root / "demo")
+        self.cfg = LitePortfolioConfig(disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"))
+        self.enterContext(mock.patch("catos_lite.okx_demo_client.MIN_INTERVAL_S", 0))
+        self.sender = FakeOkxDemoSender(equity_usdt="10000")
+        self.broker = _make_sequence_broker(self.sender, ["10000"])
+        self.broker.bind_store(self.store)
+        self.enterContext(mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")))
+
+    def _seed_carry(self, qty: str = "2000"):
+        self.broker.place_market(inst_id=SPOT, side="buy", qty=D(qty), cl_ord_id="r3sp1")
+        self.broker.place_market(inst_id=SWAP, side="sell", qty=D(qty), cl_ord_id="r3sw1")
+
+    def _book(self) -> tuple[D, D]:
+        return (
+            self.sender.spot_balances.get("DOGE", D("0")),
+            self.sender.positions_contracts.get(SWAP, D("0")) * D("1000"),
+        )
+
+    def _with_snapshot_overrides(self, broker, overrides: list[dict[str, D] | None]):
+        orig_get_snap = broker.get_snapshot
+        seq = list(overrides)
+
+        def fake_get_snap():
+            real = orig_get_snap()
+            if seq:
+                ov = seq.pop(0)
+                if ov is not None:
+                    return AccountSnapshot(
+                        equity_usdt=real.equity_usdt,
+                        cash_usdt=real.cash_usdt,
+                        positions_qty=dict(ov),
+                        mark_prices=real.mark_prices,
+                        equity_known=real.equity_known,
+                    )
+            return real
+
+        broker.get_snapshot = fake_get_snap
+
+    def test_r3_p0_flatten_missing_swap_in_snapshot_keeps_hedge_spot_and_fails(self):
+        self._seed_carry("2000")
+        # Trigger hard latch first; flatten snapshot transiently omits SWAP while SPOT +2000 is visible.
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        self.store.get_or_update_risk_state(
+            D("7000"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"), kill_switch_path=self.ks,
+        )
+        self._with_snapshot_overrides(self.broker, [{SPOT: D("2000")}, None])
+        res = execute_demo_rebalance(
+            self.broker, self.store, config=self.cfg, market_snap=_xs_market(0, flip=False),
+            kill_switch_path=self.ks,
+        )
+        fl = res["emergency_flatten"]
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(self._book(), (D("2000"), D("-2000")), "must keep hedge spot, never leave naked short")
+        self.assertEqual(D(fl["hedge_spot_held"][SPOT]), D("2000"))
+        self.assertIn(SPOT, fl["remaining_positions"])
+        self.assertIn(SWAP, fl["remaining_positions"])
+        # Next retry with intact snapshots flattens both legs cleanly.
+        again = flatten_demo_account(self.broker, self.store)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(self._book(), (D("0"), D("0")))
+
+    def test_r3_p0_flatten_missing_swap_in_both_snapshots_still_not_ok_and_no_naked_short(self):
+        self._seed_carry("2000")
+        self._with_snapshot_overrides(self.broker, [{SPOT: D("2000")}, {SPOT: D("2000")}])
+        fl = flatten_demo_account(self.broker, self.store)
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(self._book(), (D("2000"), D("-2000")))
+        self.assertEqual(D(fl["hedge_spot_held"][SPOT]), D("2000"))
+        self.assertIn(SPOT, fl["remaining_positions"])
+        self.assertIn(SWAP, fl["remaining_positions"])
+
+    def test_r3_p0_flatten_missing_spot_in_pre_snapshot_fails_and_retries(self):
+        self._seed_carry("2000")
+        # Pre-flatten snapshot omits SPOT; SWAP closes safely, then post-snapshot sees SPOT +2000.
+        self._with_snapshot_overrides(self.broker, [{SWAP: D("-2000")}, None])
+        fl = flatten_demo_account(self.broker, self.store)
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(self._book(), (D("2000"), D("0")))
+        self.assertIn(SPOT, fl["remaining_positions"])
+        again = flatten_demo_account(self.broker, self.store)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(self._book(), (D("0"), D("0")))
+
+    def test_r3_p0_flatten_empty_pre_snapshot_recovers_on_post_snapshot_not_ok(self):
+        self._seed_carry("2000")
+        self._with_snapshot_overrides(self.broker, [{}, None])
+        fl = flatten_demo_account(self.broker, self.store)
+        self.assertFalse(fl["ok"], fl)
+        self.assertEqual(self._book(), (D("2000"), D("-2000")))
+        self.assertIn(SPOT, fl["remaining_positions"])
+        self.assertIn(SWAP, fl["remaining_positions"])
+
+    def test_r3_p0_flatten_stale_swap_qty_keeps_matching_hedge_spot_and_fails(self):
+        self._seed_carry("2000")
+        # Pre-flatten snapshot reports stale SWAP -1000 while real & ledger hold -2000.
+        # Mid-flatten live snapshot also transiently reports 0 for SWAP; ledger must still hold 1000 spot.
+        self._with_snapshot_overrides(self.broker, [{SPOT: D("2000"), SWAP: D("-1000")}, {}, None])
+        fl = flatten_demo_account(self.broker, self.store)
+        self.assertFalse(fl["ok"], fl)
+        spot_after, swap_after = self._book()
+        self.assertGreaterEqual(spot_after + swap_after, D("0"), f"naked short: spot={spot_after}, swap={swap_after}")
+        self.assertEqual((spot_after, swap_after), (D("1000"), D("-1000")))
+        self.assertEqual(D(fl["hedge_spot_held"][SPOT]), D("1000"))
+        again = flatten_demo_account(self.broker, self.store)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(self._book(), (D("0"), D("0")))
+
+    def test_r3_p0_flatten_partial_fill_with_dropped_post_snapshot_still_not_ok(self):
+        self.broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r3swonly")
+        orig_place = self.broker.place_market
+
+        def partial_buy(**kw):
+            if kw["side"] == "buy":
+                return replace(orig_place(**{**kw, "qty": D("1000")}), state="CANCELED", requested_qty=kw["qty"])
+            return orig_place(**kw)
+
+        self.broker.place_market = partial_buy
+        # Pre-snapshot sees -2000; post-snapshot transiently drops SWAP (empty dict).
+        self._with_snapshot_overrides(self.broker, [None, {}])
+        fl = flatten_demo_account(self.broker, self.store)
+        self.assertFalse(fl["ok"], fl)
+        self.assertIn(SWAP, fl["remaining_positions"])
+
+    def test_r3_p0_reconciler_direct_flatten_missing_swap_keeps_hedge_spot(self):
+        prices = {SPOT: D("1"), SWAP: D("1")}
+        pb = PaperBroker(prices=prices, initial_cash_usdt=D("10000"))
+        pb.positions_qty.update({SPOT: D("2000"), SWAP: D("-2000")})
+        orig_snap = pb.get_snapshot
+        pb.get_snapshot = lambda: AccountSnapshot(
+            equity_usdt=orig_snap().equity_usdt, cash_usdt=orig_snap().cash_usdt,
+            positions_qty={SPOT: D("2000")}, mark_prices=prices,
+        )
+        out = reconcile_targets(
+            pb, [],
+            config=ReconcileConfig(run_key="r3rec", owned_qty={SPOT: D("2000"), SWAP: D("-2000")}),
+            risk_state=RiskState("2026-12-25", D("10000"), hard_latched=True),
+        )
+        self.assertTrue(out.halted, out)
+        self.assertEqual(pb.positions_qty, {SPOT: D("2000"), SWAP: D("-2000")})
+
+    def test_r3_p0_scheduler_and_monitor_flatten_share_guard_and_retry_without_settling(self):
+        self._seed_carry("2000")
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        self.store.get_or_update_risk_state(
+            D("7000"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"), kill_switch_path=self.ks,
+        )
+        self._with_snapshot_overrides(self.broker, [{SPOT: D("2000")}, {SPOT: D("2000")}, None, None])
+        sched = PortfolioScheduler(
+            work_dir=self.root,
+            get_store=lambda: self.store,
+            get_instances=lambda: _instances(carry_3_spot_swap={"state": "running", "last_qty": {SPOT: "2000", SWAP: "-2000"}}),
+            run_rebalance=self.fail,
+            refresh_account=dict,
+            kill_switch_engaged=lambda: odb.is_kill_switch_engaged(self.ks),
+            emergency_flatten=lambda reason, engage: emergency_flatten_instances(
+                self.broker, self.store, config=self.cfg, reason=reason,
+                kill_switch_path=self.ks, engage_kill_switch=engage,
+            ),
+        )
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)  # 07:00 Taipei: before 08:05 daily rebalance, triggers monitor
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:kill_switch_engaged:incomplete")
+        self.assertEqual(self._book(), (D("2000"), D("-2000")), "scheduler path must keep hedge spot")
+        self.assertNotIn("emergency_settled", sched.state())
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertEqual(did2, "emergency:kill_switch_engaged:ok")
+        self.assertEqual(self._book(), (D("0"), D("0")))
+
+    def test_r3_p0_monitor_hard_breach_flatten_missing_swap_keeps_hedge_spot(self):
+        self._seed_carry("2000")
+        self.store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        self._with_snapshot_overrides(self.broker, [{SPOT: D("2000")}, {SPOT: D("2000")}, None, None])
+
+        def fake_refresh():
+            risk = self.store.get_or_update_risk_state(
+                D("7000"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"), kill_switch_path=self.ks,
+            )
+            return {"risk": risk}
+
+        sched = PortfolioScheduler(
+            work_dir=self.root,
+            get_store=lambda: self.store,
+            get_instances=lambda: _instances(carry_3_spot_swap={"state": "running", "last_qty": {SPOT: "2000", SWAP: "-2000"}}),
+            run_rebalance=self.fail,
+            refresh_account=fake_refresh,
+            kill_switch_engaged=lambda: odb.is_kill_switch_engaged(self.ks),
+            emergency_flatten=lambda reason, engage: emergency_flatten_instances(
+                self.broker, self.store, config=self.cfg, reason=reason,
+                kill_switch_path=self.ks, engage_kill_switch=engage,
+            ),
+        )
+        t0 = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)  # 07:00 Taipei: before 08:05 daily rebalance, triggers monitor
+        did1 = sched.tick(now_utc=t0)
+        self.assertEqual(did1, "emergency:hard_daily_loss_latched:incomplete")
+        self.assertEqual(self._book(), (D("2000"), D("-2000")), "monitor flatten must keep hedge spot")
+        self.assertNotIn("emergency_settled", sched.state())
+        did2 = sched.tick(now_utc=t0 + timedelta(minutes=2))
+        self.assertIn(did2, ("emergency:hard_daily_loss_latched:ok", "emergency:kill_switch_engaged:ok"))
+        self.assertEqual(self._book(), (D("0"), D("0")))
+
+    def test_r3_p1_manual_flatten_clears_share_sync_mismatch_when_aligned_and_keeps_when_unaligned(self):
+        work_dir = self.root / "api_work"
+        app = create_lite_app(
+            project_root=Path.cwd(),
+            data_dir=Path("__nonexistent_dir_for_stoploss_r3__"),
+            work_dir=work_dir,
+            dist_dir=self.root / "no-dist",
+            external_kill_switch_path=self.ks,
+        )
+        client = TestClient(app)
+        store = DemoExecutionStore(work_dir)
+        sender = FakeOkxDemoSender(equity_usdt="10000")
+        broker = _make_sequence_broker(sender, ["10000"])
+        broker.bind_store(store)
+
+        # Seed a position + stale share_sync_mismatch + soft latch (reproducing post-mismatch recovery)
+        broker.place_market(inst_id=SWAP, side="sell", qty=D("2000"), cl_ord_id="r3m1")
+        store.get_or_update_risk_state(D("10000"), disaster_daily_loss_pct=D("20"))
+        store.get_or_update_risk_state(D("7900"), disaster_daily_loss_pct=D("20"), hard_daily_loss_pct=D("30"))
+        inst = _instances(donchian_ens_9={"state": "paused", "last_qty": {SWAP: "-1000"}})
+        store.kv_set_many({
+            demo_instances.INSTANCE_KV: inst,
+            "share_sync_mismatch": {SWAP: {"share_sum": "-1000", "owned": "-2000"}},
+        })
+
+        # Case A: unaligned manual flatten (rejected order) MUST keep share_sync_mismatch even after rearm.
+        orig_place = broker.place_market
+        broker.place_market = lambda **kw: OrderResult(
+            kw["cl_ord_id"], kw["inst_id"], kw["side"], "market", kw["qty"], D("0"), D("0"), D("0"), "REJECTED",
+        )
+        with mock.patch.object(PortfolioRuntime, "connect_demo", return_value=(broker, {"ok": True})):
+            r_fl_fail = client.post("/api/lite/demo/flatten", json={"confirm_text": "全平模擬盤"})
+            self.assertEqual(r_fl_fail.status_code, 200, r_fl_fail.text)
+            self.assertFalse(r_fl_fail.json()["flatten"]["share_sync"]["aligned"])
+            self.assertTrue(store.kv_get("share_sync_mismatch"))
+
+            r_rearm1 = client.post("/api/lite/demo/rearm", json={"confirm_text": "解除日損鎖定"})
+            self.assertEqual(r_rearm1.status_code, 200, r_rearm1.text)
+        restarted1 = DemoExecutionStore(work_dir)
+        self.assertTrue(restarted1.kv_get("share_sync_mismatch"))
+        res_blocked = execute_demo_rebalance(
+            _make_sequence_broker(sender, ["10000"]), restarted1, config=self.cfg,
+            market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+            virtual_targets_builder=lambda *_: ({sid: ({BTC: D("1000")} if sid == CORE else {}) for sid in _instances()}, {BTC: "TAKER"}, []),
+        )
+        self.assertFalse(any(o["inst_id"] == BTC for o in res_blocked["executed_orders"]))
+
+        # Case B: clean manual flatten aligns shares -> clears share_sync_mismatch; restart allows trading twice.
+        broker.place_market = orig_place
+        with mock.patch.object(PortfolioRuntime, "connect_demo", return_value=(broker, {"ok": True})):
+            r_fl_ok = client.post("/api/lite/demo/flatten", json={"confirm_text": "全平模擬盤"})
+            self.assertEqual(r_fl_ok.status_code, 200, r_fl_ok.text)
+            self.assertTrue(r_fl_ok.json()["flatten"]["ok"], r_fl_ok.json()["flatten"])
+            self.assertTrue(r_fl_ok.json()["flatten"]["share_sync"]["aligned"])
+            self.assertEqual(store.kv_get("share_sync_mismatch"), {})
+
+        restarted2 = DemoExecutionStore(work_dir)
+        self.assertEqual(restarted2.kv_get("share_sync_mismatch"), {})
+        for idx in range(2):
+            res_ok = execute_demo_rebalance(
+                _make_sequence_broker(sender, ["10000"]), restarted2, config=self.cfg,
+                market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+                virtual_targets_builder=lambda *_, i=idx: (
+                    {sid: ({BTC: D(str(1000 * (i + 1)))} if sid == CORE else {}) for sid in _instances()},
+                    {BTC: "TAKER"},
+                    [],
+                ),
+            )
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertTrue(any(o["inst_id"] == BTC and o["side"] == "buy" for o in res_ok["executed_orders"]), res_ok)

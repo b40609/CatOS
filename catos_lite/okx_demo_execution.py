@@ -977,12 +977,13 @@ def flatten_demo_account(
     # Own orders whose outcome is unknown: a SWAP sell may be (or become) a short the ledger does not show, a
     # spot sell may still take spot away. Both are held back from the spot this run may sell.
     unresolved = store.get_unresolved_orders()
-    # ``open_short`` then also gets what each buyback leg could not close.
-    open_short: dict[str, Decimal] = {}
+    # ``open_short`` starts from unresolved sell size and adds unclosed ledger/live shorts before selling spot.
+    unresolved_sell_short: dict[str, Decimal] = {}
     with localcontext(ACCOUNTING_CTX):
         for item in (u for u in unresolved if u["side"].lower() == "sell"):
             sw = item["inst_id"].removesuffix("-SWAP") + "-SWAP"
-            open_short[sw] = open_short.get(sw, ZERO) + _dec(item["requested_qty"], ZERO)
+            unresolved_sell_short[sw] = unresolved_sell_short.get(sw, ZERO) + _dec(item["requested_qty"], ZERO)
+    open_short: dict[str, Decimal] = dict(unresolved_sell_short)
 
     snap = broker.get_snapshot()
     owned = store.get_owned_positions_qty()
@@ -991,6 +992,7 @@ def flatten_demo_account(
     foreign = {s: snap.positions_qty[s] - qty for s, qty in visible.items()}
     run_key = _next_run_key("fl")
     executed: list[dict[str, Any]] = []
+    confirmed_delta: dict[str, Decimal] = {}
     skipped_foreign_positions: dict[str, str] = {}
     hedge_spot_held: dict[str, str] = {}
     report: dict[str, Any] = {
@@ -1019,10 +1021,13 @@ def flatten_demo_account(
         side = "sell" if cur_q > ZERO else "buy"
         if not sym.endswith("-SWAP"):
             swap = f"{sym}-SWAP"
+            # Guard against snapshot-omitted or stale SWAP shorts using ledger ownership + confirmed fills.
+            ledger_short = max(ZERO, -store.get_owned_positions_qty().get(swap, ZERO)) + unresolved_sell_short.get(swap, ZERO)
+            still_short = ZERO
             if visible.get(swap, ZERO) < ZERO:
                 live = broker.get_snapshot().positions_qty.get(swap, ZERO)
                 still_short = max(ZERO, foreign[swap] - live)
-                open_short[swap] = max(open_short.get(swap, ZERO), still_short)
+            open_short[swap] = max(open_short.get(swap, ZERO), ledger_short, still_short)
             safe_qty = hedge_safe_spot_sell_qty(close_qty, open_short.get(swap, ZERO))
             if safe_qty < close_qty:
                 hedge_spot_held[sym] = _fmt_dec(close_qty - safe_qty)
@@ -1033,9 +1038,11 @@ def flatten_demo_account(
             broker, inst_id=sym, side=side, qty=close_qty, exec_mode="TAKER",
             reduce_only=sym.endswith("-SWAP"), run_key=run_key, leg_tag="dflat",
         )
-        if sym.endswith("-SWAP") and side == "buy":
-            with localcontext(ACCOUNTING_CTX):
-                open_short[sym] = open_short.get(sym, ZERO) + max(ZERO, close_qty - net_filled_qty(ords))
+        filled = net_filled_qty(ords)
+        with localcontext(ACCOUNTING_CTX):
+            confirmed_delta[sym] = confirmed_delta.get(sym, ZERO) + (filled if side == "buy" else -filled)
+            if sym.endswith("-SWAP") and side == "buy":
+                open_short[sym] = open_short.get(sym, ZERO) + max(ZERO, close_qty - filled)
         for o in ords:
             store.record_order(o)
             executed.append({
@@ -1046,15 +1053,24 @@ def flatten_demo_account(
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
     snap_after = broker.get_snapshot()
-    rem_owned = {}
-    # An opposite position where the ledger still claims ownership is unresolved.
-    # Do not close it and do not report a successful reconciliation.
-    for iid in owned:
-        other_qty = foreign.get(iid, ZERO)
-        actual = snap_after.positions_qty.get(iid, ZERO)
-        if actual != other_qty:
-            rem_owned[iid] = _fmt_dec(actual - other_qty)
-    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved + store.get_unresolved_orders()})
+    owned_after = store.get_owned_positions_qty()
+    rem_owned: dict[str, str] = {}
+    # Combine post-flatten snapshot, pre-flatten visible ownership minus confirmed fills, and held hedges.
+    for iid in sorted(set(owned) | set(owned_after)):
+        actual_rem = snap_after.positions_qty.get(iid, ZERO) - foreign.get(iid, ZERO)
+        vis_rem = visible.get(iid, ZERO) + confirmed_delta.get(iid, ZERO)
+        if actual_rem != ZERO:
+            rem_owned[iid] = _fmt_dec(actual_rem)
+        elif vis_rem != ZERO:
+            rem_owned[iid] = _fmt_dec(vis_rem)
+    for sp_sym in hedge_spot_held:
+        sw_sym = f"{sp_sym}-SWAP"
+        if sw_sym not in rem_owned and owned_after.get(sw_sym, ZERO) < ZERO:
+            rem_owned[sw_sym] = _fmt_dec(owned_after[sw_sym])
+    extra_stuck = set()
+    if not getattr(snap, "equity_known", True) or not getattr(snap_after, "equity_known", True):
+        extra_stuck.add("snapshot_incomplete")
+    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved + store.get_unresolved_orders()} | extra_stuck)
     halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
     detail = {"reason": reason, "remaining_owned": rem_owned, **report}
     if not stuck:

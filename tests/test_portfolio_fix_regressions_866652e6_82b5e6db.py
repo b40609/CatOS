@@ -166,7 +166,7 @@ class SchedulerStopTimeoutAndPendingCapRegressionTests(unittest.TestCase):
     """對應 commit 82b5e6db：排程器停止逾時不放鎖、重啟清除 _stop、以及 fills 對帳掛單頁滿 100 筆保護。"""
 
     def test_stop_timeout_keeps_file_lock_across_threads_and_processes_until_worker_finishes(self):
-        inst = _instances(core_tsmom_1d={"state": "running"})
+        inst = _instances(core_tsmom_1d={"state": "running", "pending_run": True})
         entered = threading.Event()
         allow_exit = threading.Event()
         finished = threading.Event()
@@ -198,7 +198,7 @@ class SchedulerStopTimeoutAndPendingCapRegressionTests(unittest.TestCase):
             def one_run_request():
                 if not req_fired["done"]:
                     req_fired["done"] = True
-                    return {"id": "req-1", "trigger": "manual", "entries": []}
+                    return {"seq": 1, "trigger": "manual", "strategy_id": "core_tsmom_1d"}
                 return None
 
             sched1.get_run_request = one_run_request

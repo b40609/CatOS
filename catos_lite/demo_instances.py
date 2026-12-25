@@ -399,6 +399,48 @@ def sync_shares_after_flatten(
         return {"changed": changed, "aligned": len(mismatches) == 0, "mismatches": mismatches}
 
 
+def persist_flatten_share_sync(
+    store: Any,
+    instances: dict[str, dict[str, Any]],
+    *,
+    owned_qty: dict[str, Decimal],
+    executed_orders: list[dict[str, Any]] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
+    applied_adjustment_ids: list[str] | None = None,
+    always_save_instances: bool = False,
+    mismatch_title: str = "全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
+) -> dict[str, Any]:
+    """Single shared commit path for post-flatten share sync & ``share_sync_mismatch`` clearing.
+
+    Clears ``share_sync_mismatch`` (to ``{}``) ONLY when ``sync_res["aligned"]`` is True; otherwise
+    persists the non-empty mismatch map alongside ``instances`` so new exposure stays blocked.
+    """
+    sync_res = sync_shares_after_flatten(
+        instances,
+        owned_qty=owned_qty,
+        executed_orders=executed_orders,
+        lot_steps=lot_steps,
+    )
+    mismatch_val: dict[str, Any] = {} if sync_res["aligned"] else sync_res["mismatches"]
+    had_mismatch = bool(store.kv_get("share_sync_mismatch"))
+    if applied_adjustment_ids:
+        store.kv_set_marking_adjustments(INSTANCE_KV, instances, list(applied_adjustment_ids))
+        if not sync_res["aligned"] or had_mismatch:
+            store.kv_set("share_sync_mismatch", mismatch_val)
+    elif always_save_instances or sync_res["changed"] or not sync_res["aligned"] or had_mismatch:
+        store.kv_set_many({INSTANCE_KV: instances, "share_sync_mismatch": mismatch_val})
+    if not sync_res["aligned"]:
+        try:
+            store.log_event(
+                "error",
+                mismatch_title,
+                {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
+            )
+        except (OSError, sqlite3.Error):
+            pass
+    return sync_res
+
+
 def committed_alloc_pct(instances: dict[str, dict[str, Any]], *, exclude: str | None = None) -> Decimal:
     total = ZERO
     for sid, rec in instances.items():
@@ -1493,26 +1535,18 @@ def rebalance_instances(
         _catch_up_recorded_adl()
         lot_map = {iid: _d(v) for iid, v in (res.get("lot_steps") or {}).items()}
         _allocate_before_flatten(instances, res, lot_map)
-        sync_res = sync_shares_after_flatten(
-            instances, owned_qty=store.get_owned_positions_qty(),
-            executed_orders=res["emergency_flatten"].get("executed_orders"), lot_steps=lot_map,
-        )
-        res["share_sync"] = sync_res
-        if not sync_res["aligned"]:
-            store.kv_set("share_sync_mismatch", sync_res["mismatches"])
-            try:
-                store.log_event(
-                    "error",
-                    "緊急全平後策略份額加總與歸屬帳本未完全對齊，保留差異供人工覆核",
-                    {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
-                )
-            except (OSError, sqlite3.Error):
-                pass
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         try:
-            _save()
-            if sync_res["aligned"] and store.kv_get("share_sync_mismatch"):
-                store.kv_set("share_sync_mismatch", {})
+            res["share_sync"] = persist_flatten_share_sync(
+                store,
+                instances,
+                owned_qty=store.get_owned_positions_qty(),
+                executed_orders=res["emergency_flatten"].get("executed_orders"),
+                lot_steps=lot_map,
+                applied_adjustment_ids=applied_ids or None,
+                always_save_instances=True,
+                mismatch_title="緊急全平後策略份額加總與歸屬帳本未完全對齊，保留差異供人工覆核",
+            )
         except (OSError, sqlite3.Error):
             res["latch_persist_failed"] = True
         return res
@@ -1560,22 +1594,13 @@ def emergency_flatten_instances(
         broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
     )
     instances = load_instances(store, config)
-    sync_res = sync_shares_after_flatten(
+    res["share_sync"] = persist_flatten_share_sync(
+        store,
         instances,
         owned_qty=store.get_owned_positions_qty(),
         executed_orders=list(res.get("executed_orders") or []),
+        mismatch_title="監控緊急全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
     )
-    res["share_sync"] = sync_res
-    store.kv_set_many({INSTANCE_KV: instances, "share_sync_mismatch": sync_res["mismatches"]})
-    if not sync_res["aligned"]:
-        try:
-            store.log_event(
-                "error",
-                "監控緊急全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
-                {"kind": "share_sync_mismatch", "mismatches": sync_res["mismatches"]},
-            )
-        except (OSError, sqlite3.Error):
-            pass
     return res
 
 

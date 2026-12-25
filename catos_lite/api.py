@@ -39,12 +39,12 @@ from .demo_instances import (
     attribute_positions,
     committed_alloc_pct,
     load_instances,
+    persist_flatten_share_sync,
     resolve_xsmom_prev_tranches,
     save_instances,
     single_strategy_targets,
     spot_permission_missing,
     stale_signal_reason,
-    sync_shares_after_flatten,
     validate_params,
 )
 from .health_monitor import (
@@ -853,14 +853,13 @@ def mount_portfolio_routes(
                 broker, _ = _connect_demo_from_config()
                 res = flatten_demo_account(broker, demo_store, reason=req.reason)
                 instances = load_instances(demo_store, cfg)
-                sync_res = sync_shares_after_flatten(
+                res["share_sync"] = persist_flatten_share_sync(
+                    demo_store,
                     instances,
                     owned_qty=demo_store.get_owned_positions_qty(),
                     executed_orders=list(res.get("executed_orders") or []),
+                    mismatch_title="手動全平後策略份額與歸屬帳本未完全對齊，保留差異供人工覆核",
                 )
-                res["share_sync"] = sync_res
-                if sync_res["changed"]:
-                    save_instances(demo_store, instances)
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

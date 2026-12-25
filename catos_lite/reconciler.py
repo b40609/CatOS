@@ -301,6 +301,11 @@ def _execute_emergency_flatten(
     )
     open_short: dict[str, Decimal] = {}
     incomplete: list[str] = []
+    if eff_owned is not None:
+        # Include owned SWAP shorts even if the snapshot omitted or under-reported them.
+        for s, own in eff_owned.items():
+            if s.endswith("-SWAP") and own < ZERO:
+                open_short[s] = -own
     for s, q in snap.positions_qty.items():
         own = q if eff_owned is None else eff_owned.get(s, ZERO)
         if q * own <= ZERO:
@@ -308,7 +313,7 @@ def _execute_emergency_flatten(
         if s in config.excluded_insts:
             incomplete.append(s)
         if s.endswith("-SWAP") and q < ZERO:
-            open_short[s] = min(-q, -own)
+            open_short[s] = max(open_short.get(s, ZERO), min(-q, -own))
     for sym in flatten_syms:
         cur_q = snap.positions_qty[sym]
         px = snap.mark_prices.get(sym, ZERO)
@@ -325,6 +330,8 @@ def _execute_emergency_flatten(
             if safe_qty < qty:
                 outcome.alerts.append(f"HEDGE_SPOT_SELL_BLOCKED:{sym}:safe_qty={round(safe_qty, 8)}")
                 incomplete.append(sym)
+                if open_short.get(f"{sym}-SWAP", ZERO) > ZERO:
+                    incomplete.append(f"{sym}-SWAP")
                 qty = safe_qty
                 if qty <= ZERO:
                     outcome.skipped.append(f"{sym}:hedge_spot_kept_for_open_short")
@@ -350,9 +357,10 @@ def _execute_emergency_flatten(
                 outcome.halt_reason = h_reason
                 outcome.alerts.append(f"HALTED:{h_reason}")
                 return outcome
-            left = max(ZERO, qty - net_filled_qty(ords))
+            filled = net_filled_qty(ords)
+            left = max(ZERO, qty - filled)
             if sym in open_short:
-                open_short[sym] = left
+                open_short[sym] = max(ZERO, open_short[sym] - filled)
             if left > ZERO and (sym.endswith("-SWAP") or px <= ZERO or left * px >= config.min_trade_usdt):
                 incomplete.append(sym)
     if incomplete:
