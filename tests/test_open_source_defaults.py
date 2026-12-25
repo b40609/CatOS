@@ -148,12 +148,7 @@ class DefaultMultiplierTests(unittest.TestCase):
                 self.assertEqual(LitePortfolioConfig.from_stored_dict(saved).to_dict(), saved)
                 # 2026-12-07 之前存的設定沒有這兩個欄位
                 old = {k: v for k, v in saved.items() if k not in ("hard_daily_loss_pct", "max_total_short_pct")}
-                reloaded = LitePortfolioConfig.from_dict(old)
-                if pid == "demo_first_1x":
-                    self.assertEqual(reloaded.disaster_daily_loss_pct, D("10"))
-                    self.assertEqual(reloaded.hard_daily_loss_pct, D("15"))
-                else:
-                    self.assertEqual(reloaded.to_dict(), saved)
+                self.assertEqual(LitePortfolioConfig.from_dict(old).to_dict(), saved)
 
         # 端到端 SQLite 既有完整帳本測試：寫入 2026-12-07 前／後既有設定後重開引擎，絕不被新預設覆蓋；
         # 之後只修改單一欄位（例如倍率）也維持原本的 20%/30% 與收租設定。
@@ -289,12 +284,67 @@ class DefaultMultiplierTests(unittest.TestCase):
                 self.assertEqual(got.carry_spot_pct, D("10"))
                 self.assertTrue(got.strategy_enabled["carry_3_spot_swap"])
 
-        # 舊 recommended/aggressive 存 soft=40 且缺 hard -> 補成 40/40 不倒掛；明示倒掛仍拒
-        for pid in ("recommended", "aggressive"):
+        # 舊帳本存 soft=40 且缺 hard 時，必須保留 main 原有效硬線（不可放寬到 40%）並把軟線收緊至硬線；
+        # 明示倒掛仍應拒絕。
+        for pid, want_hard in (("demo_first_1x", D("30")), ("steady", D("30")), ("recommended", D("30")), ("aggressive", D("35"))):
             with self.subTest(soft40_preset=pid):
                 c_ok = LitePortfolioConfig.from_stored_dict({"preset_id": pid, "disaster_daily_loss_pct": "40"})
-                self.assertEqual((c_ok.disaster_daily_loss_pct, c_ok.hard_daily_loss_pct), (D("40"), D("40")))
+                self.assertEqual((c_ok.disaster_daily_loss_pct, c_ok.hard_daily_loss_pct), (want_hard, want_hard))
                 self.assertEqual(c_ok.validate(), [])
+        # 端到端假交易所驗證：舊 recommended(30%) / aggressive(35%) 軟線 40% 缺硬線時，虧損達原硬線即全平＋硬鎖＋Kill-Switch
+        from tests.test_catos_lite_cut2 import FakeOkxDemoSender
+
+        now_legacy = datetime(2026, 12, 25, 4, 0, tzinfo=UTC)
+        snap_legacy = mstore.snapshot_at(mstore.default_paper_start_index())
+        snap_legacy["source"] = "okx_local_archive"
+        snap_legacy["as_of_utc"] = now_legacy.strftime("%Y-%m-%d")
+        for pid, drop_eq, want_hard in (("recommended", "7000", D("30")), ("aggressive", "6500", D("35"))):
+            with self.subTest(legacy_hard_action=pid):
+                ldir = self.root / f"sc_legacy_soft40_{pid}"
+                self._write_paper_config_db(
+                    ldir,
+                    {
+                        "total_capital_usdt": "1000.00",
+                        "preset_id": pid,
+                        "carry_spot_pct": "20.00",
+                        "reserve_pct": "0.00",
+                        "td_mode": "cross",
+                        "contract_leverage": "3",
+                        "directional_multiplier": PRESET_PROFILES[pid]["directional_multiplier"],
+                        "single_coin_dir_cap_pct": PRESET_PROFILES[pid]["single_coin_dir_cap_pct"],
+                        "strategy_enabled": {
+                            "carry_3_spot_swap": True,
+                            "core_tsmom_1d": True,
+                            "donchian_ens_9": True,
+                            "xsmom_14d_stagger7": True,
+                        },
+                        "disaster_daily_loss_pct": "40.0",
+                    },
+                )
+                c_leg = LitePaperEngine(work_dir=ldir, market_store=mstore).get_config()
+                self.assertEqual((c_leg.disaster_daily_loss_pct, c_leg.hard_daily_loss_pct), (want_hard, want_hard))
+                sender_l = FakeOkxDemoSender(equity_usdt="10000")
+                broker_l = OkxDemoBroker(DemoCredentials("K", "S", "P"), sender=sender_l, post_only_wait_s=0.0)
+                store_l = DemoExecutionStore(ldir)
+                store_l.record_order(OrderResult("eth_l", "ETH-USDT-SWAP", "buy", "market", D("1"), D("1"), D("3200"), D("0"), "FILLED"))
+                sender_l.positions_contracts["ETH-USDT-SWAP"] = D("10")
+                store_l.get_or_update_risk_state(
+                    D("10000"),
+                    disaster_daily_loss_pct=c_leg.disaster_daily_loss_pct,
+                    hard_daily_loss_pct=c_leg.hard_daily_loss_pct,
+                    now_utc=now_legacy,
+                )
+                sender_l.equity_usdt = drop_eq
+                ks_l = ldir / "ks.jsonl"
+                res_l = execute_demo_rebalance(
+                    broker_l, store_l, config=c_leg, market_snap=snap_legacy, kill_switch_path=ks_l, dry_run=False, now_utc=now_legacy
+                )
+                self.assertEqual(res_l["halt_reason"], "hard_daily_loss_latched")
+                self.assertTrue(store_l.kv_get("hard_latched"))
+                self.assertTrue(shared_ks.status(ks_l)["engaged"])
+                self.assertEqual(sender_l.positions_contracts["ETH-USDT-SWAP"], D("0"))
+                self.assertEqual([p for p in res_l["planned_orders"] if not p["is_reduce"]], [])
+
         self.assertTrue(
             LitePortfolioConfig.from_dict({"preset_id": "recommended", "disaster_daily_loss_pct": "40", "hard_daily_loss_pct": "30"}).validate()
         )
@@ -337,7 +387,7 @@ class DefaultMultiplierTests(unittest.TestCase):
         self.assertFalse(c_hb.strategy_enabled["carry_3_spot_swap"])
 
     def test_switching_preset_never_reenables_disabled_or_zero_pct_carry(self):
-        """R1 #2 + R2 #4：切檔／重設絕不重開已停用或 0% 占比的收租，拒絕非布林開關，預覽附日損與收租提示。"""
+        """R1 #2 + R2 #4：切檔／重設絕不重開已停用或 0% 占比的收租，拒絕非布林開關。"""
         mstore = MarketSeriesStore(data_dir=self.root / "none")
 
         # 1) 開 steady + 收租 -> 明示關閉 -> 切到 recommended：維持關閉且不改寫占比
@@ -347,7 +397,6 @@ class DefaultMultiplierTests(unittest.TestCase):
         prev = eng.preview_config({"preset_id": "recommended"})
         self.assertFalse(prev["candidate_config"]["strategy_enabled"]["carry_3_spot_swap"])
         self.assertEqual(D(prev["candidate_config"]["carry_spot_pct"]), D("10"))
-        self.assertTrue(any("收租" in w for w in prev["warnings"]), prev["warnings"])
 
         # 帶不相干子鍵結果完全一致
         prev_sub = eng.preview_config({"preset_id": "recommended", "strategy_enabled": {"core_tsmom_1d": True}})
@@ -358,12 +407,11 @@ class DefaultMultiplierTests(unittest.TestCase):
         self.assertFalse(rst["config"]["strategy_enabled"]["carry_3_spot_swap"])
         self.assertEqual(D(rst["config"]["carry_spot_pct"]), D("10"))
 
-        # 2) 新裝 10/15 收租關 0% 切到 steady -> 提醒日損線變動且收租維持關 0%
+        # 2) 新裝 10/15 收租關 0% 切到 steady -> 收租維持關 0%
         fresh = LitePaperEngine(work_dir=self.root / "switch_fresh", market_store=mstore)
         prev_f = fresh.preview_config({"preset_id": "steady"})
         self.assertFalse(prev_f["candidate_config"]["strategy_enabled"]["carry_3_spot_swap"])
         self.assertEqual(D(prev_f["candidate_config"]["carry_spot_pct"]), D("0"))
-        self.assertTrue(any("日損線" in w for w in prev_f["warnings"]), prev_f["warnings"])
 
         # 3) R2 #4：carry_spot_pct=0%（即使開關為 True）切／重設到 recommended 仍維持 0%
         eng_z = LitePaperEngine(work_dir=self.root / "switch_zero_pct", market_store=mstore)
@@ -386,10 +434,10 @@ class DefaultMultiplierTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             eng.preview_config({"strategy_enabled": {"carry_3_spot_swap": "false"}})
 
-    def test_from_preset_and_overview_effective_pool(self):
-        """R2 #6/#7：from_preset 不混舊 30%；總覽 pools 顯示生效收租占比與 100% USDT 池。"""
+    def test_from_dict_and_overview_effective_pool(self):
+        """R2 #6/#7：from_dict 新檔不混舊 30%；總覽 pools 顯示生效收租占比與 100% USDT 池。"""
         mstore = MarketSeriesStore(data_dir=self.root / "none")
-        c_p = LitePortfolioConfig.from_preset("demo_first_1x", {"disaster_daily_loss_pct": "10"})
+        c_p = LitePortfolioConfig.from_dict({"preset_id": "demo_first_1x", "disaster_daily_loss_pct": "10"})
         self.assertEqual((c_p.disaster_daily_loss_pct, c_p.hard_daily_loss_pct), (D("10"), D("15")))
         self.assertEqual(LEGACY_HARD_DAILY_LOSS_PCT, D("30.0"))
 
@@ -550,7 +598,7 @@ class DefaultMultiplierTests(unittest.TestCase):
         mstore = MarketSeriesStore(data_dir=self.root / "none")
         wdir = self.root / "stored_inverted"
         eng = LitePaperEngine(work_dir=wdir, market_store=mstore)
-        inv = LitePortfolioConfig.from_preset("recommended").to_dict()
+        inv = LitePortfolioConfig.from_dict({"preset_id": "recommended"}).to_dict()
         inv["disaster_daily_loss_pct"] = "40"
         inv["hard_daily_loss_pct"] = "30"
         with eng._connect() as conn:

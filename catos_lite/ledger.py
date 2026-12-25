@@ -25,7 +25,6 @@ from typing import Any
 
 from .broker import CATOS_ORDER_TAG, assert_mode_authorized, make_cl_ord_id
 from .config import (
-    PRESET_PROFILES,
     STRATEGY_IDS,
     STRATEGY_LABELS,
     LitePortfolioConfig,
@@ -588,28 +587,11 @@ class LitePaperEngine:
                 total_equity_usdt=eval_eq,
                 prev_xsmom_tranches=tranches,
             )
-            warnings = list(ev.warnings)
-            if cand_cfg.preset_id != cur_cfg.preset_id and cand_cfg.preset_id in PRESET_PROFILES:
-                preset_label = str(PRESET_PROFILES[cand_cfg.preset_id].get("label") or cand_cfg.preset_id)
-                if (
-                    cand_cfg.disaster_daily_loss_pct != cur_cfg.disaster_daily_loss_pct
-                    or cand_cfg.hard_daily_loss_pct != cur_cfg.hard_daily_loss_pct
-                ):
-                    warnings.append(
-                        f"切換至檔位「{preset_label}」將調整日損線："
-                        f"{cur_cfg.disaster_daily_loss_pct}%/{cur_cfg.hard_daily_loss_pct}% → "
-                        f"{cand_cfg.disaster_daily_loss_pct}%/{cand_cfg.hard_daily_loss_pct}%。"
-                    )
-                preset_carry = D(str(PRESET_PROFILES[cand_cfg.preset_id].get("carry_spot_pct") or "0"))
-                if not cur_cfg.carry_effective_enabled and preset_carry > ZERO and not cand_cfg.carry_effective_enabled:
-                    warnings.append("切換檔位已保留目前收租關閉／0% 設定；如需啟用收租，請另外手動打開開關並設定占比。")
-                elif cur_cfg.carry_effective_enabled and not cand_cfg.carry_effective_enabled:
-                    warnings.append(f"切換至檔位「{preset_label}」將關閉收租（現貨占比降為 0%，資金改留 USDT 全倉池）。")
             return {
                 "approved": ev.approved,
                 "zone": ev.zone,
                 "reject_reasons": ev.reject_reasons,
-                "warnings": warnings,
+                "warnings": ev.warnings,
                 "candidate_config": cand_cfg.to_dict(),
                 "summary": ev.summary,
                 "per_instrument": ev.per_instrument,
