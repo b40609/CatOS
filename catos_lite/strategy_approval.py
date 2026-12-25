@@ -72,6 +72,14 @@ class ApprovalSupersededError(ValueError):
     """Raised when revoking an approval_id already superseded by a newer approval for the same folder."""
 
 
+class ApprovalAmbiguousIdError(ValueError):
+    """Raised when revoking a legacy approval_id that appeared in multiple approve records."""
+
+
+class ApprovalPersistenceUncertainError(RuntimeError):
+    """Raised when ledger persistence failed and post-failure rollback/recheck could not confirm state."""
+
+
 def resolve_portfolio_approvals_path(
     *,
     project_root: Path | None = None,
@@ -1209,6 +1217,17 @@ def _sidecar_file_lock(target_path: Path):
             stream.close()
 
 
+def _split_jsonl_lines(text: str) -> list[str]:
+    """Split JSONL strictly on physical LF / CRLF (never Unicode U+2028/U+2029/U+0085)."""
+    out: list[str] = []
+    for part in text.split("\n"):
+        if part.endswith("\r"):
+            part = part[:-1]
+        if part.strip(" \t"):
+            out.append(part)
+    return out
+
+
 @dataclass(frozen=True)
 class _ApprovalReplayState:
     """Deterministic state folded from an intact append-only approval log.
@@ -1219,9 +1238,10 @@ class _ApprovalReplayState:
          and refuse all writes.
       2. First approval: when ``folder`` has no active approval, allocate a ledger-unique 32-hex
          ``approval_id`` and append ``action="approve"``, making it the folder's active record.
-      3. Duplicate approval (idempotent): ONLY when ``active_by_folder[folder]`` ALREADY exists
-         and matches the exact 5-tuple ``(folder, strategy_id, version, manifest_sha256,
-         source_sha256)``, reuse and return that active record without appending.
+      3. Duplicate approval (idempotent): ONLY when ``active_by_folder[folder]`` ALREADY exists,
+         its ID is unambiguous (not in ``duplicate_approval_ids``), and it matches the exact
+         5-tuple ``(folder, strategy_id, version, manifest_sha256, source_sha256)``, reuse and
+         return that active record without appending.
       4. Version switch & rollback (including A -> B -> A): when the requested version differs
          from ``active_by_folder[folder]`` (even if that version was approved in the past),
          the prior active record transitions to ``"superseded"``, and a brand-new unique
@@ -1229,7 +1249,9 @@ class _ApprovalReplayState:
       5. Revoke active: revoking an ``"active"`` ``approval_id`` appends ``action="revoke"``,
          clears ``active_by_folder[folder]`` (superseded older versions NEVER revive), and
          transitions that ID to ``"revoked"``.
-      6. Replayed / stale revoke:
+      6. Replayed / stale / ambiguous revoke:
+         - legacy reused ID (in ``duplicate_approval_ids``): raise ``ApprovalAmbiguousIdError``
+           without appending; operator must re-approve to mint a unique ID before revoking.
          - already ``"revoked"``: idempotent; return the original revocation record without
            appending and WITHOUT affecting any newer active approval for that folder.
          - already ``"superseded"``: raise ``ApprovalSupersededError`` without appending and
@@ -1243,6 +1265,7 @@ class _ApprovalReplayState:
     approvals_by_id: dict[str, dict[str, Any]]
     revocations_by_id: dict[str, dict[str, Any]]
     status_by_id: dict[str, str]
+    duplicate_approval_ids: frozenset[str] = frozenset()
 
 
 class StrategyApprovalLedger:
@@ -1256,18 +1279,16 @@ class StrategyApprovalLedger:
         if not self.path.is_file():
             return [], True
         try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except UnicodeDecodeError:
+            text = self.path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
             return [], False
+        lines = _split_jsonl_lines(text)
         records: list[dict[str, Any]] = []
         prev = "GENESIS"
         chain_ok = True
         for line in lines:
-            text = line.strip()
-            if not text:
-                continue
             try:
-                rec = json.loads(text)
+                rec = json.loads(line)
                 expected_hash = _record_hash({k: v for k, v in rec.items() if k != "record_hash"})
             except (ValueError, AttributeError, RecursionError):  # not JSON, not an object, or not encodable
                 chain_ok = False
@@ -1281,6 +1302,59 @@ class StrategyApprovalLedger:
             prev = str(rec.get("record_hash", ""))
             records.append(rec)
         return records, chain_ok
+
+    def _append_record_unlocked(self, rec: dict[str, Any], *, op_label: str) -> None:
+        """Shared durable append for approve/revoke with missing-LF repair and rollback-or-unknown handling."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line_bytes = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+        existed_before = self.path.exists()
+        prior_size = self.path.stat().st_size if existed_before else 0
+        wrote_any = False
+        rollback_ok = True
+        try:
+            mode = "r+b" if existed_before else "w+b"
+            with self.path.open(mode) as f:
+                f.seek(0, os.SEEK_END)
+                prior_size = f.tell()
+                needs_leading_lf = False
+                if prior_size > 0:
+                    f.seek(prior_size - 1)
+                    needs_leading_lf = f.read(1) != b"\n"
+                payload_bytes = (b"\n" + line_bytes) if needs_leading_lf else line_bytes
+                f.seek(0, os.SEEK_END)
+                wrote_any = True
+                try:
+                    f.write(payload_bytes)
+                    f.flush()
+                    os.fsync(f.fileno())
+                except OSError:
+                    try:
+                        f.seek(prior_size)
+                        f.truncate(prior_size)
+                        f.flush()
+                        try:
+                            os.fsync(f.fileno())
+                        except OSError:
+                            pass
+                    except OSError:
+                        rollback_ok = False
+                    raise
+            return
+        except OSError as write_exc:
+            target_hash = str(rec.get("record_hash") or "")
+            try:
+                actual_size = self.path.stat().st_size if self.path.exists() else 0
+                post_records, post_chain_ok = self._load_records_unlocked()
+                rec_present = any(str(r.get("record_hash") or "") == target_hash for r in post_records)
+            except OSError:
+                actual_size = -1
+                post_chain_ok = False
+                rec_present = True
+            if (not wrote_any or rollback_ok) and actual_size == prior_size and post_chain_ok and not rec_present:
+                raise RuntimeError(f"{op_label}紀錄同步失敗，已復原至寫入前狀態（未生效）：{write_exc}") from write_exc
+            raise ApprovalPersistenceUncertainError(
+                f"{op_label}紀錄同步失敗且無法確認實際寫入狀態（狀態未知，請重新整理確認）：{write_exc}"
+            ) from write_exc
 
     def load_records(self) -> tuple[list[dict[str, Any]], bool]:
         with _APPROVAL_LOCK:
@@ -1303,6 +1377,7 @@ class StrategyApprovalLedger:
         approvals_by_id: dict[str, dict[str, Any]] = {}
         revocations_by_id: dict[str, dict[str, Any]] = {}
         status_by_id: dict[str, str] = {}
+        duplicate_approval_ids: set[str] = set()
         for r in records:
             action = r.get("action")
             aid = str(r.get("approval_id") or "")
@@ -1310,6 +1385,8 @@ class StrategyApprovalLedger:
             if action == "approve":
                 if not aid or not folder:
                     continue
+                if aid in approvals_by_id:
+                    duplicate_approval_ids.add(aid)
                 prev = active_by_folder.get(folder)
                 if prev is not None:
                     prev_id = str(prev.get("approval_id") or "")
@@ -1339,6 +1416,7 @@ class StrategyApprovalLedger:
             approvals_by_id=approvals_by_id,
             revocations_by_id=revocations_by_id,
             status_by_id=status_by_id,
+            duplicate_approval_ids=frozenset(duplicate_approval_ids),
         )
 
     def active_approvals(self) -> tuple[dict[str, dict[str, Any]], bool]:
@@ -1367,7 +1445,11 @@ class StrategyApprovalLedger:
             state = self._replay_state(records)
             folder = str(verification["folder"])
             current = state.active_by_folder.get(folder)
-            if current is not None and self._approval_identity(current) == self._approval_identity(verification):
+            if (
+                current is not None
+                and str(current.get("approval_id") or "") not in state.duplicate_approval_ids
+                and self._approval_identity(current) == self._approval_identity(verification)
+            ):
                 return dict(current)
 
             prev_hash = str(records[-1]["record_hash"]) if records else "GENESIS"
@@ -1395,11 +1477,7 @@ class StrategyApprovalLedger:
                 "prev_hash": prev_hash,
             }
             rec = {**body, "record_hash": _record_hash(body)}
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            self._append_record_unlocked(rec, op_label="核准")
             return rec
 
     def append_revoke(self, *, approval_id: str, confirm_text: str, reason: str = "") -> dict[str, Any]:
@@ -1413,6 +1491,11 @@ class StrategyApprovalLedger:
             target = state.approvals_by_id.get(approval_id)
             if target is None:
                 raise KeyError(f"找不到核准編號：{approval_id}")
+            if approval_id in state.duplicate_approval_ids:
+                raise ApprovalAmbiguousIdError(
+                    f"核准編號 {approval_id} 在舊版紀錄中曾重複使用，無法安全判定撤銷對象；"
+                    "請先重新核准該策略以取得唯一新編號後再操作。"
+                )
             status = state.status_by_id.get(approval_id)
             if status == "revoked":
                 existing_rev = state.revocations_by_id.get(approval_id)
@@ -1444,8 +1527,5 @@ class StrategyApprovalLedger:
                 "prev_hash": prev_hash,
             }
             rec = {**body, "record_hash": _record_hash(body)}
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            self._append_record_unlocked(rec, op_label="撤銷")
             return rec

@@ -77,6 +77,8 @@ from .process_lock import ExecLockBusy
 from .shadow_follow import ShadowFollowEngine, WEAK_GATE_POLICY
 from .folder_adapter import AUTHORIZED_10_SWAPS, MAX_LOOKBACK_BARS, TIMEFRAME_MS
 from .strategy_approval import (
+    ApprovalAmbiguousIdError,
+    ApprovalPersistenceUncertainError,
     ApprovalSupersededError,
     StrategyApprovalLedger,
     _ast_static_audit,
@@ -755,6 +757,8 @@ def mount_portfolio_routes(
                     confirm_text=req.confirm_text,
                     operator_note=req.operator_note,
                 )
+            except ApprovalPersistenceUncertainError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
             except HTTPException:
                 raise
             except FileNotFoundError as exc:
@@ -794,8 +798,10 @@ def mount_portfolio_routes(
                     confirm_text=req.confirm_text,
                     reason=req.reason,
                 )
-            except ApprovalSupersededError as exc:
+            except (ApprovalSupersededError, ApprovalAmbiguousIdError) as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except ApprovalPersistenceUncertainError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:

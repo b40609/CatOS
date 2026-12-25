@@ -1991,6 +1991,384 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                             self.assertEqual(got_rec["manifest_sha256"], exp_rec["manifest_sha256"])
                             self.assertEqual(got_rec["source_sha256"], exp_rec["source_sha256"])
 
+    def test_unicode_line_separators_in_note_and_reason_preserve_ledger_and_siblings(self) -> None:
+        """Round 4 High 1a: U+2028/U+2029/U+0085 in note or revoke reason must NOT corrupt ledger or break siblings."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-dual-thrust")
+            _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            ledger = StrategyApprovalLedger(root / "work" / "strategy-approvals" / "approvals.jsonl")
+
+            def _item(folder: str) -> dict:
+                ext = client.get("/api/portfolio/extensions").json()
+                return next(x for x in ext["folder_strategies"] if x["folder"] == folder)
+
+            # 1. Approve sibling strategy normally
+            dt = _item("example-dual-thrust")
+            r_dt = client.post(
+                "/api/portfolio/strategies/folder/example-dual-thrust/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "normal-sibling",
+                    "expected_source_sha256": dt["source_sha256"],
+                    "expected_manifest_sha256": dt["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_dt.status_code, 200, r_dt.text)
+
+            # 2. Approve example-sma-cross with U+2028 / U+2029 / U+0085 in operator_note
+            sma = _item("example-sma-cross")
+            tricky_note = "第一行\u2028第二行\u2029第三行\u0085完成"
+            r_sma = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": tricky_note,
+                    "expected_source_sha256": sma["source_sha256"],
+                    "expected_manifest_sha256": sma["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_sma.status_code, 200, r_sma.text)
+            sma_aid = r_sma.json()["approval"]["approval_id"]
+
+            # Cold re-read must keep chain intact and both strategies active
+            active, chain_ok = StrategyApprovalLedger(ledger.path).active_approvals()
+            self.assertTrue(chain_ok, "Unicode line separator in note corrupted approval chain")
+            self.assertEqual(set(active.keys()), {"example-dual-thrust", "example-sma-cross"})
+            self.assertEqual(active["example-sma-cross"]["operator_note"], tricky_note)
+
+            dt_slot = FolderSlotSpec(slot_id="folder:dt@4h", folder="example-dual-thrust", timeframe="4h", quantity=D("1"), require_approval=True)
+            sma_slot = FolderSlotSpec(slot_id="folder:sma@4h", folder="example-sma-cross", timeframe="4h", quantity=D("1"), require_approval=True)
+            self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, dt_slot, approval_ledger=ledger).ok)
+            self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, sma_slot, approval_ledger=ledger).ok)
+
+            # 3. Revoke example-sma-cross with U+2028 / U+2029 / U+0085 in reason -> sibling stays intact
+            tricky_reason = "撤銷原因一\u2028原因二\u2029原因三\u0085"
+            r_rev = client.post(
+                f"/api/portfolio/strategies/folder/{sma_aid}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": tricky_reason},
+            )
+            self.assertEqual(r_rev.status_code, 200, r_rev.text)
+
+            active2, chain_ok2 = StrategyApprovalLedger(ledger.path).active_approvals()
+            self.assertTrue(chain_ok2, "Unicode line separator in revoke reason corrupted approval chain")
+            self.assertEqual(set(active2.keys()), {"example-dual-thrust"})
+            self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, dt_slot, approval_ledger=ledger).ok)
+            rep_sma = folder_adapter.verify_folder_slot_integrity(root, sma_slot, approval_ledger=ledger)
+            self.assertFalse(rep_sma.ok)
+            self.assertEqual(rep_sma.reason, "approval_missing_or_revoked")
+
+            # 4. Subsequent re-approval must still succeed (chain not bricked)
+            r_re = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "after-unicode-revoke",
+                    "expected_source_sha256": sma["source_sha256"],
+                    "expected_manifest_sha256": sma["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_re.status_code, 200, r_re.text)
+            self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, sma_slot, approval_ledger=ledger).ok)
+
+    def test_trailing_newline_missing_on_last_record_recovers_cleanly_on_append(self) -> None:
+        """Round 4 High 1b: Complete final record lacking trailing LF must not corrupt ledger on next append."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-dual-thrust")
+            _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            approvals_path = root / "work" / "strategy-approvals" / "approvals.jsonl"
+            ledger = StrategyApprovalLedger(approvals_path)
+
+            ext = client.get("/api/portfolio/extensions").json()["folder_strategies"]
+            dt = next(x for x in ext if x["folder"] == "example-dual-thrust")
+            sma = next(x for x in ext if x["folder"] == "example-sma-cross")
+
+            r_dt = client.post(
+                "/api/portfolio/strategies/folder/example-dual-thrust/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "dt",
+                    "expected_source_sha256": dt["source_sha256"],
+                    "expected_manifest_sha256": dt["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_dt.status_code, 200, r_dt.text)
+
+            # Strip trailing newline from the valid single-record file before approving second strategy
+            approvals_path.write_bytes(approvals_path.read_bytes().rstrip(b"\r\n"))
+            _, ok_before = ledger.active_approvals()
+            self.assertTrue(ok_before)
+
+            r_sma = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "sma",
+                    "expected_source_sha256": sma["source_sha256"],
+                    "expected_manifest_sha256": sma["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_sma.status_code, 200, r_sma.text)
+            sma_aid = r_sma.json()["approval"]["approval_id"]
+            active_mid, ok_mid = StrategyApprovalLedger(approvals_path).active_approvals()
+            self.assertTrue(ok_mid, "Appending approve after missing trailing LF corrupted ledger")
+            self.assertEqual(set(active_mid.keys()), {"example-dual-thrust", "example-sma-cross"})
+
+            # Strip trailing newline again before revoking example-sma-cross
+            approvals_path.write_bytes(approvals_path.read_bytes().rstrip(b"\r\n"))
+            r_rev = client.post(
+                f"/api/portfolio/strategies/folder/{sma_aid}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": "no-trailing-lf"},
+            )
+            self.assertEqual(r_rev.status_code, 200, r_rev.text)
+            active_end, ok_end = StrategyApprovalLedger(approvals_path).active_approvals()
+            self.assertTrue(ok_end, "Appending revoke after missing trailing LF corrupted ledger")
+            self.assertEqual(set(active_end.keys()), {"example-dual-thrust"})
+
+    def test_fsync_failure_rolls_back_or_reports_unknown_state_for_approve_and_revoke(self) -> None:
+        """Round 4 High 2: fsync OSError must roll back cleanly (verified from fresh process) or report unknown state."""
+        def _probe_ledger_in_fresh_process(ledger_path: Path) -> dict:
+            script = (
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "from catos_lite.strategy_approval import StrategyApprovalLedger\n"
+                "lg = StrategyApprovalLedger(Path(sys.argv[2]))\n"
+                "recs, ok_recs = lg.load_records()\n"
+                "active, ok_active = lg.active_approvals()\n"
+                "print(json.dumps({'count': len(recs), 'chain_ok': ok_recs and ok_active, 'active_folders': sorted(active.keys())}))\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", script, str(REPO), str(ledger_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            approvals_path = root / "work" / "strategy-approvals" / "approvals.jsonl"
+            item = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+            approve_payload = {
+                "confirm_text": "核准策略",
+                "operator_note": "fsync-test",
+                "expected_source_sha256": item["source_sha256"],
+                "expected_manifest_sha256": item["manifest_sha256"],
+            }
+
+            # 2a. Approve fsync failure -> HTTP 500 AND fresh process sees NO effective approval
+            with mock.patch.object(strategy_approval.os, "fsync", side_effect=OSError("simulated fsync error")):
+                r_fail_app = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=approve_payload)
+            self.assertEqual(r_fail_app.status_code, 500, r_fail_app.text)
+            probe_a = _probe_ledger_in_fresh_process(approvals_path)
+            self.assertTrue(probe_a["chain_ok"], str(probe_a))
+            self.assertEqual(probe_a["count"], 0, f"Failed approve leaked record to disk: {probe_a}")
+            self.assertEqual(probe_a["active_folders"], [], f"Failed approve became active: {probe_a}")
+
+            # 2b. Normal approve succeeds, then revoke fsync failure -> HTTP 500 AND fresh process still sees active
+            r_ok = client.post("/api/portfolio/strategies/folder/example-sma-cross/approve", json=approve_payload)
+            self.assertEqual(r_ok.status_code, 200, r_ok.text)
+            aid = r_ok.json()["approval"]["approval_id"]
+
+            with mock.patch.object(strategy_approval.os, "fsync", side_effect=OSError("simulated fsync error")):
+                r_fail_rev = client.post(
+                    f"/api/portfolio/strategies/folder/{aid}/revoke",
+                    json={"confirm_text": "撤銷核准", "reason": "fsync-revoke"},
+                )
+            self.assertEqual(r_fail_rev.status_code, 500, r_fail_rev.text)
+            probe_b = _probe_ledger_in_fresh_process(approvals_path)
+            self.assertTrue(probe_b["chain_ok"], str(probe_b))
+            self.assertEqual(probe_b["count"], 1, f"Failed revoke leaked record to disk: {probe_b}")
+            self.assertEqual(probe_b["active_folders"], ["example-sma-cross"], f"Failed revoke took effect: {probe_b}")
+
+            # 2c. When rollback itself fails (cannot confirm disk reverted) -> explicitly report unknown state
+            orig_open = Path.open
+
+            class _BrokenTruncateWrapper:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return self._inner.__exit__(*args)
+
+                def truncate(self, *args, **kwargs):
+                    raise OSError("simulated truncate failure")
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+            def _wrapped_open(path_self, mode="r", *args, **kwargs):
+                fh = orig_open(path_self, mode, *args, **kwargs)
+                if path_self == approvals_path and any(ch in str(mode) for ch in ("a", "w", "+")):
+                    return _BrokenTruncateWrapper(fh)
+                return fh
+
+            with (
+                mock.patch.object(Path, "open", _wrapped_open),
+                mock.patch.object(strategy_approval.os, "fsync", side_effect=OSError("simulated fsync error")),
+            ):
+                r_uncertain = client.post(
+                    f"/api/portfolio/strategies/folder/{aid}/revoke",
+                    json={"confirm_text": "撤銷核准", "reason": "fsync-and-rollback-fail"},
+                )
+            self.assertEqual(r_uncertain.status_code, 500, r_uncertain.text)
+            detail = r_uncertain.json().get("detail", "")
+            self.assertIn("狀態未知，請重新整理確認", detail)
+            self.assertNotIn("已復原", detail)
+            self.assertNotIn("撤銷寫入失敗", detail)
+
+            # 2d. Same uncertain-state guarantee on approve when fsync AND rollback both fail
+            app2_path = root / "work2" / "strategy-approvals" / "approvals.jsonl"
+            app2 = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work2")
+            client2 = TestClient(app2)
+
+            def _wrapped_open2(path_self, mode="r", *args, **kwargs):
+                fh = orig_open(path_self, mode, *args, **kwargs)
+                if path_self == app2_path and any(ch in str(mode) for ch in ("a", "w", "+")):
+                    return _BrokenTruncateWrapper(fh)
+                return fh
+
+            with (
+                mock.patch.object(Path, "open", _wrapped_open2),
+                mock.patch.object(strategy_approval.os, "fsync", side_effect=OSError("simulated fsync error")),
+            ):
+                r_uncertain_app = client2.post(
+                    "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                    json=approve_payload,
+                )
+            self.assertEqual(r_uncertain_app.status_code, 500, r_uncertain_app.text)
+            detail_app = r_uncertain_app.json().get("detail", "")
+            self.assertIn("狀態未知，請重新整理確認", detail_app)
+            self.assertNotIn("已復原", detail_app)
+            self.assertNotIn("核准寫入失敗", detail_app)
+
+    def test_legacy_duplicate_approval_id_revoke_rejected_and_reapprove_issues_fresh_id(self) -> None:
+        """Round 4 #3: Legacy main-format ledger with reused approval_id refuses ambiguous revoke and allows re-approve."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _copy_strategy(root, "example-sma-cross")
+            app = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work")
+            client = TestClient(app)
+            approvals_path = root / "work" / "strategy-approvals" / "approvals.jsonl"
+            approvals_path.parent.mkdir(parents=True, exist_ok=True)
+            item = next(
+                x for x in client.get("/api/portfolio/extensions").json()["folder_strategies"]
+                if x["folder"] == "example-sma-cross"
+            )
+
+            # Construct exact origin/main format ledger where approve -> revoke -> approve happened in the same second
+            ts = "2026-12-25T12:00:00Z"
+            import hashlib
+
+            legacy_aid = hashlib.sha256(
+                f"example-sma-cross:{item['manifest_sha256']}:{item['source_sha256']}:{ts}".encode("utf-8")
+            ).hexdigest()[:32]
+            prev = "GENESIS"
+            entries = [
+                {
+                    "approval_id": legacy_aid,
+                    "action": "approve",
+                    "ts_utc": ts,
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "version": item["version"],
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "bars_compared": 20,
+                    "operator_note": "first",
+                },
+                {
+                    "approval_id": legacy_aid,
+                    "action": "revoke",
+                    "ts_utc": ts,
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "reason": "first-revoke",
+                },
+                {
+                    "approval_id": legacy_aid,
+                    "action": "approve",
+                    "ts_utc": ts,
+                    "folder": "example-sma-cross",
+                    "strategy_id": "example-sma-cross",
+                    "version": item["version"],
+                    "manifest_sha256": item["manifest_sha256"],
+                    "source_sha256": item["source_sha256"],
+                    "bars_compared": 20,
+                    "operator_note": "reapproved-same-second",
+                },
+            ]
+            for e in entries:
+                body = {**e, "prev_hash": prev}
+                rec = {**body, "record_hash": strategy_approval._record_hash(body)}
+                prev = rec["record_hash"]
+                with approvals_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+            ledger = StrategyApprovalLedger(approvals_path)
+            slot = FolderSlotSpec(
+                slot_id="folder:example-sma-cross@4h",
+                folder="example-sma-cross",
+                timeframe="4h",
+                quantity=D("1"),
+                require_approval=True,
+            )
+            self.assertTrue(folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok)
+
+            # 1. Replayed revoke on ambiguous legacy duplicate ID -> MUST be rejected (409) without revoking
+            r_ambig = client.post(
+                f"/api/portfolio/strategies/folder/{legacy_aid}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": "stale-replay"},
+            )
+            self.assertEqual(r_ambig.status_code, 409, r_ambig.text)
+            self.assertIn("重新核准", r_ambig.json().get("detail", ""))
+            self.assertTrue(
+                folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger).ok,
+                "Ambiguous legacy ID revoke must NOT revoke the re-approved strategy",
+            )
+
+            # 2. Re-approving same version replaces the ambiguous ID with a brand-new unique ID
+            r_fresh = client.post(
+                "/api/portfolio/strategies/folder/example-sma-cross/approve",
+                json={
+                    "confirm_text": "核准策略",
+                    "operator_note": "mint-unique-id",
+                    "expected_source_sha256": item["source_sha256"],
+                    "expected_manifest_sha256": item["manifest_sha256"],
+                },
+            )
+            self.assertEqual(r_fresh.status_code, 200, r_fresh.text)
+            fresh_aid = r_fresh.json()["approval"]["approval_id"]
+            self.assertNotEqual(fresh_aid, legacy_aid)
+
+            # 3. Revoking the fresh unique ID succeeds cleanly and invalidates slot
+            r_rev_new = client.post(
+                f"/api/portfolio/strategies/folder/{fresh_aid}/revoke",
+                json={"confirm_text": "撤銷核准", "reason": "clean-revoke"},
+            )
+            self.assertEqual(r_rev_new.status_code, 200, r_rev_new.text)
+            rep_after = folder_adapter.verify_folder_slot_integrity(root, slot, approval_ledger=ledger)
+            self.assertFalse(rep_after.ok)
+            self.assertEqual(rep_after.reason, "approval_missing_or_revoked")
+
 
 if __name__ == "__main__":
     unittest.main()
