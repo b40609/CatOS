@@ -72,6 +72,8 @@ class ReconcileOutcome:
     kill_switch_active: bool = False
     soft_latched: bool = False
     hard_latched: bool = False
+    soft_daily_loss_triggered: bool = False
+    live_equity_usdt: Decimal | None = None
     planned_orders: list[PlannedOrder] = field(default_factory=list)
     executed_orders: list[OrderResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
@@ -277,6 +279,7 @@ def reconcile_targets(
 
     with localcontext(ACCOUNTING_CTX):
         snap = broker.get_snapshot()
+        outcome.live_equity_usdt = snap.equity_usdt
 
         # 1. Check shared Kill-Switch, Taipei daily loss latches, and live cumulative health brake (F05)
         kill_active = is_kill_switch_engaged(config.kill_switch_path)
@@ -287,8 +290,10 @@ def reconcile_targets(
             if dd_pct >= config.hard_daily_loss_pct:
                 risk_state.hard_latched = True
                 risk_state.soft_latched = True
+                outcome.soft_daily_loss_triggered = True
             elif dd_pct >= config.soft_daily_loss_pct:
                 risk_state.soft_latched = True
+                outcome.soft_daily_loss_triggered = True
 
         if health_check is not None and health_check(snap.equity_usdt):
             risk_state.soft_latched = True

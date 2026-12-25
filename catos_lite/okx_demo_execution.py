@@ -551,19 +551,40 @@ def execute_demo_rebalance(
     )
     for o in outcome.executed_orders:
         store.record_order(o)
-    if outcome.hard_latched and not dry_run and not risk_persist["hard_latched"]:
-        # Equity crossed the hard line between the risk read and the reconcile: persist and lock as well.
-        store.kv_set("hard_latched", True)
-        store.kv_set("disaster_latched", True)
-        ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
-        _note_hard_ks(store, ks_note, ks_rid)
-        store.log_event(
-            "error",
-            "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
-            {"kill_switch": ks_note, "run_key": run_key},
-        )
+    was_hard = bool(risk_persist["hard_latched"])
+    if outcome.soft_daily_loss_triggered or outcome.hard_latched:
+        if not dry_run:
+            live_eq = outcome.live_equity_usdt if outcome.live_equity_usdt is not None else snap.equity_usdt
+            upd = store.get_or_update_risk_state(
+                live_eq, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+                hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
+            )
+            risk_persist["disaster_latched"] = bool(risk_persist["disaster_latched"] or upd["disaster_latched"] or outcome.soft_daily_loss_triggered)
+            risk_persist["hard_latched"] = bool(risk_persist["hard_latched"] or upd["hard_latched"] or outcome.hard_latched)
+            if outcome.hard_latched and not was_hard:
+                ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
+                _note_hard_ks(store, ks_note, ks_rid)
+                store.log_event(
+                    "error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
+                    {"kill_switch": ks_note, "run_key": run_key},
+                )
+        else:
+            risk_persist["disaster_latched"] = True
+            risk_persist["hard_latched"] = bool(risk_persist["hard_latched"] or outcome.hard_latched)
 
     snap_after = broker.get_snapshot() if not dry_run else snap
+    if not dry_run and getattr(snap_after, "equity_known", True):
+        post_risk = store.get_or_update_risk_state(
+            snap_after.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
+        )
+        risk_persist["disaster_latched"] = bool(risk_persist["disaster_latched"] or post_risk["disaster_latched"])
+        if post_risk["hard_latched"] and not risk_persist["hard_latched"]:
+            risk_persist["hard_latched"] = True
+            ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_after_reconcile")
+            _note_hard_ks(store, ks_note, ks_rid)
+            flatten_demo_account(broker, store, reason="hard_daily_loss_after_reconcile")
+            snap_after = broker.get_snapshot()
     # R2-B4: verify the result on the positions, not on the plan: a real run measures the engine's positions
     # as OKX shows them after the trades, a dry run the projection of its planned orders; both against this
     # run's cap. Whatever kept the book over it (frozen legs, isolation, min trade, rejects) is reported.
@@ -674,60 +695,42 @@ def execute_demo_rebalance(
             "error" if outcome.halted else "info",
             f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
             {
-                "run_key": run_key,
-                "signal_source": market_snap.get("source"),
+                "run_key": run_key, "signal_source": market_snap.get("source"),
                 "signal_as_of_utc": market_snap.get("as_of_utc"),
                 "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
                 "stress_reduce_only": stress_reduce_only,
                 "disaster_latched": risk_persist["disaster_latched"],
-                "halted": outcome.halted,
-                "halt_reason": outcome.halt_reason,
+                "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
+                "halted": outcome.halted, "halt_reason": outcome.halt_reason,
                 "equity_after": str(round(snap_after.equity_usdt, 2)),
             },
         )
     return {
-        "ok": not outcome.halted,
-        "dry_run": dry_run,
-        "run_key": run_key,
-        "signal_source": market_snap.get("source"),
-        "signal_as_of_utc": market_snap.get("as_of_utc"),
+        "ok": not outcome.halted, "dry_run": dry_run, "run_key": run_key,
+        "signal_source": market_snap.get("source"), "signal_as_of_utc": market_snap.get("as_of_utc"),
         "taipei_day": risk_persist["taipei_day"],
         "day_baseline_equity_usdt": str(round(risk_persist["day_baseline_equity"], 2)),
         "disaster_latched": risk_persist["disaster_latched"],
         "stress_scaled_factor": str(stress_scaled_factor) if stress_scaled_factor else None,
-        "stress_reduce_only": stress_reduce_only,
-        "stress_reject_reasons": stress_reject_reasons,
-        "halted": outcome.halted,
-        "halt_reason": outcome.halt_reason,
+        "stress_reduce_only": stress_reduce_only, "stress_reject_reasons": stress_reject_reasons,
+        "halted": outcome.halted, "halt_reason": outcome.halt_reason,
         "planned_orders": [
             {
-                "inst_id": p.inst_id,
-                "side": p.side,
-                "qty": _fmt_dec(round(p.qty, 8)),
-                "delta_usdt": str(round(p.delta_usdt, 2)),
-                "exec_mode": p.exec_mode,
-                "is_reduce": p.is_reduce,
-                "strategy_id": p.strategy_id,
-                "note": p.note,
+                "inst_id": p.inst_id, "side": p.side, "qty": _fmt_dec(round(p.qty, 8)),
+                "delta_usdt": str(round(p.delta_usdt, 2)), "exec_mode": p.exec_mode,
+                "is_reduce": p.is_reduce, "strategy_id": p.strategy_id, "note": p.note,
             }
             for p in outcome.planned_orders
         ],
         "executed_orders": [
             {
-                "cl_ord_id": o.cl_ord_id,
-                "inst_id": o.inst_id,
-                "side": o.side,
-                "order_type": o.order_type,
-                "filled_qty": str(o.filled_qty),
-                "avg_px": str(o.avg_fill_px),
-                "fee_usdt": str(o.fee_usdt),
-                "state": o.state,
-                "reason": o.reason,
+                "cl_ord_id": o.cl_ord_id, "inst_id": o.inst_id, "side": o.side, "order_type": o.order_type,
+                "filled_qty": str(o.filled_qty), "avg_px": str(o.avg_fill_px),
+                "fee_usdt": str(o.fee_usdt), "state": o.state, "reason": o.reason,
             }
             for o in outcome.executed_orders
         ],
-        "skipped": outcome.skipped,
-        "quant_notes": builder_notes + quant_notes,
+        "skipped": outcome.skipped, "quant_notes": builder_notes + quant_notes,
         "strategy_virtual_targets": {
             sid: {inst: str(v) for inst, v in legs.items() if v != ZERO} for sid, legs in ev.virtual_targets.items()
         },
@@ -736,15 +739,12 @@ def execute_demo_rebalance(
             iid: _fmt_dec(spec.lot_sz * spec.ct_val if spec.inst_type == "SWAP" else spec.lot_sz)
             for iid, spec in specs.items()
         },
-        "alerts": outcome.alerts,
-        "new_funding_bills": new_bills,
+        "alerts": outcome.alerts, "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
         "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
-        "kill_switch_engaged": bool(outcome.kill_switch_active),
-        "isolated_insts": sorted(isolated),
+        "kill_switch_engaged": bool(outcome.kill_switch_active), "isolated_insts": sorted(isolated),
         "position_adjustments": pf.get("position_adjustments"),
-        "short_cap": short_cap or None,
-        "alt_short_cap": alt_short_cap_info or None,
+        "short_cap": short_cap or None, "alt_short_cap": alt_short_cap_info or None,
         "health_red_latched": health_red_latched,
         "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
     }

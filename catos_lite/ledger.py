@@ -677,10 +677,24 @@ class LitePaperEngine:
                     continue
                 cur_ex_qty = ex_state.get(inst_id, {}).get("qty", ZERO)
                 per_strat_dq: dict[str, Decimal] = {}
+                eff_targets: dict[str, Decimal] = {}
                 tgt_ex_qty = ZERO
+                blocked_reversal = False
+                blocked_increase_any = False
                 for sid in STRATEGY_IDS:
                     cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
                     tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
+                    if block_increase:
+                        if cur_vq == ZERO and tgt_vq != ZERO:
+                            tgt_vq = ZERO
+                            blocked_increase_any = True
+                        elif (cur_vq > ZERO and tgt_vq < ZERO) or (cur_vq < ZERO and tgt_vq > ZERO):
+                            tgt_vq = ZERO
+                            blocked_reversal = True
+                        elif cur_vq != ZERO and abs(tgt_vq) > abs(cur_vq):
+                            tgt_vq = cur_vq
+                            blocked_increase_any = True
+                    eff_targets[sid] = tgt_vq
                     dq = _quant(tgt_vq - cur_vq)
                     if abs(dq) * px >= D("0.05"):
                         per_strat_dq[sid] = dq
@@ -690,11 +704,21 @@ class LitePaperEngine:
 
                 net_dq = _quant(tgt_ex_qty - cur_ex_qty)
                 if not per_strat_dq:
+                    if blocked_increase_any:
+                        skipped.append(f"{inst_id}:blocked_increase")
                     continue
 
+                if block_increase:
+                    net_reversed = (cur_ex_qty > ZERO and tgt_ex_qty < ZERO) or (cur_ex_qty < ZERO and tgt_ex_qty > ZERO)
+                    net_expanded = (cur_ex_qty == ZERO and tgt_ex_qty != ZERO) or net_reversed or abs(tgt_ex_qty) > abs(cur_ex_qty)
+                    if net_expanded:
+                        skipped.append(f"{inst_id}:blocked_increase")
+                        continue
+                    if blocked_reversal:
+                        skipped.append(f"{inst_id}:blocked_reversal_open")
+
                 is_zeroing_any = any(
-                    _quant(target_virtual.get(sid, {}).get(inst_id, ZERO)) == ZERO
-                    and v_state.get((sid, inst_id), {}).get("qty", ZERO) != ZERO
+                    eff_targets[sid] == ZERO and v_state.get((sid, inst_id), {}).get("qty", ZERO) != ZERO
                     for sid in per_strat_dq
                 )
                 if not is_zeroing_any and abs(net_dq) * px < cfg.min_trade_usdt:
@@ -712,20 +736,10 @@ class LitePaperEngine:
                     skipped.append(f"{inst_id}:within_rebalance_buffer")
                     continue
 
-                is_reduce_net = abs(tgt_ex_qty) < abs(cur_ex_qty) or (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
-                is_increase_net = abs(tgt_ex_qty) > abs(cur_ex_qty)
-                if block_increase and is_increase_net:
-                    reduced_dqs = {}
-                    for sid, dq in per_strat_dq.items():
-                        cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                        if abs(cur_vq + dq) < abs(cur_vq):
-                            reduced_dqs[sid] = dq
-                    if not reduced_dqs:
-                        skipped.append(f"{inst_id}:blocked_increase")
-                        continue
-                    per_strat_dq = reduced_dqs
-                    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
-                    is_reduce_net = True
+                is_reduce_net = (
+                    (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
+                    or (same_dir_ex and abs(tgt_ex_qty) < abs(cur_ex_qty))
+                )
 
                 is_swap = inst_id.endswith("-SWAP")
                 prio = (0 if is_swap else 1) if is_reduce_net else (2 if not is_swap else 3)
@@ -1072,9 +1086,13 @@ class LitePaperEngine:
                 baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
                 disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
                 if saved_day != today:
-                    self._kv_set(conn, "taipei_day", today)
-                    baseline = pools["total_equity"]
-                    self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
+                    if pools["total_equity"] > ZERO:
+                        self._kv_set(conn, "taipei_day", today)
+                        baseline = pools["total_equity"]
+                        r6 = round(baseline, 6)
+                        self._kv_set(conn, "day_baseline_equity", str(r6) if r6 == baseline else str(baseline))
+                    else:
+                        baseline = ZERO
 
                 # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
                 if baseline > ZERO:
@@ -1285,6 +1303,12 @@ class LitePaperEngine:
                     increases_net_syms.append(inst_id)
 
             if increases_net_syms:
+                if cfg.pause_new_entries or bool(self._kv_get(conn, "disaster_latched", False)):
+                    return {
+                        "ok": False,
+                        "message": f"目前為停止新增部位狀態，退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_net_syms)}）實倉淨額擴大，已攔截。",
+                        "reject_reasons": ["blocked_increase"],
+                    }
                 ev = evaluate_config_and_stress(
                     cfg,
                     snap,
