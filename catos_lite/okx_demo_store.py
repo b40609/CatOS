@@ -390,7 +390,7 @@ class DemoExecutionStore:
         self,
         current_equity_usdt: Decimal,
         *,
-        disaster_daily_loss_pct: Decimal = D("20.0"),  # noqa: B008
+        disaster_daily_loss_pct: Decimal = D("10.0"),  # noqa: B008
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Clear disaster latch WITHOUT resetting same-day baseline; refuse if same-day loss still >= threshold.

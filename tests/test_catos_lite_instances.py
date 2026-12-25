@@ -1187,7 +1187,8 @@ class InstanceApiTests(unittest.TestCase):
             self.assertIsNone(empty["day_dd_pct"])
             self.assertEqual(D(empty["fees_total_usdt"]), D("0"))
             self.assertEqual(empty["orders_total_count"], 0)
-            self.assertEqual(D(empty["disaster_daily_loss_pct"]), D("20"))
+            self.assertEqual(D(empty["disaster_daily_loss_pct"]), D("10"))
+            self.assertEqual(D(empty["hard_daily_loss_pct"]), D("15"))
 
             r = client.post("/api/portfolio/instances/donchian_ens_9/start", json={"alloc_pct": "40", "multiplier": "1"})
             self.assertTrue(r.json()["ok"], r.text)

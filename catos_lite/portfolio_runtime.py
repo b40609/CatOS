@@ -235,6 +235,13 @@ class PortfolioRuntime:
     def config(self):
         return self.ctx()["engine"].get_config()
 
+    def require_valid_config(self):
+        cfg = self.config()
+        errors = cfg.validate()
+        if errors:
+            raise DemoBrokerError("目前儲存的組合設定無效，已阻擋操作：" + "；".join(errors))
+        return cfg
+
     def peek_instances(self) -> dict[str, dict[str, Any]]:
         """Lock-free, write-free view of the strategy instances."""
         return peek_instances(self.demo_store, self.config())
@@ -294,8 +301,18 @@ class PortfolioRuntime:
         return out
 
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
-        """Caller holds the exec lock and has checked ``rev`` is current."""
+        """Caller holds the exec lock and has checked ``rev`` is current.
+
+        Daily-loss monitoring depends ONLY on ``validate_daily_loss_thresholds()`` so an invalid
+        non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
+        """
         cfg = self.config()
+        loss_errors = cfg.validate_daily_loss_thresholds()
+        if loss_errors:
+            raise DemoBrokerError(
+                "組合日損門檻無效，無法執行日損判斷（原始帳本已保留，請先修正日損門檻）：" + "；".join(loss_errors)
+            )
+        other_errors = [err for err in cfg.validate() if err not in loss_errors]
         # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
         # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
         eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
@@ -317,6 +334,9 @@ class PortfolioRuntime:
             if risk["hard_latched"]:
                 # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
                 view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        if other_errors:
+            view["config_warnings"] = list(other_errors)
+            view["new_exposure_blocked"] = True
         view["account_rev"] = rev + 1
         instances = load_instances(store, cfg)
         accrue_marks(instances, {k: D(v) for k, v in view["marks"].items()})
@@ -415,7 +435,7 @@ class PortfolioRuntime:
         otherwise nothing is traded or written and ``{"stale_request": True}`` comes back."""
         with self.exec_section(f"rebalance:{trigger}{':dry' if dry_run else ''}", wait=wait):
             store = self.demo_store
-            cfg = self.config()
+            cfg = self.require_valid_config()
             instances = load_instances(store, cfg)
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
