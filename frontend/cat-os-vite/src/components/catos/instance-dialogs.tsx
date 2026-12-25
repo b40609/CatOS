@@ -16,7 +16,7 @@ import {
 import { useShowcaseMode } from "@/adapters/showcase-mode";
 import { invalidateInstancesCache } from "@/state/instancesStore";
 import { toPlotNumber } from "@/lib/format";
-import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
+import { BUILDER_CODE_NOTICE, RISK_DISCLOSURE_LINES, RISK_DISCLOSURE_URL } from "@/lib/builder-code";
 import { cn } from "@/lib/utils";
 
 function fmtUsd(n: number, digits = 0): string {
@@ -170,7 +170,8 @@ export function EnableDialog({
   useEffect(() => {
     if (!open) setConfirming(false);
   }, [open]);
-  const blocked = (preview?.errors.length ?? 0) > 0 || !!preview?.spot_permission_missing;
+  const blocked = preview?.can_enable === false || (preview?.errors.length ?? 0) > 0 || !!preview?.spot_permission_missing;
+  const showEstimates = Boolean(preview && !blocked && preview.gross_usdt != null && preview.est_margin_usdt != null);
   const submit = async () => {
     setBusy(true);
     try {
@@ -242,33 +243,52 @@ export function EnableDialog({
               </Step>
             )}
           </div>
-          <aside className="space-y-3 border-t border-white/[0.07] bg-white/[0.015] px-5 py-4 md:border-l md:border-t-0">
+          <aside className="min-w-0 space-y-3 border-t border-white/[0.07] bg-white/[0.015] px-5 py-4 md:border-l md:border-t-0">
             <div className="text-t3 font-semibold text-foreground">預覽</div>
             <Row label="投入" value={preview ? `${fmtUsd(toPlotNumber(preview.capital_usdt))} U` : "—"} />
-            <Row label="估算持倉價值（USDT）" value={preview ? `${fmtUsd(toPlotNumber(preview.gross_usdt))} U` : "—"} />
-            <Row label="所需保證金" value={preview ? `${fmtUsd(toPlotNumber(preview.est_margin_usdt))} U` : "—"} />
+            {showEstimates && (
+              <>
+                <Row label="估算持倉價值（USDT）" value={`${fmtUsd(toPlotNumber(preview?.gross_usdt ?? "0"))} U`} />
+                <Row label="所需保證金" value={`${fmtUsd(toPlotNumber(preview?.est_margin_usdt ?? "0"))} U`} />
+              </>
+            )}
             <Row label="自動調倉" value={instance.meta?.schedule ?? "每天 08:05"} />
             {card && <Row label="歷史回測" value={`${card.return_4y ?? "—"} · 回撤 ${card.mdd ?? "—"}`} />}
-            <div>
-              <div className="mb-1 text-t2 text-muted-foreground">第一次會建立的部位</div>
-              <ul className="max-h-36 space-y-1 overflow-y-auto">
-                {(preview?.legs ?? []).length === 0 && <li className="text-t2 text-muted-foreground">目前訊號不持倉（空手）</li>}
-                {(preview?.legs ?? []).map((l) => (
-                  <li key={l.inst_id} className="flex justify-between text-t2">
-                    <span className={l.side === "long" ? "text-up" : "text-down"}>
-                      {coinOf(l.inst_id)} {l.side === "long" ? "多" : "空"}
-                    </span>
-                    <span className="font-mono text-foreground/85">{fmtUsd(Math.abs(toPlotNumber(l.notional_usdt)))} U</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {showEstimates && (
+              <div>
+                <div className="mb-1 text-t2 text-muted-foreground">第一次會建立的部位</div>
+                <ul className="max-h-36 space-y-1 overflow-y-auto">
+                  {(preview?.legs ?? []).length === 0 && <li className="text-t2 text-muted-foreground">目前訊號不持倉（空手）</li>}
+                  {(preview?.legs ?? []).map((l) => (
+                    <li key={l.inst_id} className="flex justify-between text-t2">
+                      <span className={l.side === "long" ? "text-up" : "text-down"}>
+                        {coinOf(l.inst_id)} {l.side === "long" ? "多" : "空"}
+                      </span>
+                      <span className="font-mono text-foreground/85">{fmtUsd(Math.abs(toPlotNumber(l.notional_usdt)))} U</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {preview?.errors.map((e) => (
-              <div key={e} className="rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-t2 text-bad">
+              <div key={e} className="whitespace-pre-wrap break-all rounded-lg border border-bad/30 bg-bad/10 px-2.5 py-1.5 text-t2 text-bad">
                 {e}
               </div>
             ))}
             {preview?.spot_permission_missing && <div className="rounded-lg border border-warn/30 bg-warn/10 px-2.5 py-1.5 text-t2 text-warn">模擬盤金鑰沒有現貨交易權限，開了現貨權限才能啟用收租。</div>}
+            <div className="space-y-1 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 py-2 text-t1 text-muted-foreground">
+              {RISK_DISCLOSURE_LINES.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+              <a
+                href={RISK_DISCLOSURE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block text-primary underline underline-offset-2 hover:opacity-85"
+              >
+                完整風險說明（docs/risk-disclosure.md）
+              </a>
+            </div>
             {!confirming ? (
               <button type="button" disabled={blocked || !preview} onClick={() => setConfirming(true)} className="h-10 w-full cursor-pointer rounded-full bg-primary text-t3 font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">
                 啟用

@@ -39,23 +39,33 @@ py -3 --version
 node --version
 ```
 
-```bash
+```powershell
 git clone https://github.com/b40609/CatOS.git
 cd CatOS
-start.bat
+.\start.bat
 ```
+
+（上述為 PowerShell 寫法；若使用傳統命令提示字元 CMD，可直接輸入 `start.bat`。）
 
 第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；我們實測約 7 分鐘，網路慢會更久，視窗會顯示每一步的進度，不要關掉它。之後只會啟動服務。在視窗按 Ctrl+C 停止。
 
-8770 被別的程式占用時，換一個埠：`start.bat -Port 8771`（下文的 8770 都換成你選的埠；這只能避開其他程式占用，一台電腦仍只能跑一份 CatOS）。
+8770 被別的程式占用時，換一個埠：`.\start.bat -Port 8771`（下文的 8770 都換成你選的埠；這只能避開其他程式占用，一台電腦仍只能跑一份 CatOS）。
 
-裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、目前的限制）見 `docs/selfhost-install.md`。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
+**啟用 OKX 模擬盤四大策略組合前，請先下載本機歷史行情**（只連 OKX 公開端點，不用金鑰）：
+
+```powershell
+.venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
+```
+
+沒有完整真實行情時，策略中心預覽不會顯示合成部位與保證金，也會擋下啟用。**下載完成後請關閉原本視窗並重新執行 `.\start.bat` 重新啟動 CatOS**，新下載的行情才會生效（本版不做行情熱重載）。
+
+裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、如何更新、目前的限制）見 [`docs/selfhost-install.md`](docs/selfhost-install.md)，已知限制與下一版待辦見 [`docs/known-issues.md`](docs/known-issues.md)。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
 
 開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
 
-### 開箱預設四大實證策略與全倉疊加組合（免金鑰即刻體驗）
+### 內建四大預設策略與全倉疊加組合（免金鑰即刻體驗）
 
-啟動 `start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）開箱即預設搭載經 4.92 年 OKX 真實歷史數據驗證的四大策略。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與最高 `5.0x` 的滑桿，OKX 模擬盤的每個策略最高 `3.0x`；倍率越高，回檔也越大）：
+啟動 `.\start.bat` 開啟 `http://127.0.0.1:8770/` 後，正統 CatOS 介面（系統總覽、策略中心、本機模擬、OKX 模擬盤、風控中心、回測與參數優化）內建四大預設策略（歷史回測不代表未來績效）。方向倍率預設 `1.0x`，要不要調高由你決定（「策略中心」有 `1.5x`、`2.0x`、`3.0x`、`4.0x` 檔位與最高 `5.0x` 的滑桿，OKX 模擬盤的每個策略最高 `3.0x`；倍率越高，回檔也越大）：
 
 - **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：新安裝預設關閉（`0%`，原 `10%` 留在全倉 USDT 現金池，可自行開啟疊加與 `Maker-Chase`、跳漲成對縮倉保護）。
 - **方向三核（共享全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
@@ -96,7 +106,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 ## v1 範圍
 
-這張表以 2026-11-04 驗收的單策略 v1 為主，後來補上了 OKX 模擬盤與研究的更新。四大策略組合不在表內，見上面的「開箱預設四大實證策略」。
+這張表以 2026-11-04 驗收的單策略 v1 為主，後來補上了 OKX 模擬盤與研究的更新。四大策略組合不在表內，見上面的「內建四大預設策略與全倉疊加組合」。
 
 | 項目 | v1 實況 |
 | --- | --- |
@@ -365,9 +375,28 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 - 門檻修改與單一 Bot re-arm 的 HTTP。
 - Kill-Switch 在本機模擬不平倉：觸發後所有 run 在下一根 K 線前停止、帳本鎖存，部位留在帳本。OKX 模擬盤會用市價單清倉。
 
+## 如何更新
+
+1. 先停止 CatOS（在啟動視窗按 `Ctrl+C`；若有安裝 Windows 工作排程，請先暫停）。
+2. 備份 `outputs\`（本機帳本與紀錄）與 `%USERPROFILE%\.catos\`（金鑰與核准紀錄；請勿放進專案資料夾或上傳）。
+3. 在專案資料夾拉取最新版並重新啟動：
+
+```powershell
+git pull
+.\start.bat
+```
+
+`.\start.bat` 會自動檢查 Python 套件與前端是否需要重建；啟動後建議再跑一次 `.venv\Scripts\python.exe -B tools\selfhost_doctor.py` 確認環境正常。
+
+## 如何回報問題
+
+- **一般問題與使用卡關**：先查看 [`docs/known-issues.md`](docs/known-issues.md)，再到 GitHub 開 Issue（可使用 Bug Report 範本），附上 CatOS 版本、`.venv\Scripts\python.exe -B tools\selfhost_doctor.py` 的輸出與重現步驟。**請勿在 Issue 貼上 API 金鑰、secret、passphrase 或含私密資料的檔案。**
+- **安全弱點或憑證相關問題**：請勿公開開 Issue，依 [`SECURITY.md`](SECURITY.md) 的方式回報。
+
 ## 文件索引
 
 - [`docs/risk-disclosure.md`](docs/risk-disclosure.md)：風險說明，使用前先讀。
+- [`docs/known-issues.md`](docs/known-issues.md)：已知問題、使用限制與下一版待辦。
 - [`docs/builder-code.md`](docs/builder-code.md)：Builder Code 與維護者分潤的揭露。
 - [`docs/using-ai-agents.md`](docs/using-ai-agents.md)：代理能做什麼、什麼要先問你、怎麼放寬。
 - [`CHANGELOG.md`](CHANGELOG.md)、[`docs/release-plan.md`](docs/release-plan.md)：更新紀錄，以及版本與發布方案（草案）。

@@ -4,7 +4,7 @@ import type { PortfolioFlattenResult } from "@/adapters/core-portfolio-adapter";
 const PRESET_NAMES: Record<string, string> = {
   demo_first_1x: "預設 1.0x",
   demo_step_1_5x: "第二級 1.5x",
-  steady: "穩健複利 2.0x",
+  steady: "進階 2.0x",
   recommended: "高倍率 3.0x",
   aggressive: "極限進取 4.0x",
 };

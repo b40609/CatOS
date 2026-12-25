@@ -55,10 +55,30 @@ test('沒平乾淨時講出剩下的部位、保留的對沖現貨與未確認�
   assert.match(describeFlattenResult({ ok: false, halt_reason: 'UNKNOWN_STATE' }).message, /UNKNOWN_STATE/);
 });
 
-test('預設檔位名稱對得上倍率，沒有把 1.0x 顯示成 3.0x', async () => {
+test('預設檔位名稱對得上倍率，沒有把 1.0x 顯示成 3.0x，且不含誇大詞', async () => {
   const { portfolioPresetName } = await load();
   assert.match(portfolioPresetName('demo_first_1x'), /1\.0x/);
   assert.match(portfolioPresetName('demo_step_1_5x'), /1\.5x/);
+  assert.equal(portfolioPresetName('steady'), '進階 2.0x');
+  assert.doesNotMatch(portfolioPresetName('steady'), /穩健複利/);
   assert.match(portfolioPresetName('recommended'), /3\.0x/);
   assert.equal(portfolioPresetName('something_else'), '自訂配置');
+});
+
+test('風險說明與面板文案不含誇大詞，且提供 docs/risk-disclosure.md 連結與資料來源標示', async () => {
+  const { RISK_DISCLOSURE_LINES, RISK_DISCLOSURE_URL } = await server.ssrLoadModule('/src/lib/builder-code.ts');
+  assert.equal(RISK_DISCLOSURE_LINES.length, 2);
+  assert.match(RISK_DISCLOSURE_URL, /docs\/risk-disclosure\.md$/);
+
+  const panels = await fs.readFile(path.join(frontend, 'src/components/catos/core-portfolio-panels.tsx'), 'utf8');
+  for (const banned of ['四大實證策略', '4.92 年真實數據驗證', '4.92 年 OKX 真實歷史驗證', '不會自動調倉', '與真實資金費資料']) {
+    assert.ok(!panels.includes(banned), `不應保留誇大或不符文案：${banned}`);
+  }
+  assert.ok(panels.includes('btRes.data_source_label'), '回測結果應顯示資料來源');
+  assert.ok(panels.includes('optRes.data_source_label'), '參數優化結果應顯示資料來源');
+
+  const dialogs = await fs.readFile(path.join(frontend, 'src/components/catos/instance-dialogs.tsx'), 'utf8');
+  assert.ok(dialogs.includes('RISK_DISCLOSURE_LINES'));
+  assert.ok(dialogs.includes('RISK_DISCLOSURE_URL'));
+  assert.ok(dialogs.includes('preview?.can_enable === false'));
 });

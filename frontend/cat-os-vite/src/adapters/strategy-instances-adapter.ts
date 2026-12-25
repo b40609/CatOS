@@ -167,9 +167,12 @@ export interface InstancePreview {
   equity_source: string;
   capital_usdt: string;
   legs: Array<{ inst_id: string; notional_usdt: string; side: "long" | "short" }>;
-  gross_usdt: string;
-  est_margin_usdt: string;
+  gross_usdt: string | null;
+  est_margin_usdt: string | null;
   signal_as_of_utc: string | null;
+  data_source?: string | null;
+  data_source_label?: string | null;
+  can_enable?: boolean;
   errors: string[];
   spot_permission_missing: boolean;
   alloc_used_by_others_pct: string;
