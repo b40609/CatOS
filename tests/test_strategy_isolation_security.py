@@ -2199,6 +2199,11 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             # 2c. When rollback itself fails (cannot confirm disk reverted) -> explicitly report unknown state
             orig_open = Path.open
 
+            # Equivalent spelling to exercise path normalization on every runner.
+            alias = root / "work" / ".."
+            approvals_path = alias / "work" / "strategy-approvals" / "approvals.jsonl"
+            broken_truncate = mock.Mock(side_effect=OSError("simulated truncate failure"))
+
             class _BrokenTruncateWrapper:
                 def __init__(self, inner):
                     self._inner = inner
@@ -2210,14 +2215,14 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                     return self._inner.__exit__(*args)
 
                 def truncate(self, *args, **kwargs):
-                    raise OSError("simulated truncate failure")
+                    broken_truncate()
 
                 def __getattr__(self, name):
                     return getattr(self._inner, name)
 
             def _wrapped_open(path_self, mode="r", *args, **kwargs):
                 fh = orig_open(path_self, mode, *args, **kwargs)
-                if path_self == approvals_path and any(ch in str(mode) for ch in ("a", "w", "+")):
+                if path_self.resolve() == approvals_path.resolve() and any(ch in str(mode) for ch in ("a", "w", "+")):
                     return _BrokenTruncateWrapper(fh)
                 return fh
 
@@ -2229,6 +2234,8 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                     f"/api/portfolio/strategies/folder/{aid}/revoke",
                     json={"confirm_text": "撤銷核准", "reason": "fsync-and-rollback-fail"},
                 )
+            broken_truncate.assert_called_once_with()
+            broken_truncate.reset_mock()
             self.assertEqual(r_uncertain.status_code, 500, r_uncertain.text)
             detail = r_uncertain.json().get("detail", "")
             self.assertIn("狀態未知，請重新整理確認", detail)
@@ -2236,13 +2243,13 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
             self.assertNotIn("撤銷寫入失敗", detail)
 
             # 2d. Same uncertain-state guarantee on approve when fsync AND rollback both fail
-            app2_path = root / "work2" / "strategy-approvals" / "approvals.jsonl"
+            app2_path = alias / "work2" / "strategy-approvals" / "approvals.jsonl"
             app2 = create_lite_app(project_root=root, data_dir=self.archive, work_dir=root / "work2")
             client2 = TestClient(app2)
 
             def _wrapped_open2(path_self, mode="r", *args, **kwargs):
                 fh = orig_open(path_self, mode, *args, **kwargs)
-                if path_self == app2_path and any(ch in str(mode) for ch in ("a", "w", "+")):
+                if path_self.resolve() == app2_path.resolve() and any(ch in str(mode) for ch in ("a", "w", "+")):
                     return _BrokenTruncateWrapper(fh)
                 return fh
 
@@ -2254,6 +2261,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
                     "/api/portfolio/strategies/folder/example-sma-cross/approve",
                     json=approve_payload,
                 )
+            broken_truncate.assert_called_once_with()
             self.assertEqual(r_uncertain_app.status_code, 500, r_uncertain_app.text)
             detail_app = r_uncertain_app.json().get("detail", "")
             self.assertIn("狀態未知，請重新整理確認", detail_app)
