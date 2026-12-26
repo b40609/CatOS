@@ -65,6 +65,14 @@ class OrderResult:
     state: str  # "FILLED" | "PARTIAL" | "CANCELED" | "REJECTED" | "UNKNOWN"
     tag: str = CATOS_ORDER_TAG
     reason: str = ""
+    # Cumulative base deducted on spot buys. Execution and chase still use gross filled_qty.
+    spot_buy_fee: Decimal = ZERO
+
+    def merge_fill(self, gross: Decimal = ZERO, fee: Decimal = ZERO) -> tuple[Decimal, Decimal]:
+        """Repeated order snapshots are cumulative. An older/UNKNOWN answer cannot undo a known fee."""
+        if self.filled_qty < gross:
+            return gross, fee
+        return self.filled_qty, max(fee, self.spot_buy_fee)
 
 
 @dataclass(frozen=True)

@@ -471,13 +471,17 @@ class LocalSimControlService:
 
     @staticmethod
     def _kill_signature():
-        try:
-            info = kill_switch.kill_switch_path().stat()
-        except FileNotFoundError:
-            return None
-        except OSError:
-            return "unavailable"
-        return (info.st_size, info.st_mtime_ns)
+        def stamp(path):
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                return None
+            except OSError:
+                return "unavailable"
+            return (info.st_size, info.st_mtime_ns)
+
+        path = kill_switch.kill_switch_path()
+        return stamp(path), stamp(kill_switch.lock_path(path))
 
     def kill_switch(self):
         value = kill_switch.status()

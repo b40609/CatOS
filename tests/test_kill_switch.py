@@ -8,6 +8,8 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -190,6 +192,41 @@ class RecordFileTests(IsolatedSwitch):
             results = list(pool.map(lambda rid: ks.engage(reason="並行", actor="http", request_id=rid), ids))
         self.assertEqual(sum(appended for _, appended in results), 1)
         self.assertEqual(len(ks.read_records()), 1)
+        self.assertEqual(ks.lock_path(self.path).stat().st_size, 33)
+
+    def test_legacy_lock_upgrades_on_engage_and_restart_detects_lost_tail(self):
+        ks.engage(reason="old", actor="cli")
+        ks.clear(reason="old clear", actor="cli", confirm="解除")
+        sidecar = ks.lock_path(self.path)
+        sidecar.write_bytes(b"0")
+        self.assertEqual(ks.require_clear(), 2)
+        before = self.path.read_bytes()
+        watch = ks.Watch()
+        ks.engage(reason="new", actor="demo-bot")
+        self.path.write_bytes(before)
+        self.assertEqual(watch.check(), "kill-switch-unreadable")
+        child = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "from catos import kill_switch as ks; print(ks.status()['engaged'], ks.status()['error'])"],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30, check=True,
+        )
+        self.assertEqual(child.stdout.strip(), "True kill_switch_last_engage_mismatch")
+
+    def test_interrupted_write_after_anchor_and_damaged_sidecar_block_start(self):
+        ks.engage(reason="first", actor="cli")
+        ks.clear(reason="old clear", actor="cli", confirm="解除")
+        before = self.path.read_bytes()
+        with patch.object(ks.os, "fsync", side_effect=OSError("disk error")), self.assertRaises(OSError):
+            ks.engage(reason="second", actor="http")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(ks.status()["error"], "kill_switch_last_engage_mismatch")
+        sidecar = ks.lock_path(self.path)
+        sidecar.write_bytes(sidecar.read_bytes()[:-1])
+        with self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_anchor_invalid"):
+            ks.require_clear()
+        sidecar.unlink()
+        with self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_anchor_unavailable"):
+            ks.Watch()
 
 
 class WatchTests(IsolatedSwitch):
@@ -227,14 +264,18 @@ class WatchTests(IsolatedSwitch):
         for index in range(2):
             ks.engage(reason=f"e{index}", actor="cli")
             ks.clear(reason=f"c{index}", actor="cli", confirm="解除")
+            if index == 0:
+                first_lock = ks.lock_path(self.path).read_bytes()
         snapshot_four = self.path.read_bytes()
         watch = ks.Watch()
         self.assertEqual(watch.max_count, 4)
         self.assertIsNone(watch.check())
         ks.engage(reason="e2", actor="http")
         lines = self.path.read_bytes().split(b"\n")[:-1]
-        # Drop the trailing engage plus the second engage/clear pair so static status() looks clear.
+        # First drop records alone, then roll the sidecar back too to isolate Watch memory.
         self.path.write_bytes(b"\n".join(lines[:2]) + b"\n")
+        self.assertEqual(ks.status()["error"], "kill_switch_last_engage_mismatch")
+        ks.lock_path(self.path).write_bytes(first_lock)
         self.assertFalse(ks.status()["engaged"])
         self.assertEqual(watch.check(), "kill-switch-unreadable")
         self.assertEqual(watch.error, "kill_switch_records_truncated")
@@ -272,6 +313,7 @@ class WatchTests(IsolatedSwitch):
         watch_engaged = ks.Watch(self.path)
         before = watch_engaged._stat()
         shutil.copy2(backup_engaged, self.path)
+        shutil.copy2(ks.lock_path(backup_engaged), ks.lock_path(self.path))
         self.assertEqual(before, watch_engaged._stat())
         self.assertTrue(ks.status(self.path)["engaged"])
         self.assertEqual((watch_engaged.check(), watch_engaged.check()), ("kill-switch-unreadable",) * 2)
@@ -279,6 +321,7 @@ class WatchTests(IsolatedSwitch):
 
         # Case 2: overwritten with valid same-length clear chain of identical size & timestamps.
         shutil.copy2(backup_clear, self.path)
+        shutil.copy2(ks.lock_path(backup_clear), ks.lock_path(self.path))
         os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns))
         watch_clear = ks.Watch(self.path)
         before_clear = watch_clear._stat()
@@ -287,6 +330,7 @@ class WatchTests(IsolatedSwitch):
         self.assertEqual(alt_clear.stat().st_size, self.path.stat().st_size)
         os.utime(alt_clear, ns=(st.st_atime_ns, st.st_mtime_ns))
         shutil.copy2(alt_clear, self.path)
+        shutil.copy2(ks.lock_path(alt_clear), ks.lock_path(self.path))
         self.assertEqual(before_clear, watch_clear._stat())
         self.assertFalse(ks.status(self.path)["engaged"])
         self.assertEqual((watch_clear.check(), watch_clear.check()), ("kill-switch-unreadable",) * 2)
@@ -394,6 +438,17 @@ class ControlPlaneKillTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.service.close()
+
+    async def test_poll_reports_anchor_change_even_when_log_is_unchanged(self):
+        await self.service.engage_kill(REQ_A, "first")
+        await self.service.clear_kill(REQ_B, "checked", "解除")
+        before = self.service.state()
+        sidecar = ks.lock_path(ks.kill_switch_path())
+        sidecar.write_bytes(sidecar.read_bytes() + b"f" * 32)
+        after = self.service.state(since_version=before["version"])
+        self.assertFalse(after["unchanged"])
+        self.assertTrue(after["kill_switch"]["engaged"])
+        self.assertEqual(after["kill_switch"]["error"], "kill_switch_last_engage_mismatch")
 
     async def test_engage_refuses_new_runs_and_stops_a_running_one_before_its_next_bar(self):
         run = await self.service.start(REQ_A, control.TEMPLATE)

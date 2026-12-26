@@ -24,6 +24,19 @@ from .okx_demo_types import (
 )
 
 
+# Keep exchange-reported gross fills intact. Read the separate exact coin fee in the same snapshot.
+_ORDER_FILL_SQL = """
+    SELECT o.rowid, o.cl_ord_id, o.ts_utc, o.inst_id, o.side, o.filled_qty, o.avg_px, o.fee_usdt,
+           f.v AS spot_buy_fee
+    FROM demo_orders o LEFT JOIN demo_kv f ON f.k = 'spot_buy_fee:' || o.cl_ord_id
+"""
+
+
+def _fill(row: sqlite3.Row) -> tuple[Decimal, Decimal]:
+    fee = row["spot_buy_fee"]
+    return D(row["filled_qty"] or "0"), D(json.loads(fee)) if fee is not None else ZERO
+
+
 class DemoExecutionStore:
     """Isolated SQLite WAL audit ledger for OKX Demo executions, Taipei daily risk state & funding bills."""
 
@@ -501,13 +514,14 @@ class DemoExecutionStore:
         """Exact net base-asset ownership computed from this engine's own filled orders."""
         with localcontext(ACCOUNTING_CTX):
             with self._connect() as conn:
-                rows = conn.execute("SELECT inst_id, side, filled_qty FROM demo_orders").fetchall()
+                rows = conn.execute(_ORDER_FILL_SQL).fetchall()
                 adj = conn.execute(
                     "SELECT inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
                 ).fetchall()
             net: dict[str, Decimal] = {}
             for r in rows:
-                fq = D(str(r["filled_qty"] or "0"))
+                gross, fee = _fill(r)
+                fq = gross - fee
                 if fq <= ZERO:
                     continue
                 iid = str(r["inst_id"])
@@ -535,11 +549,9 @@ class DemoExecutionStore:
             events: list[tuple[int, int, str, Decimal]] = []
             now_ms = int(datetime.now(UTC).timestamp() * 1000)
             with self._connect() as conn:
-                order_rows: dict[str, tuple[int, int, str, str, Decimal]] = {}
+                order_rows: dict[str, tuple[int, int, str, str, tuple[Decimal, Decimal]]] = {}
                 max_rowid = 0
-                for r in conn.execute(
-                    "SELECT cl_ord_id, rowid, ts_utc, inst_id, side, filled_qty FROM demo_orders"
-                ).fetchall():
+                for r in conn.execute(_ORDER_FILL_SQL):
                     rid = int(r["rowid"])
                     max_rowid = max(max_rowid, rid)
                     try:
@@ -551,19 +563,20 @@ class DemoExecutionStore:
                         rid,
                         str(r["inst_id"]),
                         str(r["side"]),
-                        D(str(r["filled_qty"] or "0")),
+                        _fill(r),
                     )
                 if projected_orders:
                     for res in projected_orders:
                         cid = res.cl_ord_id
                         if cid in order_rows:
                             ms, rid, iid, side, prev_fq = order_rows[cid]
-                            eff_fq = max(prev_fq, res.filled_qty)
+                            eff_fq = res.merge_fill(*prev_fq)
                             order_rows[cid] = (ms, rid, iid or res.inst_id, side or res.side, eff_fq)
                         else:
                             max_rowid += 1
-                            order_rows[cid] = (now_ms, max_rowid, res.inst_id, res.side, res.filled_qty)
-                for ms, rid, iid, side, fq in order_rows.values():
+                            order_rows[cid] = (now_ms, max_rowid, res.inst_id, res.side, res.merge_fill())
+                for ms, rid, iid, side, (gross, fee) in order_rows.values():
+                    fq = gross - fee
                     if fq <= ZERO:
                         continue
                     events.append((ms, rid, iid, fq if side.lower() == "buy" else -fq))
@@ -621,25 +634,25 @@ class DemoExecutionStore:
         Mirrors ``record_order`` (a known fill never regresses) so a dry run can project resolved orders of
         ours into its ownership view without writing ``demo_orders``."""
         delta: dict[str, Decimal] = {}
-        prev_by_id: dict[str, tuple[Decimal, str, str]] = {}
+        prev_by_id: dict[str, tuple[tuple[Decimal, Decimal], str, str]] = {}
         with localcontext(ACCOUNTING_CTX), self._connect() as conn:
             for res in results:
                 if res.cl_ord_id not in prev_by_id:
                     row = conn.execute(
-                        "SELECT filled_qty, side, inst_id FROM demo_orders WHERE cl_ord_id = ?", (res.cl_ord_id,)
+                        _ORDER_FILL_SQL + " WHERE o.cl_ord_id = ?", (res.cl_ord_id,)
                     ).fetchone()
                     prev_by_id[res.cl_ord_id] = (
-                        (D(str(row["filled_qty"] or "0")), str(row["side"] or ""), str(row["inst_id"] or ""))
+                        (_fill(row), str(row["side"] or ""), str(row["inst_id"] or ""))
                         if row is not None
-                        else (ZERO, "", "")
+                        else ((ZERO, ZERO), "", "")
                     )
                 prev, side, iid = prev_by_id[res.cl_ord_id]
-                eff = max(prev, res.filled_qty)
-                inc = eff - prev
+                eff = res.merge_fill(*prev)
+                inc = (eff[0] - eff[1]) - (prev[0] - prev[1])
                 side = (side or res.side or "").lower()
                 iid = iid or res.inst_id
                 prev_by_id[res.cl_ord_id] = (eff, side, iid)
-                if inc <= ZERO or side not in ("buy", "sell") or not iid:
+                if inc == ZERO or side not in ("buy", "sell") or not iid:
                     continue
                 delta[iid] = delta.get(iid, ZERO) + (inc if side == "buy" else -inc)
         return {k: v for k, v in delta.items() if v != ZERO}
@@ -672,21 +685,25 @@ class DemoExecutionStore:
         """Idempotently record order result while NEVER regressing known filled_qty down on ambiguous UNKNOWN updates."""
         ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         with localcontext(ACCOUNTING_CTX), self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute(
-                "SELECT filled_qty, avg_px, fee_usdt, state FROM demo_orders WHERE cl_ord_id = ?",
+                _ORDER_FILL_SQL + " WHERE o.cl_ord_id = ?",
                 (order.cl_ord_id,),
             ).fetchone()
-            eff_filled = order.filled_qty
+            prev_filled, prev_coin_fee = _fill(existing) if existing is not None else (ZERO, ZERO)
+            eff_filled, coin_fee = order.merge_fill(prev_filled, prev_coin_fee)
+            if coin_fee != prev_coin_fee:
+                conn.execute(
+                    "INSERT INTO demo_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                    ("spot_buy_fee:" + order.cl_ord_id, json.dumps(str(coin_fee))),
+                )
             eff_avg_px = order.avg_fill_px
             eff_fee = order.fee_usdt
-            if existing is not None:
-                prev_filled = D(str(existing["filled_qty"] or "0"))
-                if prev_filled > eff_filled:
-                    eff_filled = prev_filled
-                    if eff_avg_px <= ZERO:
-                        eff_avg_px = D(str(existing["avg_px"] or "0"))
-                    if eff_fee <= ZERO:
-                        eff_fee = D(str(existing["fee_usdt"] or "0"))
+            if existing is not None and (prev_filled > order.filled_qty or prev_coin_fee > order.spot_buy_fee):
+                if eff_avg_px <= ZERO:
+                    eff_avg_px = D(str(existing["avg_px"] or "0"))
+                if eff_fee <= ZERO:
+                    eff_fee = D(str(existing["fee_usdt"] or "0"))
             conn.execute(
                 """
                 INSERT INTO demo_orders

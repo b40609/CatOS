@@ -33,6 +33,7 @@ from .okx_demo_types import (
     _taipei_today,
     align_carry_pair_orders,
     resolve_main_bot_accounts_dir,
+    spot_buy_fee,
 )
 from .reconciler import is_kill_switch_engaged
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS
@@ -386,6 +387,7 @@ def _resolve_not_found_order(
                 return OrderResult(
                     cid, iid, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
                     reason="confirmed_by_fills",
+                    spot_buy_fee=spot_buy_fee(spec, fill_side, mine),
                 )
             if age_s < min_age_s:
                 return None
@@ -402,6 +404,7 @@ def _resolve_not_found_order(
                 round(fee_usdt, 6),
                 "CANCELED",
                 reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
+                spot_buy_fee=spot_buy_fee(spec, fill_side, mine),
             )
     except (DemoBrokerError, ValueError):
         return None

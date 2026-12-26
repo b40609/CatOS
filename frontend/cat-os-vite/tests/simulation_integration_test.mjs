@@ -341,6 +341,17 @@ try {
     const leaked = locksAfter.filter(name => !locksBefore.has(name));
     assert.deepEqual(leaked, [], `integration test leaked lock files into ~/.catos/local-simulation-locks: ${leaked.join(', ')}`);
   });
+  await check('lost final engage blocks start and explains the mismatch on the risk page', async () => {
+    const switchFile = path.join(evidence, 'kill-switch.jsonl');
+    const cleared = await fs.readFile(switchFile);
+    await adapter.engageKill('tail loss fixture');
+    await fs.writeFile(switchFile, cleared);
+    await assert.rejects(adapter.startBot('sim-control-sma'),
+      (e) => e.status === 409 && e.detail === 'kill_switch_unreadable');
+    const risk = await page('/risk', 'risk-lost-engage');
+    assert.ok(risk.text.includes('Kill-Switch 已觸發') && risk.text.includes('可能遺失了停機指令'));
+    assert.ok(risk.text.includes('確認是否已平倉') && risk.text.includes('勿刪檔解鎖'));
+  });
   if (interactionFailure) throw interactionFailure;
   await fs.writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed, backendLog, ports: [backendPort, vitePort] }, null, 2));
   console.log(`Evidence: ${evidence}`);

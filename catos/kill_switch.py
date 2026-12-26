@@ -25,19 +25,11 @@ each of them reads; it is not a ledger. Each Bot's ledger keeps its own latch
   or truncating back to an earlier clear record still stops it.
   A file with damaged content cannot be appended to (that would hide the
   evidence); it already reads as engaged and stops every run.
-- Known limitations (2026-12-10 CatOS-C2 decision (b)+(c)):
-  1. There is no external anchor across process restarts: a fresh ``read_records`` /
-     ``status`` / ``Watch`` after all processes restart has no memory of whole
-     trailing lines deleted while offline if the remaining prefix still ends on a
-     valid ``clear`` record.
-  2. Within a single ``Watch.check()`` interval, an ``engage`` appended and
-     immediately deleted whole-line before the next ``check()`` leaves the file
-     byte-identical to the last observed ``clear`` chain head (or, on a fresh
-     install with no prior records, removing both the newly created JSONL and
-     ``.lock`` sidecar leaves both absent) and cannot be detected in-memory.
-  Like strategy approvals, this file is a local procedural guard rather than a
-  hostile-tamper security boundary; an external anchor will be evaluated before
-  live trading.
+- Before appending an engage, persist its record_id after the lock byte in
+  the existing sidecar. This detects loss of whole trailing records even
+  after restart. Legacy one-byte locks gain this check on the next engage.
+  Restoring or deleting BOTH files together can still roll back history.
+  This is a procedural guard, not a hostile-tamper security boundary.
 
 ``CATOS_KILL_SWITCH`` overrides the path for isolated tests and self-tests.
 """
@@ -155,6 +147,24 @@ def lock_path(path):
     return Path(str(path) + ".lock")
 
 
+def _check_last_engage(path, records):
+    # Byte 0 is locked on Windows. Read only the last fixed-width id, even under the writer lock.
+    try:
+        with lock_path(path).open("rb", buffering=0) as stream:
+            size = stream.seek(0, os.SEEK_END)
+            if size == 1:  # legacy lock
+                return
+            if size < 33 or (size - 1) % 32:
+                raise KillSwitchError("kill_switch_anchor_invalid")
+            stream.seek(size - 32)
+            expected = stream.read(32)
+    except OSError:
+        raise KillSwitchError("kill_switch_anchor_unavailable") from None
+    last_engage = records[-1] if records[-1]["action"] == "engage" else records[-2]
+    if expected != last_engage["record_id"].encode("ascii"):
+        raise KillSwitchError("kill_switch_last_engage_mismatch")
+
+
 def read_records(path=None, *, for_engage=False):
     """Every record in order; any doubt about the file raises (fail closed).
 
@@ -200,6 +210,7 @@ def read_records(path=None, *, for_engage=False):
             raise KillSwitchError("kill_switch_record_limit")
         engaged = record["action"] == "engage"
         prev = _sha256(line + b"\n")
+    _check_last_engage(path, records)
     return records
 
 
@@ -230,14 +241,12 @@ class _FileLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_symlink():
+            raise KillSwitchError("kill_switch_anchor_invalid")
         stream = self.path.open("a+b")
         deadline = time.monotonic() + 5
         while True:
             try:
-                stream.seek(0, 2)
-                if stream.tell() == 0:
-                    stream.write(b"0")
-                    stream.flush()
                 stream.seek(0)
                 if os.name == "nt":
                     import msvcrt
@@ -251,6 +260,13 @@ class _FileLock:
                     stream.close()
                     raise KillSwitchError("kill_switch_file_busy") from None
                 time.sleep(0.05)
+        try:
+            if stream.seek(0, os.SEEK_END) == 0:
+                stream.write(b"0")
+                stream.flush()
+        except OSError:
+            stream.close()
+            raise
         self.stream = stream
         return self
 
@@ -266,13 +282,18 @@ class _FileLock:
             self.stream.close()
 
 
-def _append(path, action, actor, reason, request_id, records):
+def _append(path, action, actor, reason, request_id, records, lock):
     prev = _sha256(path.read_bytes().split(b"\n")[-2] + b"\n") if records else GENESIS
     record = {"schema": SCHEMA, "schema_version": SCHEMA_VERSION, "prev_sha256": prev, "action": action,
               "actor": actor, "reason": reason, "request_id": request_id,
               "created_at": datetime.now(UTC).isoformat()}
     record["record_id"] = _record_id(record)
     _check(record, prev, bool(records) and records[-1]["action"] == "engage")
+    if action == "engage":
+        # Fail closed even if the process stops between these two writes.
+        lock.stream.write(record["record_id"].encode("ascii"))
+        lock.stream.flush()
+        os.fsync(lock.stream.fileno())
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as stream:
         stream.write(canonical(record).encode("utf-8") + b"\n")
@@ -307,14 +328,14 @@ def engage(*, reason, actor, request_id=None, path=None):
     """Returns (record, appended). Already engaged: the active record, nothing appended."""
     _validate_command(actor, reason, request_id)
     path = kill_switch_path() if path is None else Path(path)
-    with _FileLock(path):
+    with _FileLock(path) as lock:
         records = read_records(path, for_engage=True)
         replay = _replayed(records, request_id, "engage")
         if replay is not None:
             return replay, False
         if records and records[-1]["action"] == "engage":
             return records[-1], False
-        return _append(path, "engage", actor, reason, request_id, records), True
+        return _append(path, "engage", actor, reason, request_id, records, lock), True
 
 
 def clear(*, reason, actor, confirm, request_id=None, path=None, runs_active=lambda: False):
@@ -329,7 +350,7 @@ def clear(*, reason, actor, confirm, request_id=None, path=None, runs_active=lam
     # sidecar (that would turn the next read into kill_switch_file_missing).
     if not read_records(path):
         raise KillSwitchError("kill_switch_not_engaged")
-    with _FileLock(path):
+    with _FileLock(path) as lock:
         records = read_records(path)
         replay = _replayed(records, request_id, "clear")
         if replay is not None:
@@ -338,7 +359,7 @@ def clear(*, reason, actor, confirm, request_id=None, path=None, runs_active=lam
             raise KillSwitchError("kill_switch_not_engaged")
         if runs_active():
             raise KillSwitchError("simulation_run_active")
-        return _append(path, "clear", actor, reason, request_id, records)
+        return _append(path, "clear", actor, reason, request_id, records, lock)
 
 
 def require_clear(path=None):
@@ -365,12 +386,8 @@ class Watch:
     detection; a run started on a fresh install still sees an
     engaged-then-deleted file because the ``.lock`` sidecar stays).
 
-    Known limitations (procedural guard, external anchor deferred to pre-live):
-    no external memory across process restarts, and an engage written and
-    deleted whole-line within a single ``check()`` interval before being
-    observed leaves the file identical to the prior clear state (including a
-    fresh install where both newly created JSONL and ``.lock`` sidecar are
-    removed before the next ``check()``).
+    A paired rollback of both files before any Watch observes the newer
+    chain is indistinguishable from an unchanged switch.
     """
 
     def __init__(self, path=None):

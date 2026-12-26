@@ -30,6 +30,9 @@ const ERROR_TEXT: Record<string, string> = {
   kill_switch_chain_broken: "紀錄檔內容被改過，不能寫入；已視同觸發，所有 run 會停",
   kill_switch_file_unavailable: "讀不到紀錄檔；已視同觸發，所有 run 會停",
   kill_switch_file_busy: "紀錄檔正被其他程式寫入，請再按一次",
+  kill_switch_last_engage_mismatch: "最近一次觸發與備查紀錄不符，總開關可能遺失了停機指令",
+  kill_switch_anchor_invalid: "總開關的備查紀錄不完整",
+  kill_switch_anchor_unavailable: "讀不到總開關的備查紀錄",
 };
 
 function actorLabel(actor: string): string {
@@ -122,8 +125,10 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
         </p>
       ) : kill?.error ? (
         <p className="text-amber-400">
-          紀錄檔有問題，視同已觸發：{kill.error}。所有 run 會停下、新 run 無法啟動。紀錄檔不見或變空時可以再按 Kill 重寫觸發紀錄；內容損毀時不能寫入，但已視同觸發。
-          要檢查的是 outputs/controls/kill-switch.jsonl 與旁邊的 .lock 檔；只有你本人確認後同時刪除這兩個檔，才會回到全新狀態。
+          {ERROR_TEXT[kill.error] ?? kill.error}。系統視同已觸發，禁止啟動新 run。請核對模擬盤的部位和掛單，確認是否已平倉。
+          請保留 outputs/controls/kill-switch.jsonl 和旁邊的 .lock 檔供核對，勿刪檔解鎖。
+          {(kill.error === "kill_switch_file_missing" || kill.error === "kill_switch_file_empty") &&
+            "紀錄檔遺失或變空時，可以再按 Kill 寫入新的觸發紀錄。"}
         </p>
       ) : engaged && last ? (
         <p className="text-muted-foreground">
