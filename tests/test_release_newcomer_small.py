@@ -493,6 +493,50 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
                     self.assertEqual(len(sender.requests), 0)
                     self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
 
+    def test_long_archive_over_1000_days_mid_funding_gap_blocked(self):
+        """Regression for R3 blocker: >1,000-day archive missing 1 day of funding earlier than the last 500 days
+        must be blocked in both embedded and external modes with 0 OKX requests."""
+        for sched_mode in ("embedded", "external"):
+            with self.subTest(scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str:
+                td = Path(td_str)
+                archive = _build_complete_archive(td / "archive", days=1100, bnb_funding_skip_head_days=7)
+                # Drop 1 full day (3 rows) at day index 350 (~750 days before tail, outside last 500 days)
+                fp = archive / "BNB-USDT-SWAP" / "funding_full.csv"
+                lines = fp.read_text(encoding="utf-8").splitlines()
+                hdr, body = lines[0], lines[1:]
+                drop_at = (350 - 7) * 3
+                fp.write_text("\n".join([hdr, *body[:drop_at], *body[drop_at + 3:]]) + "\n", encoding="utf-8")
+
+                sender = FakeOkxDemoSender(equity_usdt="10000")
+                app, client = _make_app(td, data_dir=archive, sender=sender, scheduler_mode=sched_mode)
+                self.assertEqual(app.state.portfolio_scheduler_mode, sched_mode)
+                self.assertEqual(client.get("/api/portfolio/instances").json()["scheduler_mode"], sched_mode)
+
+                prev = client.post("/api/portfolio/instances/core_tsmom_1d/preview", json={"alloc_pct": "20", "multiplier": "1"})
+                self.assertEqual(prev.status_code, 200, prev.text)
+                self.assertFalse(prev.json()["can_enable"], prev.text)
+                self.assertEqual(prev.json()["legs"], [])
+                self.assertIsNone(prev.json()["gross_usdt"])
+
+                st = client.post("/api/portfolio/instances/core_tsmom_1d/start", json={"alloc_pct": "20", "multiplier": "1"})
+                self.assertEqual(st.status_code, 422, st.text)
+                self.assertEqual(len(sender.requests), 0)
+                detail = client.get("/api/portfolio/instances/core_tsmom_1d").json()["instance"]
+                self.assertEqual(detail["state"], "stopped")
+                self.assertFalse(detail["pending_run"])
+
+                store = DemoExecutionStore(td / "work")
+                self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                instances = load_instances(store, LitePortfolioConfig())
+                instances["core_tsmom_1d"]["state"] = "paused"
+                instances["core_tsmom_1d"]["pending_run"] = False
+                save_instances(store, instances)
+
+                res = client.post("/api/portfolio/instances/core_tsmom_1d/resume")
+                self.assertEqual(res.status_code, 422, res.text)
+                self.assertEqual(len(sender.requests), 0)
+                self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+
     def test_archive_all_lagged_3_days_with_jitter_and_bnb_listing_still_allows_activation(self):
         """When all 13 files lag together by 3 days (plus ms funding jitter & early BNB listing gap),
         activation gate must pass so normal online backfill + freshness rules handle it."""
@@ -736,6 +780,7 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
         self.assertIn("先**備份", known)
         self.assertNotIn("本金數字按鈕", known)
         self.assertNotIn("重置本金", install)
+        self.assertIn("開頭最多 7 天", known)
         self.assertIn("SECURITY.md", issue_tpl)
         self.assertIn("金鑰", issue_tpl)
 

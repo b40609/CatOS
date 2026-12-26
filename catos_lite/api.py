@@ -58,7 +58,6 @@ from .tail_guard import ALT_SHORT_ENTRIES_KV, TAIL_GUARD_STATUS_KV
 from .ledger import DAY_MS, MarketSeriesStore
 from . import okx_demo_broker as _odb
 from .okx_demo_broker import (
-    MAX_SIGNAL_LOOKBACK_DAYS,
     MIN_CONTIGUOUS_SIGNAL_DAYS,
     DemoBrokerError,
     HttpSender,
@@ -123,21 +122,20 @@ def _csv_funding_days(path: Path) -> set[int]:
     return days
 
 
-def _funding_ok(fdays: set[int], common_start: int, window: list[int]) -> bool:
+def _funding_ok(fdays: set[int], common: list[int]) -> bool:
     if not fdays:
         return False
     first_f = min(fdays)
-    if first_f > common_start + MAX_LISTING_FUNDING_HEAD_GAP_DAYS * DAY_MS or window[-1] not in fdays:
+    if first_f > common[0] + MAX_LISTING_FUNDING_HEAD_GAP_DAYS * DAY_MS or common[-1] not in fdays:
         return False
-    return all(d in fdays for d in window if d >= first_f)
+    return all(d in fdays for d in common if d >= first_f)
 
 
 def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
     common = market_store.common_days
     if len(common) < MIN_CONTIGUOUS_SIGNAL_DAYS:
         return [f"共同交易日不足 {MIN_CONTIGUOUS_SIGNAL_DAYS} 天"]
-    window = common[-min(len(common), MAX_SIGNAL_LOOKBACK_DAYS):]
-    if any(b - a != DAY_MS for a, b in itertools.pairwise(window)):
+    if any(b - a != DAY_MS for a, b in itertools.pairwise(common)):
         return ["共同交易日存在缺日"]
     root, problems, last_days = market_store.data_dir, [], {}
     for sym in (*ALL_10_SWAPS, *(f"{c}-USDT" for c in CARRY_3_COINS)):
@@ -147,7 +145,7 @@ def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
             days = {b.open_time_ms for b in (market_store.daily_bars.get(sym) or [])}
         else:
             days = set((market_store.spot_closes.get(sym) or {}).keys())
-        if len(days) < MIN_CONTIGUOUS_SIGNAL_DAYS or not all(d in days for d in window):
+        if len(days) < MIN_CONTIGUOUS_SIGNAL_DAYS or not all(d in days for d in common):
             problems.append(f"{sym} K 線不完整")
         else:
             last_days[sym] = max(days)
@@ -157,14 +155,14 @@ def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
                 if root is not None
                 else set((market_store.daily_funding_by_coin.get(sym.split("-")[0]) or {}).keys())
             )
-            if not _funding_ok(fdays, common[0], window):
+            if not _funding_ok(fdays, common):
                 problems.append(f"{sym} 資金費不完整")
     if last_days:
         latest = max(last_days.values())
         lagged = [s for s, d in last_days.items() if d != latest]
         if lagged:
             problems.append(f"{'、'.join(lagged[:3])} 最後交易日不一致")
-        elif latest != window[-1]:
+        elif latest != common[-1]:
             problems.append("各標的最後交易日與共同交易日不一致")
     return problems
 
