@@ -19,11 +19,17 @@ import argparse
 from dataclasses import asdict, fields, replace
 from decimal import Decimal, localcontext
 import hashlib
+import hmac
 import json
+import os
 from pathlib import Path
+import secrets
 import sqlite3
+import subprocess
+import sys
+import threading
 
-from catos import research, research_catalog
+from catos import research, research_catalog, strategy_folder
 from catos.research_catalog import json_text
 
 D = Decimal
@@ -31,6 +37,9 @@ NOTICE = ("一致性通過只證明部署路徑執行了和研究相同的決策
           "不含資金費、保證金與強平，也不證明策略會獲利。")
 ACCOUNT_FIELDS = tuple(f.name for f in fields(research.AccountView))
 MAX_LISTED = 20
+_REPLAY_WORKER_STDOUT_LIMIT = 32 * 1024 * 1024
+_REPLAY_WORKER_STDERR_LIMIT = 65536
+_REPLAY_WORKER_TIMEOUT_SECONDS = max(60, research_catalog.TIMEOUT_SECONDS)
 
 
 def _read_json(path):
@@ -108,33 +117,270 @@ def _merge(fills, inputs, timeframe_ms, contract, config):
     return merged
 
 
-def research_run(profile, contract, bars):
-    """The baseline backtest (funding and margin off) with every on_bar target recorded."""
-    strategy_id = profile["strategy_id"]
+def _verify_disk_hashes(strategy_id, expected_source_sha256, expected_manifest_sha256,
+                        expected_version=None, expected_entry=None):
+    """Verify current strategy files on disk still match the replay's pinned hashes."""
     spec = research_catalog.strategy_spec(strategy_id)
-    strategy_class = research_catalog.verified_strategy_class(spec)  # artifact_hash_mismatch on any edit
-    source_hash = spec.sha256
-    targets = {}
+    artifact = research_catalog.load_strategy_manifest(spec)
+    manifest_sha = research_catalog.file_hash(spec.manifest)
+    if (artifact["sha256"], manifest_sha) != (expected_source_sha256, expected_manifest_sha256):
+        raise ValueError("strategy_source_changed_since_replay")
+    if expected_version and artifact.get("version") != expected_version:
+        raise ValueError("strategy_source_changed_since_replay")
+    if expected_entry and artifact.get("entry") != expected_entry:
+        raise ValueError("strategy_source_changed_since_replay")
 
-    class Recorded(research.Strategy):
-        def __init__(self):
-            self.inner = research_catalog.construct(spec, strategy_class, profile["parameters"], D(profile["quantity"]))
 
-        def update_indicators(self, bar):
-            return self.inner.update_indicators(bar)
+def _run_replay_worker(envelope):
+    """Run hash-bound replay baseline in an isolated `-B -s -X utf8` child research_worker process."""
+    protocol_token = secrets.token_hex(32)
+    wire_envelope = dict(envelope)
+    wire_envelope["protocol_token"] = protocol_token
 
-        @property
-        def ready(self):
-            return self.inner.ready
+    # Scrubbed env: only OS bootstrap + strategy home override; zero credentials/user env.
+    environment = {
+        key: os.environ[key]
+        for key in ("SystemRoot", "WINDIR", strategy_folder.HOME_ENV)
+        if key in os.environ
+    }
+    environment["PYTHONUTF8"] = "1"
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
 
-        def on_bar(self, bar, account):
-            target = self.inner.on_bar(bar, account)
-            targets[bar.open_time_ms] = target
-            return target
+    process = subprocess.Popen(
+        [sys.executable, "-B", "-s", "-X", "utf8", "-m", "catos.research_worker", "--replay-consistency"],
+        cwd=research_catalog.ROOT,
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    chunks = {"stdout": bytearray(), "stderr": bytearray()}
+    overflow = threading.Event()
 
-    config = research.BacktestConfig(contract, profile["timeframe_ms"], D(profile["initial_balance"]),
-                                     D(profile["fee_rate"]), D(profile["slippage_bps"]), ())
-    result = research.backtest(strategy=Recorded, candles=bars, config=config, warmup_bars=profile["warmup_bars"])
+    def drain(stream, name, limit):
+        while True:
+            block = stream.read(8192)
+            if not block:
+                return
+            room = limit - len(chunks[name])
+            if room > 0:
+                chunks[name].extend(block[:room])
+            if len(block) > room:
+                overflow.set()
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                return
+
+    readers = []
+    timed_out = False
+    try:
+        for stream, name, limit in (
+            (process.stdout, "stdout", _REPLAY_WORKER_STDOUT_LIMIT),
+            (process.stderr, "stderr", _REPLAY_WORKER_STDERR_LIMIT),
+        ):
+            reader = threading.Thread(target=drain, args=(stream, name, limit), daemon=True)
+            reader.start()
+            readers.append(reader)
+        try:
+            process.stdin.write(json_text(wire_envelope).encode("utf-8"))
+            process.stdin.flush()
+        except OSError:
+            pass
+        finally:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=_REPLAY_WORKER_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            process.kill()
+            process.wait()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        for reader in readers:
+            reader.join(timeout=2.0)
+        process.stdout.close()
+        process.stderr.close()
+
+    if timed_out:
+        raise RuntimeError("replay_consistency_worker_timeout")
+    if overflow.is_set():
+        raise RuntimeError("replay_consistency_worker_output_limit")
+    if process.returncode:
+        err_tail = bytes(chunks["stderr"]).decode("utf-8", errors="replace").strip().splitlines()
+        detail = err_tail[-1][:512] if err_tail else f"exit code {process.returncode}"
+        raise RuntimeError(f"replay_consistency_worker_failed: {detail}")
+
+    reply = json.loads(bytes(chunks["stdout"]).decode("utf-8"))
+    if not isinstance(reply, dict):
+        raise RuntimeError("replay_consistency_worker_protocol_error")
+    got_token = reply.get("protocol_token")
+    if not isinstance(got_token, str) or not hmac.compare_digest(got_token, protocol_token):
+        raise RuntimeError("replay_consistency_worker_token_mismatch")
+    if "error" in reply:
+        err_msg = str(reply["error"])
+        if "strategy_source_changed_since_replay" in err_msg:
+            raise ValueError("strategy_source_changed_since_replay")
+        if "dataset_changed_since_replay" in err_msg:
+            raise ValueError("dataset_changed_since_replay")
+        if err_msg.startswith("ValueError: "):
+            raise ValueError(err_msg[len("ValueError: "):])
+        raise RuntimeError(f"replay_consistency_worker_error: {err_msg}")
+    payload = reply.get("payload")
+    if not isinstance(payload, dict):
+        raise RuntimeError("replay_consistency_worker_protocol_error")
+    return payload
+
+
+def _research_run_isolated(
+    profile,
+    contract,
+    bars,
+    *,
+    expected_source_sha256,
+    expected_manifest_sha256,
+    expected_version=None,
+    expected_entry=None,
+    published_dataset_id=None,
+    published_dataset_provenance=None,
+):
+    """Execute the hash-bound baseline (and optional published backtest) in an isolated child worker."""
+    if not expected_source_sha256 or not expected_manifest_sha256:
+        raise ValueError("expected_hashes_required")
+    envelope = {
+        "kind": "replay_consistency",
+        "profile": profile,
+        "expected": {
+            "source_sha256": expected_source_sha256,
+            "manifest_sha256": expected_manifest_sha256,
+            "version": expected_version,
+            "entry": expected_entry,
+        },
+        "contract": {
+            "inst_id": contract.inst_id,
+            "base_per_contract": str(contract.base_per_contract),
+            "tick_size": str(contract.tick_size),
+            "lot_size": str(contract.lot_size),
+            "min_size": str(contract.min_size),
+        },
+        "bars": [
+            [b.open_time_ms, str(b.open), str(b.high), str(b.low), str(b.close), bool(b.closed)]
+            for b in bars
+        ],
+        "published_dataset_id": published_dataset_id,
+        "published_dataset_provenance": published_dataset_provenance,
+    }
+    payload = _run_replay_worker(envelope)
+    if (payload.get("source_sha256"), payload.get("manifest_sha256")) != (
+        expected_source_sha256, expected_manifest_sha256
+    ):
+        raise ValueError("strategy_source_changed_since_replay")
+    # Post-execution parent-side TOCTOU check on disk hashes.
+    _verify_disk_hashes(
+        profile["strategy_id"],
+        expected_source_sha256,
+        expected_manifest_sha256,
+        expected_version,
+        expected_entry,
+    )
+
+    config = research.BacktestConfig(
+        contract,
+        int(profile["timeframe_ms"]),
+        D(str(profile["initial_balance"])),
+        D(str(profile["fee_rate"])),
+        D(str(profile["slippage_bps"])),
+        (),
+    )
+    trades = tuple(
+        research.Trade(
+            time_ms=int(t["time_ms"]),
+            decision_time_ms=int(t["decision_time_ms"]),
+            quantity=D(t["quantity"]),
+            price=D(t["price"]),
+            fee=D(t["fee"]),
+            realized_pnl=D(t["realized_pnl"]),
+            position_after=D(t["position_after"]),
+        )
+        for t in payload["trades"]
+    )
+    equity_curve = tuple(
+        research.AccountView(
+            time_ms=int(v["time_ms"]),
+            position=D(v["position"]),
+            average_entry=D(v["average_entry"]),
+            balance=D(v["balance"]),
+            realized_pnl=D(v["realized_pnl"]),
+            unrealized_pnl=D(v["unrealized_pnl"]),
+            equity=D(v["equity"]),
+            fees=D(v["fees"]),
+            funding_paid=D(v["funding_paid"]),
+        )
+        for v in payload["equity_curve"]
+    )
+    p = payload["performance"]
+    performance = research.Performance(
+        initial_equity=D(p["initial_equity"]),
+        final_equity=D(p["final_equity"]),
+        net_pnl=D(p["net_pnl"]),
+        return_pct=D(p["return_pct"]),
+        realized_pnl=D(p["realized_pnl"]),
+        unrealized_pnl=D(p["unrealized_pnl"]),
+        fees=D(p["fees"]),
+        funding_paid=D(p["funding_paid"]),
+        max_drawdown_pct=D(p["max_drawdown_pct"]),
+        trade_count=int(p["trade_count"]),
+        liquidation_cost=D(p["liquidation_cost"]),
+    )
+    pi = payload.get("pending_intent")
+    pending_intent = (
+        None
+        if pi is None
+        else research.Intent(decision_time_ms=int(pi["decision_time_ms"]), target_position=D(pi["target_position"]))
+    )
+    result = research.BacktestResult(
+        config=config,
+        warmup_bars=int(payload["warmup_bars"]),
+        evaluation_start_ms=int(payload["evaluation_start_ms"]),
+        evaluation_end_ms=int(payload["evaluation_end_ms"]),
+        trades=trades,
+        funding=(),
+        equity_curve=equity_curve,
+        performance=performance,
+        pending_intent=pending_intent,
+        assumptions=tuple(payload.get("assumptions") or ()),
+    )
+    targets = {int(k): (None if v is None else D(v)) for k, v in payload["targets"].items()}
+    return result, targets, expected_source_sha256, payload.get("published_research")
+
+
+def research_run(
+    profile,
+    contract,
+    bars,
+    *,
+    expected_source_sha256,
+    expected_manifest_sha256,
+    expected_version=None,
+    expected_entry=None,
+):
+    """The hash-bound baseline backtest (funding and margin off) executed in an isolated worker."""
+    result, targets, source_hash, _ = _research_run_isolated(
+        profile,
+        contract,
+        bars,
+        expected_source_sha256=expected_source_sha256,
+        expected_manifest_sha256=expected_manifest_sha256,
+        expected_version=expected_version,
+        expected_entry=expected_entry,
+    )
     return result, targets, source_hash
 
 
@@ -147,7 +393,8 @@ def _view(view):
     return {k: (v if k == "time_ms" else _text(v)) for k, v in asdict(view).items()}
 
 
-def compare_run(run_dir, bars, contract, *, published=None):
+def compare_run(run_dir, bars, contract, *, published=None, published_dataset_id=None,
+                published_dataset_provenance=None):
     """Compare one replay directory against the research baseline on ``bars``; returns the report dict."""
     run_dir = Path(run_dir)
     manifest = _read_json(run_dir / "manifest.json")
@@ -158,15 +405,24 @@ def compare_run(run_dir, bars, contract, *, published=None):
             or bars[-1].open_time_ms != manifest["last_open_ms"]):
         raise ValueError("bars_do_not_match_replay_manifest")
     record = manifest["approval_record"]
-    spec = research_catalog.strategy_spec(profile["strategy_id"])
-    artifact = research_catalog.load_strategy_manifest(spec)
-    if (artifact["sha256"], research_catalog.file_hash(spec.manifest)) != (record["source_sha256"],
-                                                                           record["manifest_sha256"]):
-        # A strategies/ folder can be edited after its replay; comparing against another
-        # version would mislabel the report or blame the Bot (acceptance D3, 2026-11-17).
-        raise ValueError("strategy_source_changed_since_replay")
+    expected_source = record["source_sha256"]
+    expected_manifest = record["manifest_sha256"]
+    expected_version = record.get("version") or profile.get("version")
+    expected_entry = record.get("entry")
+    # Pre-check before launching the isolated worker (acceptance D3, 2026-11-17).
+    _verify_disk_hashes(profile["strategy_id"], expected_source, expected_manifest, expected_version, expected_entry)
     inputs, intents, fills, orders = ledger_facts(run_dir / manifest["database"])
-    result, research_targets, source_hash = research_run(profile, contract, bars)
+    result, research_targets, source_hash, published_result = _research_run_isolated(
+        profile,
+        contract,
+        bars,
+        expected_source_sha256=expected_source,
+        expected_manifest_sha256=expected_manifest,
+        expected_version=expected_version,
+        expected_entry=expected_entry,
+        published_dataset_id=published_dataset_id,
+        published_dataset_provenance=published_dataset_provenance,
+    )
     config = result.config
     checks = {}
     mismatches = {}
@@ -266,7 +522,9 @@ def compare_run(run_dir, bars, contract, *, published=None):
         tool_sha256=research_catalog.files_hash(("catos/replay_consistency.py", "catos/research.py")),
         fill_digest=hashlib.sha256(json_text(bot_rows).encode()).hexdigest(),
     )
-    if published is not None:
+    if published_result is not None:
+        report["published_research"] = published_result
+    elif published is not None:
         report["published_research"] = published(result)
     return report
 
@@ -285,34 +543,21 @@ def compare(run_dir):
     if manifest["dataset"] is None:
         raise ValueError("replay_without_dataset")
     dataset = research_catalog.resolve_dataset(manifest["dataset"]["id"])
-    if dataset.provenance() != manifest["dataset"]:
+    provenance = dataset.provenance()
+    if provenance != manifest["dataset"]:
         raise ValueError("dataset_changed_since_replay")
     config = research.BacktestConfig(dataset.contract, profile["timeframe_ms"], D(profile["initial_balance"]),
                                      D(profile["fee_rate"]), D(profile["slippage_bps"]), ())
-    bars, full_config = research_catalog.load_dataset_bars(dataset.dataset_id, config)
+    bars, _ = research_catalog.load_dataset_bars(dataset.dataset_id, config)
     bars = bars[:manifest["bars"]]
 
-    def published(baseline):
-        """The backtest as published (dataset funding and the margin model on); the difference is reported."""
-        full = research.backtest(strategy=lambda: _strategy(profile), candles=bars,
-                                 config=full_config, warmup_bars=profile["warmup_bars"])
-        same_fills = [(t.time_ms, t.quantity, t.price, t.fee) for t in full.trades] == [
-            (t.time_ms, t.quantity, t.price, t.fee) for t in baseline.trades]
-        with localcontext(research._CONTEXT):
-            difference = full.performance.final_equity - baseline.performance.final_equity
-        return dict(final_equity=str(full.performance.final_equity), net_pnl=str(full.performance.net_pnl),
-                    funding_paid=str(full.performance.funding_paid),
-                    final_equity_minus_baseline=str(difference), same_fills_as_baseline=same_fills,
-                    liquidation=full.liquidation is not None, margin_rejections=full.margin_rejection_count,
-                    margin_model=dataset.margin_summary()["enabled"], funding=dataset.funding_summary())
-
-    return compare_run(run_dir, bars, dataset.contract, published=published)
-
-
-def _strategy(profile):
-    spec = research_catalog.strategy_spec(profile["strategy_id"])
-    strategy_class = research_catalog.verified_strategy_class(spec)
-    return research_catalog.construct(spec, strategy_class, profile["parameters"], D(profile["quantity"]))
+    return compare_run(
+        run_dir,
+        bars,
+        dataset.contract,
+        published_dataset_id=dataset.dataset_id,
+        published_dataset_provenance=provenance,
+    )
 
 
 def compare_repeat(run_a, run_b):

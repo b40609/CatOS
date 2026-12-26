@@ -567,6 +567,33 @@ export interface PortfolioFlattenResult {
   unresolved_orders?: string[];
 }
 
+export function folderVerifyCacheKey(
+  folder: string,
+  sourceSha256: string | null | undefined,
+  manifestSha256: string | null | undefined,
+): string {
+  const src = (sourceSha256 ?? "").trim().toLowerCase();
+  const man = (manifestSha256 ?? "").trim().toLowerCase();
+  if (!folder || src.length !== 64 || man.length !== 64) {
+    return "";
+  }
+  return `${folder}:${src}:${man}`;
+}
+
+export function pruneFolderVerifyCache<T>(
+  cache: Record<string, T>,
+  folder: string,
+): Record<string, T> {
+  const prefix = `${folder}:`;
+  const next: Record<string, T> = {};
+  for (const [k, v] of Object.entries(cache)) {
+    if (!k.startsWith(prefix)) {
+      next[k] = v;
+    }
+  }
+  return next;
+}
+
 export const corePortfolioApi = {
   overview: (signal?: AbortSignal) =>
     requestPortfolioJson<CorePortfolioOverview>(`${BASE}/overview`, { signal }),
@@ -665,17 +692,35 @@ export const corePortfolioApi = {
         body: JSON.stringify({}),
       },
     ),
-  approveFolderStrategy: (folder: string, confirm_text: string, operator_note = "") =>
+  approveFolderStrategy: (
+    folder: string,
+    confirm_text: string,
+    operator_note: string,
+    expected_source_sha256: string,
+    expected_manifest_sha256: string,
+  ) =>
     requestPortfolioJson<{
       ok: boolean;
       approval: Record<string, unknown>;
       folder_strategies: FolderStrategyItem[];
+      folder_strategies_refreshed?: boolean;
+      scan_warning?: string;
     }>(`${BASE}/strategies/folder/${encodeURIComponent(folder)}/approve`, {
       method: "POST",
-      body: JSON.stringify({ confirm_text, operator_note }),
+      body: JSON.stringify({
+        confirm_text,
+        operator_note,
+        expected_source_sha256,
+        expected_manifest_sha256,
+      }),
     }),
   revokeFolderStrategy: (approval_id: string, confirm_text: string, reason = "operator_ui_revoke") =>
-    requestPortfolioJson<{ ok: boolean; folder_strategies: FolderStrategyItem[] }>(
+    requestPortfolioJson<{
+      ok: boolean;
+      folder_strategies: FolderStrategyItem[];
+      folder_strategies_refreshed?: boolean;
+      scan_warning?: string;
+    }>(
       `${BASE}/strategies/folder/${encodeURIComponent(approval_id)}/revoke`,
       {
         method: "POST",

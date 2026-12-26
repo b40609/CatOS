@@ -11,7 +11,6 @@ Provides:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager
@@ -81,7 +80,16 @@ from .portfolio_runtime import (
 from .process_lock import ExecLockBusy
 from .shadow_follow import ShadowFollowEngine, WEAK_GATE_POLICY
 from .folder_adapter import AUTHORIZED_10_SWAPS, MAX_LOOKBACK_BARS, TIMEFRAME_MS
-from .strategy_approval import StrategyApprovalLedger, verify_folder_strategy
+from .strategy_approval import (
+    ApprovalAmbiguousIdError,
+    ApprovalPersistenceUncertainError,
+    ApprovalSupersededError,
+    StrategyApprovalLedger,
+    _ast_static_audit,
+    _build_default_params,
+    inspect_strategy_folder,
+    verify_folder_strategy,
+)
 
 D = Decimal
 ZERO = D("0")
@@ -268,6 +276,8 @@ class OptimizeRequest(BaseModel):
 class StrategyApproveRequest(BaseModel):
     confirm_text: str = Field(default="")
     operator_note: str = Field(default="")
+    expected_source_sha256: str = Field(default="")
+    expected_manifest_sha256: str = Field(default="")
 
 
 class StrategyRevokeRequest(BaseModel):
@@ -345,11 +355,15 @@ def _guard_local_origin(request: Request) -> None:
             raise HTTPException(status_code=403, detail="cross_origin_forbidden")
 
 
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
+
+
 def scan_folder_strategies(
     project_root: Path,
     approval_ledger: StrategyApprovalLedger | None = None,
 ) -> list[dict[str, Any]]:
-    """Read-only scan of strategies/<id>/ folder with manifest, SHA256 & approval match check."""
+    """Bounded, symlink-safe read-only scan of strategies/<id>/ with full 64-hex SHA-256 & approval match."""
     strat_dir = project_root / "strategies"
     if not strat_dir.is_dir():
         return []
@@ -361,85 +375,73 @@ def scan_folder_strategies(
     for sub in sorted(strat_dir.iterdir()):
         if not sub.is_dir() or sub.name.startswith(".") or sub.name.startswith("_"):
             continue
-        manifest_path = sub / "strategy.json"
-        if not manifest_path.is_file():
-            manifest_path = sub / "manifest.json"
-        if not manifest_path.is_file():
-            items.append(
-                {
-                    "folder": sub.name,
-                    "strategy_id": sub.name,
-                    "version": "—",
-                    "description": "缺少 strategy.json",
-                    "manifest_sha256": "",
-                    "source_sha256": "",
-                    "static_ok": False,
-                    "approved": False,
-                    "approval_id": "",
-                    "hash_changed": False,
-                    "status_note": "缺少 strategy.json，無法進入驗證流程",
-                }
-            )
-            continue
         try:
-            raw_m = manifest_path.read_bytes()
-            m_sha = hashlib.sha256(raw_m).hexdigest()
-            manifest = json.loads(raw_m.decode("utf-8"))
+            snap = inspect_strategy_folder(project_root, sub.name)
+            manifest = snap.get("manifest") if isinstance(snap.get("manifest"), dict) else None
+            m_sha = str(snap.get("manifest_sha256") or "")
+            s_sha = str(snap.get("source_sha256") or "")
+            if not snap.get("ok") or manifest is None:
+                err_msg = str(snap.get("error") or "策略檔案讀取失敗")
+                items.append(
+                    {
+                        "folder": sub.name,
+                        "strategy_id": str(manifest.get("strategy_id") or sub.name) if manifest else sub.name,
+                        "version": str(manifest.get("version") or "—") if manifest else "—",
+                        "description": err_msg[:56],
+                        "manifest_sha256": m_sha,
+                        "source_sha256": s_sha,
+                        "static_ok": False,
+                        "approved": False,
+                        "approval_id": "",
+                        "hash_changed": False,
+                        "status_note": err_msg,
+                    }
+                )
+                continue
+
             sid = str(manifest.get("strategy_id") or sub.name)
             ver = str(manifest.get("version") or "v1")
             desc = str(manifest.get("name") or manifest.get("summary") or manifest.get("description") or "資料夾自訂策略")
             if len(desc) > 56:
                 desc = desc[:56] + "…"
-            src_file = sub / "strategy.py"
-            if not src_file.is_file():
-                entry = str(manifest.get("entry") or "strategy.py").split(":")[0]
-                cand = sub / (entry if entry.endswith(".py") else f"{entry}.py")
-                if cand.is_file():
-                    src_file = cand
-                else:
-                    py_files = sorted(sub.glob("*.py"))
-                    src_file = py_files[0] if py_files else src_file
-            if src_file.is_file():
-                src_bytes = src_file.read_bytes()
-                s_sha = hashlib.sha256(src_bytes).hexdigest()
-                src_text = src_bytes.decode("utf-8", errors="replace")
-                from .strategy_approval import _ast_static_audit
-
+            src_bytes: bytes = snap["source_bytes"]
+            try:
+                src_text = src_bytes.decode("utf-8")
                 ast_issues = _ast_static_audit(src_text)
-                static_ok = len(ast_issues) == 0
-                app_rec = active_approvals.get(sub.name)
-                is_approved = False
-                approval_id = ""
-                hash_changed = False
-                if app_rec:
-                    if app_rec.get("manifest_sha256") == m_sha and app_rec.get("source_sha256") == s_sha:
-                        is_approved = True
-                        approval_id = str(app_rec.get("approval_id", ""))
-                    else:
-                        hash_changed = True
-                if not static_ok:
-                    note = f"靜態檢核未過：{ast_issues[0]}"
-                elif is_approved:
-                    note = f"本人已核准（{approval_id[:10]}…，雜湊吻合）"
-                elif hash_changed:
-                    note = "檔案雜湊已變更，舊核准自動失效，須重跑一致性並重新核准"
+            except UnicodeDecodeError:
+                ast_issues = ["strategy.py 必須為有效 UTF-8 編碼"]
+            if not ast_issues:
+                try:
+                    _build_default_params(manifest)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    ast_issues = [str(exc)]
+            static_ok = len(ast_issues) == 0
+            app_rec = active_approvals.get(sub.name)
+            is_approved = False
+            approval_id = ""
+            hash_changed = False
+            if app_rec:
+                if app_rec.get("manifest_sha256") == m_sha and app_rec.get("source_sha256") == s_sha:
+                    is_approved = True
+                    approval_id = str(app_rec.get("approval_id", ""))
                 else:
-                    note = "通過快速靜態檢核（可點「驗證一致性」後由本人核准）"
+                    hash_changed = True
+            if not static_ok:
+                note = f"靜態檢核未過：{ast_issues[0]}"
+            elif is_approved:
+                note = f"本人已核准（{approval_id[:10]}…，雜湊吻合）"
+            elif hash_changed:
+                note = "檔案雜湊已變更，舊核准自動失效，須重跑一致性並重新核准"
             else:
-                s_sha = ""
-                static_ok = False
-                is_approved = False
-                approval_id = ""
-                hash_changed = False
-                note = "找不到策略 Python 主檔"
+                note = "通過快速靜態檢核（可點「驗證一致性」後由本人核准）"
             items.append(
                 {
                     "folder": sub.name,
                     "strategy_id": sid,
                     "version": ver,
                     "description": desc,
-                    "manifest_sha256": m_sha[:16],
-                    "source_sha256": s_sha[:16],
+                    "manifest_sha256": m_sha,
+                    "source_sha256": s_sha,
                     "static_ok": static_ok,
                     "approved": is_approved,
                     "approval_id": approval_id,
@@ -447,13 +449,13 @@ def scan_folder_strategies(
                     "status_note": note,
                 }
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate single-folder error so sibling strategies stay intact
             items.append(
                 {
                     "folder": sub.name,
                     "strategy_id": sub.name,
                     "version": "—",
-                    "description": "strategy.json 解析失敗",
+                    "description": "策略資料夾解析失敗",
                     "manifest_sha256": "",
                     "source_sha256": "",
                     "static_ok": False,
@@ -820,27 +822,72 @@ def mount_portfolio_routes(
 
     @router.post("/strategies/folder/{folder}/approve")
     def portfolio_strategy_folder_approve(folder: str, req: StrategyApproveRequest) -> dict[str, Any]:
+        if req.confirm_text.strip() != "核准策略":
+            raise HTTPException(status_code=400, detail="請正確輸入「核准策略」四字，由使用者本人完成確認。")
+        exp_source = req.expected_source_sha256.strip().lower()
+        exp_manifest = req.expected_manifest_sha256.strip().lower()
+        if not _is_sha256_hex(exp_source) or not _is_sha256_hex(exp_manifest):
+            raise HTTPException(
+                status_code=400,
+                detail="核准請求必須綁定畫面檢視到的完整 64 碼 expected_source_sha256 與 expected_manifest_sha256。",
+            )
         with paper_lock:
             c = _ctx()
             try:
-                ver = verify_folder_strategy(root, folder, c["market_store"])
+                ver = verify_folder_strategy(
+                    root,
+                    folder,
+                    c["market_store"],
+                    expected_source_sha256=exp_source,
+                    expected_manifest_sha256=exp_manifest,
+                )
+                if ver.get("hash_mismatch"):
+                    detail = (
+                        "驗證期間策略檔案版本已變動（TOCTOU），已取消本次核准；請重新整理並重看最新內容後再核准。"
+                        if ver.get("changed_during_verification")
+                        else "策略檔案內容在檢視後已變動（雜湊不符），已取消本次核准且未執行策略；請重新整理並重看最新內容後再核准。"
+                    )
+                    raise HTTPException(status_code=409, detail=detail)
+                if ver.get("source_sha256") != exp_source or ver.get("manifest_sha256") != exp_manifest:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="驗證期間策略檔案雜湊發生變動，已取消本次核准；請重新檢視後再核准。",
+                    )
                 rec = c["approval_ledger"].append_approval(
                     verification=ver,
                     confirm_text=req.confirm_text,
                     operator_note=req.operator_note,
                 )
-                return {
-                    "ok": True,
-                    "approval": rec,
-                    "verification": ver,
-                    "folder_strategies": scan_folder_strategies(root, c["approval_ledger"]),
-                }
+            except ApprovalPersistenceUncertainError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            except HTTPException:
+                raise
             except FileNotFoundError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=f"核准寫入失敗：{exc}") from exc
+
+            # Approval is already durably committed; isolate follow-up folder scan so scan errors never report write failure.
+            scan_warning = ""
+            refreshed = True
+            try:
+                folder_strategies = scan_folder_strategies(root, c["approval_ledger"])
+            except Exception as scan_exc:  # noqa: BLE001
+                folder_strategies = []
+                refreshed = False
+                scan_warning = f"核准紀錄已寫入成功，但重新掃描資料夾清單失敗（請稍後重整）：{scan_exc}"
+            resp: dict[str, Any] = {
+                "ok": True,
+                "approval": rec,
+                "verification": ver,
+                "folder_strategies": folder_strategies,
+                "folder_strategies_refreshed": refreshed,
+            }
+            if scan_warning:
+                resp["scan_warning"] = scan_warning
+            return resp
 
     @router.post("/strategies/folder/{approval_id}/revoke")
     def portfolio_strategy_folder_revoke(approval_id: str, req: StrategyRevokeRequest) -> dict[str, Any]:
@@ -852,17 +899,34 @@ def mount_portfolio_routes(
                     confirm_text=req.confirm_text,
                     reason=req.reason,
                 )
-                return {
-                    "ok": True,
-                    "revocation": rec,
-                    "folder_strategies": scan_folder_strategies(root, c["approval_ledger"]),
-                }
+            except (ApprovalSupersededError, ApprovalAmbiguousIdError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except ApprovalPersistenceUncertainError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
             except KeyError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             except RuntimeError as exc:
                 raise HTTPException(status_code=500, detail=f"撤銷寫入失敗：{exc}") from exc
+
+            scan_warning = ""
+            refreshed = True
+            try:
+                folder_strategies = scan_folder_strategies(root, c["approval_ledger"])
+            except Exception as scan_exc:  # noqa: BLE001
+                folder_strategies = []
+                refreshed = False
+                scan_warning = f"撤銷紀錄已寫入成功，但重新掃描資料夾清單失敗（請稍後重整）：{scan_exc}"
+            resp: dict[str, Any] = {
+                "ok": True,
+                "revocation": rec,
+                "folder_strategies": folder_strategies,
+                "folder_strategies_refreshed": refreshed,
+            }
+            if scan_warning:
+                resp["scan_warning"] = scan_warning
+            return resp
 
     @router.get("/demo/history")
     def portfolio_demo_history() -> dict[str, Any]:
@@ -1441,7 +1505,7 @@ def mount_portfolio_routes(
                 "stdio_command": " ".join([".venv/Scripts/python.exe", *mcp_args]),
                 "verify_cli_command": ".venv/Scripts/python.exe -m catos_lite verify-strategy <folder>",
                 "approval_gate_status": "operator_ui_enabled",
-                "approval_gate_note": "已開通「靜態 AST 檢核 → 雙跑冷重啟一致性驗證 → 本人輸入確認字核准／撤銷」完整流水線；候選策略與 OKX 憑證始終硬隔離，代理不得代按核准。",
+                "approval_gate_note": "已開通「靜態 AST 檢核 → 獨立 Python 子行程（-I -S -B -X utf8，清除環境變數）冷重啟一致性驗證 → 綁定雙雜湊本人確認核准／撤銷」流程；子行程非作業系統層級沙盒，不保證阻擋本機檔案讀取或連網，第三方策略請先人工檢視原始碼，代理不得代按核准。",
                 "mcp_config_snippet": json.dumps(
                     {
                         "mcpServers": {

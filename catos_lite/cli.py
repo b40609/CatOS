@@ -1,4 +1,4 @@
-"""Minimal CLI entrypoint for CatOS Lite (plan / paper-run / status / serve)."""
+"""Minimal CLI entrypoint for CatOS Lite (plan / paper-run / status / serve / strategy approval)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,17 @@ import json
 from pathlib import Path
 import sys
 
+from .ledger import MarketSeriesStore
 from .runner import run_paper_cycle
+from .strategy_approval import (
+    StrategyApprovalLedger,
+    resolve_portfolio_approvals_path,
+    verify_folder_strategy,
+)
+
+
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(ch in "0123456789abcdef" for ch in value)
 
 
 def main(argv=None) -> int:
@@ -32,6 +42,37 @@ def main(argv=None) -> int:
     pv.add_argument("--data-dir", default="")
     pv.add_argument("--work-dir", default="outputs/catos-lite-ui")
     pv.add_argument("--dist-dir", default="frontend/dist")
+
+    pver = sub.add_parser(
+        "verify-strategy",
+        help="Run AST allowlist + isolated-subprocess cold-restart check on strategies/<folder>/",
+    )
+    pver.add_argument("folder", help="Folder name under strategies/")
+    pver.add_argument("--project-root", default=".")
+    pver.add_argument("--data-dir", default="")
+
+    papp = sub.add_parser(
+        "approve-strategy",
+        help="Interactively approve strategies/<folder>/ for CatOS Lite shadow-follow (hash-bound)",
+    )
+    papp.add_argument("folder", help="Folder name under strategies/")
+    papp.add_argument("--source-sha256", required=True, help="Full 64-hex SHA-256 of strategy.py")
+    papp.add_argument("--manifest-sha256", required=True, help="Full 64-hex SHA-256 of strategy.json")
+    papp.add_argument("--note", default="", help="Optional operator note")
+    papp.add_argument("--project-root", default=".")
+    papp.add_argument("--data-dir", default="")
+    papp.add_argument("--work-dir", default="")
+    papp.add_argument("--approvals-path", default="")
+
+    prev = sub.add_parser(
+        "revoke-strategy",
+        help="Interactively revoke an existing CatOS Lite folder strategy approval",
+    )
+    prev.add_argument("approval_id", help="Approval ID to revoke")
+    prev.add_argument("--reason", default="operator_cli_revoke")
+    prev.add_argument("--project-root", default=".")
+    prev.add_argument("--work-dir", default="")
+    prev.add_argument("--approvals-path", default="")
 
     args = parser.parse_args(argv)
     if args.cmd in ("plan", "paper-run"):
@@ -78,6 +119,94 @@ def main(argv=None) -> int:
             dist_dir=Path(args.dist_dir),
         )
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        return 0
+
+    if args.cmd == "verify-strategy":
+        root = Path(args.project_root).resolve()
+        data_dir = Path(args.data_dir) if args.data_dir else (root / "data" / "okx" / "btcdom-research")
+        store = MarketSeriesStore(data_dir if data_dir.is_dir() else None)
+        try:
+            report = verify_folder_strategy(root, args.folder, store)
+        except (FileNotFoundError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+            return 1
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report.get("verifiable") else 1
+
+    if args.cmd == "approve-strategy":
+        exp_src = args.source_sha256.strip().lower()
+        exp_man = args.manifest_sha256.strip().lower()
+        if not _is_sha256_hex(exp_src) or not _is_sha256_hex(exp_man):
+            print("拒絕核准：--source-sha256 與 --manifest-sha256 必須皆為完整 64 碼小寫十六進位雜湊。", file=sys.stderr)
+            return 2
+        if not sys.stdin.isatty():
+            print("拒絕核准：approve-strategy 僅允許在互動終端由使用者本人手動輸入確認字。", file=sys.stderr)
+            return 2
+        root = Path(args.project_root).resolve()
+        work_dir = (
+            (root / args.work_dir).resolve()
+            if args.work_dir and not Path(args.work_dir).is_absolute()
+            else (Path(args.work_dir).resolve() if args.work_dir else None)
+        )
+        approvals_path = resolve_portfolio_approvals_path(
+            project_root=root,
+            work_dir=work_dir,
+            explicit_path=args.approvals_path or None,
+        )
+        print(f"即將核准組合／影子跟跑資料夾策略：{args.folder}")
+        print(f"  strategy.py   SHA-256: {exp_src}")
+        print(f"  strategy.json SHA-256: {exp_man}")
+        print(f"  核准紀錄檔路徑: {approvals_path}")
+        print("提醒：策略將於獨立 Python 子行程執行（非作業系統沙盒），核准前請確認已人工檢視原始碼。")
+        confirm_text = input("請由本人輸入「核准策略」四字以確認：").strip()
+        if confirm_text != "核准策略":
+            print("確認字不符，已取消核准。", file=sys.stderr)
+            return 1
+        data_dir = Path(args.data_dir) if args.data_dir else (root / "data" / "okx" / "btcdom-research")
+        store = MarketSeriesStore(data_dir if data_dir.is_dir() else None)
+        ver = verify_folder_strategy(
+            root,
+            args.folder,
+            store,
+            expected_source_sha256=exp_src,
+            expected_manifest_sha256=exp_man,
+        )
+        if ver.get("hash_mismatch") or not ver.get("verifiable"):
+            print(json.dumps(ver, ensure_ascii=False, indent=2), file=sys.stderr)
+            return 1
+        ledger = StrategyApprovalLedger(approvals_path)
+        rec = ledger.append_approval(verification=ver, confirm_text=confirm_text, operator_note=args.note)
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "revoke-strategy":
+        if not sys.stdin.isatty():
+            print("拒絕撤銷：revoke-strategy 僅允許在互動終端由使用者本人手動輸入確認字。", file=sys.stderr)
+            return 2
+        root = Path(args.project_root).resolve()
+        work_dir = (
+            (root / args.work_dir).resolve()
+            if args.work_dir and not Path(args.work_dir).is_absolute()
+            else (Path(args.work_dir).resolve() if args.work_dir else None)
+        )
+        approvals_path = resolve_portfolio_approvals_path(
+            project_root=root,
+            work_dir=work_dir,
+            explicit_path=args.approvals_path or None,
+        )
+        print(f"即將撤銷組合／影子跟跑策略核准：{args.approval_id}")
+        print(f"  核准紀錄檔路徑: {approvals_path}")
+        confirm_text = input(f"即將撤銷核准 {args.approval_id}，請輸入「撤銷核准」四字以確認：").strip()
+        if confirm_text != "撤銷核准":
+            print("確認字不符，已取消撤銷。", file=sys.stderr)
+            return 1
+        ledger = StrategyApprovalLedger(approvals_path)
+        try:
+            rec = ledger.append_revoke(approval_id=args.approval_id, confirm_text=confirm_text, reason=args.reason)
+        except (KeyError, ValueError, RuntimeError) as exc:
+            print(f"撤銷失敗：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
         return 0
     return 1
 

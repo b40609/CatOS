@@ -69,7 +69,7 @@ from .okx_demo_broker import (
 from .okx_demo_reconcile import reconcile_unresolved_demo_orders
 from .process_lock import EXEC_LOCK_NAME, ExecLock, exec_lock_for
 from .reconciler import is_kill_switch_engaged
-from .strategy_approval import StrategyApprovalLedger
+from .strategy_approval import StrategyApprovalLedger, resolve_portfolio_approvals_path
 from .tail_guard import (
     ALT_SHORT_ENTRIES_KV,
     TAIL_GUARD_STATUS_KV,
@@ -207,11 +207,11 @@ class PortfolioRuntime:
         return resolve_kill_switch(self.root, self._ks_explicit)
 
     def resolve_approvals(self) -> Path:
-        if self._approvals_explicit is not None:
-            return self._approvals_explicit
-        if os.environ.get("CATOS_PORTFOLIO_STRATEGY_APPROVALS"):
-            return Path(os.environ["CATOS_PORTFOLIO_STRATEGY_APPROVALS"])
-        return self.work_dir / "strategy-approvals" / "approvals.jsonl"
+        return resolve_portfolio_approvals_path(
+            project_root=self.root,
+            work_dir=self.work_dir,
+            explicit_path=self._approvals_explicit,
+        )
 
     def ctx(self) -> dict[str, Any]:
         if self._ctx:

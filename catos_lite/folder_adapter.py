@@ -19,16 +19,12 @@ into ``catos_lite``'s multi-strategy portfolio engine without touching the legac
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from decimal import Context, Decimal, FloatOperation, ROUND_DOWN, ROUND_HALF_EVEN, localcontext
 import hashlib
-import importlib.util
-import inspect
 import json
 from pathlib import Path
-import sys
 import time
-import types
 from typing import Any, Callable
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -36,7 +32,21 @@ from urllib.request import Request, urlopen
 from .risk import apply_total_short_cap
 from .shadow_data import check_bar_freshness
 from .strategies import ALL_10_SWAPS, TargetAllocation
-from .strategy_approval import StrategyApprovalLedger, _ast_static_audit
+from .strategy_approval import (
+    ISOLATED_SUBPROCESS_TIMEOUT_S,
+    IsolatedStrategyError,
+    MAX_LOOKBACK_BARS as _SHARED_MAX_LOOKBACK_BARS,
+    MAX_MANIFEST_BYTES,
+    MAX_SOURCE_BYTES,
+    MIN_LOOKBACK_BARS,
+    ManifestLookbackRangeError,
+    StrategyApprovalLedger,
+    _ast_static_audit,
+    _has_symlink_in_chain,
+    parse_manifest_params_and_lookback,
+    parse_strict_manifest_json,
+    run_isolated_strategy_subprocess,
+)
 from .tail_guard import apply_alt_short_cap, is_alt_swap
 
 D = Decimal
@@ -113,7 +123,7 @@ OKX_BAR_PARAM: dict[str, str] = {
     "4h": "4H",
     "1d": "1Dutc",
 }
-MAX_LOOKBACK_BARS = 512
+MAX_LOOKBACK_BARS = _SHARED_MAX_LOOKBACK_BARS
 AUTHORIZED_10_SWAPS = frozenset(ALL_10_SWAPS)
 
 # Default OKX USDT-SWAP contract specs (base asset units per contract = ctVal)
@@ -250,6 +260,7 @@ class FolderIntegrityReport:
     manifest_path: Path | None = None
     approval_id: str | None = None
     issues: tuple[str, ...] = ()
+    source_bytes: bytes = field(default=b"", repr=False)
 
 
 @dataclass(frozen=True)
@@ -292,8 +303,17 @@ def verify_folder_slot_integrity(
             issues=tuple(spec_errs),
         )
 
-    strat_root = (project_root / "strategies").resolve()
-    strat_dir = (strat_root / slot.folder).resolve()
+    strat_base = project_root / "strategies"
+    strat_root = strat_base.resolve()
+    raw_strat_dir = strat_base / slot.folder
+    if _has_symlink_in_chain(raw_strat_dir, strat_base):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="symlink_forbidden",
+            folder=slot.folder,
+            issues=("禁止使用符號連結。",),
+        )
+    strat_dir = raw_strat_dir.resolve()
     try:
         strat_dir.relative_to(strat_root)
     except ValueError:
@@ -313,6 +333,13 @@ def verify_folder_slot_integrity(
 
     manifest_path = strat_dir / "strategy.json"
     source_path = strat_dir / "strategy.py"
+    if _has_symlink_in_chain(manifest_path, strat_root) or _has_symlink_in_chain(source_path, strat_root):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="symlink_forbidden",
+            folder=slot.folder,
+            issues=("禁止使用符號連結。",),
+        )
     if not manifest_path.is_file() or not source_path.is_file():
         return FolderIntegrityReport(
             ok=False,
@@ -320,16 +347,26 @@ def verify_folder_slot_integrity(
             folder=slot.folder,
             issues=("缺少 strategy.json 或 strategy.py。",),
         )
-    if manifest_path.is_symlink() or source_path.is_symlink():
+
+    try:
+        with manifest_path.open("rb") as mfh:
+            manifest_bytes = mfh.read(MAX_MANIFEST_BYTES + 1)
+        with source_path.open("rb") as sfh:
+            source_bytes = sfh.read(MAX_SOURCE_BYTES + 1)
+    except OSError:
         return FolderIntegrityReport(
             ok=False,
-            reason="symlink_forbidden",
+            reason="files_missing",
             folder=slot.folder,
-            issues=("禁止使用符號連結。",),
+            issues=("無法讀取 strategy.json 或 strategy.py。",),
         )
-
-    manifest_bytes = manifest_path.read_bytes()
-    source_bytes = source_path.read_bytes()
+    if len(manifest_bytes) > MAX_MANIFEST_BYTES or len(source_bytes) > MAX_SOURCE_BYTES:
+        return FolderIntegrityReport(
+            ok=False,
+            reason="file_too_large",
+            folder=slot.folder,
+            issues=("策略設定檔或原始碼超過大小上限。",),
+        )
     manifest_sha = _sha256_bytes(manifest_bytes)
     source_sha = _sha256_bytes(source_bytes)
 
@@ -351,18 +388,26 @@ def verify_folder_slot_integrity(
             )
 
     try:
-        manifest = json.loads(manifest_bytes.decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
+        manifest = parse_strict_manifest_json(manifest_bytes)
+    except ValueError as exc:
         return FolderIntegrityReport(
             ok=False,
             reason="invalid_manifest",
             folder=slot.folder,
-            issues=(f"strategy.json 解析失敗：{exc}",),
+            issues=(str(exc),),
         )
 
     strategy_id = str(manifest.get("strategy_id") or "")
     version = str(manifest.get("version") or "v1")
-    entry_class = str(manifest.get("entry") or "").split(":")[-1]
+    raw_entry = manifest.get("entry")
+    if raw_entry is not None and not isinstance(raw_entry, str):
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=("strategy.json entry 必須為字串。",),
+        )
+    entry_class = str(raw_entry or "").split(":")[-1]
     if strategy_id != slot.folder:
         return FolderIntegrityReport(
             ok=False,
@@ -371,28 +416,48 @@ def verify_folder_slot_integrity(
             issues=(f"manifest strategy_id ({strategy_id}) 與資料夾名 ({slot.folder}) 不符。",),
         )
 
-    defaults: dict[str, int] = {}
-    for p in manifest.get("parameters") or []:
-        name = str(p.get("name") or "")
-        if name and "default" in p:
-            defaults[name] = int(p["default"])
-    effective_params = {**defaults, **slot.params}
-    lb_field = manifest.get("lookback")
-    if isinstance(lb_field, int):
-        lookback = lb_field
-    elif isinstance(lb_field, str) and lb_field in effective_params:
-        lookback = int(effective_params[lb_field])
-    else:
-        lookback = 60
-    if lookback < 1 or lookback > MAX_LOOKBACK_BARS:
+    try:
+        defaults, lookback = parse_manifest_params_and_lookback(
+            manifest,
+            slot_params=slot.params,
+            min_lookback=MIN_LOOKBACK_BARS,
+            max_lookback=MAX_LOOKBACK_BARS,
+        )
+    except ManifestLookbackRangeError as exc:
         return FolderIntegrityReport(
             ok=False,
             reason="lookback_out_of_range",
             folder=slot.folder,
-            issues=(f"lookback={lookback} 超出 Phase 3 允許範圍 [1, {MAX_LOOKBACK_BARS}]。",),
+            issues=(str(exc),),
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_manifest",
+            folder=slot.folder,
+            issues=(str(exc),),
         )
 
-    ast_issues = _ast_static_audit(source_bytes.decode("utf-8"))
+    try:
+        source_text = source_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return FolderIntegrityReport(
+            ok=False,
+            reason="invalid_source_encoding",
+            folder=slot.folder,
+            strategy_id=strategy_id,
+            version=version,
+            entry_class=entry_class,
+            lookback=lookback,
+            defaults=defaults,
+            source_sha256=source_sha,
+            manifest_sha256=manifest_sha,
+            source_path=source_path,
+            manifest_path=manifest_path,
+            issues=("strategy.py 必須為有效 UTF-8 編碼。",),
+        )
+
+    ast_issues = _ast_static_audit(source_text)
     if ast_issues:
         return FolderIntegrityReport(
             ok=False,
@@ -470,6 +535,7 @@ def verify_folder_slot_integrity(
         source_path=source_path,
         manifest_path=manifest_path,
         approval_id=approval_id,
+        source_bytes=source_bytes,
     )
 
 
@@ -651,54 +717,80 @@ def fetch_okx_public_candles(
     return bars[-want:]
 
 
-def _ensure_research_contract_shim() -> None:
-    """Ensure ``catos.research`` symbols exist for folder strategies even in standalone lite installs."""
-    if "catos.research" in sys.modules:
-        return
-    try:
-        importlib.import_module("catos.research")
-        return
-    except ImportError:
-        pass
-    pkg = sys.modules.get("catos")
-    if pkg is None:
-        pkg = types.ModuleType("catos")
-        sys.modules["catos"] = pkg
-    res_mod = types.ModuleType("catos.research")
-    res_mod.Candle = Candle
-    res_mod.AccountView = AccountView
-    res_mod.ContractSpec = ContractSpec
-    res_mod.Strategy = _LiteStrategyBase
-    pkg.research = res_mod
-    sys.modules["catos.research"] = res_mod
-
-
-def _load_strategy_instance(
+def _evaluate_in_isolated_subprocess(
     report: FolderIntegrityReport,
     slot: FolderSlotSpec,
+    closed_bars: list[Candle],
+    acct_view: PortfolioAccountView,
     contract_spec: ContractSpec,
-) -> Any:
-    assert report.source_path is not None
-    _ensure_research_contract_shim()
-    mod_name = f"_catos_phase3_{report.strategy_id.replace('-', '_')}_{report.source_sha256[:12]}"
-    spec = importlib.util.spec_from_file_location(mod_name, str(report.source_path))
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"無法載入策略模組：{report.source_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    cls = getattr(mod, report.entry_class, None)
-    if cls is None or not isinstance(cls, type) or not (hasattr(cls, "update_indicators") and hasattr(cls, "on_bar")):
-        raise RuntimeError(f"入口類別 {report.entry_class} 必須實作 Strategy 介面（update_indicators / on_bar）")
+) -> tuple[str, Decimal | None]:
+    """Run verified strategy source bytes inside the shared scrubbed `-I -S -B` child subprocess.
 
+    Never imports from disk and never reads ``__pycache__/*.pyc``: compiles only the exact
+    ``report.source_bytes`` whose SHA-256 and AST passed ``verify_folder_slot_integrity``.
+    """
+    if not report.source_bytes:
+        raise IsolatedStrategyError("missing_verified_source", "缺少已驗證雜湊的策略位元組")
+    source_text = report.source_bytes.decode("utf-8")
     effective_params = {**report.defaults, **slot.params}
-    sig = inspect.signature(cls.__init__)
-    kwargs: dict[str, Any] = {k: v for k, v in effective_params.items() if k in sig.parameters}
-    if "quantity" in sig.parameters:
-        kwargs["quantity"] = slot.quantity
-    instance = cls(**kwargs)
-    # Inject isolated copy of ContractSpec without mutating shared engine state
-    instance._contract_spec = replace(contract_spec)
-    return instance
+    payload = {
+        "mode": "evaluate",
+        "source_text": source_text,
+        "expected_source_sha256": report.source_sha256,
+        "source_filename": f"strategies/{report.folder}/strategy.py",
+        "entry_name": report.entry_class,
+        "params": effective_params,
+        "quantity": str(slot.quantity),
+        "contract_spec": {
+            "inst_id": contract_spec.inst_id,
+            "base_per_contract": str(contract_spec.base_per_contract),
+            "tick_size": str(contract_spec.tick_size),
+            "lot_size": str(contract_spec.lot_size),
+            "min_size": str(contract_spec.min_size),
+        },
+        "candles": [
+            [b.open_time_ms, str(b.open), str(b.high), str(b.low), str(b.close)]
+            for b in closed_bars
+        ],
+        "account_view": {
+            "time_ms": acct_view.time_ms,
+            "position": str(acct_view.position),
+            "average_entry": str(acct_view.average_entry),
+            "balance": str(acct_view.balance),
+            "realized_pnl": str(acct_view.realized_pnl),
+            "unrealized_pnl": str(acct_view.unrealized_pnl),
+            "equity": str(acct_view.equity),
+            "fees": str(acct_view.fees),
+            "funding_paid": str(acct_view.funding_paid),
+            "opened_at_ms": acct_view.opened_at_ms,
+        },
+    }
+    reply = run_isolated_strategy_subprocess(payload, timeout_s=ISOLATED_SUBPROCESS_TIMEOUT_S)
+    if not isinstance(reply, dict) or "status" not in reply or "target" not in reply:
+        raise IsolatedStrategyError("strategy_protocol_error", "子行程回傳缺少必要欄位 status 或 target")
+    status = reply["status"]
+    raw_val = reply["target"]
+    if status == "not_ready":
+        if raw_val is not None:
+            raise IsolatedStrategyError("strategy_protocol_error", "not_ready 狀態下 target 必須為 None")
+        return "not_ready", None
+    if status == "invalid_target_type":
+        if raw_val is not None:
+            raise IsolatedStrategyError("strategy_protocol_error", "invalid_target_type 狀態下 target 必須為 None")
+        return "invalid_target_type", None
+    if status != "ok":
+        raise IsolatedStrategyError("strategy_protocol_error", f"未知子行程狀態：{status}")
+    if raw_val is None:
+        return "ok", None
+    if not isinstance(raw_val, str) or not raw_val:
+        raise IsolatedStrategyError("strategy_protocol_error", f"無效目標張數型別：{type(raw_val).__name__}")
+    try:
+        dec = D(raw_val)
+    except Exception as exc:  # noqa: BLE001
+        raise IsolatedStrategyError("strategy_protocol_error", f"無效目標張數：{raw_val}") from exc
+    if not dec.is_finite():
+        return "invalid_target_type", None
+    return "ok", dec
 
 
 def evaluate_folder_slot(
@@ -714,9 +806,9 @@ def evaluate_folder_slot(
 ) -> FolderEvaluationResult:
     """Evaluate one folder strategy slot on closed bars and translate to ``TargetAllocation``.
 
-    Fail-closed guarantee: any integrity error, approval revocation, bar gap, or runtime error
-    returns ``should_trade=False`` and ``allocation=None`` so the portfolio reconciler never
-    treats an error as a zero-target flatten command.
+    Fail-closed guarantee: any integrity error, approval revocation, bar gap, TOCTOU file swap,
+    or isolated-subprocess error returns ``should_trade=False`` and ``allocation=None`` so the
+    portfolio reconciler never treats an error as a zero-target flatten command.
     """
     report = verify_folder_slot_integrity(project_root, slot, approval_ledger=approval_ledger)
     if not report.ok:
@@ -794,31 +886,29 @@ def evaluate_folder_slot(
 
     try:
         with localcontext(ACCOUNTING_CTX):
-            strat = _load_strategy_instance(report, slot, spec)
-            for bar in closed_bars:
-                strat.update_indicators(bar)
-            if not strat.ready:
-                return FolderEvaluationResult(
-                    ok=False,
-                    should_trade=False,
-                    status="blocked",
-                    reason="strategy_not_ready",
-                    slot_id=slot.slot_id,
-                    inst_id=slot.inst_id,
-                    timeframe=slot.timeframe,
-                    bar_open_time_ms=last_bar.open_time_ms,
-                    bar_close_time_ms=close_ms,
-                    mark_price=mark_price,
-                    raw_target_contracts=None,
-                    effective_target_contracts=None,
-                    allocation=None,
-                    source_sha256=report.source_sha256,
-                    manifest_sha256=report.manifest_sha256,
-                    notes=("預熱完畢後策略 ready 仍為 False。",),
-                )
             acct_view = position.to_account_view(close_ms, mark_price, spec.base_per_contract)
-            raw_target = strat.on_bar(last_bar, acct_view)
-    except Exception as exc:  # noqa: BLE001 - isolate strategy runtime exceptions fail-closed
+        iso_status, raw_target = _evaluate_in_isolated_subprocess(report, slot, closed_bars, acct_view, spec)
+    except IsolatedStrategyError as exc:
+        reason = "strategy_timeout" if exc.code == "strategy_timeout" else "strategy_runtime_error"
+        return FolderEvaluationResult(
+            ok=False,
+            should_trade=False,
+            status="blocked",
+            reason=reason,
+            slot_id=slot.slot_id,
+            inst_id=slot.inst_id,
+            timeframe=slot.timeframe,
+            bar_open_time_ms=last_bar.open_time_ms,
+            bar_close_time_ms=close_ms,
+            mark_price=mark_price,
+            raw_target_contracts=None,
+            effective_target_contracts=None,
+            allocation=None,
+            source_sha256=report.source_sha256,
+            manifest_sha256=report.manifest_sha256,
+            notes=(f"隔離子行程執行異常：{exc}",),
+        )
+    except Exception as exc:  # noqa: BLE001 - isolate unexpected evaluation errors fail-closed
         return FolderEvaluationResult(
             ok=False,
             should_trade=False,
@@ -836,6 +926,72 @@ def evaluate_folder_slot(
             source_sha256=report.source_sha256,
             manifest_sha256=report.manifest_sha256,
             notes=(f"策略執行異常：{type(exc).__name__}: {exc}",),
+        )
+
+    # Post-execution TOCTOU check: confirm on-disk files and approval did not change during execution.
+    post_report = verify_folder_slot_integrity(project_root, slot, approval_ledger=approval_ledger)
+    if (
+        not post_report.ok
+        or post_report.source_sha256 != report.source_sha256
+        or post_report.manifest_sha256 != report.manifest_sha256
+    ):
+        return FolderEvaluationResult(
+            ok=False,
+            should_trade=False,
+            status="blocked",
+            reason="source_changed_during_execution",
+            slot_id=slot.slot_id,
+            inst_id=slot.inst_id,
+            timeframe=slot.timeframe,
+            bar_open_time_ms=last_bar.open_time_ms,
+            bar_close_time_ms=close_ms,
+            mark_price=mark_price,
+            raw_target_contracts=None,
+            effective_target_contracts=None,
+            allocation=None,
+            source_sha256=report.source_sha256,
+            manifest_sha256=report.manifest_sha256,
+            notes=("策略檔案或核准狀態在執行期間發生變動（TOCTOU），已拒絕本次結果。",),
+        )
+
+    if iso_status == "not_ready":
+        return FolderEvaluationResult(
+            ok=False,
+            should_trade=False,
+            status="blocked",
+            reason="strategy_not_ready",
+            slot_id=slot.slot_id,
+            inst_id=slot.inst_id,
+            timeframe=slot.timeframe,
+            bar_open_time_ms=last_bar.open_time_ms,
+            bar_close_time_ms=close_ms,
+            mark_price=mark_price,
+            raw_target_contracts=None,
+            effective_target_contracts=None,
+            allocation=None,
+            source_sha256=report.source_sha256,
+            manifest_sha256=report.manifest_sha256,
+            notes=("預熱完畢後策略 ready 仍為 False。",),
+        )
+
+    if iso_status == "invalid_target_type":
+        return FolderEvaluationResult(
+            ok=False,
+            should_trade=False,
+            status="blocked",
+            reason="invalid_target_type",
+            slot_id=slot.slot_id,
+            inst_id=slot.inst_id,
+            timeframe=slot.timeframe,
+            bar_open_time_ms=last_bar.open_time_ms,
+            bar_close_time_ms=close_ms,
+            mark_price=mark_price,
+            raw_target_contracts=None,
+            effective_target_contracts=None,
+            allocation=None,
+            source_sha256=report.source_sha256,
+            manifest_sha256=report.manifest_sha256,
+            notes=("策略必須回傳有限 Decimal 或 None。",),
         )
 
     with localcontext(ACCOUNTING_CTX):

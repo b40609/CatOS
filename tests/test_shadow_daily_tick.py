@@ -28,7 +28,9 @@ import shadow_daily_tick as tool
 
 from catos.v2_shadow_bridge import V2ShadowSignalProvider
 from catos_lite import shadow_follow as sf
+from catos_lite.ledger import MarketSeriesStore
 from catos_lite.process_lock import SingleInstanceLock
+from catos_lite.strategy_approval import StrategyApprovalLedger, verify_folder_strategy
 
 D = Decimal
 MINUTE, HOUR = 60_000, 3_600_000
@@ -89,11 +91,19 @@ class DailyTickCase(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls._tmp.cleanup)
         cls.full = build_archive(Path(cls._tmp.name) / "full")
+        cls.approvals_path = Path(cls._tmp.name) / "approvals.jsonl"
+        ledger = StrategyApprovalLedger(cls.approvals_path)
+        ver = verify_folder_strategy(REPO, "example-sma-cross", MarketSeriesStore(None))
+        assert ver["static_ok"] and ver["restart_consistent"], str(ver)
+        ledger.append_approval(verification=ver, confirm_text="核准策略", operator_note="daily-tick-suite")
 
     def setUp(self) -> None:
         patcher = mock.patch.object(V2ShadowSignalProvider, "core3_daily_returns", return_value={})  # slow, K5 only
         patcher.start()
         self.addCleanup(patcher.stop)
+        env_patch = mock.patch.dict(os.environ, {"CATOS_PORTFOLIO_STRATEGY_APPROVALS": str(self.approvals_path)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()  # the engine reports resolved paths; TEMP can be an 8.3 short name
@@ -106,7 +116,12 @@ class DailyTickCase(unittest.TestCase):
         return {"ok": True, "detail": "test"}
 
     def engine(self) -> sf.ShadowFollowEngine:
-        return sf.ShadowFollowEngine(project_root=self.root, work_dir=self.work, data_dir=self.data)
+        return sf.ShadowFollowEngine(
+            project_root=self.root,
+            work_dir=self.work,
+            data_dir=self.data,
+            approval_ledger=StrategyApprovalLedger(self.approvals_path),
+        )
 
     def bootstrap(self, *only: str) -> sf.ShadowFollowEngine:
         eng = self.engine()
@@ -268,28 +283,41 @@ class NotDoneTests(DailyTickCase):
 
 # Runs in a child process because an audit hook cannot be removed again.
 _AUDITED = """
-import json, os, sys
+import json, os, shlex, sys
 from pathlib import Path
 sys.path[:0] = [sys.argv[1], sys.argv[2]]
 import test_shadow_daily_tick as t
-full, tmp = Path(sys.argv[3]), Path(sys.argv[4])
+full, tmp, approvals = Path(sys.argv[3]), Path(sys.argv[4]), Path(sys.argv[5])
+os.environ["CATOS_PORTFOLIO_STRATEGY_APPROVALS"] = str(approvals)
 case = t.DailyTickCase()
-case.root, case.work, case.data = t.REPO, tmp / "work", full
+case.root, case.work, case.data, case.approvals_path = t.REPO, tmp / "work", full, approvals
 case.bootstrap()
-feed, seen = t.LiveOKX(full), []
+feed, seen, spawned = t.LiveOKX(full), [], []
 def hook(event, args):
     if event == "open":
-        mode, flags = args[1], args[2]
+        target, mode, flags = args[0], args[1], args[2]
+        if isinstance(target, int):
+            return  # wrapping an already-open pipe fd (e.g. subprocess.Popen stdin), not a filesystem path
         writing = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
         if (isinstance(mode, str) and set(mode) & set("wax+")) or (isinstance(flags, int) and flags & writing):
-            seen.append(["write", str(args[0])])
+            seen.append(["write", str(target)])
     elif event in ("os.mkdir", "os.rename", "os.remove", "sqlite3.connect"):
         seen.append(["write", str(args[0])])
+    elif event == "subprocess.Popen":
+        raw_argv = args[1]
+        if isinstance(raw_argv, str):
+            head = raw_argv.split(" -c ", 1)[0]
+            argv = [tok.strip('"') for tok in shlex.split(head, posix=False)]
+        else:
+            argv = list(raw_argv) if raw_argv else []
+        exe = str(args[0]) if args[0] is not None else (str(argv[0]) if argv else "")
+        spawned.append({"exe": exe, "flags": argv[:5]})
     elif event.startswith(("socket.", "subprocess.", "urllib.")) or event == "os.system":
         seen.append([event, str(args[:1])])
 sys.addaudithook(hook)
 out = t.tool.run_once(work_dir=case.work, data_dir=full, state_dir=tmp / "state", now_ms=t.NOW, fetcher=feed)
-print(json.dumps({"status": out["status"], "ticked": out["ticked"], "seen": seen, "paths": sorted(set(feed.paths)),
+print(json.dumps({"status": out["status"], "ticked": out["ticked"], "seen": seen, "spawned": spawned,
+                  "paths": sorted(set(feed.paths)),
                   "modules": sorted(m for m in sys.modules if m.startswith(("catos", "tools")))}))
 """
 
@@ -298,7 +326,17 @@ class TouchesOnlyTheShadowLedgerTests(DailyTickCase):
     def test_a_full_tick_writes_only_its_ledger_and_its_own_state(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CATOS", "OKX"))}
         done = subprocess.run(
-            [sys.executable, "-B", "-c", _AUDITED, str(REPO / "tests"), str(REPO), str(self.full), str(self.tmp)],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                _AUDITED,
+                str(REPO / "tests"),
+                str(REPO),
+                str(self.full),
+                str(self.tmp),
+                str(self.approvals_path),
+            ],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, check=False,
             env=dict(env, PYTHONUTF8="1"), cwd=self.tmp,
         )
@@ -310,6 +348,11 @@ class TouchesOnlyTheShadowLedgerTests(DailyTickCase):
             self.assertEqual(event, "write", target)
             path = Path(target)
             self.assertTrue(path == ledger or path in (self.work, state) or state in path.parents, target)
+        # Folder strategy runs in an isolated `-I -S -B` Python child process (never schtasks/powershell/external)
+        self.assertEqual(len(got["spawned"]), 1, got["spawned"])
+        child = got["spawned"][0]
+        self.assertEqual(Path(child["exe"]).resolve(), Path(sys.executable).resolve())
+        self.assertEqual(child["flags"][1:4], ["-I", "-S", "-B"])
         self.assertIn(["write", str(ledger)], got["seen"])
         self.assertEqual([p.name for p in self.work.iterdir()], [tool.LEDGER])
         self.assertEqual(got["paths"], ["/api/v5/market/candles", "/api/v5/market/tickers"])

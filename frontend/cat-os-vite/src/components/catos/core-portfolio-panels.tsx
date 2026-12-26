@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/dialog";
 import {
   corePortfolioApi,
+  folderVerifyCacheKey,
+  pruneFolderVerifyCache,
   type ConfigPreviewResponse,
   type CorePortfolioOverview,
   type FolderStrategyItem,
@@ -330,6 +332,29 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>({});
 
   const [verifyMap, setVerifyMap] = useState<Record<string, StrategyVerifyResponse>>({});
+
+  useEffect(() => {
+    const list = ext?.folder_strategies;
+    if (!list) return;
+    const activeKeys = new Set(
+      list
+        .map((item) => folderVerifyCacheKey(item.folder, item.source_sha256, item.manifest_sha256))
+        .filter(Boolean),
+    );
+    setVerifyMap((prev) => {
+      const entries = Object.entries(prev);
+      if (entries.every(([k]) => activeKeys.has(k))) {
+        return prev;
+      }
+      const next: Record<string, StrategyVerifyResponse> = {};
+      for (const [k, v] of entries) {
+        if (activeKeys.has(k)) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+  }, [ext?.folder_strategies]);
   const [approveModal, setApproveModal] = useState<FolderStrategyItem | null>(null);
   const [approveConfirm, setApproveConfirm] = useState("");
   const [approveNote, setApproveNote] = useState("");
@@ -434,7 +459,11 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
     setBusy(true);
     try {
       const res = await corePortfolioApi.verifyFolderStrategy(folder);
-      setVerifyMap((prev) => ({ ...prev, [folder]: res }));
+      const cacheKey = folderVerifyCacheKey(folder, res.source_sha256, res.manifest_sha256);
+      setVerifyMap((prev) => {
+        const cleaned = pruneFolderVerifyCache(prev, folder);
+        return cacheKey ? { ...cleaned, [cacheKey]: res } : cleaned;
+      });
       if (res.static_ok && res.restart_consistent) {
         toast.success(`${folder} 通過 AST 靜態檢核與雙跑冷重啟一致性驗證`);
       } else {
@@ -449,20 +478,48 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
 
   const handleConfirmApprove = async () => {
     if (!approveModal) return;
+    const targetFolder = approveModal.folder;
     setBusy(true);
     try {
       const res = await corePortfolioApi.approveFolderStrategy(
-        approveModal.folder,
+        targetFolder,
         approveConfirm,
         approveNote,
+        approveModal.source_sha256,
+        approveModal.manifest_sha256,
       );
-      setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      if (res.folder_strategies_refreshed !== false) {
+        setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      }
       setApproveModal(null);
       setApproveConfirm("");
       setApproveNote("");
-      toast.success("已完成策略本人簽章核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已完成策略本人簽章核准");
+      }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "核准失敗");
+      const status = (err as { status?: number })?.status;
+      if (status === 409) {
+        setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
+        setApproveModal(null);
+        setApproveConfirm("");
+        setApproveNote("");
+        try {
+          const fresh = await corePortfolioApi.extensions();
+          setExt(fresh);
+        } catch {
+          // ignore refresh error; surface the 409 conflict notice
+        }
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "策略檔案內容在檢視後已變動，已重新整理清單，請重看最新內容後再核准",
+        );
+      } else {
+        toast.error(err instanceof Error ? err.message : "核准失敗");
+      }
     } finally {
       setBusy(false);
     }
@@ -470,16 +527,24 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
 
   const handleConfirmRevoke = async () => {
     if (!revokeModal) return;
+    const targetFolder = revokeModal.folder;
     setBusy(true);
     try {
       const res = await corePortfolioApi.revokeFolderStrategy(
         revokeModal.approval_id,
         revokeConfirm,
       );
-      setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      setVerifyMap((prev) => pruneFolderVerifyCache(prev, targetFolder));
+      if (res.folder_strategies_refreshed !== false) {
+        setExt((prev) => (prev ? { ...prev, folder_strategies: res.folder_strategies } : prev));
+      }
       setRevokeModal(null);
       setRevokeConfirm("");
-      toast.success("已撤銷該筆資料夾策略核准");
+      if (res.scan_warning) {
+        toast.warning(res.scan_warning);
+      } else {
+        toast.success("已撤銷該筆資料夾策略核准");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "撤銷失敗");
     } finally {
@@ -745,7 +810,8 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
               </thead>
               <tbody className="divide-y divide-border/40">
                 {ext.folder_strategies.map((item) => {
-                  const ver = verifyMap[item.folder];
+                  const verKey = folderVerifyCacheKey(item.folder, item.source_sha256, item.manifest_sha256);
+                  const ver = verKey ? verifyMap[verKey] : undefined;
                   return (
                     <tr key={item.folder}>
                       <td className="py-2 pr-3 font-mono whitespace-nowrap">
@@ -817,11 +883,15 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
           <DialogHeader>
             <DialogTitle>本人核准資料夾策略：{approveModal?.folder}</DialogTitle>
             <DialogDescription>
-              系統將同步執行雙跑冷重啟一致性檢核並鎖定來源 SHA256（{safeText(approveModal?.source_sha256)}
-              ）。請由你本人輸入「核准策略」四字完成簽章。
+              本次核准僅對下列完整雜湊有效；若檔案在檢視後已改動，系統將拒絕核准並請你重看。策略在獨立 Python
+              子行程執行，非作業系統層級沙盒，第三方策略請先人工檢視原始碼，再由本人輸入「核准策略」四字完成簽章。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2.5 py-2">
+            <div className="rounded-lg border border-border bg-black/25 p-2.5 text-t1 font-mono text-muted-foreground space-y-1">
+              <div className="break-all">strategy.py: {safeText(approveModal?.source_sha256)}</div>
+              <div className="break-all">strategy.json: {safeText(approveModal?.manifest_sha256)}</div>
+            </div>
             <input
               type="text"
               value={approveConfirm}
