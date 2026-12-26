@@ -281,9 +281,13 @@ class DemoExecutionStore:
             baseline_raw = self.kv_get("day_baseline_equity")
 
             if saved_day != today_tp or baseline_raw is None:
-                baseline = current_equity_usdt
-                self.kv_set("taipei_day", today_tp)
-                self.kv_set("day_baseline_equity", str(round(baseline, 6)))
+                if current_equity_usdt > ZERO:
+                    baseline = current_equity_usdt
+                    self.kv_set("taipei_day", today_tp)
+                    r6 = round(baseline, 6)
+                    self.kv_set("day_baseline_equity", str(r6) if r6 == baseline else str(baseline))
+                else:
+                    baseline = ZERO
             else:
                 baseline = D(str(baseline_raw))
 
@@ -418,7 +422,8 @@ class DemoExecutionStore:
                     baseline = current_equity_usdt
                     dd_pct = ZERO
                     self._kv_put(conn, "taipei_day", today_tp)
-                    self._kv_put(conn, "day_baseline_equity", str(round(baseline, 6)))
+                    r6 = round(baseline, 6)
+                    self._kv_put(conn, "day_baseline_equity", str(r6) if r6 == baseline else str(baseline))
 
                 self._kv_put(conn, "disaster_latched", False)
                 # The hard latch is cleared only here, after the caller has confirmed the shared Kill-Switch is clear.

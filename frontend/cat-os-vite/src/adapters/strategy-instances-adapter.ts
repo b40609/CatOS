@@ -145,12 +145,14 @@ export interface InstancesResponse {
   alloc_used_pct: string;
   kill_switch_engaged: boolean;
   disaster_latched: boolean;
+  hard_latched?: boolean;
   day_baseline_usdt: string;
   /** 2026-12-04：今天的基準是否真的已寫入；false 時 day_baseline_usdt 只是目前權益，不能當基準 */
   day_baseline_known?: boolean;
   taipei_day?: string | null;
   day_dd_pct?: string | null;
   disaster_daily_loss_pct?: string;
+  hard_daily_loss_pct?: string;
   fees_total_usdt?: string;
   orders_total_count?: number;
   contract_leverage: string;
