@@ -573,8 +573,8 @@ class SoakGuardDualModeTests(unittest.TestCase):
 class _FakeOkxHttp:
     """Local loopback HTTP Fake OKX shared by the daemon and web processes (state lives in this test)."""
 
-    def __init__(self) -> None:
-        self.fake = FakeOkxDemoSender(equity_usdt="10000")
+    def __init__(self, fake: FakeOkxDemoSender | None = None) -> None:
+        self.fake = fake if fake is not None else FakeOkxDemoSender(equity_usdt="10000")
         self.gate = threading.Lock()
         self.slow_s = 0.0
         # hold mode: order POSTs park until the test releases them (a rebalance stuck mid-chase on OKX)
@@ -593,7 +593,12 @@ class _FakeOkxHttp:
                     outer.order_waiting.set()
                     outer.release.wait(90)
                 with outer.gate:
-                    status, raw = outer.fake.send(self.command, self.path, dict(self.headers.items()), body)
+                    try:
+                        status, raw = outer.fake.send(self.command, self.path, dict(self.headers.items()), body)
+                    except ConnectionAbortedError:
+                        # A fault script may commit a fill and lose the HTTP reply.
+                        self.close_connection = True
+                        return
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(raw)))
@@ -608,7 +613,7 @@ class _FakeOkxHttp:
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = int(self.server.server_address[1])
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
 
     def order_posts(self) -> list[dict]:
@@ -627,6 +632,7 @@ class _FakeOkxHttp:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.thread.join(timeout=2)
 
 
 def _get(url: str, timeout: float = 5.0) -> tuple[int, dict]:

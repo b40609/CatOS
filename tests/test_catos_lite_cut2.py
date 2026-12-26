@@ -78,6 +78,21 @@ class FakeOkxDemoSender:
         self.spot_balances: dict[str, Decimal] = {}
         self.fills: list[dict] = []
         self.order_query_50013 = False
+        self.prices = {
+            "BTC-USDT": "60000",
+            "BTC-USDT-SWAP": "60000",
+            "ETH-USDT-SWAP": "3200",
+            "SOL-USDT-SWAP": "200",
+            "XRP-USDT-SWAP": "1.20",
+            "DOGE-USDT": "0.20",
+            "DOGE-USDT-SWAP": "0.2001",
+            "ADA-USDT-SWAP": "0.80",
+            "LINK-USDT": "18.0",
+            "LINK-USDT-SWAP": "18.01",
+            "AVAX-USDT-SWAP": "35.0",
+            "TRX-USDT-SWAP": "0.25",
+            "BNB-USDT-SWAP": "650.0",
+        }
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         assert headers.get("x-simulated-trading") == "1", f"Missing simulated header: {headers}"
@@ -139,26 +154,11 @@ class FakeOkxDemoSender:
             return 200, json.dumps({"code": "0", "msg": "", "data": rows}).encode()
 
         if path == "/api/v5/market/tickers" or path == "/api/v5/market/ticker":
-            prices = {
-                "BTC-USDT": "60000",
-                "BTC-USDT-SWAP": "60000",
-                "ETH-USDT-SWAP": "3200",
-                "SOL-USDT-SWAP": "200",
-                "XRP-USDT-SWAP": "1.20",
-                "DOGE-USDT": "0.20",
-                "DOGE-USDT-SWAP": "0.2001",
-                "ADA-USDT-SWAP": "0.80",
-                "LINK-USDT": "18.0",
-                "LINK-USDT-SWAP": "18.01",
-                "AVAX-USDT-SWAP": "35.0",
-                "TRX-USDT-SWAP": "0.25",
-                "BNB-USDT-SWAP": "650.0",
-            }
             if path == "/api/v5/market/ticker":
                 iid = target.split("instId=")[1].split("&")[0]
-                px = prices.get(iid, "10")
+                px = self.prices.get(iid, "10")
                 return 200, json.dumps({"code": "0", "data": [{"instId": iid, "bidPx": px, "askPx": px, "last": px}]}).encode()
-            rows = [{"instId": k, "last": v} for k, v in prices.items()]
+            rows = [{"instId": k, "last": v} for k, v in self.prices.items()]
             return 200, json.dumps({"code": "0", "data": rows}).encode()
 
         if path == "/api/v5/account/balance":
@@ -182,7 +182,7 @@ class FakeOkxDemoSender:
 
         if path == "/api/v5/account/positions":
             rows = [
-                {"instId": k, "pos": str(v), "markPx": "3200" if "ETH" in k else "0.2001"}
+                {"instId": k, "pos": str(v), "markPx": self.prices.get(k, "10")}
                 for k, v in self.positions_contracts.items()
                 if v != ZERO
             ]
@@ -275,7 +275,7 @@ class FakeOkxDemoSender:
             return 200, json.dumps({"code": "0", "data": list(self.fills)}).encode()
 
         if path == "/api/v5/trade/order" and method == "GET" and self.order_query_50013:
-            return 200, json.dumps({"code": "50013", "msg": "Systems are busy. Please try again later.", "data": []}).encode()
+            return 429, json.dumps({"code": "50013", "msg": "Systems are busy. Please try again later.", "data": []}).encode()
 
         if path == "/api/v5/trade/order" and method == "GET":
             cl_id = target.split("clOrdId=")[1].split("&")[0]
