@@ -619,6 +619,7 @@ class WholeRun(_Base):
         self.assertEqual(code, 2)
         self.assertIn("[失敗] 介面", text)
         self.assertIn("nodejs.org", text)
+        self.assertIn("Node.js 22.12.0", text)
         self.assertIn("先處理「失敗」的項目再啟動", text)
 
     def test_ready_computer_exits_0(self):

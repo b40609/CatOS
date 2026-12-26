@@ -301,7 +301,7 @@ def check_frontend(probe):
     if probe.which("npm.cmd") or probe.which("npm"):
         return Check("frontend", WARN, "介面", "還沒建置；找到 npm", "執行 start.bat，第一次會自動建置（約幾分鐘）。")
     return Check("frontend", FAIL, "介面", "還沒建置，也找不到 Node.js（npm）",
-                 "從 https://nodejs.org/ 安裝 Node.js 18 以上，再執行 start.bat。")
+                 "從 https://nodejs.org/ 安裝 Node.js 22.12.0 以上，再執行 start.bat。")
 
 
 def check_line_endings(probe):

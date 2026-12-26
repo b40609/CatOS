@@ -374,6 +374,21 @@ class Fix3ManualInstallSkipReinstallTests(unittest.TestCase):
 
 
 class Fix4PythonLockfileTests(unittest.TestCase):
+    def test_install_and_rollback_instructions_match_launcher(self):
+        launcher = (REPO / "scripts" / "start.ps1").read_text(encoding="utf-8")
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        install = (REPO / "docs" / "selfhost-install.md").read_text(encoding="utf-8")
+        self.assertIn("[version]'22.12.0'", launcher)
+        self.assertIn("[switch]$Rebuild", launcher)
+        for doc in (readme, install):
+            self.assertIn("22.12.0", doc)
+            self.assertIn("#如何退回", doc)
+        update, rollback = readme.split("## 如何更新", 1)[1].split("## 如何退回", 1)
+        self.assertLess(update.index("git rev-parse HEAD"), update.index("git pull --ff-only"))
+        self.assertLess(rollback.index("git switch --detach"), rollback.index(r".\start.bat -Rebuild"))
+        self.assertIn("無法撤回委託", rollback)
+        self.assertIn("git switch main", rollback)
+
     def test_lockfile_exists_is_strictly_pinned_and_covers_direct_deps(self):
         lock_path = REPO / "requirements-lock.txt"
         self.assertTrue(lock_path.is_file(), "requirements-lock.txt must exist")
