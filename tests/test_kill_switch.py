@@ -4,6 +4,8 @@ Every test points CATOS_KILL_SWITCH (and CATOS_STRATEGY_APPROVALS where needed) 
 isolated temporary file; nothing touches outputs/ or a network.
 """
 import asyncio
+import contextlib
+import errno
 import io
 import json
 import os
@@ -11,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -216,9 +219,13 @@ class RecordFileTests(IsolatedSwitch):
         ks.engage(reason="first", actor="cli")
         ks.clear(reason="old clear", actor="cli", confirm="解除")
         before = self.path.read_bytes()
-        with patch.object(ks.os, "fsync", side_effect=OSError("disk error")), self.assertRaises(OSError):
+        with patch.object(ks.os, "fsync", side_effect=OSError("disk error")), \
+                self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_write_failed"):
             ks.engage(reason="second", actor="http")
         self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(ks.status()["error"], "kill_switch_write_failed")
+        # Even without the additional stop marker, the damaged pair must block.
+        ks._stop_path(self.path).rename(self.temp / "saved-marker")
         self.assertEqual(ks.status()["error"], "kill_switch_last_engage_mismatch")
         sidecar = ks.lock_path(self.path)
         sidecar.write_bytes(sidecar.read_bytes()[:-1])
@@ -227,6 +234,139 @@ class RecordFileTests(IsolatedSwitch):
         sidecar.unlink()
         with self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_anchor_unavailable"):
             ks.Watch()
+
+
+class RecoveryTests(IsolatedSwitch):
+    def setUp(self):
+        super().setUp()
+        ks.engage(actor="cli", reason="old")
+        ks.clear(actor="cli", reason="checked", confirm="解除")
+        self.lock = ks.lock_path(self.path)
+        self.watch = ks.Watch()
+
+    def blocked(self):
+        self.assertTrue(self.watch.check())
+        result = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "from catos import kill_switch as k; print(k.status()['engaged'])"],
+            capture_output=True, text=True, check=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), "True")
+
+    def recover(self):
+        with self.assertRaises(ks.KillSwitchError):
+            ks.clear(actor="http", reason="stale", confirm="解除")
+        with self.assertRaisesRegex(ks.KillSwitchError, "simulation_run_active"):
+            ks.clear(actor="http", reason="busy", confirm="復原並解除", runs_active=lambda: True)
+        ks.clear(actor="http", reason="checked", confirm="復原並解除")
+        self.assertFalse(ks.status()["engaged"])
+        self.assertTrue(self.watch.check())
+
+    def test_process_killed_after_anchor_sync(self):
+        signal = self.temp / "synced"
+        code = """
+import os, sys, time
+from pathlib import Path
+from catos import kill_switch as ks
+sync = os.fsync
+def pause(fd):
+    sync(fd)
+    Path(sys.argv[1]).touch()
+    time.sleep(60)
+os.fsync = pause
+ks.engage(actor='http', reason='interrupt')
+"""
+        before = self.path.read_bytes()
+        with subprocess.Popen([sys._base_executable, "-B", "-c", code, str(signal)],
+                              env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}) as child:
+            try:
+                deadline = time.monotonic() + 20
+                while not signal.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(signal.exists())
+            finally:
+                child.kill()
+                child.wait(timeout=10)
+        self.assertEqual(self.path.read_bytes(), before)
+        anchor = self.lock.read_bytes()
+        self.blocked()
+        self.recover()
+        saved, = self.path.parent.glob("*.recovery-*")
+        self.assertEqual((saved / self.path.name).read_bytes(), before)
+        self.assertEqual((saved / self.lock.name).read_bytes(), anchor)
+
+    @unittest.skipUnless(os.name == "nt", "Windows byte-range locks")
+    def test_windows_denies_next_anchor_write(self):
+        import msvcrt
+        with self.lock.open("r+b", buffering=0) as stream:
+            stream.seek(0, os.SEEK_END)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 32)
+            with contextlib.suppress(OSError, ks.KillSwitchError):
+                ks.engage(actor="http", reason="locked")
+        self.blocked()
+        self.recover()
+
+    def test_disk_full_before_anchor_write(self):
+        original = Path.open
+
+        def limited(path, *args, **kwargs):
+            stream = original(path, *args, **kwargs)
+            if path == self.lock and stream.writable():
+                stream.write = unittest.mock.Mock(side_effect=OSError(errno.ENOSPC, "full"))
+            return stream
+
+        with patch.object(Path, "open", limited), contextlib.suppress(OSError, ks.KillSwitchError):
+            ks.engage(actor="cli", reason="full")
+        self.blocked()
+        self.recover()
+
+    def test_retry_after_missing_lock_or_partial_write_restores_tail_check(self):
+        self.lock.rename(self.temp / "lost-lock")
+        ks.engage(actor="cli", reason="retry")
+        ks.clear(actor="cli", reason="checked", confirm="解除")
+        clear = self.path.read_bytes()
+        ks.engage(actor="cli", reason="stop")
+        self.path.write_bytes(clear)
+        self.assertEqual(ks.status()["error"], "kill_switch_last_engage_mismatch")
+        self.path.rename(self.temp / "missing-log")
+        self.lock.write_bytes(b"0short")
+        ks.engage(actor="cli", reason="retry")
+        self.assertTrue(ks.status()["engaged"])
+        self.assertIsNone(ks.status()["error"])
+
+    def test_no_writable_storage_reports_local_only_and_stops_current_watch(self):
+        with patch.object(Path, "open", side_effect=PermissionError), \
+                self.assertRaisesRegex(ks.KillSwitchError, "kill_switch_stop_not_persisted"):
+            ks.engage(actor="http", reason="read only")
+        self.assertEqual(ks.status()["error"], "kill_switch_stop_not_persisted")
+        self.assertTrue(self.watch.check())
+        self.recover()
+
+    def test_legacy_writer_between_upgrades(self):
+        # Old writers append valid records but leave the last known anchor unchanged.
+        ks.engage(actor="http", reason="new")
+        anchor = self.lock.read_bytes()
+        self.lock.write_bytes(b"0")
+        ks.clear(actor="cli", reason="old", confirm="解除")
+        ks.engage(actor="cli", reason="old")
+        ks.clear(actor="cli", reason="old", confirm="解除")
+        self.lock.write_bytes(anchor)
+        self.blocked()
+        self.recover()
+
+    def test_cli_never_drops_missing_log_path(self):
+        from catos_lite import cli as lite
+        from catos_lite.strategies import TargetAllocation
+
+        self.path.unlink()
+        market = {"latest_prices": {"BTC-USDT-SWAP": D(60000)}, "as_of_utc": "2026-12-26"}
+        target = TargetAllocation("BTC-USDT-SWAP", D(600), "TAKER", "test")
+        self.enterContext(patch("catos_lite.runner.load_local_market_snapshot", return_value=market))
+        self.enterContext(patch("catos_lite.runner.build_directional_targets", return_value=([target], [])))
+        for cmd, args in (("plan", []), ("paper-run", ["--kill-switch", str(self.path)])):
+            with self.subTest(cmd=cmd), contextlib.redirect_stdout(io.StringIO()) as output:
+                lite.main([cmd, "--sleeve", "directional", "--work-dir", str(self.temp / cmd), *args])
+                self.assertIn("Kill=True", output.getvalue())
+                self.assertIn("計畫委託：0 筆 | 實際送單：0", output.getvalue())
 
 
 class WatchTests(IsolatedSwitch):
@@ -449,6 +589,30 @@ class ControlPlaneKillTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(after["unchanged"])
         self.assertTrue(after["kill_switch"]["engaged"])
         self.assertEqual(after["kill_switch"]["error"], "kill_switch_last_engage_mismatch")
+        self.assertFalse(after["service"]["capabilities"]["start"])
+        self.assertEqual(after["kill_switch"]["confirm_word"], "復原並解除")
+
+    async def test_failed_engage_stops_running_worker_and_blocks_restart(self):
+        await self.service.engage_kill(REQ_A, "first")
+        await self.service.clear_kill(REQ_B, "checked", "解除")
+        run = await self.service.start(REQ_C, control.TEMPLATE)
+        run_id = run["run_id"]
+        async with asyncio.timeout(60):
+            while not self.service.runs[run_id]["warmup_bars"]:
+                self.assertIsNotNone(self.service.active)
+                await asyncio.sleep(0.05)
+        with patch.object(ks, "_append", side_effect=OSError(errno.ENOSPC, "full")), \
+                self.assertRaisesRegex(control.ControlError, "kill_switch_write_failed"):
+            await self.service.engage_kill("d" * 32, "disk full")
+        await asyncio.wait_for(asyncio.shield(self.service.task), 60)
+        record = self.service.runs[run_id]
+        self.assertEqual((record["control_state"], record["error"]), ("stopped", "manual_kill"))
+        self.assertLess(record["bars"], 8)
+        self.assertFalse(self.service.version()["capabilities"]["start"])
+        with self.assertRaisesRegex(control.ControlError, "kill_switch_unreadable"):
+            await self.service.start("e" * 32, control.TEMPLATE)
+        await self.service.clear_kill("f" * 32, "checked", "復原並解除")
+        self.assertTrue(self.service.version()["capabilities"]["start"])
 
     async def test_engage_refuses_new_runs_and_stops_a_running_one_before_its_next_bar(self):
         run = await self.service.start(REQ_A, control.TEMPLATE)

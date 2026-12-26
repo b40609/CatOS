@@ -82,8 +82,6 @@ class ReconcileOutcome:
 
 def is_kill_switch_engaged(path: Path | None) -> bool:
     """Read CatOS shared append-only kill-switch log (strictly fail-closed via catos.kill_switch)."""
-    if path is None:
-        return False
     from catos.kill_switch import status as kill_switch_status
 
     return bool(kill_switch_status(path)["engaged"])

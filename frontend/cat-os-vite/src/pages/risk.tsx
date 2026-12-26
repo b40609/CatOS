@@ -132,6 +132,8 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
     }
   }, [envMode]);
   const risk = useCatStore((s) => s.risk);
+  const killed = useCatStore((s) => s.killSwitch?.engaged);
+  const canIncrease = killed === false && risk?.derived.can_increase;
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
   const connection = useCatStore((s) => s.connection);
@@ -191,13 +193,13 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
             label: "鎖存狀態",
             value: (
               <span className="inline-flex items-center gap-1.5">
-                {derived.status === "normal" ? <Unlock className="size-4" /> : <Lock className="size-4" />}
-                {statusMeta?.label ?? derived.status}
+                {!killed && derived.status === "normal" ? <Unlock className="size-4" /> : <Lock className="size-4" />}
+                {killed ? "總開關已觸發" : statusMeta?.label ?? derived.status}
               </span>
             ),
-            tone: derived.status === "normal" ? "text-up" : latched ? "text-down" : "text-muted-foreground",
+            tone: !killed && derived.status === "normal" ? "text-up" : latched ? "text-down" : "text-muted-foreground",
             sub:
-              (derived.can_increase ? "允許增倉" : "禁增倉") +
+              (canIncrease ? "允許增倉" : "禁增倉") +
               (risk.reasons.length ? ` · ${risk.reasons.map((r) => HALT_LABEL[r] ?? r).join("、")}` : ""),
           },
           {
@@ -507,8 +509,8 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
         desc="台北 00:00 日基準 · Soft／Hard 與 Kill 鎖存人工解除"
         right={
           statusMeta && risk ? (
-            <span className={cn("rounded border px-2 py-0.5 font-mono text-t2 font-bold", statusMeta.className)}>
-              {statusMeta.label} · {risk.derived.can_increase ? "可增倉" : "禁增倉"}
+            <span className={cn("rounded border px-2 py-0.5 font-mono text-t2 font-bold", killed ? "text-down" : statusMeta.className)}>
+              {killed ? "總開關已觸發" : statusMeta.label} · {canIncrease ? "可增倉" : "禁增倉"}
             </span>
           ) : (
             <span className="rounded border border-border/80 bg-secondary/80 px-2 py-0.5 font-mono text-t2 text-muted-foreground">
