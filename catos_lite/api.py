@@ -95,6 +95,11 @@ _FETCH_MARKET_CMD = (
 )
 
 
+# Real OKX archive basis (data/okx/btcdom-research): BNB-USDT-SWAP started funding 7 days after listing
+# (2022-12-24..2022-12-30) with 0 gaps thereafter; allow only this observed 7-day listing head gap.
+MAX_LISTING_FUNDING_HEAD_GAP_DAYS = 7
+
+
 def _csv_full_days(path: Path) -> set[int]:
     slots: dict[int, set[int]] = {}
     try:
@@ -107,6 +112,26 @@ def _csv_full_days(path: Path) -> set[int]:
     return {d for d, pts in slots.items() if len(pts) >= 6}
 
 
+def _csv_funding_days(path: Path) -> set[int]:
+    days: set[int] = set()
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                days.add((int(row["funding_time_ms"]) // DAY_MS) * DAY_MS)
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    return days
+
+
+def _funding_ok(fdays: set[int], common_start: int, window: list[int]) -> bool:
+    if not fdays:
+        return False
+    first_f = min(fdays)
+    if first_f > common_start + MAX_LISTING_FUNDING_HEAD_GAP_DAYS * DAY_MS or window[-1] not in fdays:
+        return False
+    return all(d in fdays for d in window if d >= first_f)
+
+
 def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
     common = market_store.common_days
     if len(common) < MIN_CONTIGUOUS_SIGNAL_DAYS:
@@ -116,9 +141,8 @@ def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
         return ["共同交易日存在缺日"]
     root, problems, last_days = market_store.data_dir, [], {}
     for sym in (*ALL_10_SWAPS, *(f"{c}-USDT" for c in CARRY_3_COINS)):
-        cpath = (root / sym / "candles_4h.csv") if root is not None else None
-        if cpath is not None and cpath.is_file():
-            days = _csv_full_days(cpath)
+        if root is not None:
+            days = _csv_full_days(root / sym / "candles_4h.csv")
         elif sym.endswith("-SWAP"):
             days = {b.open_time_ms for b in (market_store.daily_bars.get(sym) or [])}
         else:
@@ -127,8 +151,14 @@ def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
             problems.append(f"{sym} K 線不完整")
         else:
             last_days[sym] = max(days)
-        if sym.endswith("-SWAP") and not all(d in (market_store.daily_funding_by_coin.get(sym.split("-")[0]) or {}) for d in window):
-            problems.append(f"{sym} 資金費不完整")
+        if sym.endswith("-SWAP"):
+            fdays = (
+                _csv_funding_days(root / sym / "funding_full.csv")
+                if root is not None
+                else set((market_store.daily_funding_by_coin.get(sym.split("-")[0]) or {}).keys())
+            )
+            if not _funding_ok(fdays, common[0], window):
+                problems.append(f"{sym} 資金費不完整")
     if last_days:
         latest = max(last_days.values())
         lagged = [s for s, d in last_days.items() if d != latest]

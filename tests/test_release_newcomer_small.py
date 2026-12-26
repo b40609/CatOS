@@ -15,9 +15,10 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from catos_lite.api import _market_activation_error, create_lite_app
+from catos_lite.api import _market_activation_error, create_lite_app, mount_portfolio_routes
 from catos_lite.config import PRESET_PROFILES, LitePortfolioConfig
 from catos_lite.demo_instances import RUN_REQUEST_KV, load_instances, save_instances
 from catos_lite.ledger import DAY_MS, MarketSeriesStore
@@ -111,17 +112,34 @@ def _make_app(
     data_dir: Path,
     sender: FakeOkxDemoSender,
     work_dir: Path | None = None,
-) -> tuple[object, TestClient]:
+    scheduler_mode: str | None = None,
+) -> tuple[FastAPI, TestClient]:
     creds = _write_fake_creds(td / "fake-creds.json")
-    app = create_lite_app(
-        project_root=REPO_ROOT,
-        data_dir=data_dir,
-        work_dir=work_dir or (td / "work"),
-        dist_dir=td / "no-dist",
-        external_kill_switch_path=td / "ks.jsonl",
-        demo_credentials_path=creds,
-        demo_sender=sender,
-    )
+    resolved_work = work_dir or (td / "work")
+    if scheduler_mode is None:
+        app = create_lite_app(
+            project_root=REPO_ROOT,
+            data_dir=data_dir,
+            work_dir=resolved_work,
+            dist_dir=td / "no-dist",
+            external_kill_switch_path=td / "ks.jsonl",
+            demo_credentials_path=creds,
+            demo_sender=sender,
+        )
+    else:
+        app = FastAPI()
+        mount_portfolio_routes(
+            app,
+            project_root=REPO_ROOT,
+            data_dir=data_dir,
+            work_dir=resolved_work,
+            dist_dir=td / "no-dist",
+            external_kill_switch_path=td / "ks.jsonl",
+            demo_credentials_path=creds,
+            demo_sender=sender,
+            scheduler_mode=scheduler_mode,
+            notifier=lambda *_a: None,
+        )
     return app, TestClient(app, base_url="http://127.0.0.1:8770")
 
 
@@ -244,66 +262,60 @@ print(json.dumps(out, ensure_ascii=False))
 
 class ReleaseNewcomerSmallTests(unittest.TestCase):
     def test_missing_archive_blocks_preview_start_resume_with_zero_okx_requests(self):
-        for sched_mode in ("off", "external"):
+        for sched_mode in ("embedded", "external"):
             with self.subTest(scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str:
                 td = Path(td_str)
                 sender = FakeOkxDemoSender(equity_usdt="10000")
-                prev_mode = os.environ.get("CATOS_PORTFOLIO_SCHEDULER_MODE")
-                os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = sched_mode
-                try:
-                    _app, client = _make_app(td, data_dir=td / "no-market", sender=sender)
+                app, client = _make_app(td, data_dir=td / "no-market", sender=sender, scheduler_mode=sched_mode)
+                self.assertEqual(app.state.portfolio_scheduler_mode, sched_mode)
+                self.assertEqual(client.get("/api/portfolio/instances").json()["scheduler_mode"], sched_mode)
 
-                    prev = client.post(
-                        "/api/portfolio/instances/donchian_ens_9/preview",
-                        json={"alloc_pct": "30", "multiplier": "1"},
-                    )
-                    self.assertEqual(prev.status_code, 200, prev.text)
-                    pj = prev.json()
-                    self.assertFalse(pj["can_enable"])
-                    self.assertEqual(pj["legs"], [])
-                    self.assertIsNone(pj["gross_usdt"])
-                    self.assertIsNone(pj["est_margin_usdt"])
-                    self.assertIsNone(pj["signal_as_of_utc"])
-                    self.assertEqual(pj["data_source"], "synthetic_fallback")
-                    self.assertTrue(pj["errors"])
-                    self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
-                    self.assertIn("重新啟動 CatOS", pj["errors"][0])
-                    self.assertEqual(len(sender.requests), 0)
+                prev = client.post(
+                    "/api/portfolio/instances/donchian_ens_9/preview",
+                    json={"alloc_pct": "30", "multiplier": "1"},
+                )
+                self.assertEqual(prev.status_code, 200, prev.text)
+                pj = prev.json()
+                self.assertFalse(pj["can_enable"])
+                self.assertEqual(pj["legs"], [])
+                self.assertIsNone(pj["gross_usdt"])
+                self.assertIsNone(pj["est_margin_usdt"])
+                self.assertIsNone(pj["signal_as_of_utc"])
+                self.assertEqual(pj["data_source"], "synthetic_fallback")
+                self.assertTrue(pj["errors"])
+                self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
+                self.assertIn("重新啟動 CatOS", pj["errors"][0])
+                self.assertEqual(len(sender.requests), 0)
 
-                    start = client.post(
-                        "/api/portfolio/instances/donchian_ens_9/start",
-                        json={"alloc_pct": "30", "multiplier": "1"},
-                    )
-                    self.assertEqual(start.status_code, 422, start.text)
-                    self.assertIn("fetch_okx_multi_research.py", start.json()["detail"])
-                    self.assertEqual(len(sender.requests), 0)
+                start = client.post(
+                    "/api/portfolio/instances/donchian_ens_9/start",
+                    json={"alloc_pct": "30", "multiplier": "1"},
+                )
+                self.assertEqual(start.status_code, 422, start.text)
+                self.assertIn("fetch_okx_multi_research.py", start.json()["detail"])
+                self.assertEqual(len(sender.requests), 0)
 
-                    detail = client.get("/api/portfolio/instances/donchian_ens_9").json()["instance"]
-                    self.assertEqual(detail["state"], "stopped")
-                    self.assertFalse(detail["pending_run"])
+                detail = client.get("/api/portfolio/instances/donchian_ens_9").json()["instance"]
+                self.assertEqual(detail["state"], "stopped")
+                self.assertFalse(detail["pending_run"])
 
-                    # Put instance into paused state and verify /resume is also blocked with 0 OKX requests
-                    store = DemoExecutionStore(td / "work")
-                    cfg = LitePortfolioConfig()
-                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
-                    instances = load_instances(store, cfg)
-                    instances["donchian_ens_9"]["state"] = "paused"
-                    instances["donchian_ens_9"]["pending_run"] = False
-                    save_instances(store, instances)
+                # Put instance into paused state and verify /resume is also blocked with 0 OKX requests
+                store = DemoExecutionStore(td / "work")
+                cfg = LitePortfolioConfig()
+                self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                instances = load_instances(store, cfg)
+                instances["donchian_ens_9"]["state"] = "paused"
+                instances["donchian_ens_9"]["pending_run"] = False
+                save_instances(store, instances)
 
-                    resume = client.post("/api/portfolio/instances/donchian_ens_9/resume")
-                    self.assertEqual(resume.status_code, 422, resume.text)
-                    self.assertIn("fetch_okx_multi_research.py", resume.json()["detail"])
-                    self.assertEqual(len(sender.requests), 0)
-                    detail2 = client.get("/api/portfolio/instances/donchian_ens_9").json()["instance"]
-                    self.assertEqual(detail2["state"], "paused")
-                    self.assertFalse(detail2["pending_run"])
-                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
-                finally:
-                    if prev_mode is None:
-                        os.environ.pop("CATOS_PORTFOLIO_SCHEDULER_MODE", None)
-                    else:
-                        os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = prev_mode
+                resume = client.post("/api/portfolio/instances/donchian_ens_9/resume")
+                self.assertEqual(resume.status_code, 422, resume.text)
+                self.assertIn("fetch_okx_multi_research.py", resume.json()["detail"])
+                self.assertEqual(len(sender.requests), 0)
+                detail2 = client.get("/api/portfolio/instances/donchian_ens_9").json()["instance"]
+                self.assertEqual(detail2["state"], "paused")
+                self.assertFalse(detail2["pending_run"])
+                self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
 
     def test_partial_download_archive_blocks_activation(self):
         cases = (
@@ -316,7 +328,7 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
             "eth_swap_lag_15d",
         )
         for case in cases:
-            for sched_mode in ("off", "external"):
+            for sched_mode in ("embedded", "external"):
                 with self.subTest(case=case, scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str:
                     td = Path(td_str)
                     archive = _build_complete_archive(td / "archive")
@@ -345,51 +357,141 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
                         lines = p.read_text(encoding="utf-8").splitlines()
                         p.write_text("\n".join(lines[: -15 * 6]) + "\n", encoding="utf-8")
 
-                    prev_mode = os.environ.get("CATOS_PORTFOLIO_SCHEDULER_MODE")
-                    os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = sched_mode
-                    try:
-                        sender = FakeOkxDemoSender(equity_usdt="10000")
-                        _app, client = _make_app(td, data_dir=archive, sender=sender)
-                        sid = "carry_3_spot_swap" if case == "link_spot_lag_1d" else "core_tsmom_1d"
+                    sender = FakeOkxDemoSender(equity_usdt="10000")
+                    app, client = _make_app(td, data_dir=archive, sender=sender, scheduler_mode=sched_mode)
+                    self.assertEqual(app.state.portfolio_scheduler_mode, sched_mode)
+                    self.assertEqual(client.get("/api/portfolio/instances").json()["scheduler_mode"], sched_mode)
+                    sid = "carry_3_spot_swap" if case == "link_spot_lag_1d" else "core_tsmom_1d"
 
-                        prev = client.post(
-                            f"/api/portfolio/instances/{sid}/preview",
-                            json={"alloc_pct": "20", "multiplier": "1"},
-                        )
-                        self.assertEqual(prev.status_code, 200, prev.text)
-                        pj = prev.json()
-                        self.assertFalse(pj["can_enable"], pj)
-                        self.assertEqual(pj["legs"], [])
-                        self.assertIsNone(pj["gross_usdt"])
-                        self.assertIsNone(pj["est_margin_usdt"])
-                        self.assertTrue(pj["errors"])
-                        self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
+                    prev = client.post(
+                        f"/api/portfolio/instances/{sid}/preview",
+                        json={"alloc_pct": "20", "multiplier": "1"},
+                    )
+                    self.assertEqual(prev.status_code, 200, prev.text)
+                    pj = prev.json()
+                    self.assertFalse(pj["can_enable"], pj)
+                    self.assertEqual(pj["legs"], [])
+                    self.assertIsNone(pj["gross_usdt"])
+                    self.assertIsNone(pj["est_margin_usdt"])
+                    self.assertTrue(pj["errors"])
+                    self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
 
-                        start = client.post(
-                            f"/api/portfolio/instances/{sid}/start",
-                            json={"alloc_pct": "20", "multiplier": "1"},
-                        )
-                        self.assertEqual(start.status_code, 422, start.text)
-                        self.assertEqual(len(sender.requests), 0)
-                        detail = client.get(f"/api/portfolio/instances/{sid}").json()["instance"]
-                        self.assertEqual(detail["state"], "stopped")
-                        self.assertFalse(detail["pending_run"])
+                    start = client.post(
+                        f"/api/portfolio/instances/{sid}/start",
+                        json={"alloc_pct": "20", "multiplier": "1"},
+                    )
+                    self.assertEqual(start.status_code, 422, start.text)
+                    self.assertEqual(len(sender.requests), 0)
+                    detail = client.get(f"/api/portfolio/instances/{sid}").json()["instance"]
+                    self.assertEqual(detail["state"], "stopped")
+                    self.assertFalse(detail["pending_run"])
 
-                        store = DemoExecutionStore(td / "work")
-                        self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
-                        instances = load_instances(store, LitePortfolioConfig())
-                        instances[sid]["state"] = "paused"
-                        instances[sid]["pending_run"] = False
-                        save_instances(store, instances)
-                        resume = client.post(f"/api/portfolio/instances/{sid}/resume")
-                        self.assertEqual(resume.status_code, 422, resume.text)
-                        self.assertEqual(len(sender.requests), 0)
-                        self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
-                    finally:
-                        if prev_mode is None:
-                            os.environ.pop("CATOS_PORTFOLIO_SCHEDULER_MODE", None)
-                        else:
-                            os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = prev_mode
+                    store = DemoExecutionStore(td / "work")
+                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                    instances = load_instances(store, LitePortfolioConfig())
+                    instances[sid]["state"] = "paused"
+                    instances[sid]["pending_run"] = False
+                    save_instances(store, instances)
+                    resume = client.post(f"/api/portfolio/instances/{sid}/resume")
+                    self.assertEqual(resume.status_code, 422, resume.text)
+                    self.assertEqual(len(sender.requests), 0)
+                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+
+    def test_bnb_listing_head_funding_gap_allowed_while_real_gaps_blocked(self):
+        """Regression for R2 #1: 390d and 506d archives with 7-day listing head funding gap pass,
+        while >7d head gap, recent-only funding, mid-series gap, or trailing lag are rejected."""
+        for days in (390, 506):
+            for sched_mode in ("embedded", "external"):
+                with self.subTest(days=days, scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str, mock.patch("time.sleep", return_value=None):
+                    td = Path(td_str)
+                    archive = _build_complete_archive(td / "archive", days=days, bnb_funding_skip_head_days=7)
+                    sender = FakeOkxDemoSender(equity_usdt="10000")
+                    app, client = _make_app(td, data_dir=archive, sender=sender, scheduler_mode=sched_mode)
+                    self.assertEqual(app.state.portfolio_scheduler_mode, sched_mode)
+                    self.assertEqual(client.get("/api/portfolio/instances").json()["scheduler_mode"], sched_mode)
+
+                    prev = client.post("/api/portfolio/instances/core_tsmom_1d/preview", json={"alloc_pct": "20", "multiplier": "1"})
+                    self.assertEqual(prev.status_code, 200, prev.text)
+                    self.assertTrue(prev.json()["can_enable"], prev.text)
+
+                    st = client.post("/api/portfolio/instances/core_tsmom_1d/start", json={"alloc_pct": "20", "multiplier": "1"})
+                    self.assertEqual(st.status_code, 200, st.text)
+                    self.assertTrue(st.json()["ok"], st.text)
+                    self.assertEqual(client.post("/api/portfolio/instances/core_tsmom_1d/pause").status_code, 200)
+                    res = client.post("/api/portfolio/instances/core_tsmom_1d/resume")
+                    self.assertEqual(res.status_code, 200, res.text)
+                    self.assertTrue(res.json()["ok"], res.text)
+
+        bad_cases = ("head_gap_8d", "recent_10d_only", "mid_gap_1d", "tail_lag_1d")
+        for bad in bad_cases:
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as td_str:
+                td = Path(td_str)
+                if bad == "head_gap_8d":
+                    archive = _build_complete_archive(td / "archive", days=390, bnb_funding_skip_head_days=8)
+                else:
+                    archive = _build_complete_archive(td / "archive", days=390)
+                    fp = archive / "BTC-USDT-SWAP" / "funding_full.csv"
+                    lines = fp.read_text(encoding="utf-8").splitlines()
+                    hdr, body = lines[0], lines[1:]
+                    if bad == "recent_10d_only":
+                        fp.write_text("\n".join([hdr, *body[-30:]]) + "\n", encoding="utf-8")
+                    elif bad == "mid_gap_1d":
+                        fp.write_text("\n".join([hdr, *body[:600], *body[603:]]) + "\n", encoding="utf-8")
+                    elif bad == "tail_lag_1d":
+                        fp.write_text("\n".join([hdr, *body[:-3]]) + "\n", encoding="utf-8")
+                sender = FakeOkxDemoSender(equity_usdt="10000")
+                _app, client = _make_app(td, data_dir=archive, sender=sender, scheduler_mode="embedded")
+                prev = client.post("/api/portfolio/instances/core_tsmom_1d/preview", json={"alloc_pct": "20", "multiplier": "1"})
+                self.assertFalse(prev.json()["can_enable"], prev.text)
+                st = client.post("/api/portfolio/instances/core_tsmom_1d/start", json={"alloc_pct": "20", "multiplier": "1"})
+                self.assertEqual(st.status_code, 422, st.text)
+                self.assertEqual(len(sender.requests), 0)
+
+    def test_live_process_detects_funding_damaged_on_disk_without_reload(self):
+        """Regression for R2 #2: once app is running with loaded archive, damaging funding_full.csv on disk
+        must block /preview, /start and /resume with 0 OKX requests in both embedded and external modes."""
+        for mutation in ("one_row", "deleted"):
+            for sched_mode in ("embedded", "external"):
+                with self.subTest(mutation=mutation, scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str:
+                    td = Path(td_str)
+                    archive = _build_complete_archive(td / "archive", days=390)
+                    sender = FakeOkxDemoSender(equity_usdt="10000")
+                    app, client = _make_app(td, data_dir=archive, sender=sender, scheduler_mode=sched_mode)
+                    self.assertEqual(app.state.portfolio_scheduler_mode, sched_mode)
+                    self.assertEqual(client.get("/api/portfolio/instances").json()["scheduler_mode"], sched_mode)
+
+                    # Damage BTC funding file AFTER market_store was loaded into memory
+                    fp = archive / "BTC-USDT-SWAP" / "funding_full.csv"
+                    if mutation == "one_row":
+                        lines = fp.read_text(encoding="utf-8").splitlines()
+                        fp.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+                    else:
+                        fp.unlink()
+
+                    prev = client.post("/api/portfolio/instances/core_tsmom_1d/preview", json={"alloc_pct": "20", "multiplier": "1"})
+                    self.assertEqual(prev.status_code, 200, prev.text)
+                    self.assertFalse(prev.json()["can_enable"], prev.text)
+                    self.assertEqual(prev.json()["legs"], [])
+                    self.assertIsNone(prev.json()["gross_usdt"])
+
+                    st = client.post("/api/portfolio/instances/core_tsmom_1d/start", json={"alloc_pct": "20", "multiplier": "1"})
+                    self.assertEqual(st.status_code, 422, st.text)
+                    self.assertEqual(len(sender.requests), 0)
+                    detail = client.get("/api/portfolio/instances/core_tsmom_1d").json()["instance"]
+                    self.assertEqual(detail["state"], "stopped")
+                    self.assertFalse(detail["pending_run"])
+
+                    store = DemoExecutionStore(td / "work")
+                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                    instances = load_instances(store, LitePortfolioConfig())
+                    instances["core_tsmom_1d"]["state"] = "paused"
+                    instances["core_tsmom_1d"]["pending_run"] = False
+                    save_instances(store, instances)
+
+                    res = client.post("/api/portfolio/instances/core_tsmom_1d/resume")
+                    self.assertEqual(res.status_code, 422, res.text)
+                    self.assertEqual(len(sender.requests), 0)
+                    self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
 
     def test_archive_all_lagged_3_days_with_jitter_and_bnb_listing_still_allows_activation(self):
         """When all 13 files lag together by 3 days (plus ms funding jitter & early BNB listing gap),
@@ -462,6 +564,10 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
             age_days = (datetime.now(UTC).date() - datetime.strptime(str(snap["as_of_utc"])[:10], "%Y-%m-%d").date()).days
             if age_days <= 2:
                 self.assertTrue(start.json()["ok"], start.text)
+                self.assertEqual(client.post("/api/portfolio/instances/core_tsmom_1d/pause").status_code, 200)
+                resumed = client.post("/api/portfolio/instances/core_tsmom_1d/resume")
+                self.assertEqual(resumed.status_code, 200, resumed.text)
+                self.assertTrue(resumed.json()["ok"], resumed.text)
 
     def test_running_strategy_can_still_stop_and_flatten_when_market_interrupted(self):
         with tempfile.TemporaryDirectory() as td_str, mock.patch("time.sleep", return_value=None):
@@ -625,8 +731,11 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
         self.assertIn("硬停損無法觸發", known)
         self.assertIn("OKX 網頁", known)
         self.assertIn("永續與現貨", known)
-        self.assertIn("本金數字按鈕", known)
-        self.assertIn("先備份", known)
+        self.assertIn("目前介面上沒有重設 Paper 帳本的按鈕", known)
+        self.assertIn("/api/portfolio/paper/reset", known)
+        self.assertIn("先**備份", known)
+        self.assertNotIn("本金數字按鈕", known)
+        self.assertNotIn("重置本金", install)
         self.assertIn("SECURITY.md", issue_tpl)
         self.assertIn("金鑰", issue_tpl)
 
@@ -634,6 +743,9 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
             td = Path(td_str)
             sender = FakeOkxDemoSender(equity_usdt="10000")
             _app, client = _make_app(td, data_dir=td / "no-market", sender=sender)
+            rst = client.post("/api/portfolio/paper/reset", json={"total_capital_usdt": "1000"})
+            self.assertEqual(rst.status_code, 200, rst.text)
+            self.assertTrue(rst.json()["reset"]["ok"], rst.text)
             bt = client.post("/api/portfolio/backtest/run", json={"strategy_id": "core_tsmom_1d"})
             self.assertEqual(bt.status_code, 200, bt.text)
             self.assertEqual(bt.json()["data_source"], "synthetic_fallback")
