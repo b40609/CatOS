@@ -280,12 +280,13 @@ def reconcile_targets(
     with localcontext(ACCOUNTING_CTX):
         snap = broker.get_snapshot()
         outcome.live_equity_usdt = snap.equity_usdt
+        equity_known = getattr(snap, "equity_known", True)
 
         # 1. Check shared Kill-Switch, Taipei daily loss latches, and live cumulative health brake (F05)
         kill_active = is_kill_switch_engaged(config.kill_switch_path)
         outcome.kill_switch_active = kill_active
 
-        if getattr(snap, "equity_known", True) and risk_state.day_baseline_equity > ZERO:
+        if equity_known and risk_state.day_baseline_equity > ZERO:
             dd_pct = ((risk_state.day_baseline_equity - snap.equity_usdt) / risk_state.day_baseline_equity) * HUNDRED
             if dd_pct >= config.hard_daily_loss_pct:
                 risk_state.hard_latched = True
@@ -295,14 +296,16 @@ def reconcile_targets(
                 risk_state.soft_latched = True
                 outcome.soft_daily_loss_triggered = True
 
-        if health_check is not None and health_check(snap.equity_usdt):
+        if equity_known and health_check is not None and health_check(snap.equity_usdt):
             risk_state.soft_latched = True
 
         outcome.soft_latched = risk_state.soft_latched
         outcome.hard_latched = risk_state.hard_latched
 
         must_flatten = kill_active or risk_state.hard_latched
-        block_increase = must_flatten or risk_state.soft_latched
+        block_increase = must_flatten or risk_state.soft_latched or (not equity_known)
+        if not equity_known:
+            outcome.alerts.append("EQUITY_UNKNOWN_BLOCK_INCREASE")
 
         if must_flatten:
             reason = "kill_switch_engaged" if kill_active else "hard_daily_loss_latched"

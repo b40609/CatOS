@@ -1008,12 +1008,12 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
     skipped_foreign_positions: dict[str, str] = {}
     hedge_spot_held: dict[str, str] = {}
     report: dict[str, Any] = {
-        "canceled_orders": canceled,
-        "unconfirmed_cancels": unconfirmed_cancels,
+        "canceled_orders": canceled, "unconfirmed_cancels": unconfirmed_cancels,
         "unresolved_orders": [f"{u['inst_id']}:{u['cl_ord_id']}({u['state']})" for u in unresolved],
         "skipped_foreign_orders": skipped_foreign_orders,
         "skipped_foreign_positions": skipped_foreign_positions,
         "hedge_spot_held": hedge_spot_held,
+        "owned_before_flatten": {k: str(v) for k, v in owned.items()},
     }
 
     syms = sorted(

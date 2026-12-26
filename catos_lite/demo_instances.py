@@ -1135,6 +1135,7 @@ def apply_position_adjustments(
     instances: dict[str, dict[str, Any]],
     adjustments: list[dict[str, Any]],
     lot_steps: dict[str, Decimal] | None = None,
+    *, record_log: bool = True,
 ) -> list[str]:
     """P1-3 (2026-12-07): take a verified exchange-side reduction (ADL) out of the strategies' shares.
 
@@ -1202,9 +1203,10 @@ def apply_position_adjustments(
                     else:
                         last_qty[inst] = str(new)
                     rec["last_qty"] = last_qty
-                    log = list(rec.get("external_adjustments") or [])
-                    log.append({"bill_id": bid, "inst_id": inst, "side": side, "qty": str(cut)})
-                    rec["external_adjustments"] = log[-20:]
+                    if record_log:
+                        log = list(rec.get("external_adjustments") or [])
+                        log.append({"bill_id": bid, "inst_id": inst, "side": side, "qty": str(cut)})
+                        rec["external_adjustments"] = log[-20:]
             done.append(bid)
     return done
 
@@ -1351,7 +1353,30 @@ def rebalance_instances(
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
         _catch_up_recorded_adl()
-        clear_flattened_shares(instances, store.get_owned_positions_qty())
+        ef, owned_now = res["emergency_flatten"], store.get_owned_positions_qty()
+        if isinstance(ef, dict):
+            if res.get("executed_orders"):
+                marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
+                accrue_marks(instances, marks)
+                pre_owned = {k: _d(v) for k, v in (ef.get("owned_before_flatten") or {}).items()} if "owned_before_flatten" in ef else owned_now
+                record_run(instances, {**res, "ok": True}, marks, trigger=trigger, owned_qty=pre_owned)
+                for rec in instances.values():
+                    if rec.get("runs") and rec["runs"][-1].get("trigger") == trigger and rec["runs"][-1].get("ok"):
+                        rec["runs"].pop()
+            flat_adjs = [
+                {"bill_id": str(o.get("cl_ord_id") or f"ef:{i}"), "inst_id": str(o.get("inst_id") or ""), "side": str(o.get("side") or "").lower(), "base_qty": str(_d(o.get("filled_qty")))}
+                for i, o in enumerate(_final_orders(ef.get("executed_orders") or [])) if _d(o.get("filled_qty")) > ZERO
+            ]
+            if flat_adjs:
+                lots = {k: _d(v) for k, v in (res.get("lot_steps") or {}).items() if _d(v) > ZERO}
+                for inst in {a["inst_id"] for a in flat_adjs if a["inst_id"] not in lots}:
+                    try:
+                        sp = broker.get_spec(inst)
+                        lots[inst] = sp.lot_sz * sp.ct_val if sp.inst_type == "SWAP" else sp.lot_sz
+                    except (DemoBrokerError, OSError, AttributeError):
+                        pass
+                apply_position_adjustments(instances, flat_adjs, lots, record_log=False)
+        clear_flattened_shares(instances, owned_now)
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         _save()
         return res
