@@ -253,7 +253,7 @@ export function buildPreviewPickState(): WorkspaceStateDTO {
       synthetic_time_ms: NOW_MS,
       level: 'INFO',
       category: 'RISK',
-      payload: { previous: 'reconciling', state: 'running (四大實證策略組合對帳一致)' },
+      payload: { previous: 'reconciling', state: 'running (內建四大預設策略組合對帳一致)' },
     },
   });
 
@@ -280,7 +280,7 @@ export function buildPreviewPickState(): WorkspaceStateDTO {
       active_run_id: 'sim_core_tsmom_1d_000000000000001',
       capabilities: { start: false, stop: false },
       unavailable_reason: null,
-      config: { mode: 'preview-pick', source: '四大實證獲利策略統一模擬資料（4.92 年回測）' },
+      config: { mode: 'preview-pick', source: '內建四大預設策略模擬預覽資料' },
     },
     strategies: [
       {

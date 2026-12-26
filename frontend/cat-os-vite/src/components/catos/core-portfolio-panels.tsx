@@ -271,7 +271,7 @@ export function CorePortfolioOverviewBand() {
         {/* 右欄：四大預設實證策略即時拆帳列 */}
         <div className="lg:col-span-7 p-4 min-w-0">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.06]">
-            <span className="text-xs font-medium text-foreground">預設搭載四大實證策略（4.92 年真實數據驗證）</span>
+            <span className="text-xs font-medium text-foreground">內建四大預設策略（歷史回測不代表未來績效）</span>
             <span className="font-mono text-t1 text-muted-foreground">已推進 {ov.step_count} 步</span>
           </div>
           <div className="divide-y divide-white/[0.05]">
@@ -496,10 +496,10 @@ export function CorePortfolioStrategySection({ showConfig = true }: { showConfig
     <div className="mb-4 space-y-3">
       {showConfig && (
       <Panel
-        title="開箱預設四大實證策略與全倉疊加配置"
+        title="內建四大預設策略與全倉疊加配置"
         meta={
           <span className="font-mono text-t1 text-primary">
-            4.92 年 OKX 真實歷史驗證 · 預設即啟用 · 免金鑰 Paper 與 OKX 模擬盤共用
+            依歷史行情回測的內建策略 · 免金鑰 Paper 與 OKX 模擬盤共用
           </span>
         }
       >
@@ -966,7 +966,7 @@ function DemoRunStatus({ hist }: { hist: PortfolioDemoLedger | null }) {
     <div className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 text-xs">
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="text-sm font-semibold text-foreground">運行狀態</span>
-        <span className="text-warn">不會自動調倉：每天要自己按一次「預覽 → 確認送單」</span>
+        <span className="text-warn">手動調倉區（若在「策略中心」啟用個別策略，該策略會依排程自動調倉）</span>
       </div>
       <div className="grid grid-cols-1 gap-x-6 gap-y-1 md:grid-cols-2">
         <HairlineRow label="上次送單（台北）" value={lastTs ? formatDateTime(Date.parse(lastTs)) : "還沒送過"} />
@@ -1981,7 +1981,7 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
         }
         meta={
           <span className="font-mono text-t1 text-primary">
-            與全倉執行引擎共用同一套 Decimal 算術與真實資金費資料
+            與全倉執行引擎共用同一套 Decimal 算術（資料來源見下方結果）
           </span>
         }
       >
@@ -2062,6 +2062,11 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
                 {btRes.strategy_label} · {safeText(btRes.period)}
               </div>
               <HairlineRow
+                label="資料來源"
+                value={safeText(btRes.data_source_label || btRes.data_source)}
+                tone={btRes.data_source === "okx_local_archive" ? "up" : "warn"}
+              />
+              <HairlineRow
                 label="期末淨值 / 總報酬率"
                 value={`$${safeText(btRes.metrics.final_equity_usdt)}（${safeText(btRes.metrics.total_return_pct)}%）`}
                 tone={toneOf(btRes.metrics.total_return_pct)}
@@ -2124,6 +2129,14 @@ export function CorePortfolioBacktestLabPanel({ mode }: { mode: "backtest" | "op
               <div>
                 <span className="font-semibold text-foreground">{optRes.strategy_label}</span>
                 <span className="ml-2 text-muted-foreground">{safeText(optRes.verdict_note)}</span>
+                <span
+                  className={cn(
+                    "ml-2 font-mono text-t1",
+                    optRes.data_source === "okx_local_archive" ? "text-up" : "text-warn",
+                  )}
+                >
+                  資料來源：{safeText(optRes.data_source_label || optRes.data_source)}
+                </span>
               </div>
               {Object.keys(optRes.draft_patch).length > 0 && (
                 <button

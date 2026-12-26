@@ -23,18 +23,20 @@ CatOS 是本機專用的程式：每個人裝在自己的 Windows 電腦上，�
 
 ## 安裝與啟動
 
-```bat
+```powershell
 git clone https://github.com/b40609/CatOS.git
 cd CatOS
-start.bat
+.\start.bat
 ```
 
-第一次會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`。我們實測約 7 分鐘（套件已有本機快取），網路慢會更久；視窗會顯示每一步的進度與花的時間，不要關掉它。之後再執行 `start.bat` 只會啟動服務；在視窗按 Ctrl+C 停止。
+（上述為 PowerShell 寫法；若使用命令提示字元 CMD，可直接輸入 `start.bat`。）
 
-8770 被別的程式占用時 `start.bat` 會停下來告訴你，不會替你關掉那個程式。換一個埠就能啟動：
+第一次會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`。我們實測約 7 分鐘（套件已有本機快取），網路慢會更久；視窗會顯示每一步的進度與花的時間，不要關掉它。之後再執行 `.\start.bat` 只會啟動服務；在視窗按 Ctrl+C 停止。
 
-```bat
-start.bat -Port 8771
+8770 被別的程式占用時 `.\start.bat` 會停下來告訴你，不會替你關掉那個程式。換一個埠就能啟動：
+
+```powershell
+.\start.bat -Port 8771
 ```
 
 - 每次啟動都要加同一個 `-Port`；AI Agent 的 MCP 設定也要加 `--port 8771`（系統設定頁會顯示正確的指令）。
@@ -62,11 +64,11 @@ start.bat -Port 8771
 **四大策略組合要用真實行情，需要一份歷史資料**，放在 `data\okx\btcdom-research\`。這個資料夾被 git 忽略，`git clone` 拿不到。沒有它（或不到 380 天）時：
 
 - 組合的歷史回測與 Paper 會改用內建的 420 日合成樣本，資料來源會標成「內建 420 日確定性體驗樣本」。數字是示範用的，不是真實績效。
-- OKX 模擬盤的組合調倉會被擋下：程式不拿合成資料下單。
+- OKX 模擬盤的組合策略預覽會隱藏合成部位與保證金並停用啟用鍵，啟用與恢復 API 也會直接擋下，不送出任何 OKX 請求。
 
 要自己抓：
 
-```bat
+```powershell
 .venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
 ```
 
@@ -74,6 +76,7 @@ start.bat -Port 8771
 - 內容是 10 檔 USDT 永續與 3 檔現貨約 5 年的 4H K 線，永續另有歷史資金費。資料量大，中斷後用同一個指令（`--resume`）接著抓。
 - `--resume` 只跳過「結束時間相同」的已完成標的。結束時間預設是當下那一根 4H K 線的開頭（UTC 0、4、8…20 點換一次），中斷後跨過換線時間才重跑，已抓完的標的會整個重抓。要避免就自己固定結束時間：第一次與之後每次都加同一個 `--end-ms <毫秒時間戳>`（要對齊 4 小時、不能在未來）。
 - 之後要補到最新，不用整包重抓：`.venv\Scripts\python.exe -B tools\shadow_archive_update.py`，一次約 25～40 次請求，只在檔尾追加。停更超過約三個月就接不上（OKX 不再提供那段資金費），要改回整包重抓。
+- **補完或更新歷史行情後，請關閉原本視窗並重新執行 `.\start.bat` 重新啟動 CatOS**，新的真實行情才會被載入（本版不做行情熱重載）。若之前已用體驗樣本推進過 Paper 模擬，目前介面沒有重設按鈕，處理方式見 [`known-issues.md`](known-issues.md) 第 2 節。
 - 抓完再跑一次自檢，「組合歷史資料」那一項會變成 OK。自檢會看每個標的的 K 線列數與資金費檔，空檔或不到 380 天不算數。
 
 ## 接 OKX 模擬盤（選用）
@@ -131,3 +134,27 @@ CatOS 不會去讀桌面上的金鑰檔（2026-12-22 起；之前會回退讀桌
 - **切日與調倉維持固定台北時間 UTC+8（盤點 #11，2026-12-10 定案）。** 日損的切日（00:00）與組合每日調倉（08:05）固定用台北時間（改切日時區屬風控語意變更，維持不變）。在其他時區可以照常使用，介面與紀錄裡的「每日」請自己換算。
 - **一台電腦一個使用者、一組金鑰。** 帳本、核准紀錄與 Kill-Switch 都是單一份，沒有多帳號。
 - **介面偏好存在瀏覽器裡。** 主題、版面與追蹤清單換瀏覽器或清除網站資料後要重設。
+
+更多已知問題與下一版待辦見 [`known-issues.md`](known-issues.md)。
+
+## 如何更新
+
+1. 先停止執行中的 CatOS（在啟動視窗按 `Ctrl+C`；若有裝 Windows 工作排程，請先到工作排程器暫停）。
+2. 備份 `outputs\`（帳本與紀錄）以及 `%USERPROFILE%\.catos\`（金鑰與核准紀錄；請勿放進 repo 資料夾）。
+3. 在 CatOS 資料夾執行：
+
+```powershell
+git pull
+.\start.bat
+```
+
+`.\start.bat` 會自動檢查套件與前端版本並在需要時重建。更新完成後請跑一次唯讀自檢確認環境無誤：
+
+```powershell
+.venv\Scripts\python.exe -B tools\selfhost_doctor.py
+```
+
+## 如何回報問題
+
+- **一般問題或臭蟲**：先查看 [`known-issues.md`](known-issues.md)，再到 GitHub 開 Issue（使用 Bug Report 範本），附上版本號、Windows 版本、`selfhost_doctor.py` 輸出與重現步驟。**切勿貼上 API 金鑰、secret、passphrase 或含私密資料的檔案。**
+- **安全漏洞或憑證外洩風險**：請勿公開開 Issue，直接依 [`SECURITY.md`](../SECURITY.md) 回報。

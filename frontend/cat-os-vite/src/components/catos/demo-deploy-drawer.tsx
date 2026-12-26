@@ -37,7 +37,7 @@ import type {
   DeployableStrategyDTO,
   DeploymentProfileDTO,
 } from "@/contracts/demo-bot";
-import { BUILDER_CODE_NOTICE } from "@/lib/builder-code";
+import { BUILDER_CODE_NOTICE, RISK_DISCLOSURE_LINES, RISK_DISCLOSURE_URL } from "@/lib/builder-code";
 import { describeDemoControlError, formatNextDecision, formatTimeframeZh } from "@/lib/demo-bot-schedule";
 import { formatDateTime, formatDecimal, shortId } from "@/lib/format";
 import { paramLabel } from "@/lib/research-strategies";
@@ -964,6 +964,14 @@ export function DemoDeployDrawer({
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">{BUILDER_CODE_NOTICE}</p>
+                  <div className="space-y-0.5 text-xs text-muted-foreground">
+                    {RISK_DISCLOSURE_LINES.map((line) => (
+                      <p key={line}>{line}</p>
+                    ))}
+                    <a href={RISK_DISCLOSURE_URL} target="_blank" rel="noreferrer" className="text-primary underline underline-offset-2">
+                      完整風險說明（docs/risk-disclosure.md）
+                    </a>
+                  </div>
                   <input
                     type="text"
                     value={confirmWordInput}
