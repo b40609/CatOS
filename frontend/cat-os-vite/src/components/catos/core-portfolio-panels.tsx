@@ -1647,19 +1647,20 @@ export function CorePortfolioDemoPanel() {
   );
 }
 
-/**
- * 4) 本機模擬實例 (#/bots) 開箱四大策略虛擬拆帳 vs 實倉逐筆對帳面板
- */
-export function CorePortfolioPaperReconcilePanel() {
+function usePaperTrading() {
   const [tr, setTr] = useState<PortfolioTradingResponse | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await corePortfolioApi.trading(signal);
-      if (!signal?.aborted) setTr(data);
-    } catch {
-      // 靜默降級
+      if (signal?.aborted) return;
+      setTr(data);
+      setError("");
+    } catch (err) {
+      if (signal?.aborted) return;
+      setTr(null);
+      setError(err instanceof Error ? err.message : "無法讀取本機 Paper 帳戶");
     }
   }, []);
 
@@ -1668,6 +1669,17 @@ export function CorePortfolioPaperReconcilePanel() {
     void load(ctrl.signal);
     return () => ctrl.abort();
   }, [load]);
+
+  const warning = error ? <p role="alert" className="mt-3 break-words text-xs text-down">{error}</p> : null;
+  return { tr, setTr, load, warning };
+}
+
+/**
+ * 4) 本機模擬實例 (#/bots) 開箱四大策略虛擬拆帳 vs 實倉逐筆對帳面板
+ */
+export function CorePortfolioPaperReconcilePanel() {
+  const { tr, load, warning } = usePaperTrading();
+  const [busy, setBusy] = useState(false);
 
   const handleStep = async (days: number) => {
     setBusy(true);
@@ -1684,7 +1696,7 @@ export function CorePortfolioPaperReconcilePanel() {
     }
   };
 
-  if (!tr) return null;
+  if (!tr) return warning;
 
   return (
     <div className="mt-3 rounded-xl border border-border/80 bg-surface/90 overflow-hidden">
@@ -1692,7 +1704,7 @@ export function CorePortfolioPaperReconcilePanel() {
         <div className="flex items-center gap-2">
           <Layers className="size-4 text-primary" />
           <span className="text-xs font-semibold text-foreground">
-            開箱四大策略 · 免金鑰 Paper 虛擬拆帳與合併實倉對帳
+            四大策略 · 本機 Paper 對帳（免金鑰）
           </span>
           <span
             className={cn(
@@ -1726,7 +1738,7 @@ export function CorePortfolioPaperReconcilePanel() {
       <div className="overflow-x-auto p-3">
         {tr.reconcile_rows.length === 0 ? (
           <p className="py-4 text-center text-xs text-muted-foreground font-mono">
-            目前 Paper 帳戶為全現金初始態，點右上「推進 1 日調倉」即可檢視四策略合併對帳明細
+            按「推進 1 日調倉」手動模擬一天，與上方 Bot 分開記錄。缺少完整行情時會用內建樣本，請先到「設定中心」確認資料來源。
           </p>
         ) : (
           <table className="w-full text-left text-xs font-mono">
@@ -1769,25 +1781,10 @@ export function CorePortfolioPaperReconcilePanel() {
  * 5) 風控中心 (#/risk) 四鍵分離風控與三幣雙腿對沖跳漲監控面板
  */
 export function CorePortfolioRiskActionsPanel() {
-  const [tr, setTr] = useState<PortfolioTradingResponse | null>(null);
+  const { tr, setTr, load, warning } = usePaperTrading();
   const [busy, setBusy] = useState(false);
   const [flattenOpen, setFlattenOpen] = useState(false);
   const [flattenConfirm, setFlattenConfirm] = useState("");
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const data = await corePortfolioApi.trading(signal);
-      if (!signal?.aborted) setTr(data);
-    } catch {
-      // 靜默降級
-    }
-  }, []);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    void load(ctrl.signal);
-    return () => ctrl.abort();
-  }, [load]);
 
   const handleTogglePause = async () => {
     if (!tr) return;
@@ -1850,7 +1847,7 @@ export function CorePortfolioRiskActionsPanel() {
     }
   };
 
-  if (!tr) return null;
+  if (!tr) return warning;
 
   return (
     <div className="mt-3">

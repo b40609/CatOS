@@ -51,8 +51,22 @@ SWAP_TAKER_FEE = D("0.0005")
 TAKER_SLIP = D("0.0002")
 
 
+class PaperMarketMismatch(Exception):
+    def __init__(self):
+        super().__init__(
+            "Paper 仍有持倉，無法確認行情與上次相同，已暫停估值與推進，未平倉。"
+            "請用 CATOS_LITE_DATA_DIR 指定原本的行情資料夾，再重新啟動 CatOS。"
+            "若原本使用內建樣本，請指定空資料夾。"
+        )
+
+
 def _now_utc_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _paper_fill_price(px: Decimal, side: str, *, maker: bool) -> Decimal:
+    slip = ZERO if maker else TAKER_SLIP
+    return round(px * (ONE + slip if side == "buy" else ONE - slip), 6)
 
 
 def _taipei_today() -> str:
@@ -254,12 +268,14 @@ class LitePaperEngine:
         work_dir: Path,
         market_store: MarketSeriesStore,
         external_kill_switch_path: Path | None = None,
+        explicit_market: bool = True,
     ):
         assert_mode_authorized(self.mode)
         self.work_dir = work_dir
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.work_dir / "lite_paper.sqlite3"
         self.market_store = market_store
+        self.explicit_market = explicit_market
         self.external_kill_switch_path = external_kill_switch_path
         self._init_db()
         self._ensure_initialized()
@@ -422,6 +438,7 @@ class LitePaperEngine:
         self._kv_set(conn, "initialized", True)
         self._kv_set(conn, "config", cfg.to_dict())
         self._kv_set(conn, "bar_index", start_idx)
+        self._kv_set(conn, "paper_market", self._market_record(snap))
         self._kv_set(conn, "run_state", "ready")
         self._kv_set(conn, "step_count", 0)
         self._kv_set(conn, "xsmom_tranches", [])
@@ -464,6 +481,106 @@ class LitePaperEngine:
                 "as_of_utc": snap["as_of_utc"],
             },
         )
+
+    def _market_record(self, snap: dict[str, Any]) -> dict[str, Any]:
+        record = {"source": snap["source"], "date": snap["as_of_utc"]}
+        if snap["source"] == "okx_local_archive":
+            if self.market_store.data_dir is None:
+                raise PaperMarketMismatch()
+            record["directory"] = str(self.market_store.data_dir.resolve())
+            with localcontext(ACCOUNTING_CTX):
+                record["prices"] = {k: str(v.normalize()) for k, v in snap["latest_prices"].items()}
+        return record
+
+    def _verify_legacy_fills(self, conn: sqlite3.Connection, snap: dict[str, Any]) -> None:
+        # One Paper order per instrument per rebalance. Identify the latest filled
+        # day by its original order IDs, including the offset in a 1–30 day batch.
+        orders = conn.execute(
+            "SELECT * FROM orders WHERE reason='rebalance' ORDER BY rowid DESC LIMIT ?",
+            (len(snap["latest_prices"]),),
+        ).fetchall()
+        if not orders:
+            raise PaperMarketMismatch()
+        last = orders[0]
+        steps = self._kv_get(conn, "step_count")
+        if type(steps) is not int or steps < 1:
+            raise PaperMarketMismatch()
+        dates = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC")
+        for offset, (date,) in enumerate(dates):
+            for it in range(30):
+                key = f"s{steps - offset}_{date}_{it}"
+                if make_cl_ord_id("ord", last["inst_id"], key, "rebalance_" + last["side"]) == last["cl_ord_id"]:
+                    break
+            else:
+                continue
+            if date != snap["as_of_utc"]:
+                snap = self.market_store.snapshot_at(snap["bar_index"] - offset)
+                if snap["as_of_utc"] != date:
+                    raise PaperMarketMismatch()
+            for order in orders:
+                inst, side = order["inst_id"], order["side"]
+                if make_cl_ord_id("ord", inst, key, "rebalance_" + side) != order["cl_ord_id"]:
+                    break
+                px = snap["latest_prices"].get(inst)
+                maker = order["order_type"] == "post_only"
+                if not px or _paper_fill_price(px, side, maker=maker) != D(order["avg_px"]):
+                    raise PaperMarketMismatch()
+            return
+        raise PaperMarketMismatch()
+
+    def _paper_snapshot(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        held = {r["inst_id"] for r in conn.execute(
+            "SELECT inst_id, qty FROM exchange_positions UNION ALL SELECT inst_id, qty FROM virtual_positions"
+        ) if D(r["qty"])}
+        try:
+            idx = self._kv_get(conn, "bar_index")
+            if not held:
+                if idx is None or not self._kv_get(conn, "step_count"):
+                    idx = self.market_store.default_paper_start_index()
+                return self.market_store.snapshot_at(idx)
+            if type(idx) is not int or not 366 <= idx < len(self.market_store.common_days):
+                raise PaperMarketMismatch()
+            snap = self.market_store.snapshot_at(idx)
+            saved = self._kv_get(conn, "paper_market")
+            if saved is not None:
+                if saved != self._market_record(snap):
+                    raise PaperMarketMismatch()
+                return snap
+
+            # Legacy ledgers only logged the source type at initialization, never the path.
+            # Require an explicit archive and corroborate the last committed date and fills.
+            init = conn.execute("SELECT detail_json FROM audit_events WHERE category='init' ORDER BY id DESC LIMIT 1").fetchone()
+            source = json.loads(init[0]) if init else None
+            last = conn.execute("SELECT as_of_date, total_equity FROM equity_curve ORDER BY id DESC LIMIT 1").fetchone()
+            if not isinstance(source, dict) or source.get("source") not in ("synthetic_fallback", "okx_local_archive"):
+                raise PaperMarketMismatch()
+            # Opening the UI before downloading data may have logged the sample at init.
+            # Never accept an automatic fallback for a ledger initialized on an archive.
+            if snap["source"] == "okx_local_archive":
+                if not self.explicit_market:
+                    raise PaperMarketMismatch()
+                if source["source"] != snap["source"]:
+                    first = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id LIMIT 1 OFFSET 1").fetchone()
+                    if not first or first[0] == source.get("as_of_utc"):
+                        raise PaperMarketMismatch()
+            elif source["source"] != snap["source"]:
+                raise PaperMarketMismatch()
+            if not last or last["as_of_date"] != snap["as_of_utc"] or not held.issubset(snap["latest_prices"]):
+                raise PaperMarketMismatch()
+            with localcontext(ACCOUNTING_CTX):
+                self._verify_legacy_fills(conn, snap)
+            # A single-strategy exit changes cash without appending an equity point.
+            exited = conn.execute(
+                "SELECT 1 FROM audit_events WHERE category='action' AND detail_json LIKE '%\"expanded_checked\"%' "
+                "AND id > (SELECT max(id) FROM audit_events WHERE category='rebalance')"
+            ).fetchone()
+            if not exited:
+                pools = self._compute_pool_equities(conn, snap["latest_prices"])
+                if round(pools["total_equity"], 2) != D(last["total_equity"]):
+                    raise PaperMarketMismatch()
+        except (json.JSONDecodeError, KeyError, IndexError) as exc:
+            raise PaperMarketMismatch() from exc
+        return snap
 
     def _load_config(self, conn: sqlite3.Connection) -> LitePortfolioConfig:
         return LitePortfolioConfig.from_stored_dict(self._kv_get(conn, "config", {}))
@@ -574,8 +691,7 @@ class LitePaperEngine:
         with self._connect() as conn:
             cur_cfg = self._load_config(conn)
             cand_cfg = LitePortfolioConfig.apply_patch(raw_patch, base=cur_cfg)
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
+            snap = self._paper_snapshot(conn)
             pools = self._compute_pool_equities(conn, snap["latest_prices"])
             tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
             tranches = [{k: D(v) for k, v in tr.items()} for tr in tranches_raw] if tranches_raw else None
@@ -753,8 +869,7 @@ class LitePaperEngine:
                 net_abs = abs(net_dq)
                 side = "buy" if net_dq > ZERO else "sell"
                 if net_abs > ZERO:
-                    slip = ZERO if exec_mode == "MAKER_CHASE" else TAKER_SLIP
-                    fill_px = round(px * (ONE + slip) if side == "buy" else px * (ONE - slip), 6)
+                    fill_px = _paper_fill_price(px, side, maker=exec_mode == "MAKER_CHASE")
                     ex_fee = _quant(net_abs * fill_px * fee_rate, "0.000001")
                     cl_id = make_cl_ord_id("ord", inst_id, run_key, f"{reason}_{side}")
                     if conn.execute("SELECT 1 FROM orders WHERE cl_ord_id = ?", (cl_id,)).fetchone():
@@ -1057,6 +1172,10 @@ class LitePaperEngine:
     def step_rebalance(self, advance_days: int = 1) -> dict[str, Any]:
         days = max(0, min(int(advance_days), 30))
         with self._connect() as conn:
+            try:
+                current = self._paper_snapshot(conn)
+            except PaperMarketMismatch as exc:
+                return {"ok": False, "reason": "paper_market_mismatch", "message": str(exc)}
             if self._kv_get(conn, "killed", False):
                 return {"ok": False, "reason": "killed", "message": "帳戶已處於全平鎖定狀態，請先重置 Paper 體驗帳戶。"}
             if lock := self._daily_lock(conn):
@@ -1090,7 +1209,7 @@ class LitePaperEngine:
                     "errors": cfg_errors,
                 }
             step_count = int(self._kv_get(conn, "step_count", 0))
-            cur_idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
+            cur_idx = current["bar_index"]
             max_idx = len(self.market_store.common_days) - 1
 
             iterations = 1 if step_count == 0 else max(1, days)
@@ -1103,6 +1222,7 @@ class LitePaperEngine:
                 if step_count > 0:
                     cur_idx = min(max_idx, cur_idx + 1)
                 snap = self.market_store.snapshot_at(cur_idx)
+                self._kv_set(conn, "paper_market", self._market_record(snap))
                 prices = snap["latest_prices"]
 
                 if step_count > 0:
@@ -1245,6 +1365,7 @@ class LitePaperEngine:
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
         with self._connect() as conn:
+            self._paper_snapshot(conn)
             if lock := self._daily_lock(conn):
                 return lock
             cfg = self._load_config(conn)
@@ -1269,6 +1390,7 @@ class LitePaperEngine:
 
     def cancel_all_open_orders(self) -> dict[str, Any]:
         with self._connect() as conn:
+            self._paper_snapshot(conn)
             canceled = int(self._kv_get(conn, "open_orders_count", 0))
             self._kv_set(conn, "open_orders_count", 0)
             rec = self._reconcile_conn(conn)
@@ -1291,8 +1413,7 @@ class LitePaperEngine:
             if lock := self._daily_lock(conn):
                 return lock
             cfg = self._load_config(conn)
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
+            snap = self._paper_snapshot(conn)
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
 
@@ -1340,6 +1461,7 @@ class LitePaperEngine:
                     }
 
             new_en = dict(cfg.strategy_enabled)
+            self._kv_set(conn, "paper_market", self._market_record(snap))
             new_en[strategy_id] = False
             new_cfg = LitePortfolioConfig.apply_patch({"strategy_enabled": new_en}, base=cfg)
             self._kv_set(conn, "config", new_cfg.to_dict())
@@ -1386,8 +1508,7 @@ class LitePaperEngine:
     def _flatten_conn(self, conn: sqlite3.Connection, reason: str, *, daily: bool, prior_orders: int = 0) -> dict[str, Any]:
         with localcontext(ACCOUNTING_CTX):
             cfg = self._load_config(conn)
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
+            snap = self._paper_snapshot(conn)
             prices = snap["latest_prices"]
 
             empty_targets: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
@@ -1469,8 +1590,8 @@ class LitePaperEngine:
         with self._connect() as conn:
             cfg = self._load_config(conn)
             cfg_errors = cfg.validate()
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
+            snap = self._paper_snapshot(conn)
+            idx = snap["bar_index"]
             prices = snap["latest_prices"]
             pools = self._compute_pool_equities(conn, prices)
             baseline = D(self._kv_get(conn, "day_baseline_equity", str(cfg.total_capital_usdt)))
@@ -1606,8 +1727,7 @@ class LitePaperEngine:
     def get_trading_view(self) -> dict[str, Any]:
         with self._connect() as conn:
             cfg = self._load_config(conn)
-            idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-            snap = self.market_store.snapshot_at(idx)
+            snap = self._paper_snapshot(conn)
             prices = snap["latest_prices"]
             rec = self._reconcile_conn(conn)
 

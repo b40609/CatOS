@@ -14,6 +14,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $root 'frontend\cat-os-vite'
 $url = "http://127.0.0.1:$Port"
 $server = $null
+$script:setupLock = $null
+$script:setupLockOwned = $false
 
 function Get-Json($path, $base = $url) {
     try {
@@ -49,14 +51,12 @@ function Find-Python {
     throw 'Python 3.11 or newer was not found. Install it from https://www.python.org/downloads/ and run this again.'
 }
 
-function Test-SameWorkspace($left, $right) {
-    if (-not $left -or -not $right) { return $false }
-    function ConvertTo-CanonicalPath($p) {
-        $text = [string]$p
-        try {
-            if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $text)) {
-                if (-not ('CatOsWinPath' -as [type])) {
-                    Add-Type -TypeDefinition @'
+function ConvertTo-CanonicalPath($p) {
+    $text = [string]$p
+    try {
+        if ($env:OS -eq 'Windows_NT' -and (Test-Path -LiteralPath $text)) {
+            if (-not ('CatOsWinPath' -as [type])) {
+                Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -74,13 +74,53 @@ public static class CatOsWinPath {
     }
 }
 '@
-                }
-                $text = [CatOsWinPath]::GetLongPath($text)
             }
-        } catch { }
-        try { return [IO.Path]::GetFullPath($text).TrimEnd('\', '/') } catch { return $text.TrimEnd('\', '/') }
-    }
+            $text = [CatOsWinPath]::GetLongPath($text)
+        }
+    } catch { }
+    try { return [IO.Path]::GetFullPath($text).TrimEnd('\', '/') } catch { return $text.TrimEnd('\', '/') }
+}
+
+function Test-SameWorkspace($left, $right) {
+    if (-not $left -or -not $right) { return $false }
     return [string]::Equals((ConvertTo-CanonicalPath $left), (ConvertTo-CanonicalPath $right), [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Enter-SetupLock($workspaceRoot) {
+    $canonical = (ConvertTo-CanonicalPath $workspaceRoot).ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($canonical)
+        $hex = -join ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+    } finally { $sha.Dispose() }
+    $lockName = "Local\CatOS-Start-$($hex.Substring(0, 32))"
+    $script:setupLock = New-Object System.Threading.Mutex($false, $lockName)
+    $acquired = $false
+    try {
+        $acquired = $script:setupLock.WaitOne(0)
+    } catch {
+        if ($_.Exception -is [System.Threading.AbandonedMutexException] -or
+            $_.Exception.InnerException -is [System.Threading.AbandonedMutexException]) {
+            $acquired = $true
+        } else {
+            throw
+        }
+    }
+    if (-not $acquired) {
+        throw 'CatOS is already setting up or starting in another window for this folder. Wait for that window to finish and do not close it.'
+    }
+    $script:setupLockOwned = $true
+}
+
+function Exit-SetupLock {
+    if ($script:setupLockOwned -and $script:setupLock) {
+        try { $script:setupLock.ReleaseMutex() } catch { }
+        $script:setupLockOwned = $false
+    }
+    if ($script:setupLock) {
+        try { $script:setupLock.Dispose() } catch { }
+        $script:setupLock = $null
+    }
 }
 
 function Test-ExistingInstance {
@@ -141,7 +181,11 @@ function Test-UiPackagesMatch($uiDir) {
 }
 
 try {
-    # 0. Check for an already-running CatOS or occupied port before creating .venv or installing packages.
+    # 0. Serialize setup/startup per checkout so double-clicking start.bat twice
+    # does not race pip install or npm ci on the same .venv / node_modules.
+    Enter-SetupLock $root
+
+    # Check for an already-running CatOS or occupied port before creating .venv or installing packages.
     if (Test-ExistingInstance) { exit 0 }
 
     $venvPython = Join-Path $root '.venv\Scripts\python.exe'
@@ -168,7 +212,7 @@ try {
         } else {
             Invoke-Step 'Installing Python packages (pip; "Installing collected packages" can stay still for minutes)' {
                 & $venvPython -m pip install --disable-pip-version-check -r $lockFile
-                if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE" }
+                if ($LASTEXITCODE -ne 0) { throw "pip install failed: $LASTEXITCODE. Check the error above and your Internet connection, then run start.bat again." }
             }
         }
         Set-Content -LiteralPath $stamp -Value $wanted -Encoding ascii
@@ -186,8 +230,10 @@ try {
         $needsBuild = [bool]($sources | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1)
     }
     if ($needsBuild) {
-        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-            throw 'The UI is not built yet and Node.js (npm) was not found. Install Node.js 18 or newer from https://nodejs.org/ and run this again.'
+        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -or
+            -not (Get-Command node.exe -ErrorAction SilentlyContinue) -or
+            [version](& node.exe -p 'process.versions.node') -lt [version]'22.12.0') {
+            throw 'Building the UI requires Node.js 22.12.0 or newer with npm. Install it from https://nodejs.org/ and run this again.'
         }
         Push-Location -LiteralPath $ui
         try {
@@ -202,7 +248,7 @@ try {
                 } else {
                     Invoke-Step 'Installing UI packages (npm ci)' {
                         & npm.cmd ci
-                        if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE" }
+                        if ($LASTEXITCODE -ne 0) { throw "npm ci failed: $LASTEXITCODE. Check the error above and your Internet connection, then run start.bat again." }
                     }
                 }
                 Set-Content -LiteralPath $uiStamp -Value $uiWanted -Encoding ascii
@@ -229,6 +275,7 @@ try {
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
     if (-not $ready) { throw 'CatOS did not become ready in time.' }
+    Exit-SetupLock
     Write-Host "CatOS ready: $url/   (Ctrl+C to stop)"
     if (-not $NoBrowser) { Start-Process "$url/" }
     $server.WaitForExit()
@@ -237,6 +284,7 @@ try {
     Write-Error $_ -ErrorAction Continue
     exit 1
 } finally {
+    Exit-SetupLock
     if ($server) {
         $server.Refresh()
         if (-not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }

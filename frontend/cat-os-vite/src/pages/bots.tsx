@@ -115,13 +115,15 @@ export function BotsContent() {
 
       {/* 上：實例清單滿版（欄位不再被擠出卡外）；下：選中實例三欄等高明細（不再左表右長卡留黑洞） */}
       <section className="panel overflow-hidden mb-3">
-        <header className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Server className="size-4 text-primary" />
             <h2 className="text-t4 font-semibold text-foreground">我的 Bot</h2>
             <span className="text-t1 font-mono text-muted-foreground">{totalBots} 個實例</span>
           </div>
-          <span className="text-t2 text-muted-foreground hidden sm:inline">點一列看下方明細</span>
+          <span className="text-t2 text-muted-foreground">
+            <span className="sm:hidden">表格往左滑可看部位。</span>下方可啟停，合成行情跑完會自動停止。
+          </span>
         </header>
         <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-left text-xs">

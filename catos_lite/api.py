@@ -54,7 +54,7 @@ from .health_monitor import (
     clear_health_red_latch,
 )
 from .tail_guard import ALT_SHORT_ENTRIES_KV, TAIL_GUARD_STATUS_KV
-from .ledger import DAY_MS, MarketSeriesStore
+from .ledger import DAY_MS, MarketSeriesStore, PaperMarketMismatch
 from . import okx_demo_broker as _odb
 from .okx_demo_broker import (
     MIN_CONTIGUOUS_SIGNAL_DAYS,
@@ -517,6 +517,11 @@ def mount_portfolio_routes(
     app.state.portfolio_scheduler_mode = mode
     # Paper engine (local SQLite, no OKX I/O) keeps its own in-process lock; it never waits for the exec lock.
     paper_lock = threading.RLock()
+
+    @app.exception_handler(PaperMarketMismatch)
+    async def _market_mismatch(_request: Request, exc: PaperMarketMismatch) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"reason": "paper_market_mismatch", "message": str(exc)})
+
     http_wait = env_float("CATOS_PORTFOLIO_HTTP_LOCK_WAIT_S", HTTP_LOCK_WAIT_S)
 
     if not getattr(app.state, "portfolio_exec_busy_handler", False):
@@ -706,6 +711,8 @@ def mount_portfolio_routes(
         with paper_lock:
             try:
                 return _ctx()["engine"].preview_config(req.patch)
+            except PaperMarketMismatch:
+                raise
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"配置格式錯誤：{exc}") from exc
 
@@ -714,6 +721,8 @@ def mount_portfolio_routes(
         with paper_lock:
             try:
                 res = _ctx()["engine"].apply_config(req.patch)
+            except PaperMarketMismatch:
+                raise
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"配置套用失敗：{exc}") from exc
             if not res["applied"]:

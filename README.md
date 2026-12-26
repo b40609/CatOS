@@ -32,13 +32,16 @@
 
 ## 快速開始
 
-需要 Windows、Python 3.11 以上、Node.js 18 以上（Node 只用來建置介面）。開始前可在終端機確認：
+第一次試用 v0.5.0-beta.1 只需 Windows、[Git](https://git-scm.com/downloads/win)、[Python 3.11 以上](https://www.python.org/downloads/windows/) 和 [Node.js](https://nodejs.org/)（22.12.0 以上，建議 LTS，含 npm）。**不用 OKX 帳戶、金鑰或歷史行情。** 安裝後在本機非雲端同步的資料夾開啟 PowerShell，逐行確認：
 
 ```bat
 git --version
 py -3 --version
 node --version
+npm.cmd --version
 ```
+
+如果找不到 `py`，改試 `python --version`。缺哪一項就先安裝，再重開 PowerShell。確認版本後逐行執行：
 
 ```powershell
 git clone https://github.com/b40609/CatOS.git
@@ -52,7 +55,33 @@ cd CatOS
 
 8770 被別的程式占用時，換一個埠：`.\start.bat -Port 8771`（下文的 8770 都換成你選的埠；這只能避開其他程式占用，一台電腦仍只能跑一份 CatOS）。
 
-**啟用 OKX 模擬盤四大策略組合前，請先下載本機歷史行情**（只連 OKX 公開端點，不用金鑰）：
+若出現 `pip install failed` 或 `npm ci failed`，往上看錯誤訊息。斷網也可能顯示找不到套件版本，恢復連線後重跑 `.\start.bat` 即可。
+
+### 第一次試跑本機模擬（免金鑰）
+
+1. 首頁「帳戶總覽」預設是「OKX 模擬」，沒有帳戶時顯示「未取得」很正常。按頂端「虛擬」→「管理本機模擬 Bot」，或到「策略中心」→「本機模擬盤」。不用先做帳戶設定。
+2. 在「我的 Bot」下方按「啟動新 run」。手機寬度可往下捲，或在表格向左滑找到操作鍵。內建 SMA 會用合成行情跑一小段，從「啟動中」變成「運行中」，再自動變成「已完成」。看「當前部位」「期間損益」和明細的「已實現 / 未實現」，跑完可能已是空倉。
+3. 想提早停就按「停止 run」。結束後在啟動視窗按 Ctrl+C，再執行 `.\start.bat`，回到同一頁可看上次結果。再按啟動會開新的一次。內建 Bot 固定一個，沒有移除鍵。
+4. 想試四大策略，改用同頁下方的「推進 1 日調倉」。這是另一個手動推進的本機 Paper 帳戶，按一次模擬一天，不會持續跑。**沒下載行情會用內建樣本，進度會保留，畫面沒有重設鍵。** 想用真實行情請先完成下節，再第一次推進。已經推進過的處理方式見[已知限制](docs/known-issues.md)。
+
+在「設定中心」→「連線與環境」可查版本、行情來源、風險與 Builder Code。「風控基準」分開列出組合與單幣 Bot 的門檻。只試用本機模擬到這裡即可。若要移除這次全新試裝，先停止服務並備份要留的資料，再移除這次下載的 CatOS 資料夾。不要刪共用的使用者設定或其他安裝。
+
+### 升級後 Paper 提示「無法確認行情」
+
+有持倉時，CatOS 會先核對上次的行情。舊帳本沒記錄歷史行情的資料夾，需要你指定原位置。核對不過時會保留持倉，暫停估值、推進及平倉。不要重設帳戶。
+
+停止這份 CatOS，在同一個 PowerShell 視窗把下方路徑換成原本放各幣種子資料夾的位置，再啟動。原本用內建樣本的話，改填一個空資料夾。
+
+```powershell
+$env:CATOS_LITE_DATA_DIR = 'D:\原本的安裝\data\okx\btcdom-research'
+.\start.bat
+```
+
+這個設定只在該視窗有效。若日期或價格仍對不上，請找回原來那份行情檔再試。
+
+### 選用：下載四大策略歷史行情
+
+**啟用 OKX 模擬盤四大策略組合前才必須下載**（只連 OKX 公開端點，不用金鑰）。在 CatOS 資料夾另開 PowerShell 執行下列命令，等到看到 `DONE`。中途斷線可重跑同一行，[續傳限制](docs/selfhost-install.md)見安裝說明。
 
 ```powershell
 .venv\Scripts\python.exe -B tools\fetch_okx_multi_research.py --output-dir data\okx\btcdom-research --days 1825 --spot-ids BTC-USDT DOGE-USDT LINK-USDT --resume
@@ -62,7 +91,7 @@ cd CatOS
 
 裝在自己電腦的完整步驟（金鑰放哪、組合的歷史資料怎麼補、排程怎麼裝、如何更新、目前的限制）見 [`docs/selfhost-install.md`](docs/selfhost-install.md)，已知限制與下一版待辦見 [`docs/known-issues.md`](docs/known-issues.md)。裝完可以跑一次唯讀自檢，看這台電腦還缺什麼：`.venv\Scripts\python.exe -B tools\selfhost_doctor.py`。
 
-開啟後可以先試：「歷史回測」頁用內建的合成資料跑一次 SMA，「滾動驗證」頁看各窗樣本外結果，「系統總覽」啟動一次模擬 Bot。
+也可以在「歷史回測」頁用內建的合成資料跑一次 SMA，到「滾動驗證」頁看各窗樣本外結果。
 
 ### 內建四大預設策略與全倉疊加組合（免金鑰即刻體驗）
 
@@ -70,7 +99,7 @@ cd CatOS
 
 - **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：新安裝預設關閉（`0%`，原 `10%` 留在全倉 USDT 現金池，可自行開啟疊加與 `Maker-Chase`、跳漲成對縮倉保護）。
 - **方向三核（共享全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
-- **免金鑰 Paper 與 OKX 模擬盤一體**：無須金鑰即可在首頁或本機模擬頁推進任意本金（`>= 100 USDT`）Paper 對帳與 3×3 參數高原優化；備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+- **免金鑰 Paper 與 OKX 模擬盤**：無須金鑰即可在「本機模擬盤」頁手動推進 Paper 對帳。備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
 
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 
@@ -124,7 +153,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 - **作業系統**：只支援 Windows。帳戶鎖等核心程式有 POSIX 的寫法，可以在 Linux、macOS 跑部分隔離測試；但一鍵啟動（`start.bat`）、排程與安裝自檢只支援 Windows，整套安裝在 macOS、Linux 上沒有驗證過，請當作不支援。
 - **Python**：3.11 以上；本文件的驗證使用 `.venv`（2026-11-11：Python 3.14.6；2026-11-04：3.12.10）。執行與儲存底座只有 Python 與 SQLite（WAL），不使用 Docker、PostgreSQL、Redis。
-- **Node.js**：只用來建置與開發介面，執行時不需要。`frontend/cat-os-vite/package.json` 未宣告 `engines`；Vite 6 需要 Node 18 以上，本文件的驗證使用 Node 26.4.0（2026-11-04：24.19.0）。
+- **Node.js**：建置與開發介面需 22.12.0 以上（`package-lock.json` 中的 `@axe-core/playwright` 要求）。執行已建置的介面不需要 Node.js。
 - **換行與策略雜湊**：策略製品的 sha256 直接算在檔案位元組上，`.gitattributes` 已固定所有文字檔為 LF。Windows 使用者請設 `git config core.autocrlf false`（本 repo 已含 `.gitattributes`，兩者擇一即可）；若工作樹被轉成 CRLF，`research_catalog`／`strategy_registry` 會以 `artifact_hash_mismatch` 拒絕載入策略，測試也會失敗。
 
 ## 手動安裝與啟動

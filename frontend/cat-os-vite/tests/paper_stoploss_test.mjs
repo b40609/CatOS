@@ -52,6 +52,14 @@ test('Paper 全平失敗列殘倉，日損停機顯示換日說明', async t => 
       if (url.endsWith('/paper/step')) return route.fulfill({ json: { step: { ok: true, message }, overview: {} } });
       return route.fulfill({ contentType: 'text/html', body: '<main></main>' });
     });
+    // Neither panel should offer actions or silently disappear on a source mismatch.
+    const blocked = '請用 CATOS_LITE_DATA_DIR 指定原本的行情資料夾，再重新啟動 CatOS。';
+    await page.route('**/trading', route => route.fulfill({ status: 409, json: { message: blocked } }));
+    await page.goto('http://paper.test/');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.getByRole('alert').filter({ hasText: blocked }).nth(1).waitFor();
+    assert.equal(await page.getByRole('button', { name: /推進|全平/ }).count(), 0);
+    await page.unroute('**/trading');
     for (status of [200, 409]) {
       await page.goto('http://paper.test/');
       await page.addScriptTag({ content: bundle.outputFiles[0].text });
