@@ -16,7 +16,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import csv
 from datetime import datetime, timedelta, timezone
-from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
+from decimal import Context, Decimal, FloatOperation, InvalidOperation, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
 from pathlib import Path
@@ -57,6 +57,7 @@ class PaperMarketMismatch(Exception):
             "Paper 仍有持倉，無法確認行情與上次相同，已暫停估值與推進，未平倉。"
             "請用 CATOS_LITE_DATA_DIR 指定原本的行情資料夾，再重新啟動 CatOS。"
             "若原本使用內建樣本，請指定空資料夾。"
+            "若退版後曾推進，請確認原行情涵蓋推進前後兩天。仍不符時請保留帳本與行情供核對，勿重設。"
         )
 
 
@@ -492,7 +493,9 @@ class LitePaperEngine:
                 record["prices"] = {k: str(v.normalize()) for k, v in snap["latest_prices"].items()}
         return record
 
-    def _verify_legacy_fills(self, conn: sqlite3.Connection, snap: dict[str, Any]) -> None:
+    def _verify_legacy_fills(
+        self, conn: sqlite3.Connection, snap: dict[str, Any], *, require_current: bool = False
+    ) -> None:
         # One Paper order per instrument per rebalance. Identify the latest filled
         # day by its original order IDs, including the offset in a 1–30 day batch.
         orders = conn.execute(
@@ -507,6 +510,8 @@ class LitePaperEngine:
             raise PaperMarketMismatch()
         dates = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC")
         for offset, (date,) in enumerate(dates):
+            if require_current and offset:
+                raise PaperMarketMismatch()
             for it in range(30):
                 key = f"s{steps - offset}_{date}_{it}"
                 if make_cl_ord_id("ord", last["inst_id"], key, "rebalance_" + last["side"]) == last["cl_ord_id"]:
@@ -543,9 +548,16 @@ class LitePaperEngine:
             snap = self.market_store.snapshot_at(idx)
             saved = self._kv_get(conn, "paper_market")
             if saved is not None:
-                if saved != self._market_record(snap):
+                if saved == self._market_record(snap):
+                    return snap
+                # ff1028e2 advances the curve without updating paper_market. Only
+                # bridge one committed step, preserving the original source binding.
+                if not self.explicit_market or idx <= 366:
                     raise PaperMarketMismatch()
-                return snap
+                previous = self.market_store.snapshot_at(idx - 1)
+                prior = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC LIMIT 1 OFFSET 1").fetchone()
+                if not prior or prior[0] != previous["as_of_utc"] or saved != self._market_record(previous):
+                    raise PaperMarketMismatch()
 
             # Legacy ledgers only logged the source type at initialization, never the path.
             # Require an explicit archive and corroborate the last committed date and fills.
@@ -568,17 +580,18 @@ class LitePaperEngine:
             if not last or last["as_of_date"] != snap["as_of_utc"] or not held.issubset(snap["latest_prices"]):
                 raise PaperMarketMismatch()
             with localcontext(ACCOUNTING_CTX):
-                self._verify_legacy_fills(conn, snap)
+                self._verify_legacy_fills(conn, snap, require_current=saved is not None)
             # A single-strategy exit changes cash without appending an equity point.
+            # Only legacy ledgers without a saved record may skip the equity check.
             exited = conn.execute(
                 "SELECT 1 FROM audit_events WHERE category='action' AND detail_json LIKE '%\"expanded_checked\"%' "
                 "AND id > (SELECT max(id) FROM audit_events WHERE category='rebalance')"
             ).fetchone()
-            if not exited:
+            if saved is not None or not exited:
                 pools = self._compute_pool_equities(conn, snap["latest_prices"])
                 if round(pools["total_equity"], 2) != D(last["total_equity"]):
                     raise PaperMarketMismatch()
-        except (json.JSONDecodeError, KeyError, IndexError) as exc:
+        except (json.JSONDecodeError, KeyError, IndexError, InvalidOperation) as exc:
             raise PaperMarketMismatch() from exc
         return snap
 
