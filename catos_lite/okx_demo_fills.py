@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING, NamedTuple
 
 from .broker import OrderResult
-from .okx_demo_types import ACCOUNTING_CTX, ZERO, InstrumentSpec, _dec
+from .okx_demo_types import ACCOUNTING_CTX, ZERO, InstrumentSpec, _dec, _fmt_dec
 
 if TYPE_CHECKING:
     from .okx_demo_client import OkxDemoBroker
@@ -23,13 +23,15 @@ class _Fill(NamedTuple):
 
 
 def _scan(
-    broker: OkxDemoBroker, spec: InstrumentSpec, cid: str, side: str, requested: Decimal, limit: int
+    broker: OkxDemoBroker, spec: InstrumentSpec, cid: str, side: str, requested: Decimal, limit: int, expected_oid: str
 ) -> dict[tuple[str, str], _Fill] | None:
     """OKX orders channel scopes tradeId to instId. REST uses billId only for pagination."""
     iid = spec.inst_id
     params = {"instType": spec.inst_type, "instId": iid, "limit": str(limit)}
     seen: dict[tuple[str, str], _Fill] = {}
-    order_id = None
+    order_id = expected_oid or None
+    if expected_oid:
+        params["ordId"] = expected_oid
     size = ZERO
     for _ in range(MAX_FILL_PAGES):
         page = broker._request("GET", "/api/v5/trade/fills", params=params)
@@ -48,6 +50,8 @@ def _scan(
             currency = str(row.get("feeCcy") or "")
             if qty <= ZERO or price <= ZERO or not currency or row.get("fee") in (None, ""):
                 return None
+            if currency not in ({"USDT", iid.split("-")[0]} if spec.inst_type == "SPOT" else {"USDT"}):
+                return None
             key = (iid, trade)
             value = _Fill(oid, qty, price, _dec(row["fee"]), currency)
             if key in seen:
@@ -58,7 +62,7 @@ def _scan(
             size += qty
         if size > requested:
             return None
-        if size == requested or len(page) < limit:
+        if (size and size == requested) or len(page) < limit:
             return seen
         # Use the oldest numeric bill, not the last row of a possibly shuffled page.
         ids = [str(r.get("billId") or "") for r in page]
@@ -79,27 +83,25 @@ def reconcile_fill_history(
     order_type: str,
     requested: Decimal,
     *,
-    allow_cancel: bool,
-    empty_reason: str,
     page_limit: int,
+    expected_oid: str = "",
+    order_state: str = "",
 ) -> OrderResult | None:
-    """Return a cumulative snapshot, never a delta to add to another poll or a persisted fill."""
-    if requested <= ZERO:
+    """Only executions establish quantity and fees. Absence never establishes a cancellation."""
+    if requested < ZERO or (requested == ZERO and order_state != "CANCELED"):
         return None
     with localcontext(ACCOUNTING_CTX):
-        fills = _scan(broker, spec, cid, side, requested, page_limit)
-        if fills is None:
+        fills = _scan(broker, spec, cid, side, requested, page_limit, expected_oid)
+        if fills is None or (not fills and requested > ZERO):
             return None
         qty = sum((f.qty for f in fills.values()), ZERO)
-        if qty == requested:
-            state, reason = "FILLED", "confirmed_by_fills"
-        else:
-            # A short answer can also be a transient omission. Shift page boundaries and
-            # compare identities and amounts before treating a partial/empty result as final.
-            if not allow_cancel or _scan(broker, spec, cid, side, requested, max(1, page_limit - 1)) != fills:
-                return None
-            state = "CANCELED"
-            reason = "confirmed_by_fills_not_pending" if qty else empty_reason
+        if order_state and qty != requested:
+            return None
+        state = order_state or ("FILLED" if qty == requested else "PARTIAL")
+        proof = tuple(sorted(
+            (trade, f.order_id, _fmt_dec(f.qty), _fmt_dec(f.price), _fmt_dec(f.fee), f.currency)
+            for (_, trade), f in fills.items()
+        ))
         notional = sum((f.qty * f.price for f in fills.values()), ZERO)
         fees = sum((-f.fee if f.currency == "USDT" else -f.fee * f.price for f in fills.values()), ZERO)
         base = spec.inst_id.split("-")[0]
@@ -114,6 +116,7 @@ def reconcile_fill_history(
             notional / qty if qty else ZERO,
             fees,
             state,
-            reason=reason,
+            reason="confirmed_by_fills",
+            fill_proof=proof,
             base_fee_delta=base_fee,
         )

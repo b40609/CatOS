@@ -15,13 +15,11 @@ from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
     ACCOUNTING_CTX,
     ADL_SUBTYPE_SIDE,
-    FILLS_CONFIRM_MIN_AGE_S,
     FILLS_PAGE_LIMIT,
     HUNDRED,
     ONE,
     ORDER_NOT_FOUND_CODE,
     PERMISSION_REJECT_CODE,
-    SUBMITTING_NOT_FOUND_MIN_AGE_S,
     ZERO,
     D,
     DemoBrokerError,
@@ -326,87 +324,28 @@ def _is_order_not_found_error(exc: OkxDemoApiError) -> bool:
 
 
 def _resolve_not_found_order(
-    broker: OkxDemoBroker,
-    item: dict[str, str],
-    *,
-    min_age_s: float,
-    not_found_reason: str,
-    cancel_resting: bool = False,
-    record: bool = True,
-    canceled_out: list[OrderResult] | None = None,
+    broker: OkxDemoBroker, item: dict[str, str], *, cancel_resting: bool = False,
 ) -> OrderResult | None:
-    """RT-2 / P2-1: deterministically close out a SUBMITTING/UNKNOWN/LIVE order after OKX reports not-found.
-
-    PARTIAL orders are intentionally excluded by callers so known partial fills on expired history are never
-    auto-closed without operator review. Double-checks /trade/orders-pending and /trade/fills so an
-    eventual-consistency lag on /trade/order can never drop a resting order or an already executed fill.
-    Requires ``age_s >= min_age_s`` before declaring zero-fill cancelation (in-flight wire / fill propagation
-    grace), without a 2-day upper ceiling because /trade/order itself answered HTTP 200 not-found rather than
-    50013 busy.
-    """
-    iid = item["inst_id"]
-    cid = item["cl_ord_id"]
-    side = item.get("side", "")
-    order_type = item.get("order_type", "")
-    requested_qty = _dec(item.get("requested_qty"), ZERO)
+    """All missing/busy queries share one rule, regardless of age or previous state."""
+    iid, cid = item["inst_id"], item["cl_ord_id"]
     try:
-        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-        age_s = (datetime.now(UTC) - submitted).total_seconds()
-        with localcontext(ACCOUNTING_CTX):
-            spec = broker.get_spec(iid)
-            inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
-            pending = broker._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": iid})
-            if any(str(p.get("clOrdId", "")) == cid for p in pending):
-                if cancel_resting and record:
-                    c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-                    if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                        if canceled_out is not None:
-                            canceled_out.append(c_res)
-                        return c_res
-                return None
-            if len(pending) >= FILLS_PAGE_LIMIT:
-                return None
-            return reconcile_fill_history(
-                broker, spec, cid, side, order_type, requested_qty,
-                allow_cancel=age_s >= min_age_s, empty_reason=not_found_reason, page_limit=FILLS_PAGE_LIMIT,
-            )
-    except (DemoBrokerError, ValueError):
+        spec = broker.get_spec(iid)
+        pending = broker._request("GET", "/api/v5/trade/orders-pending",
+                                  params={"instType": spec.inst_type, "instId": iid})
+        if any(p.get("clOrdId") == cid for p in pending):
+            return broker.cancel_order(inst_id=iid, cl_ord_id=cid) if cancel_resting else None
+        if len(pending) >= FILLS_PAGE_LIMIT:
+            return None
+        return _record_from_fills(broker, item, spec)
+    except DemoBrokerError:
         return None
 
 
-def _record_from_fills(
-    broker: OkxDemoBroker,
-    store: DemoExecutionStore,
-    item: dict[str, str],
-    *,
-    record: bool = True,
-    projected: list[OrderResult] | None = None,
-) -> bool:
-    """Resolve an UNKNOWN order from fills + pending list when the order query cannot answer; True if recorded.
-
-    ``record=False`` (R2-B2 dry runs): the result goes to ``projected`` instead of the ledger."""
-    if item.get("state") != "UNKNOWN":
-        return False
-    try:
-        submitted = datetime.strptime(item.get("ts_utc", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-        age_s = (datetime.now(UTC) - submitted).total_seconds()
-        res = broker.confirm_order_from_fills(
-            inst_id=item["inst_id"],
-            cl_ord_id=item["cl_ord_id"],
-            side=item.get("side", ""),
-            order_type=item.get("order_type", ""),
-            requested_qty=_dec(item.get("requested_qty"), ZERO),
-            age_s=age_s,
-        )
-    except (DemoBrokerError, ValueError):
-        return False
-    if res is None:
-        return False
-    if record:
-        store.record_order(res)
-    elif projected is not None:
-        projected.append(res)
-    return True
+def _record_from_fills(broker: OkxDemoBroker, item: dict[str, str], spec: InstrumentSpec) -> OrderResult | None:
+    return reconcile_fill_history(
+        broker, spec, item["cl_ord_id"], item["side"], item["order_type"],
+        _dec(item["requested_qty"]), page_limit=FILLS_PAGE_LIMIT,
+    )
 
 
 def reconcile_unresolved_demo_orders(
@@ -454,111 +393,43 @@ def reconcile_unresolved_demo_orders(
             },
         )
 
+    if store.legacy_warning:
+        return [store.legacy_warning]
     for item in store.get_unresolved_orders():
-        cid = item["cl_ord_id"]
-        iid = item["inst_id"]
-        permission_rejected = item["state"] == "UNKNOWN" and str(item.get("reason") or "").startswith(
-            f"ambiguous_submit:{PERMISSION_REJECT_CODE}:"
-        )
+        cid, iid = item["cl_ord_id"], item["inst_id"]
+        cancel = cancel_resting and record
         try:
-            q_res = broker.get_order(inst_id=iid, cl_ord_id=cid)
-        except OkxDemoApiError as exc:
-            if permission_rejected and _is_order_not_found_error(exc):
-                # OKX refused with 50124 and confirms the order does not exist (51603)
-                _rec(
-                    OrderResult(cid, iid, "", "", ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
-                )
-                continue
-            if _is_order_not_found_error(exc) and item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
-                min_age = SUBMITTING_NOT_FOUND_MIN_AGE_S if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
-                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
-                canceled_out: list[OrderResult] = []
-                resolved = _resolve_not_found_order(
-                    broker,
-                    item,
-                    min_age_s=min_age,
-                    not_found_reason=nf_reason,
-                    cancel_resting=cancel_resting,
-                    record=record,
-                    canceled_out=canceled_out,
-                )
-                if resolved is not None:
-                    _rec(resolved)
-                    if canceled_out:
-                        _log_orphan_canceled(iid, cid, resolved)
-                    continue
-                still_unresolved.append(f"{iid}:{cid}")
-                continue
-            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
-                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                    _rec(c_res)
-                    _log_orphan_canceled(iid, cid, c_res)
-                    continue
-            if _record_from_fills(broker, store, item, record=record, projected=projected):
-                continue
-            still_unresolved.append(f"{iid}:{cid}")
+            res = broker.get_order(inst_id=iid, cl_ord_id=cid)
+        except DemoBrokerError as exc:
+            missing = isinstance(exc, OkxDemoApiError) and _is_order_not_found_error(exc)
+            res = None
+        else:
+            missing = isinstance(res, OrderResult) and res.reason == "order_not_found"
+        if missing and item["reason"].startswith(f"ambiguous_submit:{PERMISSION_REJECT_CODE}:"):
+            res = OrderResult(cid, iid, item["side"], item["order_type"], _dec(item["requested_qty"]),
+                              ZERO, ZERO, ZERO, "REJECTED", reason=item["reason"])
+        elif missing or res is None:
+            res = _resolve_not_found_order(broker, item, cancel_resting=cancel)
+            if res is not None and res.state == "UNKNOWN":
+                res = None
+        if not isinstance(res, OrderResult) or res.inst_id != iid or res.cl_ord_id != cid or res.side != item["side"]:
+            label = f"{iid}:{cid}"
+            still_unresolved.append(f"{label}({item['state']})" if missing else label)
             continue
+        try:
+            store.validate_result(item, res)
+            _rec(res)
+            if cancel and res.state in ("LIVE", "PARTIAL") and res.reason != "confirmed_by_fills":
+                res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
+                store.validate_result(item, res)
+                _rec(res)
+            if res.state in ("FILLED", "CANCELED", "REJECTED"):
+                if cancel and res.state == "CANCELED":
+                    _log_orphan_canceled(iid, cid, res)
+                continue
         except DemoBrokerError:
-            if cancel_resting and record and item["state"] in ("LIVE", "PARTIAL"):
-                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                    _rec(c_res)
-                    _log_orphan_canceled(iid, cid, c_res)
-                    continue
-            if _record_from_fills(broker, store, item, record=record, projected=projected):
-                continue
-            still_unresolved.append(f"{iid}:{cid}")
-            continue
-        if not isinstance(q_res, OrderResult) or not isinstance(q_res.state, str):
-            still_unresolved.append(f"{iid}:{cid}({item['state']})")
-            continue
-        if q_res.reason == "order_not_found":
-            if permission_rejected:
-                # OKX refused with 50124 (no permission for this market) and has no record of the order
-                _rec(
-                    OrderResult(cid, iid, q_res.side, q_res.order_type, ZERO, ZERO, ZERO, ZERO, "REJECTED", reason=str(item["reason"]))
-                )
-                continue
-            if item["state"] in ("SUBMITTING", "UNKNOWN", "LIVE"):
-                # Keep 0s min_age for empty-list SUBMITTING (FakeOkxDemoSender / R2-B2 dry-run probe contract),
-                # while enforcing FILLS_CONFIRM_MIN_AGE_S for UNKNOWN and LIVE.
-                min_age = 0.0 if item["state"] == "SUBMITTING" else FILLS_CONFIRM_MIN_AGE_S
-                nf_reason = "intent_never_landed" if item["state"] == "SUBMITTING" else "not_pending_no_fills"
-                canceled_out_nf: list[OrderResult] = []
-                resolved_nf = _resolve_not_found_order(
-                    broker,
-                    item,
-                    min_age_s=min_age,
-                    not_found_reason=nf_reason,
-                    cancel_resting=cancel_resting,
-                    record=record,
-                    canceled_out=canceled_out_nf,
-                )
-                if resolved_nf is not None:
-                    _rec(resolved_nf)
-                    if canceled_out_nf:
-                        _log_orphan_canceled(iid, cid, resolved_nf)
-                    continue
-                still_unresolved.append(f"{iid}:{cid}({item['state']})")
-                continue
-            if cancel_resting and record and item["state"] == "PARTIAL":
-                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                    _rec(c_res)
-                    _log_orphan_canceled(iid, cid, c_res)
-                    continue
-            still_unresolved.append(f"{iid}:{cid}({item['state']})")
-            continue
-        _rec(q_res)
-        if q_res.state not in ("FILLED", "CANCELED", "REJECTED"):
-            if cancel_resting and record and q_res.state in ("LIVE", "PARTIAL"):
-                c_res = broker.cancel_order(inst_id=iid, cl_ord_id=cid)
-                if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                    _rec(c_res)
-                    _log_orphan_canceled(iid, cid, c_res, floor_qty=q_res.filled_qty)
-                    continue
-            still_unresolved.append(f"{iid}:{cid}({q_res.state})")
+            pass
+        still_unresolved.append(f"{iid}:{cid}({item['state']})")
     return still_unresolved
 
 
@@ -614,7 +485,7 @@ def preflight_demo_account(
             else None
         )
         adl = sync_position_adjustments(
-            broker, store, snap=snap, specs=specs, record=sync_adjustments and not dry_run,
+            broker, store, snap=snap, specs=specs, record=sync_adjustments and not dry_run and not (store and store.legacy_warning),
             owned_base_extra=order_extra or None,
             position_starts_override=projected_starts,
         )
@@ -642,7 +513,9 @@ def preflight_demo_account(
                     "這個 OKX Demo 帳戶與主線單幣 Bot 共用（2026-12-03 測試用）。主線 Bot 目前沒在跑；組合有部位時重開主線 Bot，它會把組合部位視為陌生部位而禁止加倉。"
                 )
 
-        if unresolved_own:
+        if store is not None and store.legacy_warning:
+            blockers.append(store.legacy_warning)
+        elif unresolved_own:
             blockers.append(
                 f"本組合引擎尚有未確認終態之委託（{', '.join(unresolved_own)}），為防重複下單已暫停新增調倉；請稍後重試預檢自動補查或於 OKX 確認。"
             )

@@ -45,7 +45,7 @@ class _OwnedFill(NamedTuple):
         return (self.gross if self.side == "buy" else -self.gross) + self.base_fee
 
     def updated(self, result: OrderResult) -> _OwnedFill:
-        if result.filled_qty < self.gross:
+        if result.filled_qty <= self.gross:
             return self
         return self._replace(gross=result.filled_qty, base_fee=result.base_fee_delta)
 
@@ -58,6 +58,22 @@ class DemoExecutionStore:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.work_dir / "lite_demo.sqlite3"
         self._init_db()
+        with self._connect() as conn:
+            self.legacy_warning = (
+                "舊帳缺少逐筆成交依據，可能重複計費或漏記成交。請人工核對，已暫停新單。"
+                if self._legacy(conn) else ""
+            )
+
+    @staticmethod
+    def _legacy(conn: sqlite3.Connection) -> bool:
+        return (not conn.execute("SELECT 1 FROM demo_kv WHERE k='fill_tracking' AND v='1'").fetchone()
+                and bool(conn.execute("SELECT 1 FROM demo_orders LIMIT 1").fetchone()))
+
+    def _begin_order_write(self, conn: sqlite3.Connection) -> None:
+        conn.execute("BEGIN IMMEDIATE")
+        if self._legacy(conn):
+            raise DemoBrokerError(self.legacy_warning or "舊帳需人工核對")
+        conn.execute("INSERT OR IGNORE INTO demo_kv VALUES ('fill_tracking','1')")
 
     @contextmanager
     def _connect(self):
@@ -135,7 +151,7 @@ class DemoExecutionStore:
             )
             # 2026-12-07 Phase A (P1-1): idempotent upgrade of ledgers created before ref_px existed.
             cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(demo_orders)").fetchall()}
-            if "ref_px" not in cols:
+            if "ref_px" not in cols and not self._legacy(conn):
                 conn.execute("ALTER TABLE demo_orders ADD COLUMN ref_px TEXT NOT NULL DEFAULT ''")
 
     def kv_get(self, key: str, default: Any = None) -> Any:
@@ -504,7 +520,8 @@ class DemoExecutionStore:
         ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         ref_s = _fmt_dec(ref_px) if ref_px is not None and ref_px > ZERO else ""
         with self._connect() as conn:
-            conn.execute(
+            self._begin_order_write(conn)
+            inserted = conn.execute(
                 """
                 INSERT INTO demo_orders
                   (cl_ord_id, ts_utc, inst_id, side, order_type, requested_qty, filled_qty, avg_px, fee_usdt, state, reason, tag,
@@ -514,6 +531,8 @@ class DemoExecutionStore:
                 """,
                 (cl_ord_id, ts, inst_id, side, order_type, str(requested_qty), CATOS_ORDER_TAG, ref_s),
             )
+            if not inserted.rowcount:
+                raise DemoBrokerError("clOrdId 不得重複使用")
             self._bump_rev(conn)
 
     def owns_order(self, cl_ord_id: str) -> bool:
@@ -611,7 +630,7 @@ class DemoExecutionStore:
     def get_unresolved_orders(self) -> list[dict[str, str]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT cl_ord_id, inst_id, state, reason, side, order_type, requested_qty, ts_utc FROM demo_orders"
+                "SELECT *, (SELECT v FROM demo_kv WHERE k = 'fills:' || cl_ord_id) AS proof FROM demo_orders"
                 " WHERE state IN ('SUBMITTING', 'UNKNOWN', 'LIVE', 'PARTIAL')"
             ).fetchall()
             return [
@@ -624,6 +643,8 @@ class DemoExecutionStore:
                     "order_type": str(r["order_type"] or ""),
                     "requested_qty": str(r["requested_qty"] or "0"),
                     "ts_utc": str(r["ts_utc"] or ""),
+                    "filled_qty": r["filled_qty"],
+                    "proof": r["proof"] or "[]",
                 }
                 for r in rows
             ]
@@ -677,13 +698,27 @@ class DemoExecutionStore:
                 ).fetchall()
             ]
 
+    @staticmethod
+    def validate_result(existing: Any, order: OrderResult) -> None:
+        """A terminal reply must cover all confirmed trades, including their exact fees."""
+        if (existing["inst_id"] != order.inst_id or existing["side"] != order.side
+                or (order.state == "FILLED" and order.filled_qty != D(existing["requested_qty"]))
+                or order.filled_qty > D(existing["requested_qty"])):
+            raise DemoBrokerError("委託身分或成交量不符")
+        if order.state == "UNKNOWN" and not order.filled_qty:
+            return
+        known = {tuple(row) for row in json.loads(existing["proof"] or "[]")}
+        if order.filled_qty < D(existing["filled_qty"]) or not known.issubset(order.fill_proof):
+            raise DemoBrokerError("成交明細遺漏或衝突，保留已確認紀錄")
+
     def record_order(self, order: OrderResult) -> None:
         """Idempotently record order result while NEVER regressing known filled_qty down on ambiguous UNKNOWN updates."""
         ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         with localcontext(ACCOUNTING_CTX), self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+            self._begin_order_write(conn)
             existing = conn.execute(
-                "SELECT filled_qty, avg_px, fee_usdt, state FROM demo_orders WHERE cl_ord_id = ?",
+                "SELECT *, (SELECT v FROM demo_kv WHERE k = 'fills:' || cl_ord_id) AS proof "
+                "FROM demo_orders WHERE cl_ord_id = ?",
                 (order.cl_ord_id,),
             ).fetchone()
             eff_filled = order.filled_qty
@@ -696,7 +731,8 @@ class DemoExecutionStore:
                 terminal = ("FILLED", "CANCELED", "REJECTED")
                 if existing["state"] in terminal and order.state not in terminal and eff_filled <= prev_filled:
                     return
-                if prev_filled > eff_filled:
+                self.validate_result(existing, order)
+                if prev_filled >= eff_filled:
                     eff_filled = prev_filled
                     eff_avg_px = D(str(existing["avg_px"] or "0"))
                     eff_fee = D(str(existing["fee_usdt"] or "0"))
@@ -725,7 +761,9 @@ class DemoExecutionStore:
                 ),
             )
             # One cumulative fee per order in the same transaction as its gross quantity.
-            if not order.inst_id.endswith("-SWAP") and order.filled_qty == eff_filled and eff_filled > ZERO:
+            if order.fill_proof:
+                self._kv_put(conn, "fills:" + order.cl_ord_id, order.fill_proof)
+            if not order.inst_id.endswith("-SWAP") and eff_filled > ZERO and (not existing or eff_filled > prev_filled):
                 self._kv_put(conn, "spot_base_fee:" + order.cl_ord_id, str(order.base_fee_delta))
             self._bump_rev(conn)
 
@@ -800,6 +838,7 @@ class DemoExecutionStore:
             ]
             return {
                 "orders": orders,
+                "legacy_warning": self.legacy_warning,
                 "external_adjustments": adjustments,
                 "funding_bills": bills,
                 "total_funding_bills_count": total_bills_count,

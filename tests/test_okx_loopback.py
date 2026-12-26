@@ -335,13 +335,14 @@ class LoopbackTests(unittest.TestCase):
         result = self.buy("lost1")
         self.assertEqual(self.fake.dropped, 1)
         self.assertEqual((result.state, result.filled_qty), ("FILLED", D("0.02")))
-        self.assertEqual(self.fake.calls[-1][2:], ("GET", ORDER + "?instId=BTC-USDT-SWAP&clOrdId=lost1"))
+        self.assertEqual(self.fake.calls[-2][2:], ("GET", ORDER + "?instId=BTC-USDT-SWAP&clOrdId=lost1"))
         self.assertEqual(self.http.position_qty(), {BTC: D("2")})
         self.assertEqual(len(self.fake.posts), 1)
 
     def test_lost_ack_and_busy_lookup_reconcile_on_reopen_without_resubmit(self):
         self.fake.next_order = "drop"
         self.fake.order_query_50013 = True
+        self.fake.fills = []  # Fill feed also lags until restart.
         result = self.buy("lost2")
         self.assertEqual(result.state, "UNKNOWN")
         self.assertEqual(self.http.position_qty(), {BTC: D("2")})
@@ -467,7 +468,7 @@ class LoopbackTests(unittest.TestCase):
 
     def test_duplicate_fill_with_same_trade_id_cannot_prove_full_execution(self):
         result = self.confirm_pair(duplicate=True)
-        self.assertIsNone(result, "One unique contract cannot confirm a two-contract order")
+        self.assertEqual((result.state, result.filled_qty, result.fee_usdt), ("PARTIAL", D(".01"), D(".05")))
 
 
 if __name__ == "__main__":

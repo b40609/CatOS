@@ -247,7 +247,8 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
                 emergency_flatten=_flatten,
             )
             did = sched.tick(now_utc=datetime(2026, 12, 7, 6, 0, tzinfo=UTC))
-            self.assertEqual(did, "emergency:kill_switch_engaged:ok")
+            self.assertEqual(did, "emergency:kill_switch_engaged:incomplete")
+            self.assertIn("BTC-USDT-SWAP", sched.state()["last_emergency"]["halt_reason"])
             self.assertEqual(calls, [("kill_switch_engaged", False)])
             posts = _posted(sender)
             self.assertTrue(posts)
@@ -276,8 +277,8 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
             emergency_flatten=flatten,
         )
 
-    def test_ghost_owned_ledger_does_not_reflatten_or_renotify_every_minute(self):
-        """Ledger says ETH owned, OKX already flat (closed by hand): one flatten pass, then quiet."""
+    def test_ghost_owned_ledger_rechecks_without_trading_or_minute_alerts(self):
+        """A discrepancy stays incomplete. Retry reads without selling or spamming alerts."""
         sender = FakeOkxDemoSender(equity_usdt="10000")
         broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
         with tempfile.TemporaryDirectory() as td:
@@ -296,11 +297,11 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
 
             sched = self._locked_sched(root, store, _flatten, notes)
             t0 = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
-            self.assertEqual(sched.tick(now_utc=t0), "emergency:kill_switch_engaged:ok")
-            for minutes in (2, 4, 30, 90):
-                self.assertFalse(str(sched.tick(now_utc=t0 + timedelta(minutes=minutes)) or "").startswith("emergency"))
-            self.assertEqual(calls, ["kill_switch_engaged"])
-            self.assertEqual(len(notes), 1)
+            for minutes in (0, 2, 4, 30, 90):
+                self.assertEqual(sched.tick(now_utc=t0 + timedelta(minutes=minutes)), "emergency:kill_switch_engaged:incomplete")
+            self.assertEqual(calls, ["kill_switch_engaged"] * 5)
+            self.assertEqual(len(notes), 3)  # first warning, then 30 and 90 minutes
+            self.assertEqual(store.get_owned_positions_qty(), {"ETH-USDT-SWAP": D(1)})
             self.assertEqual(_posted(sender), [])
 
     def test_unfinished_flatten_retries_every_minute_but_notifies_every_30_minutes(self):
@@ -595,7 +596,7 @@ def _market_posts(sender: _MakerSender) -> list[dict]:
 class RefPxAndSegmentedMakerTests(unittest.TestCase):
     """P1-1: ref_px migration + measured slippage; post-only follows the BBO before any market chase."""
 
-    def test_legacy_ledger_gets_ref_px_column_without_losing_rows(self):
+    def test_legacy_ledger_is_not_rewritten_and_fresh_orders_keep_ref_px(self):
         with tempfile.TemporaryDirectory() as td:
             db = Path(td) / "lite_demo.sqlite3"
             conn = sqlite3.connect(db)
@@ -610,20 +611,25 @@ class RefPxAndSegmentedMakerTests(unittest.TestCase):
             conn.close()
 
             store = DemoExecutionStore(Path(td))
-            DemoExecutionStore(Path(td))  # second open: migration is idempotent
+            DemoExecutionStore(Path(td))  # Reopening must not rewrite historical orders.
             c2 = sqlite3.connect(db)
             try:
                 cols = [r[1] for r in c2.execute("PRAGMA table_info(demo_orders)").fetchall()]
                 row = c2.execute("SELECT * FROM demo_orders WHERE cl_ord_id='old1'").fetchone()
             finally:
                 c2.close()
-            self.assertEqual(cols.count("ref_px"), 1)
-            self.assertEqual(tuple(row[:12]), legacy)
-            self.assertEqual(row[12], "")
+            self.assertNotIn("ref_px", cols)
+            self.assertEqual(tuple(row), legacy)
             self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT-SWAP": D("0.01")})
 
             sender = _MakerSender(bbo_seq=[("59990", "60010")], post_fills=[], market_fill_px="60030", equity_usdt="10000")
             broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
+            broker.bind_store(store)
+            with self.assertRaisesRegex(odb.DemoBrokerError, "舊帳"):
+                broker.place_market(inst_id="BTC-USDT-SWAP", side="buy", qty=D("0.02"), cl_ord_id="newbuy1")
+            self.assertFalse(_market_posts(sender))
+            self.assertEqual(store.get_history()["total_orders_count"], 1)
+            store = DemoExecutionStore(Path(td) / "fresh")
             broker.bind_store(store)
             res = broker.place_market(inst_id="BTC-USDT-SWAP", side="buy", qty=D("0.02"), cl_ord_id="newbuy1")
             store.record_order(res)

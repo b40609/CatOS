@@ -462,7 +462,7 @@ class EmergencyFlattenInvariantTests(unittest.TestCase):
                     self.assertEqual(sent.get(iid, ZERO), close, "送出的量 = 本引擎歸屬且交易所真的有的量")
                     self.assertEqual(_held(sender, specs, iid), act - toward_zero, "外部部位原封不動、不會平過頭")
                     self.assertEqual(owned_after.get(iid, ZERO), own - toward_zero, "歸屬帳同步扣掉平掉的量")
-                stuck = stuck or (own - toward_zero != ZERO and act - toward_zero != ZERO)
+                stuck = stuck or (own - toward_zero != ZERO or act - toward_zero != ZERO)
             self.assertEqual(res["ok"], not stuck)
             status = shared_ks.status(ks)
             self.assertTrue(status["engaged"], "全平時共用總開關必須拉起")

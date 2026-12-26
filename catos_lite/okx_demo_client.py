@@ -8,6 +8,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -35,8 +36,6 @@ from .okx_demo_types import (
     CANDLE_NEXT_PAGE_LIMIT,
     DEFAULT_POST_ONLY_ROUNDS,
     DEFAULT_POST_ONLY_WAIT_S,
-    FILLS_CONFIRM_MAX_AGE_S,
-    FILLS_CONFIRM_MIN_AGE_S,
     FILLS_PAGE_LIMIT,
     HUNDRED,
     MAX_CANDLE_BACKFILL_PAGES,
@@ -461,7 +460,7 @@ class OkxDemoBroker:
 
             for coin in CARRY_3_COINS:
                 det = bal["details"].get(coin)
-                if det and det["cash_bal"] > ZERO and det["eq_usd"] >= ONE:
+                if det and det["cash_bal"] > ZERO:
                     positions_qty[f"{coin}-USDT"] = det["cash_bal"]
 
             for itype in ("SWAP", "SPOT"):
@@ -493,38 +492,27 @@ class OkxDemoBroker:
                 cl_ord_id, inst_id, fallback_side, fallback_type, req_base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason="order_not_found"
             )
         r = rows[0]
+        side = r.get("side")
+        if (len(rows) != 1 or r.get("instId") != inst_id or r.get("clOrdId") != cl_ord_id
+                or side not in ("buy", "sell") or (req_base_qty and side != fallback_side)):
+            raise DemoBrokerError("查單回應與委託身分不符")
+        state = {"filled": "FILLED", "partially_filled": "PARTIAL", "canceled": "CANCELED",
+                 "mmp_canceled": "CANCELED", "live": "LIVE"}.get(r.get("state"), "UNKNOWN")
         spec = self.get_spec(inst_id)
-        # Keep LIVE distinct from PARTIAL so cancel_order verifies terminal state before chase!
-        st_map = {
-            "filled": "FILLED",
-            "partially_filled": "PARTIAL",
-            "canceled": "CANCELED",
-            "mmp_canceled": "CANCELED",
-            "live": "LIVE",
-        }
-        okx_state = str(r.get("state", "")).lower()
-        state = st_map.get(okx_state, "UNKNOWN")
-        acc_sz = _dec(r.get("accFillSz"), ZERO)
-        filled_base = acc_sz * spec.ct_val if spec.inst_type == "SWAP" else acc_sz
-        avg_px = _dec(r.get("avgPx"), ZERO)
-        fee_raw = _dec(r.get("fee"), ZERO)
-        fee_ccy = str(r.get("feeCcy", "USDT"))
-        fee_usdt = -fee_raw if fee_ccy == "USDT" else -fee_raw * avg_px
-        base_fee = fee_raw if spec.inst_type == "SPOT" and fee_ccy == inst_id.split("-")[0] else ZERO
-        return OrderResult(
-            cl_ord_id=cl_ord_id,
-            inst_id=inst_id,
-            side=str(r.get("side", fallback_side)),
-            order_type=fallback_type,
-            requested_qty=req_base_qty,
-            filled_qty=filled_base,
-            avg_fill_px=avg_px,
-            fee_usdt=fee_usdt,
-            state=state,
-            tag=CATOS_ORDER_TAG,
-            reason=okx_state,
-            base_fee_delta=base_fee,
+        qty = _dec(r.get("accFillSz"), D("-1")) * spec.ct_val
+        if qty == ZERO and state == "LIVE":
+            return OrderResult(cl_ord_id, inst_id, side, fallback_type, req_base_qty, ZERO, ZERO, ZERO, state,
+                               reason=r["state"])
+        if req_base_qty and (qty > req_base_qty or (state == "FILLED" and qty != req_base_qty)):
+            raise DemoBrokerError("查單累計成交量不符")
+        # The order endpoint is a state/quantity cross-check only. Its fee may be blank, net or split.
+        result = reconcile_fill_history(
+            self, spec, cl_ord_id, side, fallback_type, qty, page_limit=FILLS_PAGE_LIMIT,
+            expected_oid=str(r.get("ordId") or ""), order_state=state,
         )
+        if result is None:
+            raise DemoBrokerError("成交明細與查單數量尚未核對")
+        return replace(result, requested_qty=req_base_qty or qty, reason=r["state"])
 
     def _resolve_ambiguous_submit(
         self,
@@ -545,6 +533,7 @@ class OkxDemoBroker:
             pass
         # 2026-12-03 Demo: order submit and order query both answered 50013 while the order had filled.
         # Fills only ever grow, so a full-size match is conclusive right away; anything less stays UNKNOWN.
+        partial = None
         for attempt in range(SUBMIT_FILLS_CHECKS):
             if attempt:
                 self._sleep(SUBMIT_FILLS_WAIT_S)
@@ -555,8 +544,14 @@ class OkxDemoBroker:
                 )
             except DemoBrokerError:
                 continue
-            if confirmed is not None and confirmed.state == "FILLED":
-                return confirmed
+            if confirmed is not None:
+                if partial and not set(partial.fill_proof).issubset(confirmed.fill_proof):
+                    continue
+                if confirmed.state == "FILLED":
+                    return confirmed
+                partial = confirmed
+        if partial is not None:
+            return replace(partial, state="UNKNOWN", reason="ambiguous_partial")
         return OrderResult(
             cl_ord_id,
             inst_id,
@@ -569,6 +564,16 @@ class OkxDemoBroker:
             "UNKNOWN",
             reason=f"ambiguous_submit:{err_note}",
         )
+
+    def _check_new_order(self, inst_id: str, side: str, reduce_only: bool) -> None:
+        store = self._bound_store
+        if store is None:
+            return
+        if store.legacy_warning:
+            raise DemoBrokerError(store.legacy_warning)
+        reducing = reduce_only if inst_id.endswith("-SWAP") else side == "sell"
+        if not reducing and store.get_unresolved_orders():
+            raise DemoBrokerError("尚有未確認終態之委託，暫停開倉")
 
     def place_post_only(
         self,
@@ -590,6 +595,7 @@ class OkxDemoBroker:
             return OrderResult(cl_ord_id, inst_id, side, "post_only", qty, ZERO, ZERO, ZERO, "REJECTED", reason=q.reason)
 
         aligned_px = align_price_to_tick(price, spec.tick_sz, side)
+        self._check_new_order(inst_id, side, reduce_only)
         if spec.inst_type == "SWAP":
             self.ensure_leverage(inst_id)
 
@@ -655,20 +661,7 @@ class OkxDemoBroker:
             # RT-1 FIX: POST succeeded so the order may be resting on OKX; attempt immediate cancel before returning UNKNOWN.
             c_res = self.cancel_order(inst_id=inst_id, cl_ord_id=cl_ord_id)
             if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                res_ok = OrderResult(
-                    cl_ord_id=cl_ord_id,
-                    inst_id=inst_id,
-                    side=c_res.side or side,
-                    order_type="post_only",
-                    requested_qty=q.base_qty,
-                    filled_qty=c_res.filled_qty,
-                    avg_fill_px=c_res.avg_fill_px,
-                    fee_usdt=c_res.fee_usdt,
-                    base_fee_delta=c_res.base_fee_delta,
-                    state=c_res.state,
-                    tag=c_res.tag,
-                    reason=c_res.reason,
-                )
+                res_ok = replace(c_res, requested_qty=q.base_qty)
             else:
                 res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
         if self._bound_store is not None:
@@ -694,6 +687,7 @@ class OkxDemoBroker:
         if not q.feasible:
             return OrderResult(cl_ord_id, inst_id, side, "market", qty, ZERO, ZERO, ZERO, "REJECTED", reason=q.reason)
 
+        self._check_new_order(inst_id, side, reduce_only)
         if spec.inst_type == "SWAP":
             self.ensure_leverage(inst_id)
 
@@ -751,13 +745,17 @@ class OkxDemoBroker:
                 self._bound_store.record_order(res_mamb2)
             return res_mamb2
 
+        res = OrderResult(cl_ord_id, inst_id, side, "market", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN")
         try:
             res = self._query_order_result(inst_id, cl_ord_id, side, "market", q.base_qty)
-            if res.state != "FILLED":
+            if res.state not in ("FILLED", "CANCELED"):
                 self._sleep(0.5)
-                res = self._query_order_result(inst_id, cl_ord_id, side, "market", q.base_qty)
+                latest = self._query_order_result(inst_id, cl_ord_id, side, "market", q.base_qty)
+                if not set(res.fill_proof).issubset(latest.fill_proof):
+                    raise DemoBrokerError("後續查單缺少先前確認的成交")
+                res = latest
         except DemoBrokerError as exc:
-            res = OrderResult(cl_ord_id, inst_id, side, "market", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
+            res = replace(res, state="UNKNOWN", reason=str(exc))
         if self._bound_store is not None:
             self._bound_store.record_order(res)
         return res
@@ -780,8 +778,7 @@ class OkxDemoBroker:
             return None
         return reconcile_fill_history(
             self, spec, cl_ord_id, side, order_type, requested_qty,
-            allow_cancel=FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S,
-            empty_reason="not_pending_no_fills", page_limit=FILLS_PAGE_LIMIT,
+            page_limit=FILLS_PAGE_LIMIT,
         )
 
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:

@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
@@ -76,7 +77,9 @@ class FakeOkxDemoSender:
         self.algo_orders: list[dict] = []
         self.positions_contracts: dict[str, Decimal] = {}
         self.spot_balances: dict[str, Decimal] = {}
-        self.fills: list[dict] = []
+        self.fills: list[dict] | None = None  # Explicit feed overrides for fault injection.
+        self.trades: list[dict] = []
+        self.by_oid: dict[str, dict] = {}
         self.order_query_50013 = False
         self.prices = {
             "BTC-USDT": "60000",
@@ -93,6 +96,20 @@ class FakeOkxDemoSender:
             "TRX-USDT-SWAP": "0.25",
             "BNB-USDT-SWAP": "650.0",
         }
+
+    def _sync_trades(self):
+        for row in self.orders_by_cl.values():
+            oid = row.setdefault("ordId", str(101 + len(self.by_oid)))
+            self.by_oid[oid] = row
+            delta = D(row.get("accFillSz") or 0) - D(row.get("_reported") or 0)
+            if delta <= ZERO:
+                continue
+            row["_reported"] = row["accFillSz"]
+            n = str(10001 + len(self.trades))
+            self.trades.append(dict(
+                instId=row["instId"], clOrdId=row["clOrdId"], ordId=oid, side=row["side"], tradeId=n,
+                billId=n, fillSz=str(delta), fillPx=row["avgPx"], fee=row["fee"], feeCcy=row["feeCcy"],
+            ))
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         assert headers.get("x-simulated-trading") == "1", f"Missing simulated header: {headers}"
@@ -225,6 +242,11 @@ class FakeOkxDemoSender:
             sz = D(payload["sz"])
             cl_id = payload["clOrdId"]
             ord_type = payload.get("ordType", "market")
+            if cl_id in self.orders_by_cl:
+                if self.orders_by_cl[cl_id]["state"] in ("live", "partially_filled"):
+                    return 200, json.dumps({"code": "1", "data": [{"sCode": "51016", "clOrdId": cl_id}]}).encode()
+                self._sync_trades()
+            oid = str(101 + len(self.by_oid))
 
             if self.spot_order_50124 and not iid.endswith("-SWAP"):
                 return 200, json.dumps({
@@ -233,11 +255,11 @@ class FakeOkxDemoSender:
                 }).encode()
 
             if ord_type == "post_only" and self.post_only_50004_unrecorded:
-                return 200, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
+                return 400, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
 
             if ord_type == "post_only" and self.stuck_live_after_cancel:
-                self.orders_by_cl[cl_id] = {
-                    "instId": iid,
+                self.orders_by_cl[cl_id] = self.by_oid[oid] = {
+                    "ordId": oid, "instId": iid,
                     "clOrdId": cl_id,
                     "side": side,
                     "state": "live",
@@ -246,7 +268,7 @@ class FakeOkxDemoSender:
                     "fee": "0",
                     "feeCcy": "USDT",
                 }
-                return 200, json.dumps({"code": "0", "data": [{"clOrdId": cl_id, "sCode": "0", "sMsg": ""}]}).encode()
+                return 200, json.dumps({"code": "0", "data": [{"clOrdId": cl_id, "ordId": oid, "sCode": "0", "sMsg": ""}]}).encode()
 
             if iid.endswith("-SWAP"):
                 delta = sz if side == "buy" else -sz
@@ -256,8 +278,8 @@ class FakeOkxDemoSender:
                 delta = sz if side == "buy" else -sz
                 self.spot_balances[coin] = max(ZERO, self.spot_balances.get(coin, ZERO) + delta)
 
-            self.orders_by_cl[cl_id] = {
-                "instId": iid,
+            self.orders_by_cl[cl_id] = self.by_oid[oid] = {
+                "ordId": oid, "instId": iid,
                 "clOrdId": cl_id,
                 "side": side,
                 "state": "filled",
@@ -268,19 +290,33 @@ class FakeOkxDemoSender:
             }
             if ord_type == "post_only" and self.post_only_50004_but_filled:
                 # Order actually filled on exchange, yet gateway returned 50004 timeout!
-                return 200, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
-            return 200, json.dumps({"code": "0", "data": [{"clOrdId": cl_id, "sCode": "0", "sMsg": ""}]}).encode()
+                return 400, json.dumps({"code": "50004", "msg": "Endpoint request timeout", "data": []}).encode()
+            return 200, json.dumps({"code": "0", "data": [{"clOrdId": cl_id, "ordId": oid, "sCode": "0", "sMsg": ""}]}).encode()
 
         if path == "/api/v5/trade/fills":
-            return 200, json.dumps({"code": "0", "data": list(self.fills)}).encode()
+            query = {k: v[0] for k, v in parse_qs(urlsplit(target).query).items()}
+            if self.fills is None:
+                self._sync_trades()
+            rows = self.trades if self.fills is None else self.fills
+            rows = [dict(r, billId=r.get("billId", str(i))) for i, r in enumerate(rows, 1)
+                    if all(r[k] == query[k] for k in ("instId", "ordId") if k in query)
+                    and query.get("instType", "SWAP" if r["instId"].endswith("-SWAP") else "SPOT")
+                    == ("SWAP" if r["instId"].endswith("-SWAP") else "SPOT")]
+            rows = sorted(rows, key=lambda r: int(r["billId"]), reverse=True)
+            rows = [r for r in rows if ("after" not in query or int(r["billId"]) < int(query["after"]))
+                    and ("before" not in query or int(r["billId"]) > int(query["before"]))]
+            return 200, json.dumps({"code": "0", "data": rows[:min(100, int(query.get("limit", 100)))]}).encode()
 
         if path == "/api/v5/trade/order" and method == "GET" and self.order_query_50013:
             return 429, json.dumps({"code": "50013", "msg": "Systems are busy. Please try again later.", "data": []}).encode()
 
         if path == "/api/v5/trade/order" and method == "GET":
-            cl_id = target.split("clOrdId=")[1].split("&")[0]
-            row = self.orders_by_cl.get(cl_id)
-            return 200, json.dumps({"code": "0", "data": [row] if row else []}).encode()
+            query = parse_qs(urlsplit(target).query)
+            row = (self.by_oid.get(query["ordId"][0]) if "ordId" in query
+                   else self.orders_by_cl.get(query["clOrdId"][0]))
+            if not row or row["instId"] != query["instId"][0]:
+                return 200, json.dumps({"code": "51603", "msg": "Order does not exist", "data": []}).encode()
+            return 200, json.dumps({"code": "0", "data": [{k: v for k, v in row.items() if not k.startswith("_")}]}).encode()
 
         if path == "/api/v5/trade/cancel-order":
             return 200, json.dumps({"code": "0", "data": [{"sCode": "0"}]}).encode()
@@ -580,6 +616,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             inst_id="DOGE-USDT-SWAP", side="sell", qty=D("10000"), price=D("0.2"), cl_ord_id="mkrsubmit02"
         )
         self.assertEqual(res.state, "UNKNOWN")
+        self.assertEqual((res.filled_qty, res.fee_usdt), (D("4000"), D(".16")))
         self.assertEqual(sleeps.count(1.0), 2)
 
     def test_unknown_resolved_from_fills_when_order_query_is_busy(self):
@@ -631,28 +668,28 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 2)
             sender.pending_orders = []
 
-            # 4) Old, not pending, partial fill -> terminal CANCELED keeping the 3000 filled
+            # 4) Old, not pending, partial fill -> PARTIAL keeping the 3000 filled
             sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy003", "side": "sell", "ordId": "301", "tradeId": "6", "fillSz": "3",
                              "fillPx": "0.2", "fee": "-0.012", "feeCcy": "USDT"}]
-            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 2)
             with store._connect() as conn:
                 row = conn.execute("SELECT * FROM demo_orders WHERE cl_ord_id = 'mkrbusy003'").fetchone()
-            self.assertEqual((row["state"], D(row["filled_qty"])), ("CANCELED", D("3000")))
+            self.assertEqual((row["state"], D(row["filled_qty"])), ("PARTIAL", D("3000")))
 
-            # 5) Old, not pending, no fills -> never traded
+            # 5) Old, not pending, no fills -> still unconfirmed
             sender.fills = []
             with store._connect() as conn:
                 conn.execute("UPDATE demo_orders SET ts_utc = ? WHERE cl_ord_id = 'mkrbusy002'", (old_ts,))
-            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 2)
             with store._connect() as conn:
                 row = conn.execute("SELECT * FROM demo_orders WHERE cl_ord_id = 'mkrbusy002'").fetchone()
-            self.assertEqual((row["state"], D(row["filled_qty"]), row["reason"]), ("CANCELED", ZERO, "not_pending_no_fills"))
+            self.assertEqual((row["state"], D(row["filled_qty"]), row["reason"]), ("UNKNOWN", ZERO, "OKX Demo 回應錯誤 50013：Systems are busy. Please try again later."))
 
             # 6) A full fills page is not conclusive for partial/empty answers
             _unknown("mkrbusy004", ts=old_ts)
             sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": f"x{i}", "side": "buy", "ordId": "301", "tradeId": "7", "fillSz": "1", "fillPx": "0.2",
                              "fee": "0", "feeCcy": "USDT"} for i in range(100)]
-            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 3)
 
     def test_carry_and_directional_overlap_on_same_swap_nets_accurately(self):
         pb = PaperBroker(prices={"BTC-USDT": D("90000"), "BTC-USDT-SWAP": D("90000")}, initial_cash_usdt=D("5000"))
@@ -849,7 +886,8 @@ class CatOSLiteCut2Tests(unittest.TestCase):
 
             # Flatten MUST skip foreign orders and foreign positions completely!
             fl_res = flatten_demo_account(broker_f, store)
-            self.assertTrue(fl_res["ok"])
+            self.assertFalse(fl_res["ok"])
+            self.assertIn("BTC-USDT-SWAP", fl_res["remaining_exchange"])
             self.assertEqual(fl_res["canceled_orders"], 0)
             self.assertEqual(len(fl_res["skipped_foreign_orders"]), 1)
             self.assertIn("BTC-USDT-SWAP", fl_res["skipped_foreign_positions"])

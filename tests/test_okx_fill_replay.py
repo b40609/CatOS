@@ -13,12 +13,15 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from catos_lite.broker import OrderResult
+from catos_lite.config import LitePortfolioConfig
 from catos_lite.okx_demo_broker import (
     DemoBrokerError,
     DemoCredentials,
     DemoExecutionStore,
     OkxDemoBroker,
     reconcile_unresolved_demo_orders,
+    flatten_demo_account,
+    preflight_demo_account,
 )
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
 
@@ -85,6 +88,164 @@ class FillReplayTests(unittest.TestCase):
             inst_id=BTC, cl_ord_id="case", side="buy", order_type="market", requested_qty=D(qty), age_s=age
         )
 
+    def spot(self, n=1, **kw):
+        return {**dict(fill(n), instId="BTC-USDT", fillSz="1", fee="-.001", feeCcy="BTC"), **kw}
+
+    def test_review_delayed_fill_after_two_short_reads_and_restart(self):
+        store = DemoExecutionStore(self.root)
+        store.register_order_intent("case", "BTC-USDT", "buy", "market", D(2))
+        with store._connect() as db:
+            db.execute("UPDATE demo_orders SET ts_utc='2026-01-01T00:00:00Z'")
+        self.exchange.pages = {"": [self.spot()]}
+        for _ in range(2):
+            self.assertTrue(reconcile_unresolved_demo_orders(self.broker, store))
+            self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT": D(".999")})
+            self.assertEqual(D(store.get_history()["total_fees_usdt"]), D(60))
+        store = DemoExecutionStore(self.root)
+        self.exchange.pages[""].append(self.spot(2))
+        self.assertFalse(reconcile_unresolved_demo_orders(client(self.exchange), store))
+        self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT": D("1.998")})
+        self.assertEqual(D(store.get_history()["total_fees_usdt"]), D(120))
+
+    def test_review_spot_rebate_once(self):
+        store = DemoExecutionStore(self.root)
+        iid = "BTC-USDT"
+        store.record_order(OrderResult("buy", iid, "buy", "market", D(1), D(1), D(60000), D(0), "FILLED"))
+        rebate = self.spot(side="sell", fee=".0000999")
+        self.exchange.pages = {"": [rebate, rebate]}
+        self.exchange.orders_by_cl["case"] = dict(
+            rebate, accFillSz="1", avgPx="60000", state="filled", fee="0", feeCcy="USDT",
+            rebate=".0000999", rebateCcy="BTC",
+        )
+        result = self.broker.get_order(inst_id=iid, cl_ord_id="case")
+        store.record_order(result)
+        self.assertEqual(store.get_owned_positions_qty(), {iid: D(".0000999")})
+        self.assertEqual(result.fee_usdt, D("-5.994"))
+
+    def test_review_unknown_residual_blocks_flatten(self):
+        self.exchange.spot_balances["BTC"] = D(".0000999")
+        self.assertFalse(flatten_demo_account(self.broker, DemoExecutionStore(self.root))["ok"])
+        self.assertFalse(any(r["method"] == "POST" for r in self.exchange.requests))
+
+    def test_review_cancel_blank_fee(self):
+        store = DemoExecutionStore(self.root)
+        iid = "BTC-USDT"
+        self.exchange.pages = {"": [self.spot()]}
+        row = dict(self.spot(), accFillSz="1", avgPx="60000", state="partially_filled")
+        self.exchange.orders_by_cl["case"] = row
+        store.record_order(self.broker.get_order(inst_id=iid, cl_ord_id="case"))
+        row.update(state="canceled", fee="", feeCcy="")
+        store.record_order(self.broker.get_order(inst_id=iid, cl_ord_id="case"))
+        self.assertEqual(D(store.get_history()["total_fees_usdt"]), D(60))
+        self.assertEqual(store.get_owned_positions_qty(), {iid: D(".999")})
+
+    def test_zero_cancel_cannot_hide_a_visible_trade(self):
+        store = DemoExecutionStore(self.root)
+        store.register_order_intent("case", BTC, "buy", "post_only", D(".02"))
+        self.exchange.orders_by_cl["case"] = dict(fill(1), state="canceled", accFillSz="0")
+        self.exchange.pages = {"": [fill(1)]}
+        self.assertTrue(reconcile_unresolved_demo_orders(self.broker, store))
+        self.assertEqual(store.get_owned_positions_qty(), {BTC: D(".01")})
+        self.exchange.orders_by_cl["case"]["accFillSz"] = "1"
+        self.assertFalse(reconcile_unresolved_demo_orders(self.broker, store))
+        self.assertEqual(D(store.get_history()["total_fees_usdt"]), D(".015"))
+
+    def test_review_foreign_response(self):
+        row = dict(fill(1), accFillSz="1", avgPx="60000", state="filled")
+        self.exchange.orders_by_cl["case"] = row
+        with patch.object(self.broker, "_request", return_value=[row]):
+            with self.assertRaisesRegex(DemoBrokerError, "身分"):
+                self.broker.get_order(inst_id="BTC-USDT", cl_ord_id="case")
+
+    def test_review_legacy_roundtrip_blocks_even_when_flat(self):
+        store = DemoExecutionStore(self.root)
+        with store._connect() as db:
+            for side in ("buy", "sell"):
+                db.execute("INSERT INTO demo_orders VALUES (?, '2026-01-01T00:00:00Z', ?, ?, 'market', "
+                           "'1', '1', '60000', '120', 'FILLED', 'confirmed_by_fills', '', '')", (side, BTC, side))
+        before = store.get_orders_since("")
+        store = DemoExecutionStore(self.root)
+        check = preflight_demo_account(self.broker, LitePortfolioConfig(), store=store,
+                                       main_bot_accounts_dir=self.root / "isolated")
+        self.assertFalse(check["ready_to_trade"])
+        self.assertIn("舊帳", str(check["blockers"]))
+        self.assertIn("舊帳", store.get_history()["legacy_warning"])
+        with self.assertRaises(DemoBrokerError):
+            store.register_order_intent("new", BTC, "buy", "market", D(1))
+        self.assertEqual(before, store.get_orders_since(""))
+
+    def test_replay_must_include_previous_trade_and_its_fee(self):
+        store = DemoExecutionStore(self.root)
+        store.register_order_intent("case", BTC, "buy", "market", D(".02"))
+        self.exchange.pages = {"": [fill(1)]}
+        self.assertTrue(reconcile_unresolved_demo_orders(self.broker, store))
+        for bad in ([fill(2), fill(3)], [dict(fill(1), fee="0"), fill(2)]):
+            self.exchange.pages = {"": bad}
+            store = DemoExecutionStore(self.root)
+            self.assertTrue(reconcile_unresolved_demo_orders(self.broker, store))
+            self.assertEqual(store.get_owned_positions_qty(), {BTC: D(".01")})
+            self.assertEqual(D(store.get_history()["total_fees_usdt"]), D(".015"))
+        self.exchange.pages = {"": [fill(1), fill(2)]}
+        self.assertFalse(reconcile_unresolved_demo_orders(self.broker, store))
+
+    def test_bound_broker_cannot_open_while_previous_order_is_unknown(self):
+        store = DemoExecutionStore(self.root)
+        store.register_order_intent("case", BTC, "buy", "market", D(".01"))
+        self.broker.bind_store(store)
+        with self.assertRaisesRegex(DemoBrokerError, "未確認"):
+            self.broker.place_market(inst_id=BTC, side="buy", qty=D(".01"), cl_ord_id="second")
+        self.assertFalse(any(r["method"] == "POST" for r in self.exchange.requests))
+
+    def test_partial_market_then_failed_lookup_keeps_confirmed_trade(self):
+        store = DemoExecutionStore(self.root)
+        self.broker.bind_store(store)
+        self.exchange.pages = {"": [fill(1)]}
+        partial = self.confirm()
+        with patch.object(self.broker, "_query_order_result", side_effect=[partial, DemoBrokerError("offline")]):
+            result = self.broker.place_market(inst_id=BTC, side="buy", qty=D(".02"), cl_ord_id="case")
+        self.assertEqual((result.state, result.filled_qty, result.fee_usdt), ("UNKNOWN", D(".01"), D(".015")))
+        self.assertEqual(store.get_owned_positions_qty(), {BTC: D(".01")})
+
+    def test_duplicate_client_id_rejected_before_second_post(self):
+        sender = FakeOkxDemoSender()
+        broker = client(sender)
+        store = DemoExecutionStore(self.root)
+        broker.bind_store(store)
+        order = dict(inst_id=BTC, side="buy", qty=D(".01"), cl_ord_id="again")
+        self.assertEqual(broker.place_market(**order).state, "FILLED")
+        with self.assertRaisesRegex(DemoBrokerError, "clOrdId"):
+            broker.place_market(**order)
+        self.assertEqual(len([r for r in sender.requests if r["target"] == "/api/v5/trade/order"]), 1)
+        self.assertEqual(store.get_owned_positions_qty(), {BTC: D(".01")})
+
+    def test_fake_okx_status_paging_and_client_id_lifetime(self):
+        sender = FakeOkxDemoSender()
+        order = dict(instId=BTC, side="buy", sz="1", clOrdId="same", ordType="post_only")
+
+        def request(path, payload=None):
+            status, data = sender.send("POST" if payload else "GET", "/api/v5/trade/" + path,
+                                       {"x-simulated-trading": "1"}, json.dumps(payload).encode() if payload else b"")
+            return status, json.loads(data)
+
+        status, missing = request("order?instId=BTC-USDT-SWAP&clOrdId=same")
+        self.assertEqual((status, missing["code"]), (200, "51603"))
+        sender.post_only_50004_unrecorded = True
+        status, timeout = request("order", order)
+        self.assertEqual((status, timeout["code"]), (400, "50004"))
+        sender.post_only_50004_unrecorded = False
+        sender.stuck_live_after_cancel = True
+        request("order", order)
+        self.assertEqual(request("order", order)[1]["data"][0]["sCode"], "51016")
+        sender.orders_by_cl["same"]["state"] = "canceled"
+        sender.stuck_live_after_cancel = False
+        ids = [request("order", order)[1]["data"][0]["ordId"] for _ in range(2)]
+        self.assertNotEqual(*ids)
+        self.assertEqual(request("order?instId=BTC-USDT-SWAP&clOrdId=same")[1]["data"][0]["ordId"], ids[-1])
+        (recent,) = request("fills?instType=SWAP&limit=1")[1]["data"]
+        (old,) = request("fills?instType=SWAP&after=" + recent["billId"])[1]["data"]
+        self.assertEqual([old["ordId"], recent["ordId"]], ids)
+        self.assertEqual(request("fills?instType=SWAP&before=" + old["billId"])[1]["data"], [recent])
+
     def test_conflicting_or_unidentifiable_or_excess_fills_stay_unresolved(self):
         for row in (
             dict(fill(1), fee="-1"),
@@ -123,7 +284,7 @@ class FillReplayTests(unittest.TestCase):
     def test_transient_short_read_cannot_finalize_a_cancel(self):
         self.exchange.pages = {"": [fill(1), fill(2)]}
         self.exchange.omit_once = True
-        self.assertIsNone(self.confirm())
+        self.assertEqual(self.confirm().state, "PARTIAL")
         self.assertEqual(self.confirm().state, "FILLED")
 
     def test_exact_small_fees_and_spot_conversion(self):
@@ -154,7 +315,7 @@ class FillReplayTests(unittest.TestCase):
         self.exchange.pages = {"": [fill(1), dict(fill(2), fee=".005"), dict(fill(2), fee=".005")]}
         self.assertEqual(self.confirm().fee_usdt, D(".01"))
 
-    def test_not_found_and_busy_recovery_count_one_partial_after_grace(self):
+    def test_not_found_and_busy_recovery_keep_partial_open_after_grace(self):
         store = DemoExecutionStore(self.root)
         for i in range(2):
             cid = f"partial{i}"
@@ -164,14 +325,12 @@ class FillReplayTests(unittest.TestCase):
             with store._connect() as db:
                 db.execute("UPDATE demo_orders SET ts_utc=strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 minutes')")
             projected = []
-            self.assertEqual(
-                reconcile_unresolved_demo_orders(self.broker, store, record=False, projected=projected), []
-            )
+            self.assertEqual(len(reconcile_unresolved_demo_orders(self.broker, store, record=False, projected=projected)), i + 1)
             self.assertEqual(store.projected_fill_delta(projected), {BTC: D(".01")})
-            self.assertEqual(reconcile_unresolved_demo_orders(self.broker, store), [])
+            self.assertEqual(len(reconcile_unresolved_demo_orders(self.broker, store)), i + 1)
         self.assertEqual(store.get_owned_positions_qty(), {BTC: D(".02")})
         for row in store.get_orders_since(""):
-            self.assertEqual((row["state"], D(row["fee_usdt"])), ("CANCELED", D(".015")))
+            self.assertEqual((row["state"], D(row["fee_usdt"])), ("PARTIAL", D(".015")))
 
     def test_stale_poll_cannot_replace_average_or_fee_of_larger_fill(self):
         store = DemoExecutionStore(self.root)

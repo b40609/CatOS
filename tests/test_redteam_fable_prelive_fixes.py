@@ -298,7 +298,7 @@ class RT1OrphanCleanupEdgeTests(unittest.TestCase):
 class RT2Submitting51603EdgeTests(unittest.TestCase):
     """RT-2 邊界條件：60 秒在途保護視窗、雙格式 51603、fills/pending 防丟帳與停機逾 2 日恢復。"""
 
-    def test_rt2_edge1_propagation_grace_protects_fresh_submitting_then_closes_after_min_age_both_51603_shapes(self):
+    def test_rt2_edge1_propagation_grace_protects_fresh_submitting_and_keeps_after_min_age_both_51603_shapes(self):
         for inner_shape in (False, True):
             with self.subTest(inner_scode_51603=inner_shape), tempfile.TemporaryDirectory() as td:
                 sender = _EdgeOkxSender(equity_usdt="10000")
@@ -312,11 +312,11 @@ class RT2Submitting51603EdgeTests(unittest.TestCase):
                 self.assertEqual(len(unresolved_fresh), 1)
                 self.assertEqual(store.get_unresolved_orders()[0]["state"], "SUBMITTING")
 
-                # 超過 60 秒安全等待視窗後：確定性結案為 CANCELED (intent_never_landed)
+                # 逾時仍無成交和撤單證據，保持未決
                 _backdate_orders(store, 2)
-                self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+                self.assertTrue(reconcile_unresolved_demo_orders(broker, store))
                 row = store.get_history(limit=5)["orders"][0]
-                self.assertEqual((row["state"], row["reason"], D(row["filled_qty"])), ("CANCELED", "intent_never_landed", ZERO))
+                self.assertEqual((row["state"], row["reason"], D(row["filled_qty"])), ("SUBMITTING", "write_ahead_intent", ZERO))
 
     def test_rt2_edge2_51603_with_existing_fills_or_pending_never_drops_real_execution(self):
         with tempfile.TemporaryDirectory() as td:
@@ -354,7 +354,7 @@ class RT2Submitting51603EdgeTests(unittest.TestCase):
                     "feeCcy": "USDT",
                 }
             ]
-            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
+            self.assertTrue(reconcile_unresolved_demo_orders(broker, store))
             self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT-SWAP": D("0.03")})
 
             # (c) /trade/order 回 51603 但該單仍在 orders-pending 清單中 -> 絕不誤判為未送達
@@ -374,9 +374,9 @@ class RT2Submitting51603EdgeTests(unittest.TestCase):
                 "feeCcy": "USDT",
                 "_script": ["0"],
             }
-            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store, cancel_resting=False)), 1)
+            self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store, cancel_resting=False)), 2)
 
-    def test_rt2_edge3_dry_run_projects_expired_submitting_51603_with_zero_sqlite_writes_and_over_2d_unknown_recovers(self):
+    def test_rt2_edge3_dry_and_real_hold_missing_orders_after_three_days(self):
         cfg = LitePortfolioConfig(single_coin_dir_cap_pct=D("50"), max_total_short_pct=D("200"))
         sender = _EdgeOkxSender(equity_usdt="10000")
         with tempfile.TemporaryDirectory() as td:
@@ -392,35 +392,16 @@ class RT2Submitting51603EdgeTests(unittest.TestCase):
             _backdate_orders(store, 3 * 24 * 60)
             before = _db_dump(store)
 
-            # dry_run=True：預演能投影結案（不假報預檢阻擋），且對 SQLite 完全零寫入
-            dry = rebalance_instances(
-                broker,
-                store,
-                config=cfg,
-                market_snap=_xs_market(0, flip=False),
-                instances=load_instances(store, cfg),
-                trigger="manual",
-                dry_run=True,
-            )
-            self.assertTrue(dry["ok"])
-            self.assertEqual(_db_dump(store), before, "dry_run=True 嚴禁寫入 SQLite")
-            self.assertEqual(len(store.get_unresolved_orders()), 2)
-
-            # dry_run=False：實際結案兩筆陳舊未決委託並執行與 dry_run 相同的調倉計畫
-            real = rebalance_instances(
-                broker,
-                store,
-                config=cfg,
-                market_snap=_xs_market(0, flip=False),
-                instances=load_instances(store, cfg),
-                trigger="manual",
-                dry_run=False,
-            )
-            self.assertTrue(real["ok"], real.get("halt_reason"))
-            self.assertEqual(store.get_unresolved_orders(), [])
-            dry_plan = [(p["inst_id"], p["side"], p["qty"]) for p in dry["planned_orders"]]
-            real_plan = [(p["inst_id"], p["side"], p["qty"]) for p in real["planned_orders"]]
-            self.assertEqual(dry_plan, real_plan)
+            for dry in (True, False):
+                with self.assertRaisesRegex(DemoBrokerError, "未確認終態"):
+                    rebalance_instances(
+                        broker, store, config=cfg, market_snap=_xs_market(0, flip=False),
+                        instances=load_instances(store, cfg), trigger="manual", dry_run=dry,
+                    )
+                if dry:
+                    self.assertEqual(_db_dump(store), before)
+                self.assertEqual(len(store.get_unresolved_orders()), 2)
+                self.assertFalse(any(r["method"] == "POST" for r in sender.requests))
 
 
 class RT3PaginatedBackfillAndContiguityGateTests(unittest.TestCase):
@@ -556,7 +537,7 @@ class SchedulerQueuedRequestReadTearTests(unittest.TestCase):
 class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
     """Opus R1 審查 P2-1 / P2-6 補修：帳本 LIVE 遇查單 51603（或空陣列 order_not_found）收斂、4 邊界與孤兒撤單稽核事件。"""
 
-    def test_p21_repro_live_order_purged_with_51603_resolves_within_retries_both_51603_and_empty_query(self):
+    def test_p21_repro_live_order_purged_with_51603_blocks_retries_both_51603_and_empty_query(self):
         cfg = LitePortfolioConfig(single_coin_dir_cap_pct=D("50"), max_total_short_pct=D("200"))
         for empty_shape in (False, True):
             with self.subTest(empty_not_found=empty_shape), tempfile.TemporaryDirectory() as td:
@@ -584,36 +565,15 @@ class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
                 sender.live.pop(orphan_cid, None)
                 sender.orders_by_cl.pop(orphan_cid, None)
 
-                errors: list[str] = []
-                ok = False
                 for attempt in range(4):
                     _backdate_orders(store, 20 + 15 * attempt)
-                    try:
-                        res = rebalance_instances(
-                            broker,
-                            store,
-                            config=cfg,
-                            market_snap=_xs_market(0, flip=False),
-                            instances=load_instances(store, cfg),
-                            trigger="pending_retry",
+                    with self.assertRaisesRegex(DemoBrokerError, "未確認終態"):
+                        rebalance_instances(
+                            broker, store, config=cfg, market_snap=_xs_market(0, flip=False),
+                            instances=load_instances(store, cfg), trigger="pending_retry",
                         )
-                        ok = bool(res.get("ok"))
-                    except DemoBrokerError as exc:
-                        errors.append(f"retry {attempt + 1}: {str(exc)[:160]}")
-                        continue
-                    if ok:
-                        break
-
-                self.assertTrue(
-                    ok,
-                    f"LIVE 孤兒單遭 OKX 清出（empty_not_found={empty_shape}）後重試 4 次仍卡死：\n  "
-                    + "\n  ".join(errors)
-                    + f"\n  unresolved={[(u['cl_ord_id'], u['state']) for u in store.get_unresolved_orders()]}",
-                )
-                self.assertEqual(store.get_unresolved_orders(), [])
-                with store._connect() as conn:
-                    row = conn.execute("SELECT state, reason, filled_qty FROM demo_orders WHERE cl_ord_id = ?", (orphan_cid,)).fetchone()
-                self.assertEqual((row["state"], row["reason"], D(row["filled_qty"])), ("CANCELED", "not_pending_no_fills", ZERO))
+                    (row,) = store.get_unresolved_orders()
+                    self.assertEqual((row["cl_ord_id"], row["state"], D(row["filled_qty"])), (orphan_cid, "LIVE", ZERO))
 
     def test_p21_edge1_live_under_min_age_stays_unresolved_and_preserves_live_state(self):
         """邊界 ①：LIVE 未滿 FILLS_CONFIRM_MIN_AGE_S（600 秒）不結案，且在空陣列路徑下亦不把 LIVE 降級覆寫為 UNKNOWN。"""
@@ -633,11 +593,9 @@ class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
                 self.assertEqual(len(unresolved), 1)
                 self.assertEqual(store.get_unresolved_orders()[0]["state"], "LIVE")
 
-                # 帳齡達 11 分鐘（660 秒 >= 600 秒）：安全結案為 CANCELED
                 _backdate_orders(store, 11)
-                self.assertEqual(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True), [])
-                row = store.get_history(limit=5)["orders"][0]
-                self.assertEqual((row["state"], row["reason"], D(row["filled_qty"])), ("CANCELED", "not_pending_no_fills", ZERO))
+                self.assertTrue(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True))
+                self.assertEqual(store.get_unresolved_orders()[0]["state"], "LIVE")
 
     def test_p21_edge2_live_still_in_orders_pending_cancels_instead_of_directly_marking_canceled(self):
         """邊界 ②：LIVE 查單回 51603／空陣列但仍在 orders-pending 時，走撤單而不直接記 CANCELED。"""
@@ -679,10 +637,10 @@ class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
                 self.assertEqual(store.get_unresolved_orders()[0]["state"], "LIVE")
                 self.assertEqual(sender.resting_own_orders(), [])
 
-                # 次輪確認已不在 orders-pending 且無 fills -> 安全結案為 CANCELED
-                self.assertEqual(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True), [])
-                row = store.get_history(limit=5)["orders"][0]
-                self.assertEqual((row["state"], row["reason"]), ("CANCELED", "not_pending_no_fills"))
+                # 撤單未確認，掛單清單消失也不能結案。
+                self.assertTrue(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True))
+                self.assertEqual(store.get_unresolved_orders()[0]["state"], "LIVE")
+                self.assertEqual(sender.cancel_requests_count(), 1)
 
     def test_p21_edge3_live_with_fills_records_actual_execution_without_dropping_fills(self):
         """邊界 ③：LIVE 查單回 51603／空陣列但在 /trade/fills 有全額或部分成交時，如實記為成交不漏單。"""
@@ -717,7 +675,7 @@ class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
                     ("FILLED", "confirmed_by_fills", D("0.02"), D("61000"), D("0.244")),
                 )
 
-                # (b) 部分成交（請求 0.02 BTC，成交 1 張 = 0.01 BTC）且已不在 pending、已滿等待期 -> 記 CANCELED 並保留 0.01 BTC 成交
+                # (b) 部分成交（請求 0.02 BTC，成交 1 張 = 0.01 BTC）且已不在 pending、已滿等待期 -> 保留 PARTIAL 和 0.01 BTC 成交
                 store.record_order(
                     OrderResult("mkrlivepart01", "BTC-USDT-SWAP", "buy", "post_only", D("0.02"), ZERO, ZERO, ZERO, "LIVE", reason="live")
                 )
@@ -733,13 +691,13 @@ class P21LiveOrder51603AndAuditEventTests(unittest.TestCase):
                         "feeCcy": "USDT",
                     }
                 ]
-                self.assertEqual(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True), [])
+                self.assertTrue(reconcile_unresolved_demo_orders(broker, store, cancel_resting=True))
                 self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT-SWAP": D("0.03")})
                 with store._connect() as conn:
                     r_part = conn.execute("SELECT state, reason, filled_qty, avg_px, fee_usdt FROM demo_orders WHERE cl_ord_id = 'mkrlivepart01'").fetchone()
                 self.assertEqual(
                     (r_part["state"], r_part["reason"], D(r_part["filled_qty"]), D(r_part["avg_px"]), D(r_part["fee_usdt"])),
-                    ("CANCELED", "confirmed_by_fills_not_pending", D("0.01"), D("62000"), D("0.124")),
+                    ("PARTIAL", "confirmed_by_fills", D("0.01"), D("62000"), D("0.124")),
                 )
 
     def test_p21_edge4_partial_with_51603_or_empty_query_never_closes_or_downgrades_to_unknown(self):
