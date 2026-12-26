@@ -249,12 +249,12 @@ def _execute_maker_chase(
 
 
 def net_filled_qty(orders: list[OrderResult]) -> Decimal:
-    """Base quantity available from a leg. Count each cumulative order once, net of spot buy fees."""
+    """Total filled size of one leg (a re-read order counts once, with its largest reported fill)."""
     with localcontext(ACCOUNTING_CTX):
-        seen: dict[str, tuple[Decimal, Decimal]] = {}
+        seen: dict[str, Decimal] = {}
         for o in orders:
-            seen[o.cl_ord_id] = o.merge_fill(*seen.get(o.cl_ord_id, (ZERO, ZERO)))
-        return sum((gross - fee for gross, fee in seen.values()), ZERO)
+            seen[o.cl_ord_id] = max(seen.get(o.cl_ord_id, ZERO), o.filled_qty)
+        return sum(seen.values(), ZERO)
 
 
 def hedge_safe_spot_sell_qty(spot_qty: Decimal, open_short_qty: Decimal) -> Decimal:
@@ -617,7 +617,10 @@ def reconcile_targets(
                 fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
             )
             outcome.executed_orders.extend(ords)
-            net_filled = net_filled_qty(ords)
+            seen_fill: dict[str, Decimal] = {}
+            for o in ords:
+                seen_fill[o.cl_ord_id] = max(seen_fill.get(o.cl_ord_id, ZERO), o.filled_qty)
+            net_filled = sum(seen_fill.values(), ZERO)
             signed_filled = net_filled if eff_po.side == "buy" else -net_filled
             if eff_po.inst_id.endswith("-SWAP"):
                 swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
@@ -735,8 +738,13 @@ def reconcile_targets(
                     outcome.halted, outcome.halt_reason = True, hr
                     outcome.alerts.append(f"HALTED:{hr}")
                     return outcome
-                # Hedge (or sell back) only the coins received, counting each cumulative order once.
-                actual_sp_filled = net_filled_qty(sp_ords)
+                # Match actual filled spot base quantity so net delta stays ~0
+                actual_sp_filled = sum((o.filled_qty for o in sp_ords if o.order_type == "market" or o.state == "FILLED"), ZERO)
+                # Deduplicate if post_only partial + cancel reported same filled_qty
+                seen_cl: dict[str, Decimal] = {}
+                for o in sp_ords:
+                    seen_cl[o.cl_ord_id] = max(seen_cl.get(o.cl_ord_id, ZERO), o.filled_qty)
+                actual_sp_filled = sum(seen_cl.values(), ZERO)
                 if actual_sp_filled <= ZERO:
                     outcome.skipped.append(f"{coin}_carry:spot_zero_fill")
                     continue

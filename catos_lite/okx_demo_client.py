@@ -8,7 +8,6 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -64,7 +63,6 @@ from .okx_demo_types import (
     align_price_to_tick,
     load_demo_credential_sets,
     quantize_single_order,
-    spot_buy_fee,
 )
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
 from .tail_guard import parse_closed_4h_bars, parse_funding_rate_info
@@ -512,7 +510,6 @@ class OkxDemoBroker:
             state=state,
             tag=CATOS_ORDER_TAG,
             reason=okx_state,
-            spot_buy_fee=spot_buy_fee(spec, str(r.get("side", fallback_side)), [r]),
         )
 
     def _resolve_ambiguous_submit(
@@ -644,7 +641,19 @@ class OkxDemoBroker:
             # RT-1 FIX: POST succeeded so the order may be resting on OKX; attempt immediate cancel before returning UNKNOWN.
             c_res = self.cancel_order(inst_id=inst_id, cl_ord_id=cl_ord_id)
             if c_res.state in ("FILLED", "CANCELED", "REJECTED"):
-                res_ok = replace(c_res, side=c_res.side or side, order_type="post_only", requested_qty=q.base_qty)
+                res_ok = OrderResult(
+                    cl_ord_id=cl_ord_id,
+                    inst_id=inst_id,
+                    side=c_res.side or side,
+                    order_type="post_only",
+                    requested_qty=q.base_qty,
+                    filled_qty=c_res.filled_qty,
+                    avg_fill_px=c_res.avg_fill_px,
+                    fee_usdt=c_res.fee_usdt,
+                    state=c_res.state,
+                    tag=c_res.tag,
+                    reason=c_res.reason,
+                )
             else:
                 res_ok = OrderResult(cl_ord_id, inst_id, side, "post_only", q.base_qty, ZERO, ZERO, ZERO, "UNKNOWN", reason=str(exc))
         if self._bound_store is not None:
@@ -782,7 +791,6 @@ class OkxDemoBroker:
                 return OrderResult(
                     cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
                     reason="confirmed_by_fills",
-                    spot_buy_fee=spot_buy_fee(spec, fill_side, mine),
                 )
             # A partial or empty answer is conclusive only when the page is not full and the age window is safe.
             if len(fills) >= FILLS_PAGE_LIMIT or not (FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S):
@@ -790,7 +798,6 @@ class OkxDemoBroker:
             return OrderResult(
                 cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "CANCELED",
                 reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
-                spot_buy_fee=spot_buy_fee(spec, fill_side, mine),
             )
 
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:

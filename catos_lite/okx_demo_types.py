@@ -376,15 +376,6 @@ def _dec(val: Any, default: Decimal = ZERO) -> Decimal:
     return d
 
 
-def spot_buy_fee(spec: InstrumentSpec, side: str, rows: list[dict[str, Any]]) -> Decimal:
-    """Only actual deductions in the purchased coin reduce spot received. Never infer from rounded USDT."""
-    if spec.inst_type != "SPOT" or side != "buy":
-        return ZERO
-    coin = spec.inst_id.split("-")[0]
-    with localcontext(ACCOUNTING_CTX):
-        return sum((max(ZERO, -_dec(r.get("fee"))) for r in rows if r.get("feeCcy") == coin), ZERO)
-
-
 def _fmt_dec(val: Decimal) -> str:
     with localcontext(ACCOUNTING_CTX):
         s = format(val.normalize(), "f")
