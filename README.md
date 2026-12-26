@@ -32,7 +32,7 @@
 
 ## 快速開始
 
-第一次試用 v0.5.0-beta.1 只需 Windows、[Git](https://git-scm.com/downloads/win)、[Python 3.11 以上](https://www.python.org/downloads/windows/) 和 [Node.js](https://nodejs.org/)（18 以上，建議 LTS，含 npm）。**不用 OKX 帳戶、金鑰或歷史行情。** 安裝後在本機非雲端同步的資料夾開啟 PowerShell，逐行確認：
+第一次試用 v0.5.0-beta.1 只需 Windows、[Git](https://git-scm.com/downloads/win)、[Python 3.11 以上](https://www.python.org/downloads/windows/) 和 [Node.js](https://nodejs.org/)（22.12.0 以上，建議 LTS，含 npm）。**不用 OKX 帳戶、金鑰或歷史行情。** 安裝後在本機非雲端同步的資料夾開啟 PowerShell，逐行確認：
 
 ```bat
 git --version
@@ -65,6 +65,19 @@ cd CatOS
 4. 想試四大策略，改用同頁下方的「推進 1 日調倉」。這是另一個手動推進的本機 Paper 帳戶，按一次模擬一天，不會持續跑。**沒下載行情會用內建樣本，進度會保留，畫面沒有重設鍵。** 想用真實行情請先完成下節，再第一次推進。已經推進過的處理方式見[已知限制](docs/known-issues.md)。
 
 在「設定中心」→「連線與環境」可查版本、行情來源、風險與 Builder Code。「風控基準」分開列出組合與單幣 Bot 的門檻。只試用本機模擬到這裡即可。若要移除這次全新試裝，先停止服務並備份要留的資料，再移除這次下載的 CatOS 資料夾。不要刪共用的使用者設定或其他安裝。
+
+### 升級後 Paper 提示「無法確認行情」
+
+有持倉時，CatOS 會先核對上次的行情。舊帳本沒記錄歷史行情的資料夾，需要你指定原位置。核對不過時會保留持倉，暫停估值、推進及平倉。不要重設帳戶。
+
+停止這份 CatOS，在同一個 PowerShell 視窗把下方路徑換成原本放各幣種子資料夾的位置，再啟動。原本用內建樣本的話，改填一個空資料夾。
+
+```powershell
+$env:CATOS_LITE_DATA_DIR = 'D:\原本的安裝\data\okx\btcdom-research'
+.\start.bat
+```
+
+這個設定只在該視窗有效。若日期或價格仍對不上，請找回原來那份行情檔再試。
 
 ### 選用：下載四大策略歷史行情
 
@@ -140,7 +153,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 
 - **作業系統**：只支援 Windows。帳戶鎖等核心程式有 POSIX 的寫法，可以在 Linux、macOS 跑部分隔離測試；但一鍵啟動（`start.bat`）、排程與安裝自檢只支援 Windows，整套安裝在 macOS、Linux 上沒有驗證過，請當作不支援。
 - **Python**：3.11 以上；本文件的驗證使用 `.venv`（2026-11-11：Python 3.14.6；2026-11-04：3.12.10）。執行與儲存底座只有 Python 與 SQLite（WAL），不使用 Docker、PostgreSQL、Redis。
-- **Node.js**：只用來建置與開發介面，執行時不需要。`frontend/cat-os-vite/package.json` 未宣告 `engines`；Vite 6 需要 Node 18 以上，本文件的驗證使用 Node 26.4.0（2026-11-04：24.19.0）。
+- **Node.js**：建置與開發介面需 22.12.0 以上（`package-lock.json` 中的 `@axe-core/playwright` 要求）。執行已建置的介面不需要 Node.js。
 - **換行與策略雜湊**：策略製品的 sha256 直接算在檔案位元組上，`.gitattributes` 已固定所有文字檔為 LF。Windows 使用者請設 `git config core.autocrlf false`（本 repo 已含 `.gitattributes`，兩者擇一即可）；若工作樹被轉成 CRLF，`research_catalog`／`strategy_registry` 會以 `artifact_hash_mismatch` 拒絕載入策略，測試也會失敗。
 
 ## 手動安裝與啟動

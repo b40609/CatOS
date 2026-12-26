@@ -1646,19 +1646,20 @@ export function CorePortfolioDemoPanel() {
   );
 }
 
-/**
- * 4) 本機模擬實例 (#/bots) 開箱四大策略虛擬拆帳 vs 實倉逐筆對帳面板
- */
-export function CorePortfolioPaperReconcilePanel() {
+function usePaperTrading() {
   const [tr, setTr] = useState<PortfolioTradingResponse | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await corePortfolioApi.trading(signal);
-      if (!signal?.aborted) setTr(data);
-    } catch {
-      // 靜默降級
+      if (signal?.aborted) return;
+      setTr(data);
+      setError("");
+    } catch (err) {
+      if (signal?.aborted) return;
+      setTr(null);
+      setError(err instanceof Error ? err.message : "無法讀取本機 Paper 帳戶");
     }
   }, []);
 
@@ -1667,6 +1668,17 @@ export function CorePortfolioPaperReconcilePanel() {
     void load(ctrl.signal);
     return () => ctrl.abort();
   }, [load]);
+
+  const warning = error ? <p role="alert" className="mt-3 break-words text-xs text-down">{error}</p> : null;
+  return { tr, setTr, load, warning };
+}
+
+/**
+ * 4) 本機模擬實例 (#/bots) 開箱四大策略虛擬拆帳 vs 實倉逐筆對帳面板
+ */
+export function CorePortfolioPaperReconcilePanel() {
+  const { tr, load, warning } = usePaperTrading();
+  const [busy, setBusy] = useState(false);
 
   const handleStep = async (days: number) => {
     setBusy(true);
@@ -1682,7 +1694,7 @@ export function CorePortfolioPaperReconcilePanel() {
     }
   };
 
-  if (!tr) return null;
+  if (!tr) return warning;
 
   return (
     <div className="mt-3 rounded-xl border border-border/80 bg-surface/90 overflow-hidden">
@@ -1767,25 +1779,10 @@ export function CorePortfolioPaperReconcilePanel() {
  * 5) 風控中心 (#/risk) 四鍵分離風控與三幣雙腿對沖跳漲監控面板
  */
 export function CorePortfolioRiskActionsPanel() {
-  const [tr, setTr] = useState<PortfolioTradingResponse | null>(null);
+  const { tr, setTr, load, warning } = usePaperTrading();
   const [busy, setBusy] = useState(false);
   const [flattenOpen, setFlattenOpen] = useState(false);
   const [flattenConfirm, setFlattenConfirm] = useState("");
-
-  const load = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const data = await corePortfolioApi.trading(signal);
-      if (!signal?.aborted) setTr(data);
-    } catch {
-      // 靜默降級
-    }
-  }, []);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    void load(ctrl.signal);
-    return () => ctrl.abort();
-  }, [load]);
 
   const handleTogglePause = async () => {
     if (!tr) return;
@@ -1847,7 +1844,7 @@ export function CorePortfolioRiskActionsPanel() {
     }
   };
 
-  if (!tr) return null;
+  if (!tr) return warning;
 
   return (
     <div className="mt-3">

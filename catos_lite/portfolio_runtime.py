@@ -185,6 +185,7 @@ class PortfolioRuntime:
         on_ctx: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.root = Path(project_root).resolve()
+        self._explicit_market = data_dir is not None or bool(os.environ.get("CATOS_LITE_DATA_DIR"))
         self.data_dir = resolve_data_dir(self.root, data_dir)
         self.work_dir = work_dir if work_dir is not None else (self.root / "outputs" / "core-portfolio")
         self._ks_explicit = kill_switch_path
@@ -216,7 +217,8 @@ class PortfolioRuntime:
         with self._init_lock:
             if not self._ctx:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
-                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store, external_kill_switch_path=self.resolve_ks())
+                eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store,
+                                      external_kill_switch_path=self.resolve_ks(), explicit_market=self._explicit_market)
                 d_store = DemoExecutionStore(self.work_dir)
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
                 built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}

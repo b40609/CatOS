@@ -230,8 +230,10 @@ try {
         $needsBuild = [bool]($sources | Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1)
     }
     if ($needsBuild) {
-        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
-            throw 'The UI is not built yet and Node.js (npm) was not found. Install Node.js 18 or newer from https://nodejs.org/ and run this again.'
+        if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -or
+            -not (Get-Command node.exe -ErrorAction SilentlyContinue) -or
+            [version](& node.exe -p 'process.versions.node') -lt [version]'22.12.0') {
+            throw 'Building the UI requires Node.js 22.12.0 or newer with npm. Install it from https://nodejs.org/ and run this again.'
         }
         Push-Location -LiteralPath $ui
         try {
