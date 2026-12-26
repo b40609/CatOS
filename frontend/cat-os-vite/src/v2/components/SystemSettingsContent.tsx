@@ -478,9 +478,13 @@ export function SystemSettingsContent({
                 hint={`收租現貨目標占比 ${pfCfg.carry_spot_pct}% · 備用金 ${pfCfg.reserve_pct}%`}
               />
               <MetricRow
-                label="極端日損停新增防線"
-                value={`-${pfCfg.disaster_daily_loss_pct}%`}
-                hint="觸及後告警並暫停新開倉，避免盲目市價清倉；須本人人工解除"
+                label="分層日損防線（停新增 / 全平）"
+                value={
+                  pfCfg.hard_daily_loss_pct
+                    ? `-${pfCfg.disaster_daily_loss_pct}% / -${pfCfg.hard_daily_loss_pct}%`
+                    : `-${pfCfg.disaster_daily_loss_pct}%`
+                }
+                hint="達停新增線後告警並暫停新開倉；達硬日損線時只減倉全平並觸發 Kill-Switch；須本人人工解除"
               />
               <MetricRow
                 label="壓測最低保證金率 / 再平衡緩衝帶"

@@ -613,6 +613,7 @@ def preflight_demo_account(
     sync_adjustments: bool = False,
     dry_run: bool = False,
     cancel_resting: bool = False,
+    use_instances: bool | None = None,
 ) -> dict[str, Any]:
     """Read-mostly account preflight. ``sync_adjustments=True`` (real runs) records verified ADL bills;
     the read-only status view only previews them (``owned_extra``) and writes nothing new.
@@ -653,6 +654,9 @@ def preflight_demo_account(
 
         blockers: list[str] = []
         warnings: list[str] = []
+        cfg_errors = config.validate_daily_loss_thresholds()
+        if cfg_errors:
+            blockers.extend(f"組合日損門檻無效：{err}" for err in cfg_errors)
         if adl.get("error"):
             warnings.append(f"讀不到 OKX ADL 帳單（{adl['error']}），本次無法自動對帳交易所端減倉。")
 
@@ -722,31 +726,44 @@ def preflight_demo_account(
         )
 
         feasibility: list[dict[str, Any]] = []
-        carry_per_coin = (snap.equity_usdt * (config.carry_spot_pct / HUNDRED)) / D(max(1, len(config.carry_coins)))
-        for coin in config.carry_coins:
-            sp_id = f"{coin}-USDT"
-            sw_id = f"{coin}-USDT-SWAP"
-            if sp_id in specs and sw_id in specs and sp_id in snap.mark_prices and sw_id in snap.mark_prices:
-                q_sp, q_sw, ok_pair, reason = align_carry_pair_orders(
-                    specs[sp_id],
-                    specs[sw_id],
-                    target_notional_usdt=carry_per_coin,
-                    spot_px=snap.mark_prices[sp_id],
-                    swap_px=snap.mark_prices[sw_id],
-                )
-                feasibility.append(
-                    {
-                        "pair": f"{coin} 現貨+永續套利",
-                        "target_usdt": str(round(carry_per_coin, 2)),
-                        "spot_qty": _fmt_dec(q_sp.okx_sz),
-                        "swap_contracts": _fmt_dec(q_sw.okx_sz),
-                        "actual_notional_usdt": str(q_sw.notional_usdt),
-                        "feasible": ok_pair,
-                        "note": "可雙腿成對下單" if ok_pair else reason,
-                    }
-                )
-                if not ok_pair:
-                    warnings.append(f"{coin} 套利以目前權益 {round(snap.equity_usdt, 2)} U 無法滿足雙腿最小張數：{reason}")
+        effective_carry_pct = ZERO
+        in_instance_mode = (use_instances is True) or (use_instances is None and store is not None)
+        if in_instance_mode and store is not None:
+            from .demo_instances import peek_instances
+
+            insts = peek_instances(store, config)
+            carry_rec = insts.get("carry_3_spot_swap") or {}
+            if carry_rec.get("state") == "running":
+                effective_carry_pct = max(ZERO, _dec(carry_rec.get("alloc_pct"), ZERO))
+        else:
+            effective_carry_pct = config.effective_carry_spot_pct
+
+        if effective_carry_pct > ZERO:
+            carry_per_coin = (snap.equity_usdt * (effective_carry_pct / HUNDRED)) / D(max(1, len(config.carry_coins)))
+            for coin in config.carry_coins:
+                sp_id = f"{coin}-USDT"
+                sw_id = f"{coin}-USDT-SWAP"
+                if sp_id in specs and sw_id in specs and sp_id in snap.mark_prices and sw_id in snap.mark_prices:
+                    q_sp, q_sw, ok_pair, reason = align_carry_pair_orders(
+                        specs[sp_id],
+                        specs[sw_id],
+                        target_notional_usdt=carry_per_coin,
+                        spot_px=snap.mark_prices[sp_id],
+                        swap_px=snap.mark_prices[sw_id],
+                    )
+                    feasibility.append(
+                        {
+                            "pair": f"{coin} 現貨+永續套利",
+                            "target_usdt": str(round(carry_per_coin, 2)),
+                            "spot_qty": _fmt_dec(q_sp.okx_sz),
+                            "swap_contracts": _fmt_dec(q_sw.okx_sz),
+                            "actual_notional_usdt": str(q_sw.notional_usdt),
+                            "feasible": ok_pair,
+                            "note": "可雙腿成對下單" if ok_pair else reason,
+                        }
+                    )
+                    if not ok_pair:
+                        warnings.append(f"{coin} 套利以目前權益 {round(snap.equity_usdt, 2)} U 無法滿足雙腿最小張數：{reason}")
 
         open_positions = [
             {

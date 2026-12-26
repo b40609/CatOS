@@ -1,7 +1,7 @@
 {
   "name": "cat-os-vite",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.5.0-beta.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

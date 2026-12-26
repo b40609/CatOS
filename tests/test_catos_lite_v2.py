@@ -28,14 +28,16 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_v3_cross_margin_presets_spot_illiquid_stress_and_isolated_fallback(self):
         snap = self.synth_store.snapshot_at(self.synth_store.default_paper_start_index())
 
-        # 1) Default "demo_first_1x" preset: cross, 10% carry spot, 0% reserve, 1.0x dir, 20% coin cap -> APPROVED & SAFE
+        # 1) Default "demo_first_1x" preset: cross, 0% carry (off), 0% reserve, 1.0x dir, 20% coin cap, 10%/15% loss -> APPROVED & SAFE
         cfg_default = LitePortfolioConfig()
         self.assertEqual(cfg_default.td_mode, "cross")
-        self.assertEqual(cfg_default.carry_spot_pct, D("10"))
+        self.assertEqual(cfg_default.carry_spot_pct, ZERO)
+        self.assertFalse(cfg_default.strategy_enabled["carry_3_spot_swap"])
         self.assertEqual(cfg_default.reserve_pct, ZERO)
         self.assertEqual(cfg_default.directional_multiplier, D("1.00"))
         self.assertEqual(cfg_default.single_coin_dir_cap_pct, D("20"))
-        self.assertEqual(cfg_default.disaster_daily_loss_pct, D("20.0"))
+        self.assertEqual(cfg_default.disaster_daily_loss_pct, D("10.0"))
+        self.assertEqual(cfg_default.hard_daily_loss_pct, D("15.0"))
 
         ev_ok = evaluate_config_and_stress(cfg_default, snap)
         self.assertTrue(ev_ok.approved, msg=f"unexpected rejects: {ev_ok.reject_reasons}")
@@ -174,6 +176,8 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_single_strategy_exit_does_not_flatten_other_strategies(self):
         with tempfile.TemporaryDirectory() as td:
             eng = LitePaperEngine(work_dir=Path(td), market_store=self.synth_store)
+            ap = eng.apply_config({"carry_spot_pct": "10", "strategy_enabled": {"carry_3_spot_swap": True}})
+            self.assertTrue(ap["applied"])
             eng.step_rebalance(advance_days=1)
             tv_before = eng.get_trading_view()
             self.assertGreater(len(tv_before["reconcile_rows"]), 0)
@@ -206,7 +210,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
             h = client.get("/api/lite/health")
             self.assertEqual(h.status_code, 200)
             hj = h.json()
-            self.assertEqual(hj["version"], "0.4.0-demo-cut2")
+            self.assertEqual(hj["version"], "0.5.0-beta.1")
             self.assertFalse(hj["pro_modules_loaded"])
             self.assertTrue(hj["live_locked"])
             self.assertTrue(hj["zero_key_ready"])
@@ -307,6 +311,8 @@ class CatOSLiteV3Tests(unittest.TestCase):
     def test_carry_jump_pair_reduction_triggers_on_plus_25_pct_surge(self):
         with tempfile.TemporaryDirectory() as td:
             eng = LitePaperEngine(work_dir=Path(td), market_store=self.synth_store)
+            ap = eng.apply_config({"carry_spot_pct": "10", "strategy_enabled": {"carry_3_spot_swap": True}})
+            self.assertTrue(ap["applied"])
             eng.step_rebalance(advance_days=1)
             with eng._connect() as conn:
                 row = conn.execute(

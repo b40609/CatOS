@@ -611,7 +611,7 @@ class B9HardLatchKillSwitchTests(unittest.TestCase):
             first = datetime.now(UTC)
             for step in (0, 5, 10):
                 scheduler.tick(first + timedelta(minutes=step))
-            sender.equity_usdt = "9000"
+            sender.equity_usdt = "9500"  # recovered inside the 10% soft line; rearm still blocked only by Kill-Switch
             rearm = client.post("/api/portfolio/demo/rearm", json={"confirm_text": "解除日損鎖定"})
             self.assertEqual(rearm.status_code, 409)
             self.assertEqual(sender.positions_contracts[BTC], D("0.02"))
