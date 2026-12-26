@@ -52,12 +52,13 @@ TAKER_SLIP = D("0.0002")
 
 
 class PaperMarketMismatch(Exception):
-    def __init__(self):
+    def __init__(self, *, explicit: bool = False):
+        hint = "已指定行情，但仍無法逐一核對持倉價格。" if explicit else "無法逐一核對持倉價格。"
         super().__init__(
-            "Paper 仍有持倉，無法確認行情與上次相同，已暫停估值與推進，未平倉。"
-            "請用 CATOS_LITE_DATA_DIR 指定原本的行情資料夾，再重新啟動 CatOS。"
-            "若原本使用內建樣本，請指定空資料夾。"
-            "若退版後曾推進，請確認原行情涵蓋推進前後兩天。仍不符時請保留帳本與行情供核對，勿重設。"
+            f"Paper {hint}已暫停估值、推進及平倉。"
+            "請用 CATOS_LITE_DATA_DIR 指定上次估值時的原行情資料夾，再重新啟動 CatOS。"
+            "內建樣本請指定空資料夾。若帳本缺少當日逐項報價，指定路徑也無法恢復。"
+            "請保留帳本與原行情供核對，勿重設。"
         )
 
 
@@ -410,6 +411,11 @@ class LitePaperEngine:
                     self._kv_set(conn, "usdt_cash_usdt", str(c + d))
                 rec = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec)
+                # Rebind only while flat, in the restart transaction. Reads never replace proof.
+                if not self._held_instruments(conn):
+                    snap = self._flat_snapshot(conn)
+                    self._kv_set(conn, "paper_market", self._market_record(snap))
+                    self._kv_set(conn, "bar_index", snap["bar_index"])
                 self._log_event(
                     conn,
                     "info" if rec["reconciled"] else "error",
@@ -489,111 +495,45 @@ class LitePaperEngine:
             if self.market_store.data_dir is None:
                 raise PaperMarketMismatch()
             record["directory"] = str(self.market_store.data_dir.resolve())
-            with localcontext(ACCOUNTING_CTX):
-                record["prices"] = {k: str(v.normalize()) for k, v in snap["latest_prices"].items()}
+        with localcontext(ACCOUNTING_CTX) as ctx:
+            for price in snap["latest_prices"].values():
+                ctx.prec = max(ctx.prec, len(price.as_tuple().digits))
+            record["prices"] = {k: str(v.normalize()) for k, v in snap["latest_prices"].items()}
         return record
 
-    def _verify_legacy_fills(
-        self, conn: sqlite3.Connection, snap: dict[str, Any], *, require_current: bool = False
-    ) -> None:
-        # One Paper order per instrument per rebalance. Identify the latest filled
-        # day by its original order IDs, including the offset in a 1–30 day batch.
-        orders = conn.execute(
-            "SELECT * FROM orders WHERE reason='rebalance' ORDER BY rowid DESC LIMIT ?",
-            (len(snap["latest_prices"]),),
-        ).fetchall()
-        if not orders:
-            raise PaperMarketMismatch()
-        last = orders[0]
-        steps = self._kv_get(conn, "step_count")
-        if type(steps) is not int or steps < 1:
-            raise PaperMarketMismatch()
-        dates = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC")
-        for offset, (date,) in enumerate(dates):
-            if require_current and offset:
-                raise PaperMarketMismatch()
-            for it in range(30):
-                key = f"s{steps - offset}_{date}_{it}"
-                if make_cl_ord_id("ord", last["inst_id"], key, "rebalance_" + last["side"]) == last["cl_ord_id"]:
-                    break
-            else:
-                continue
-            if date != snap["as_of_utc"]:
-                snap = self.market_store.snapshot_at(snap["bar_index"] - offset)
-                if snap["as_of_utc"] != date:
-                    raise PaperMarketMismatch()
-            for order in orders:
-                inst, side = order["inst_id"], order["side"]
-                if make_cl_ord_id("ord", inst, key, "rebalance_" + side) != order["cl_ord_id"]:
-                    break
-                px = snap["latest_prices"].get(inst)
-                maker = order["order_type"] == "post_only"
-                if not px or _paper_fill_price(px, side, maker=maker) != D(order["avg_px"]):
-                    raise PaperMarketMismatch()
-            return
-        raise PaperMarketMismatch()
-
-    def _paper_snapshot(self, conn: sqlite3.Connection) -> dict[str, Any]:
-        held = {r["inst_id"] for r in conn.execute(
+    @staticmethod
+    def _held_instruments(conn: sqlite3.Connection) -> set[str]:
+        # Offset strategy legs still have exposure even when the exchange nets to zero.
+        return {r["inst_id"] for r in conn.execute(
             "SELECT inst_id, qty FROM exchange_positions UNION ALL SELECT inst_id, qty FROM virtual_positions"
         ) if D(r["qty"])}
-        try:
-            idx = self._kv_get(conn, "bar_index")
-            if not held:
-                if idx is None or not self._kv_get(conn, "step_count"):
-                    idx = self.market_store.default_paper_start_index()
-                return self.market_store.snapshot_at(idx)
-            if type(idx) is not int or not 366 <= idx < len(self.market_store.common_days):
-                raise PaperMarketMismatch()
-            snap = self.market_store.snapshot_at(idx)
-            saved = self._kv_get(conn, "paper_market")
-            if saved is not None:
-                if saved == self._market_record(snap):
-                    return snap
-                # ff1028e2 advances the curve without updating paper_market. Only
-                # bridge one committed step, preserving the original source binding.
-                if not self.explicit_market or idx <= 366:
-                    raise PaperMarketMismatch()
-                previous = self.market_store.snapshot_at(idx - 1)
-                prior = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC LIMIT 1 OFFSET 1").fetchone()
-                if not prior or prior[0] != previous["as_of_utc"] or saved != self._market_record(previous):
-                    raise PaperMarketMismatch()
 
-            # Legacy ledgers only logged the source type at initialization, never the path.
-            # Require an explicit archive and corroborate the last committed date and fills.
-            init = conn.execute("SELECT detail_json FROM audit_events WHERE category='init' ORDER BY id DESC LIMIT 1").fetchone()
-            source = json.loads(init[0]) if init else None
-            last = conn.execute("SELECT as_of_date, total_equity FROM equity_curve ORDER BY id DESC LIMIT 1").fetchone()
-            if not isinstance(source, dict) or source.get("source") not in ("synthetic_fallback", "okx_local_archive"):
-                raise PaperMarketMismatch()
-            # Opening the UI before downloading data may have logged the sample at init.
-            # Never accept an automatic fallback for a ledger initialized on an archive.
-            if snap["source"] == "okx_local_archive":
-                if not self.explicit_market:
-                    raise PaperMarketMismatch()
-                if source["source"] != snap["source"]:
-                    first = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id LIMIT 1 OFFSET 1").fetchone()
-                    if not first or first[0] == source.get("as_of_utc"):
-                        raise PaperMarketMismatch()
-            elif source["source"] != snap["source"]:
-                raise PaperMarketMismatch()
-            if not last or last["as_of_date"] != snap["as_of_utc"] or not held.issubset(snap["latest_prices"]):
-                raise PaperMarketMismatch()
-            with localcontext(ACCOUNTING_CTX):
-                self._verify_legacy_fills(conn, snap, require_current=saved is not None)
-            # A single-strategy exit changes cash without appending an equity point.
-            # Only legacy ledgers without a saved record may skip the equity check.
-            exited = conn.execute(
-                "SELECT 1 FROM audit_events WHERE category='action' AND detail_json LIKE '%\"expanded_checked\"%' "
-                "AND id > (SELECT max(id) FROM audit_events WHERE category='rebalance')"
-            ).fetchone()
-            if saved is not None or not exited:
-                pools = self._compute_pool_equities(conn, snap["latest_prices"])
-                if round(pools["total_equity"], 2) != D(last["total_equity"]):
-                    raise PaperMarketMismatch()
+    def _flat_snapshot(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        idx = self._kv_get(conn, "bar_index")
+        if type(idx) is not int or not self._kv_get(conn, "step_count"):
+            idx = self.market_store.default_paper_start_index()
+        return self.market_store.snapshot_at(idx)
+
+    def _paper_snapshot(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        held = self._held_instruments(conn)
+        try:
+            if not held:
+                return self._flat_snapshot(conn)
+
+            # Neither rounded fills nor portfolio equity prove individual closing prices.
+            idx = self._kv_get(conn, "bar_index")
+            if type(idx) is not int or not 366 <= idx < len(self.market_store.common_days):
+                raise PaperMarketMismatch(explicit=self.explicit_market)
+            snap = self.market_store.snapshot_at(idx)
+            last = conn.execute("SELECT as_of_date FROM equity_curve ORDER BY id DESC LIMIT 1").fetchone()
+            prices = snap["latest_prices"]
+            if (not last or last[0] != snap["as_of_utc"]
+                    or any(inst not in prices or not prices[inst].is_finite() or prices[inst] <= ZERO for inst in held)
+                    or self._kv_get(conn, "paper_market") != self._market_record(snap)):
+                raise PaperMarketMismatch(explicit=self.explicit_market)
+            return snap
         except (json.JSONDecodeError, KeyError, IndexError, InvalidOperation) as exc:
-            raise PaperMarketMismatch() from exc
-        return snap
+            raise PaperMarketMismatch(explicit=self.explicit_market) from exc
 
     def _load_config(self, conn: sqlite3.Connection) -> LitePortfolioConfig:
         return LitePortfolioConfig.from_stored_dict(self._kv_get(conn, "config", {}))
@@ -1258,7 +1198,7 @@ class LitePaperEngine:
                 if breached(pools["total_equity"]):
                     self._kv_set(conn, "bar_index", cur_idx)
                     self._kv_set(conn, "step_count", step_count + 1)
-                    return self._flatten_conn(conn, "daily_loss", daily=True, prior_orders=total_orders)
+                    return self._flatten_conn(conn, "daily_loss", snap=snap, daily=True, prior_orders=total_orders)
 
                 tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
                 tranches = [{k: D(v) for k, v in tr.items()} for tr in tranches_raw] if tranches_raw else None
@@ -1338,7 +1278,7 @@ class LitePaperEngine:
 
                 pools_after = self._compute_pool_equities(conn, prices)
                 if breached(pools_after["total_equity"]):
-                    return self._flatten_conn(conn, "daily_loss", daily=True, prior_orders=total_orders)
+                    return self._flatten_conn(conn, "daily_loss", snap=snap, daily=True, prior_orders=total_orders)
                 rec_after = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec_after)
                 conn.execute(
@@ -1516,12 +1456,14 @@ class LitePaperEngine:
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            return self._flatten_conn(conn, reason, daily=self._kv_get(conn, "disaster_latched", False))
+            return self._flatten_conn(conn, reason, snap=self._paper_snapshot(conn),
+                                      daily=self._kv_get(conn, "disaster_latched", False))
 
-    def _flatten_conn(self, conn: sqlite3.Connection, reason: str, *, daily: bool, prior_orders: int = 0) -> dict[str, Any]:
+    def _flatten_conn(self, conn: sqlite3.Connection, reason: str, *, snap: dict[str, Any],
+                      daily: bool, prior_orders: int = 0) -> dict[str, Any]:
+        # A daily stop uses the current step, before its equity point has been committed.
         with localcontext(ACCOUNTING_CTX):
             cfg = self._load_config(conn)
-            snap = self._paper_snapshot(conn)
             prices = snap["latest_prices"]
 
             empty_targets: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}

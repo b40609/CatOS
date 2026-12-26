@@ -62,9 +62,15 @@ class PaperStopTests(unittest.TestCase):
             self.assertTrue(self.engine._reconcile_conn(c)["reconciled"])
 
     def missing(self, inst):
-        prices = self.snap["latest_prices"].copy()
-        prices.pop(inst)
-        return patch.object(MarketSeriesStore, "snapshot_at", return_value={**self.snap, "latest_prices": prices})
+        # Simulate a missing execution quote after successful market verification.
+        # A missing valuation quote is rejected earlier (test_paper_market_source).
+        apply = LitePaperEngine._apply_single_writer_deltas
+
+        def unavailable(engine, conn, **kwargs):
+            kwargs["prices"] = {k: v for k, v in kwargs["prices"].items() if k != inst}
+            return apply(engine, conn, **kwargs)
+
+        return patch.object(LitePaperEngine, "_apply_single_writer_deltas", unavailable)
 
     def test_exact_soft_boundary_stops_batch_and_locks_until_taipei_tomorrow(self):
         e = self.engine

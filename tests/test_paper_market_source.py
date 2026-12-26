@@ -3,6 +3,7 @@
 from decimal import Decimal as D
 import os
 from pathlib import Path
+import random
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -86,88 +87,120 @@ class PaperSourceTests(unittest.TestCase):
                     self.assertIn("CATOS_LITE_DATA_DIR", response.text)
         self.assertEqual(self.state(engine), before)
 
-    def test_point_back_to_legacy_archive_and_continue(self):
-        engine = self.held()
-        equity = engine.get_overview()["account"]["total_equity_usdt"]
-        self.assertFalse(self.engine(MarketSeriesStore()).step_rebalance()["ok"])
-        with patch.dict("os.environ", CATOS_LITE_DATA_DIR=str(self.archive)), self.client() as client:
-            view = client.get("/api/portfolio/overview").json()
-            self.assertEqual(view["account"]["total_equity_usdt"], equity)
-            response = client.post("/api/portfolio/paper/step", json={"advance_days": 1})
-            self.assertEqual(response.json()["overview"]["step_count"], 2)
-
-    def rollback_step(self):
+    def check_unproven_price(self, *, pause=False, exit_core=False, days=1, partial=False, stale=False):
         engine = self.held(legacy=False)
         with engine._connect() as conn:
             saved = engine._kv_get(conn, "paper_market")
-        self.assertGreater(engine.step_rebalance()["executed_orders_count"], 0)
-        # ff1028e2 commits the step, but leaves the newer version's record untouched.
-        with engine._connect() as conn:
-            engine._kv_set(conn, "paper_market", saved)
-        return engine
+        if pause:
+            self.assertTrue(engine.set_pause_new_entries(True)["ok"])
+        self.assertTrue(engine.step_rebalance(days)["ok"])
+        if exit_core:
+            self.assertTrue(engine.exit_single_strategy("core_tsmom_1d")["ok"])
+        btc = "BTC-USDT-SWAP"
+        if partial:
+            apply = engine._apply_single_writer_deltas
 
-    def test_reupgrade_verifies_both_days_before_resuming(self):
-        engine = self.rollback_step()
-        before = self.state(engine)
-        with patch.dict(os.environ, CATOS_LITE_DATA_DIR=str(self.archive)), self.client() as client:
-            view = client.get("/api/portfolio/overview")
-            self.assertEqual(view.status_code, 200, view.text)
-            self.assertEqual(view.json()["step_count"], 2)
-            self.assertEqual(self.state(engine), before)
-            step = client.post("/api/portfolio/paper/step", json={"advance_days": 1})
-            self.assertEqual(step.status_code, 200, step.text)
-            self.assertEqual(step.json()["overview"]["step_count"], 3)
-        reopened = LitePaperEngine(work_dir=self.work, market_store=self.market, explicit_market=False)
-        self.assertEqual(reopened.get_overview()["step_count"], 3)
+            def keep_half(conn, **kwargs):
+                qty = conn.execute("SELECT qty FROM virtual_positions WHERE strategy_id=? AND inst_id=?",
+                                   ("core_tsmom_1d", btc)).fetchone()[0]
+                kwargs["target_virtual"]["core_tsmom_1d"][btc] = D(qty) / 2
+                return apply(conn, **kwargs)
 
-    def test_reupgrade_requires_original_archive_and_explicit_selection(self):
-        engine = self.rollback_step()
-        before = self.state(engine)
-        other = self.work / "other"
-        write_archive(other, D(2))
-        for market, explicit in ((self.market, False), (MarketSeriesStore(other), True),
-                                 (MarketSeriesStore(), True)):
-            reopened = LitePaperEngine(work_dir=self.work, market_store=market, explicit_market=explicit)
-            self.assertEqual(reopened.step_rebalance()["reason"], "paper_market_mismatch")
-        self.assertEqual(self.state(engine), before)
-
-    def test_reupgrade_rejects_conflicting_or_missing_evidence(self):
-        engine = self.rollback_step()
-        for change in (
-            "UPDATE kv_state SET v=json_set(v,'$.prices.BTC-USDT-SWAP','1') WHERE k='paper_market'",
-            "UPDATE equity_curve SET as_of_date='1999-01-01' WHERE id=(SELECT max(id)-1 FROM equity_curve)",
-            "UPDATE equity_curve SET total_equity='1' WHERE id=(SELECT max(id) FROM equity_curve)",
-            "UPDATE orders SET avg_px='1' WHERE rowid=(SELECT max(rowid) FROM orders)",
-            "UPDATE orders SET avg_px='invalid' WHERE rowid=(SELECT max(rowid) FROM orders)",
-            "DELETE FROM orders WHERE rowid=(SELECT max(rowid) FROM orders)",
-        ):
-            with self.subTest(change=change), engine._connect() as conn:
-                conn.execute(change)
-                with self.assertRaises(PaperMarketMismatch):
-                    engine._paper_snapshot(conn)
-                conn.rollback()
-
-    def test_reupgrade_wrong_prices_still_block_overview_and_step_without_writes(self):
-        engine = self.rollback_step()
-        before = self.state(engine)
+            with patch.object(engine, "_apply_single_writer_deltas", keep_half):
+                self.assertFalse(engine.emergency_flatten_all()["ok"])
+        inst = "DOGE-USDT-SWAP" if exit_core else btc
         with engine._connect() as conn:
             idx = engine._kv_get(conn, "bar_index")
-            inst = conn.execute("SELECT inst_id FROM orders ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+            self.assertTrue(D(conn.execute("SELECT qty FROM exchange_positions WHERE inst_id=?", (inst,)).fetchone()[0]))
+            if stale:
+                engine._kv_set(conn, "paper_market", saved)
+            else:
+                conn.execute("DELETE FROM kv_state WHERE k='paper_market'")
+        before = self.state(engine)
         original = MarketSeriesStore.snapshot_at
 
-        def changed_price(store, bar_index):
+        def wrong(store, bar_index):
             snap = original(store, bar_index)
             if bar_index == idx:
-                snap["latest_prices"][inst] += D("0.00001")
+                snap["latest_prices"][inst] += D("1") if exit_core else D("0.00000001")
             return snap
 
         with patch.dict(os.environ, CATOS_LITE_DATA_DIR=str(self.archive)), self.client() as client, \
-                patch.object(MarketSeriesStore, "snapshot_at", changed_price):
-            for response in (client.get("/api/portfolio/overview"),
-                             client.post("/api/portfolio/paper/step", json={"advance_days": 1})):
-                self.assertEqual(response.status_code, 409)
-                self.assertEqual(response.json()["reason"], "paper_market_mismatch")
-                self.assertIn("勿重設", response.json()["message"])
+                patch.object(MarketSeriesStore, "snapshot_at", wrong):
+            view = client.get("/api/portfolio/overview")
+            step = client.post("/api/portfolio/paper/step", json={"advance_days": 1})
+            self.assertEqual((view.status_code, step.status_code), (409, 409))
+            self.assertEqual(step.json()["reason"], "paper_market_mismatch")
+        self.assertEqual(self.state(engine), before)
+
+    def test_unproven_d1_only_ada_traded_btc_changed(self):
+        self.check_unproven_price(pause=True)
+
+    def test_unproven_d2_exit_doge_changed(self):
+        self.check_unproven_price(exit_core=True)
+
+    def test_unproven_pause_and_exit(self):
+        self.check_unproven_price(pause=True, exit_core=True)
+
+    def test_unproven_after_several_days(self):
+        self.check_unproven_price(days=5)
+
+    def test_unproven_after_partial_flatten(self):
+        self.check_unproven_price(partial=True)
+
+    def test_unproven_stale_record_after_rollback(self):
+        self.check_unproven_price(pause=True, stale=True)
+
+
+    def test_original_directory_cannot_replace_missing_or_stale_quotes(self):
+        for stale in (False, True):
+            with self.subTest(stale=stale):
+                self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+                engine = self.held(legacy=False)
+                with engine._connect() as conn:
+                    saved = engine._kv_get(conn, "paper_market")
+                self.assertTrue(engine.step_rebalance()["ok"])
+                with engine._connect() as conn:
+                    if stale:
+                        engine._kv_set(conn, "paper_market", saved)
+                    else:
+                        conn.execute("DELETE FROM kv_state WHERE k='paper_market'")
+                before = self.state(engine)
+                with patch.dict(os.environ, CATOS_LITE_DATA_DIR=str(self.archive)), self.client() as client:
+                    response = client.get("/api/portfolio/overview")
+                    self.assertEqual(response.status_code, 409)
+                    self.assertIn("勿重設", response.json()["message"])
+                    self.assertEqual(client.post("/api/portfolio/paper/step", json={}).status_code, 409)
+                self.assertEqual(self.state(engine), before)
+
+    def test_missing_quote_and_wrong_valuation_date_block_even_with_current_record(self):
+        engine = self.held(legacy=False)
+        before = self.state(engine)
+        snap = self.market.snapshot_at(self.market.default_paper_start_index())
+        snap["latest_prices"].pop("BTC-USDT-SWAP")
+        with patch.object(self.market, "snapshot_at", return_value=snap):
+            self.assertEqual(engine.step_rebalance()["reason"], "paper_market_mismatch")
+            with self.assertRaises(PaperMarketMismatch):
+                engine.emergency_flatten_all()
+        self.assertEqual(self.state(engine), before)
+        with engine._connect() as conn:
+            conn.execute("UPDATE equity_curve SET as_of_date='1999-01-01'")
+            with self.assertRaises(PaperMarketMismatch):
+                engine._paper_snapshot(conn)
+
+    def test_flat_rebinds_but_offset_virtual_legs_still_need_proof(self):
+        engine = self.engine(self.market)
+        sample = self.engine(MarketSeriesStore())
+        self.assertEqual(sample.get_overview()["data_source"], "synthetic_fallback")
+        with sample._connect() as conn:
+            saved = sample._kv_get(conn, "paper_market")
+            self.assertEqual(saved["source"], "synthetic_fallback")
+            self.assertIn("BTC-USDT-SWAP", saved["prices"])
+            for sid, qty in (("core_tsmom_1d", "1"), ("donchian_ens_9", "-1")):
+                conn.execute("INSERT INTO virtual_positions VALUES (?, 'BTC-USDT-SWAP', ?, '10','0','0','0')",
+                             (sid, qty))
+        before = self.state(engine)
+        self.assertFalse(engine.step_rebalance()["ok"])
         self.assertEqual(self.state(engine), before)
 
     def test_same_source_restart_and_real_stop(self):
@@ -180,6 +213,44 @@ class PaperSourceTests(unittest.TestCase):
         self.assertTrue(engine.get_overview()["account"]["soft_latched"])
         with engine._connect() as conn:
             self.assertTrue(engine._flat_status(conn)["ok"])
+
+    def test_random_held_price_substitution(self):
+        rng = random.Random(6122702)
+        engine = self.engine(self.market)
+        sample = MarketSeriesStore()
+        with engine._connect() as conn:
+            for i in range(1800):
+                # 1,200 current, 300 missing, 300 stale. Roll back each independent book.
+                store = engine.market_store = sample if i % 2 else self.market
+                idx = rng.randrange(367, len(store.common_days))
+                snap = store.snapshot_at(idx)
+                prices = snap["latest_prices"]
+                held = rng.sample(sorted(prices), rng.randint(1, len(prices)))
+                for inst in held:
+                    qty = D(rng.randint(1, 100000)) / 100000
+                    if inst.endswith("-SWAP") and rng.randrange(2):
+                        qty = -qty
+                    conn.execute("INSERT INTO exchange_positions VALUES (?,?,?,'0','cross','3')",
+                                 (inst, str(qty), str(prices[inst])))
+                    conn.execute("INSERT INTO virtual_positions VALUES ('carry_3_spot_swap',?,?,?,'0','0','0')",
+                                 (inst, str(qty), str(prices[inst])))
+                engine._kv_set(conn, "bar_index", idx)
+                conn.execute("UPDATE equity_curve SET as_of_date=?", (snap["as_of_utc"],))
+                if i < 1500:
+                    source = snap if i < 1200 else store.snapshot_at(idx - 1)
+                    engine._kv_set(conn, "paper_market", engine._market_record(source))
+                else:
+                    conn.execute("DELETE FROM kv_state WHERE k='paper_market'")
+                if i < 1200:
+                    self.assertEqual(engine._paper_snapshot(conn)["latest_prices"], prices)
+                else:
+                    with self.assertRaises(PaperMarketMismatch):
+                        engine._paper_snapshot(conn)
+                inst = rng.choice(held)
+                prices[inst] += D(rng.randint(1, 1000)).scaleb(-rng.randint(1, 12))
+                with patch.object(store, "snapshot_at", return_value=snap), self.assertRaises(PaperMarketMismatch):
+                    engine._paper_snapshot(conn)
+                conn.rollback()
 
     def test_fresh_install_ignores_sibling(self):
         with self.client() as client:
@@ -236,18 +307,10 @@ class PaperSourceTests(unittest.TestCase):
         with patch.object(market, "snapshot_at", return_value=snap):
             self.assertFalse(self.engine(market).step_rebalance()["ok"])
 
-    def test_legacy_exit_does_not_require_stale_equity_to_match(self):
-        engine = self.held()
-        self.assertTrue(engine.exit_single_strategy("core_tsmom_1d")["ok"])
-        with engine._connect() as conn:
-            conn.execute("DELETE FROM kv_state WHERE k='paper_market'")
-        self.assertTrue(self.engine(self.market).step_rebalance()["ok"])
-
-    def test_legacy_multiday_batch_matches_the_last_filled_day(self):
-        engine = self.held()
+    def test_current_quotes_allow_exit_and_multiday_restart(self):
+        engine = self.held(legacy=False)
         self.assertTrue(engine.step_rebalance(5)["ok"])
-        with engine._connect() as conn:
-            conn.execute("DELETE FROM kv_state WHERE k='paper_market'")
+        self.assertTrue(engine.exit_single_strategy("core_tsmom_1d")["ok"])
         reopened = self.engine(self.market)
         self.assertEqual(reopened.get_overview()["step_count"], 6)
         self.assertTrue(reopened.step_rebalance()["ok"])
