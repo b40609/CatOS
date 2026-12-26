@@ -1030,12 +1030,17 @@ class LitePaperEngine:
 
     def _flat_status(self, conn: sqlite3.Connection) -> dict[str, Any]:
         remaining = {r["inst_id"]: r["qty"] for r in conn.execute("SELECT * FROM exchange_positions") if D(r["qty"])}
+        unassigned = set(remaining)
         for r in conn.execute("SELECT * FROM virtual_positions"):
+            if D(r["qty"]):
+                unassigned.discard(r["inst_id"])
             if D(r["qty"]) and r["inst_id"] not in remaining:
                 remaining[f'{r["inst_id"]}（{r["strategy_id"]}）'] = r["qty"]
         detail = "、".join(f"{k} {v}" for k, v in remaining.items())
         ok = not remaining and self._reconcile_conn(conn)["reconciled"]
         message = "全平失敗，剩餘部位 " + detail if remaining else "全平失敗，帳務對帳異常"
+        if unassigned:
+            message += f"。{'、'.join(sorted(unassigned))} 缺少策略份額，請先對帳，勿重複全平。"
         return {"ok": ok, "remaining_positions": remaining, "message": "" if ok else message}
 
     def _daily_lock(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
@@ -1281,6 +1286,8 @@ class LitePaperEngine:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         with self._connect() as conn:
+            if self._kv_get(conn, "killed", False):
+                return {"ok": False, "reason": "killed", "message": "手動全平已鎖定帳戶，禁止單策略退出。"}
             if lock := self._daily_lock(conn):
                 return lock
             cfg = self._load_config(conn)
@@ -1373,6 +1380,7 @@ class LitePaperEngine:
 
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             return self._flatten_conn(conn, reason, daily=self._kv_get(conn, "disaster_latched", False))
 
     def _flatten_conn(self, conn: sqlite3.Connection, reason: str, *, daily: bool, prior_orders: int = 0) -> dict[str, Any]:
@@ -1383,7 +1391,10 @@ class LitePaperEngine:
             prices = snap["latest_prices"]
 
             empty_targets: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
-            run_key = f"kill_{int(datetime.now(timezone.utc).timestamp())}"
+            # Commit the attempt number atomically with its orders and fills, including across restarts.
+            attempt = int(self._kv_get(conn, "flatten_attempt", 0)) + 1
+            self._kv_set(conn, "flatten_attempt", attempt)
+            run_key = f"kill_seq_{attempt}"
             res = self._apply_single_writer_deltas(
                 conn,
                 cfg=cfg,
