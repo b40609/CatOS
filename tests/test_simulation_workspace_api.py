@@ -96,9 +96,13 @@ class ProjectionTests(unittest.IsolatedAsyncioTestCase):
         service = self.service()
         opened = service.state_version
         self.assertGreater(opened, 0)
-        self.assertEqual(service.state(opened), {"contract": "catos.simulation.v1", "version": opened,
-            "instance_id": service.instance_id, "observed_at_ms": service.state(opened)["observed_at_ms"],
-            "unchanged": True})
+        # Each poll has its own observation time, even when the version is unchanged.
+        for observed in (T0, T0 + 2):
+            with patch.object(control, "now_ms", return_value=observed):
+                self.assertEqual(service.state(opened), {
+                    "contract": "catos.simulation.v1", "version": opened, "instance_id": service.instance_id,
+                    "observed_at_ms": observed, "unchanged": True,
+                })
         first = await service.start(REQUEST, control.TEMPLATE)
         await asyncio.sleep(0)
         full = service.state(opened)
