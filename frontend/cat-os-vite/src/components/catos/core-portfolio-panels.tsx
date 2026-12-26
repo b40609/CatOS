@@ -127,6 +127,7 @@ export function CorePortfolioOverviewBand() {
       toast.success(`預設組合已推進 ${days} 日並完成實倉對帳`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "推進調倉失敗");
+      await load();
     } finally {
       setBusy(false);
     }
@@ -227,7 +228,7 @@ export function CorePortfolioOverviewBand() {
             />
             <HairlineRow
               label="單幣方向上限 / 極端日損防線"
-              value={`${safeText(acc.single_coin_dir_cap_pct)}% / -${safeText(acc.disaster_daily_loss_pct)}% 停新增`}
+              value={`${safeText(acc.single_coin_dir_cap_pct)}% / -${safeText(acc.disaster_daily_loss_pct)}% 全平`}
             />
           </div>
 
@@ -1677,6 +1678,7 @@ export function CorePortfolioPaperReconcilePanel() {
       toast.success(`Paper 組合已推進 ${days} 日並完成單一寫入者對帳`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "推進失敗");
+      await load();
     } finally {
       setBusy(false);
     }
@@ -1836,7 +1838,8 @@ export function CorePortfolioRiskActionsPanel() {
       setFlattenConfirm("");
       if (res.action.ok !== true) {
         const left = Object.entries(res.action.remaining_positions ?? {}).map(([id, qty]) => `${id} ${qty}`);
-        return toast.error(`全平失敗，剩餘部位 ${left.join("、")}`);
+        return toast.error(left.length ? `全平失敗，剩餘部位 ${left.join("、")}` :
+          String(res.action.message || "全平失敗，請確認帳務對帳結果"));
       }
       toast.success("已完成 Paper 組合全平清倉（先平永續再賣現貨）");
     } catch (err) {

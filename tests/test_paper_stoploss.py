@@ -182,6 +182,89 @@ class PaperStopTests(unittest.TestCase):
         self.assertTrue(self.engine.get_overview()["account"]["soft_latched"])
         self.assert_flat()
 
+    def test_same_second_partial_restart_reprice_and_retry(self):
+        from datetime import datetime, timezone
+        self.seed([(CORE, SWAP, "-0.004"), (CARRY, SPOT, "0.004")])
+        apply = self.engine._apply_single_writer_deltas
+
+        def partial(conn, **kwargs):
+            kwargs["target_virtual"][CORE][SWAP] = D("-0.002")
+            return apply(conn, **kwargs)
+
+        with patch("catos_lite.ledger.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 26, 3, tzinfo=timezone.utc)
+            with patch.object(self.engine, "_apply_single_writer_deltas", partial):
+                self.assertFalse(self.engine.emergency_flatten_all()["ok"])
+            self.assertEqual(self.positions(), {SPOT: D(".004"), SWAP: D("-.002")})
+            e = self.reopen()
+            with self.missing(SWAP):
+                self.assertFalse(e.emergency_flatten_all()["ok"])
+            self.assertTrue(e.emergency_flatten_all()["ok"])
+            self.assertEqual(e.emergency_flatten_all()["executed_orders"], [])
+            self.assert_flat()
+            with e._connect() as c:
+                rows = [(i, side, D(q)) for i, side, q in c.execute(
+                    "SELECT inst_id,side,filled_qty FROM orders ORDER BY rowid")]
+                self.assertEqual(rows, [(SWAP, "buy", D(".002"))] * 2 + [(SPOT, "sell", D(".004"))])
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM fills").fetchone()[0], 3)
+
+    def test_opposite_closes_same_second_keep_both_fees(self):
+        from datetime import datetime, timezone
+        e = self.engine
+        self.seed([(CORE, SWAP, ".003")])
+        with patch("catos_lite.ledger.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 26, 3, tzinfo=timezone.utc)
+            self.assertTrue(e.step_rebalance()["ok"])
+            with patch("catos_lite.ledger._taipei_today", return_value="2026-12-27"):
+                with e._connect() as c:
+                    self.assertIsNone(e._daily_lock(c))
+                    e._apply_single_writer_deltas(
+                        c, cfg=e._load_config(c), prices=self.snap["latest_prices"],
+                        target_virtual={CORE: {SWAP: D("-.003")}}, exec_modes={},
+                        run_key="next_day", reason="rebalance", block_increase=False)
+                self.assertTrue(e.emergency_flatten_all()["ok"])
+        self.assert_flat()
+        with e._connect() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM fills").fetchone()[0], 3)
+            self.assertEqual(D(e._reconcile_conn(c)["fee_drift_usdt"]), 0)
+
+    def test_manual_kill_blocks_exit_after_reprice(self):
+        net = self.seed([(CORE, SWAP, ".003"), (OTHER, SWAP, "-.001")])
+        with self.missing(SWAP):
+            self.assertFalse(self.engine.emergency_flatten_all()["ok"])
+        e = self.reopen()
+        self.assertFalse(e.exit_single_strategy(CORE)["ok"])
+        self.assertEqual(self.positions(), net)
+        self.assertTrue(e.emergency_flatten_all()["ok"])
+        self.assert_flat()
+
+    def test_unattributed_residual_requires_reconciliation(self):
+        with self.engine._connect() as c:
+            c.execute("INSERT INTO exchange_positions VALUES (?, '-0.002','100','0','cross','3')", (SWAP,))
+        for e in (self.engine, self.reopen()):
+            result = e.emergency_flatten_all()
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["remaining_positions"], {SWAP: "-0.002"})
+            self.assertEqual(result["executed_orders"], [])
+            self.assertIn("缺少策略份額", result["message"])
+            self.assertIn("對帳", result["message"])
+        # Simulate an operator restoring the verified share from a backup.
+        with self.engine._connect() as c:
+            c.execute("INSERT INTO virtual_positions VALUES (?,?,'-0.002','100','0','0','0')", (CORE, SWAP))
+        self.assertTrue(self.reopen().emergency_flatten_all()["ok"])
+        self.assert_flat()
+
+    def test_interrupted_flatten_rolls_back_before_retry(self):
+        initial = self.seed([(CORE, SWAP, ".003")])
+        with patch.object(self.engine, "_flat_status", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                self.engine.emergency_flatten_all()
+        e = self.reopen()
+        self.assertEqual(self.positions(), initial)
+        self.assertTrue(e.emergency_flatten_all()["ok"])
+        self.assertEqual(len(e.get_trading_view()["orders"]), 1)
+        self.assert_flat()
+
     def test_random_daily_stop(self):
         # Reuse one real SQLite connection, committing each operation. Restart cases above use fresh connections.
         conn = self.enterContext(self.engine._connect())
