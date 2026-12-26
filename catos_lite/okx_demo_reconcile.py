@@ -10,6 +10,7 @@ from typing import Any
 from .broker import AccountSnapshot, OrderResult, assert_mode_authorized, make_cl_ord_id
 from .config import LitePortfolioConfig
 from .okx_demo_client import OkxDemoBroker
+from .okx_demo_fills import reconcile_fill_history
 from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
     ACCOUNTING_CTX,
@@ -365,43 +366,9 @@ def _resolve_not_found_order(
                 return None
             if len(pending) >= FILLS_PAGE_LIMIT:
                 return None
-            fills = broker._request(
-                "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": iid, "limit": str(FILLS_PAGE_LIMIT)}
-            )
-            mine = [f for f in fills if str(f.get("clOrdId", "")) == cid]
-            size = ZERO
-            notional = ZERO
-            fee_usdt = ZERO
-            for f in mine:
-                sz = _dec(f.get("fillSz"), ZERO)
-                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
-                px = _dec(f.get("fillPx"), ZERO)
-                fee = abs(_dec(f.get("fee"), ZERO))
-                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
-                size += sz_base
-                notional += sz_base * px
-            avg_px = notional / size if size > ZERO else ZERO
-            fill_side = str(mine[0].get("side", side)) if mine else side
-            if requested_qty > ZERO and size >= requested_qty:
-                return OrderResult(
-                    cid, iid, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
-                    reason="confirmed_by_fills",
-                )
-            if age_s < min_age_s:
-                return None
-            if len(fills) >= FILLS_PAGE_LIMIT and item.get("state") in ("UNKNOWN", "LIVE"):
-                return None
-            return OrderResult(
-                cid,
-                iid,
-                fill_side,
-                order_type,
-                requested_qty,
-                size,
-                avg_px,
-                round(fee_usdt, 6),
-                "CANCELED",
-                reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
+            return reconcile_fill_history(
+                broker, spec, cid, side, order_type, requested_qty,
+                allow_cancel=age_s >= min_age_s, empty_reason=not_found_reason, page_limit=FILLS_PAGE_LIMIT,
             )
     except (DemoBrokerError, ValueError):
         return None

@@ -6,7 +6,7 @@
 
 風險編號對應狀態 repo 的 CatOS/reports/2026-12-08-錢路徑不變量測試-fable.md：
   R3 下單量化與單位換算、R2 ADL 帳單入帳、R5 總開關只減倉全平、R6 日損基準與鎖存、
-  R8 單幣與總空頭上限、R4 現貨手續費以幣計（已登記缺陷 CatOS-R4-carry-spot-fee）。
+  R8 單幣與總空頭上限、R4 現貨手續費以幣計（CatOS-R4-carry-spot-fee 回歸）。
 每支測試都做過突變驗證（弄壞正式程式一處，測試必須轉紅），紀錄在同一份報告。
 """
 
@@ -752,15 +752,9 @@ class _CoinFeeSpotSender(FakeOkxDemoSender):
 
 
 class CarrySpotFeeDefectTests(unittest.TestCase):
-    """R4，已登記缺陷 CatOS-R4-carry-spot-fee（主控 2026-12-08 決定先不修正式程式）。
+    """R4，CatOS-R4-carry-spot-fee 回歸案例。
 
-    現貨買單手續費以幣計時，歸屬帳記的是成交量（catos_lite/okx_demo_broker.py:973 的 filled_base 沒扣
-    幣計手續費），實拿的幣比帳上少。全平照實倉賣光後，歸屬帳留下一筆等於手續費的殘量
-    （flatten_demo_account 的 close_qty = min(實倉, 歸屬)，:3585），之後的歸屬稽核
-    （audit_demo_ownership 的現貨比對，:2265-2267）每次都回報「實倉與本引擎歸屬帳不符」，自動調倉全部被擋。
-
-    前置條件放在 setUp，壞了會是真的錯誤；expectedFailure 只包住缺陷本身的斷言。
-    修好之後這支會變成 unexpected success，屆時把 expectedFailure 拿掉。
+    現貨買單手續費以幣計時，歸屬量必須等於實收。全平後不應留下等於手續費的帳面部位。
     """
 
     def setUp(self) -> None:
@@ -781,7 +775,6 @@ class CarrySpotFeeDefectTests(unittest.TestCase):
             snap=self.broker.get_snapshot(), pending_orders=[], algo_orders=[], specs=self.specs, store=self.store
         )
 
-    @unittest.expectedFailure  # CatOS-R4-carry-spot-fee
     def test_r4_flatten_after_coin_fee_spot_buy_leaves_no_phantom_ownership(self):
         self.assertEqual(self.store.get_owned_positions_qty(), {}, "交易所已經空了，歸屬帳不該還留著手續費那一點")
         self.assertEqual(self._audit()["blockers"], [], "全平成功之後，歸屬稽核不該再擋調倉")

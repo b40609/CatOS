@@ -152,7 +152,7 @@ class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
                     "instId": "BTC-USDT-SWAP",
                     "clOrdId": "sub_full_pend",
                     "side": "buy",
-                    "fillSz": "2",
+                    "ordId": "301", "tradeId": "1", "fillSz": "2",
                     "fillPx": "61000",
                     "fee": "-0.244",
                     "feeCcy": "USDT",

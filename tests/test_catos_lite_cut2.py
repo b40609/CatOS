@@ -567,14 +567,14 @@ class CatOSLiteCut2Tests(unittest.TestCase):
         sender.order_query_50013 = True
         sleeps: list[float] = []
         broker = OkxDemoBroker(creds, sender=sender, post_only_wait_s=0.0, sleep=sleeps.append)
-        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit01", "side": "sell", "fillSz": "10",
+        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit01", "side": "sell", "ordId": "301", "tradeId": "1", "fillSz": "10",
                          "fillPx": "0.2", "fee": "-0.4", "feeCcy": "USDT"}]
         res = broker.place_post_only(
             inst_id="DOGE-USDT-SWAP", side="sell", qty=D("10000"), price=D("0.2"), cl_ord_id="mkrsubmit01"
         )
         self.assertEqual((res.state, res.filled_qty, res.reason), ("FILLED", D("10000"), "confirmed_by_fills"))
 
-        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit02", "side": "sell", "fillSz": "4",
+        sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrsubmit02", "side": "sell", "ordId": "301", "tradeId": "2", "fillSz": "4",
                          "fillPx": "0.2", "fee": "-0.16", "feeCcy": "USDT"}]
         res = broker.place_post_only(
             inst_id="DOGE-USDT-SWAP", side="sell", qty=D("10000"), price=D("0.2"), cl_ord_id="mkrsubmit02"
@@ -604,11 +604,11 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             # 1) Fully filled per /trade/fills -> FILLED with size, average price and fee (any age)
             _unknown("mkrbusy001", "10000")
             sender.fills = [
-                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "fillSz": "6", "fillPx": "0.2",
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "ordId": "301", "tradeId": "3", "fillSz": "6", "fillPx": "0.2",
                  "fee": "-0.024", "feeCcy": "USDT"},
-                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "fillSz": "4", "fillPx": "0.21",
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy001", "side": "sell", "ordId": "301", "tradeId": "4", "fillSz": "4", "fillPx": "0.21",
                  "fee": "-0.0168", "feeCcy": "USDT"},
-                {"instId": "DOGE-USDT-SWAP", "clOrdId": "someoneelse", "side": "buy", "fillSz": "99", "fillPx": "0.2",
+                {"instId": "DOGE-USDT-SWAP", "clOrdId": "someoneelse", "side": "buy", "ordId": "301", "tradeId": "5", "fillSz": "99", "fillPx": "0.2",
                  "fee": "-1", "feeCcy": "USDT"},
             ]
             self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
@@ -632,7 +632,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
             sender.pending_orders = []
 
             # 4) Old, not pending, partial fill -> terminal CANCELED keeping the 3000 filled
-            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy003", "side": "sell", "fillSz": "3",
+            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": "mkrbusy003", "side": "sell", "ordId": "301", "tradeId": "6", "fillSz": "3",
                              "fillPx": "0.2", "fee": "-0.012", "feeCcy": "USDT"}]
             self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
             with store._connect() as conn:
@@ -650,7 +650,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
 
             # 6) A full fills page is not conclusive for partial/empty answers
             _unknown("mkrbusy004", ts=old_ts)
-            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": f"x{i}", "side": "buy", "fillSz": "1", "fillPx": "0.2",
+            sender.fills = [{"instId": "DOGE-USDT-SWAP", "clOrdId": f"x{i}", "side": "buy", "ordId": "301", "tradeId": "7", "fillSz": "1", "fillPx": "0.2",
                              "fee": "0", "feeCcy": "USDT"} for i in range(100)]
             self.assertEqual(len(reconcile_unresolved_demo_orders(broker, store)), 1)
 

@@ -22,6 +22,7 @@ from .broker import (
     assert_mode_authorized,
 )
 from .ledger import DAY_MS, MarketSeriesStore
+from .okx_demo_fills import reconcile_fill_history
 from .okx_demo_types import (
     _CL_ORD_RE,
     _GET_PATHS,
@@ -187,7 +188,10 @@ class OkxDemoBroker:
             if s_code and s_code != "0":
                 raise OkxDemoApiError(s_code, s_msg or msg, http_status=status, outer_code=outer_code, s_code=s_code)
             raise OkxDemoApiError(outer_code or str(status), msg, http_status=status, outer_code=outer_code, s_code="")
-        data = parsed.get("data", [])
+        data = parsed.get("data")
+        if path in ("/api/v5/trade/fills", "/api/v5/trade/orders-pending", "/api/v5/account/positions"):
+            if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+                raise DemoBrokerError(f"OKX {path} 回應缺少有效清單")
         return data if isinstance(data, list) else []
 
     def get_account_config(self) -> dict[str, Any]:
@@ -289,7 +293,15 @@ class OkxDemoBroker:
         }
 
     def get_raw_positions(self) -> list[dict[str, Any]]:
-        return self._request("GET", "/api/v5/account/positions", params={"instType": "SWAP"})
+        rows = self._request("GET", "/api/v5/account/positions", params={"instType": "SWAP"})
+        # A position is a snapshot, not a delta. Keep distinct margin modes and sides for preflight.
+        positions = {}
+        for row in rows:
+            key = (row.get("instId"), row.get("mgnMode") or "cross", row.get("posSide") or "net")
+            previous = positions.setdefault(key, row)
+            if previous != row:
+                raise DemoBrokerError("OKX 同一部位快照互相矛盾，無法確認持倉")
+        return list(positions.values())
 
     def get_pending_orders(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/v5/trade/orders-pending")
@@ -497,7 +509,8 @@ class OkxDemoBroker:
         avg_px = _dec(r.get("avgPx"), ZERO)
         fee_raw = _dec(r.get("fee"), ZERO)
         fee_ccy = str(r.get("feeCcy", "USDT"))
-        fee_usdt = abs(fee_raw) if fee_ccy == "USDT" else (abs(fee_raw) * avg_px if avg_px > ZERO else ZERO)
+        fee_usdt = -fee_raw if fee_ccy == "USDT" else -fee_raw * avg_px
+        base_fee = fee_raw if spec.inst_type == "SPOT" and fee_ccy == inst_id.split("-")[0] else ZERO
         return OrderResult(
             cl_ord_id=cl_ord_id,
             inst_id=inst_id,
@@ -506,10 +519,11 @@ class OkxDemoBroker:
             requested_qty=req_base_qty,
             filled_qty=filled_base,
             avg_fill_px=avg_px,
-            fee_usdt=round(fee_usdt, 6),
+            fee_usdt=fee_usdt,
             state=state,
             tag=CATOS_ORDER_TAG,
             reason=okx_state,
+            base_fee_delta=base_fee,
         )
 
     def _resolve_ambiguous_submit(
@@ -650,6 +664,7 @@ class OkxDemoBroker:
                     filled_qty=c_res.filled_qty,
                     avg_fill_px=c_res.avg_fill_px,
                     fee_usdt=c_res.fee_usdt,
+                    base_fee_delta=c_res.base_fee_delta,
                     state=c_res.state,
                     tag=c_res.tag,
                     reason=c_res.reason,
@@ -757,48 +772,17 @@ class OkxDemoBroker:
         requested_qty: Decimal,
         age_s: float,
     ) -> OrderResult | None:
-        """Fallback when /trade/order cannot answer (2026-12-03 Demo: 50013 on query while the order had filled).
-
-        Uses the pending list plus /trade/fills for this clOrdId. Returns None (stay UNKNOWN) unless:
-        - fills cover the whole requested size -> FILLED (any age; fills only ever grow), or
-        - the order is not pending, the fills page is not full and
-          FILLS_CONFIRM_MIN_AGE_S <= age <= FILLS_CONFIRM_MAX_AGE_S -> CANCELED keeping the filled size (0 = never traded).
-        """
-        with localcontext(ACCOUNTING_CTX):
-            spec = self.get_spec(inst_id)
-            inst_type = "SWAP" if spec.inst_type == "SWAP" else "SPOT"
-            pending = self._request("GET", "/api/v5/trade/orders-pending", params={"instType": inst_type, "instId": inst_id})
-            if len(pending) >= FILLS_PAGE_LIMIT or any(str(p.get("clOrdId", "")) == cl_ord_id for p in pending):
-                return None
-            fills = self._request(
-                "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": inst_id, "limit": str(FILLS_PAGE_LIMIT)}
-            )
-            mine = [f for f in fills if str(f.get("clOrdId", "")) == cl_ord_id]
-            size = ZERO
-            notional = ZERO
-            fee_usdt = ZERO
-            for f in mine:
-                sz = _dec(f.get("fillSz"), ZERO)
-                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
-                px = _dec(f.get("fillPx"), ZERO)
-                fee = abs(_dec(f.get("fee"), ZERO))
-                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
-                size += sz_base
-                notional += sz_base * px
-            avg_px = notional / size if size > ZERO else ZERO
-            fill_side = str(mine[0].get("side", side)) if mine else side
-            if requested_qty > ZERO and size >= requested_qty:
-                return OrderResult(
-                    cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
-                    reason="confirmed_by_fills",
-                )
-            # A partial or empty answer is conclusive only when the page is not full and the age window is safe.
-            if len(fills) >= FILLS_PAGE_LIMIT or not (FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S):
-                return None
-            return OrderResult(
-                cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "CANCELED",
-                reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
-            )
+        """Busy/ambiguous order query. A pending order cannot be closed from fills."""
+        spec = self.get_spec(inst_id)
+        pending = self._request("GET", "/api/v5/trade/orders-pending",
+                                params={"instType": spec.inst_type, "instId": inst_id})
+        if len(pending) >= FILLS_PAGE_LIMIT or any(p.get("clOrdId") == cl_ord_id for p in pending):
+            return None
+        return reconcile_fill_history(
+            self, spec, cl_ord_id, side, order_type, requested_qty,
+            allow_cancel=FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S,
+            empty_reason="not_pending_no_fills", page_limit=FILLS_PAGE_LIMIT,
+        )
 
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:
         return self._query_order_result(inst_id, cl_ord_id, "buy", "post_only", ZERO)

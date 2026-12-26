@@ -349,14 +349,32 @@ class LoopbackTests(unittest.TestCase):
         self.assertFalse(self.preflight()["ready_to_trade"])
         (unresolved,) = self.store.get_unresolved_orders()
         self.assertEqual((unresolved["cl_ord_id"], unresolved["state"]), ("lost2", "UNKNOWN"))
-        self.fake.order_query_50013 = False
+        # Order lookups remain busy after recovery. Only the fill feed comes back,
+        # replaying both one-contract executions twice in a different order.
+        first = dict(
+            instId=BTC,
+            clOrdId="lost2",
+            ordId="101",
+            side="buy",
+            tradeId="501",
+            billId="601",
+            fillSz="1",
+            fillPx="60000",
+            fee="-0.025",
+            feeCcy="USDT",
+            ts="1797600000000",
+        )
+        second = dict(first, tradeId="502", billId="602")
+        self.fake.fills = [second, first, first, second]
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
             peers, remaining, owned = pool.submit(recover, self.root, self.address).result(timeout=60)
         self.connections.extend(peers)
         self.assertEqual(remaining, [])
         self.assertEqual(owned, {BTC: D("0.02")})
         self.reopen()
+        self.fake.order_query_50013 = False
         self.assertTrue(self.preflight()["ready_to_trade"])
+        self.assertEqual(D(self.store.get_history()["total_fees_usdt"]), D("0.05"))
         self.assertEqual(self.store.get_unresolved_orders(), [])
         self.assertEqual(self.store.get_owned_positions_qty(), {BTC: D("0.02")})
         self.assertEqual(len(self.fake.posts), 1)
@@ -447,8 +465,6 @@ class LoopbackTests(unittest.TestCase):
         result = self.confirm_pair(duplicate=False)
         self.assertEqual((result.state, result.filled_qty, result.fee_usdt), ("FILLED", D("0.02"), D("0.10")))
 
-    # Known defect in OkxDemoBroker.confirm_order_from_fills. Remove the marker with the client fix.
-    @unittest.expectedFailure
     def test_duplicate_fill_with_same_trade_id_cannot_prove_full_execution(self):
         result = self.confirm_pair(duplicate=True)
         self.assertIsNone(result, "One unique contract cannot confirm a two-contract order")
