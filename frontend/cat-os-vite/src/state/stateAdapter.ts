@@ -279,7 +279,7 @@ export class StateAdapter {
     }
   }
 
-  /** Kill-Switch engage (work package B). Anyone may engage; the backend stops runs before their next bar. */
+  /** 只有使用者本人可以手動觸發 Kill-Switch。本機模擬會在下一根 K 線前停止。 */
   public async engageKill(reason: string, requestId?: string): Promise<void> {
     await this.killCommand('kill_engage', { reason }, requestId,
       (id) => this.adapter.engageKill(reason, id));

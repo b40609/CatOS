@@ -546,7 +546,7 @@ export function RiskManagement({ initialTab }: { initialTab?: RiskHubTab } = {})
             <span>Kill-Switch 總開關</span>
           </div>
         }
-        meta={<span className="font-mono text-t2 text-muted-foreground">觸發任何人可按 · 解除只限你本人</span>}
+        meta={<span className="font-mono text-t2 text-muted-foreground">只有使用者本人可以手動觸發或解除</span>}
       >
         <KillSwitchPanel />
       </Panel>

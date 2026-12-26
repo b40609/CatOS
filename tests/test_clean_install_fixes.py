@@ -32,13 +32,13 @@ sys.path.insert(0, str(REPO / "tools"))
 import selfhost_doctor as doctor  # noqa: E402
 
 
-def _make_json_server(payload: dict[str, object]) -> tuple[HTTPServer, int]:
+def _make_json_server(payload: dict[str, object], endpoint="/api/research/version") -> tuple[HTTPServer, int]:
     # Match the real API: literal UTF-8 JSON with no charset parameter.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/api/research/version":
+            if self.path == endpoint:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -212,6 +212,16 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
         output = re.sub(r"\s+", "", res.stdout + res.stderr)
         self.assertIn("servinganotherCatOScheckout", output)
         self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created when another CatOS owns the port")
+
+    def test_workspace_only_response_on_requested_port_identifies_catos(self):
+        server, port = _make_json_server({"contract": "catos.workspace.v1"}, "/api/workspace/version")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        res = self._run_start_ps1(port)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn(f"127.0.0.1:{port}isalreadyrunningCatOS",
+                      re.sub(r"\s+", "", res.stdout + res.stderr))
+        self.assertFalse((self.fake_repo / ".venv").exists())
 
     def test_occupied_non_catos_port_exits_1_without_creating_venv(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:

@@ -47,7 +47,7 @@ export interface WorkspaceAdapter {
   /** POST /runs/{run_id}/recover; the user releases a run whose cleanup was never confirmed. */
   recoverBot(runId: string, requestId?: string): Promise<RunDTO>;
 
-  /** POST /kill-switch/engage; anyone may engage (the safe direction). */
+  /** POST /kill-switch/engage 只有使用者本人可以手動觸發。 */
   engageKill(reason: string, requestId?: string): Promise<KillSwitchCommandResponseDTO>;
   /** POST /kill-switch/clear; the user only, with a reason and the typed confirmation word. */
   clearKill(reason: string, confirm: string, requestId?: string): Promise<KillSwitchCommandResponseDTO>;

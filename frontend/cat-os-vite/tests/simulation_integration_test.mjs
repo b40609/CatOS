@@ -187,6 +187,7 @@ try {
     // Work package B defaults (2026-11-14): Soft 5% / Hard 10%.
     assert.ok(text.includes('Soft 5.00%') && text.includes('Hard 10.00%'), 'loss limits missing');
     assert.ok(text.includes('Kill-Switch 未觸發'), 'kill-switch state missing on risk page');
+    assert.ok(text.includes('只有使用者本人可以手動觸發或解除'), 'kill-switch operator notice missing');
     console.log(`screenshot ${shot}`);
   });
   await check('logs page DOM shows the real event stream and no mock values', async () => {

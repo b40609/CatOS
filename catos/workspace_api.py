@@ -449,15 +449,14 @@ def main(argv=None):
         listener.bind(("127.0.0.1", port))
     except OSError:
         listener.close()
-        print(f"Port {port} already in use; no owner stopped or alternate port selected.")
+        if catos_on(port):
+            print(f"CatOS is already running on port {port}. It was not stopped.")
+        else:
+            print(f"Port {port} already in use; no owner stopped or alternate port selected.")
         return 2
     from catos_lite.process_lock import SingleInstanceLock, read_owner
     lock = SingleInstanceLock(service_lock_path())
     try:
-        # An older CatOS on the default port does not hold the lock, so ask that port too.
-        if port != DEFAULT_PORT and catos_on(DEFAULT_PORT):
-            print(f"CatOS is already running on port {DEFAULT_PORT}; one per computer. It was not stopped.")
-            return 2
         try:
             acquired = lock.acquire(purpose=f"port {port}, {ROOT}")
         except OSError as error:

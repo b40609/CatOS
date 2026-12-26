@@ -55,6 +55,7 @@ class LaunchTests(unittest.TestCase):
         port = free_port()
         code, text = self.run_main("--port", str(port))
         self.assertEqual((code, self.served), (0, [(("127.0.0.1", port), False)]))
+        self.assertEqual(self.asked, [])
         self.assertIn(f"http://127.0.0.1:{port}/", text)
         after = SingleInstanceLock(self.lock_path)
         self.assertTrue(after.acquire())
@@ -72,11 +73,15 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual((code, self.served), (2, []))
         self.assertIn("port 8770, C:/somewhere", text)
 
-    def test_older_catos_on_the_default_port_without_a_lock_is_noticed(self):
-        with patch.object(workspace_api, "catos_on", lambda port: port == workspace_api.DEFAULT_PORT):
-            code, text = self.run_main("--port", str(free_port()))
+    def test_older_catos_is_identified_only_on_the_requested_port(self):
+        with socket.socket() as owner, patch.object(workspace_api, "catos_on", return_value=True) as probe:
+            owner.bind(("127.0.0.1", 0))
+            owner.listen()
+            port = owner.getsockname()[1]
+            code, text = self.run_main("--port", str(port))
+            probe.assert_called_once_with(port)
         self.assertEqual((code, self.served), (2, []))
-        self.assertIn("already running on port 8770", text)
+        self.assertIn(f"already running on port {port}", text)
 
     def test_occupied_port_is_refused_without_touching_its_owner(self):
         with socket.socket() as owner:

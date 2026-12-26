@@ -1,8 +1,10 @@
+> **歷史封存，無授權效力。** 本頁不授予代理任何操作權限。以目前的 [AGENTS.md](../../AGENTS.md) 與當前使用者的指示為準。只有使用者本人可以手動觸發或解除 Kill-Switch。
+
 # v1 之後的下一步
 
 ## 2026-11-16：M1 接 OKX 模擬盤（進行中）
 
-使用者授權連模擬盤（讀帳戶、下單、撤單，不碰實盤），金鑰由使用者自建、存專案外；第一張單前只核對部位與餘額。原文見 `AGENTS.md` 授權紀錄。前端還沒定案，M1 先用指令操作與驗收，畫面之後再接。
+M1 當時只測模擬盤，金鑰由使用者自建、存專案外，第一張單前只核對部位與餘額。前端還沒定案，M1 先用指令操作與驗收，畫面之後再接。
 
 | 步驟 | 內容 | 狀態 |
 | --- | --- | --- |
@@ -34,14 +36,14 @@
 - 實測：後端 1225 tests OK（11 skipped）、前端 typecheck 0 錯誤、21 tests 通過、build 成功、`tests/simulation_integration_test.mjs` 12 項通過。
 
 - 同日以 `git filter-repo` 改寫歷史並強制推送：所有分支的歷史移除檔名含 yaozi 的檔案與 `docs/market-*`。2026-09-18 之後的 commit 編號全部改變，文件裡的引用已換成新編號。GitHub 的 PR #1 參照當時仍指向舊 commit，2026-11-12 重建 repo 後已不存在（見下）。
-- 同日重寫 `AGENTS.md`：流程規則精簡，改成測試通過就推送、獨立驗收只用在金流路徑、允許較便宜的模型做介面與文件；金融不變量與授權原文不變。舊版在 `docs/archive/AGENTS-20261111.md`。
+- 同日重寫 `AGENTS.md`：流程規則精簡，當時的推送方式已停用、獨立驗收只用在金流路徑、允許較便宜的模型做介面與文件；金融不變量不變。舊版在 `docs/archive/AGENTS-20261111.md`。
 
 2026-11-12：
 
 - GitHub repo 重建：舊 repo 改名 `CatOS-old-20261112` 並轉私有（同日已由使用者刪除），用原名建全新的公開 repo，推上 `main`、其餘四個分支與一個標籤，commit 編號不變。新 repo 沒有任何 PR 參照，PR #1 的紀錄不在公開 repo 上。
 - 2026-11-11 的改動（拆出 Yaozi、單埠、歷史改寫、規則重寫）由 Gemini 3.8 Flash 做了唯讀驗收，結果與預期相符：後端 1225 tests OK（11 skipped）、前端 typecheck 0 錯誤、21 tests 通過、build 成功、整合測試 12 項通過；從 GitHub 重抓的鏡像有 6 個 ref、歷史裡沒有檔名含 yaozi 的路徑。這是機械檢查，不是金流路徑的獨立驗收。
 - 使用者確認：交易所端每個策略各自的停損單不是必要條件；Yaozi 原件的 `outputs` 保留在本機。
-- 使用者定案（授權原文見 `AGENTS.md` 授權紀錄）：放寬「研究策略 Bot 選不到」；日損與曝險新預設是單幣曝險 0.5 倍、Soft 5%、Hard 10%，接 Demo 前實作；回測報表加「套用 Soft／Hard 會觸發幾次」；刪除 Virtual Lots 原型。
+- 當時的設計決策：放寬「研究策略 Bot 選不到」；日損與曝險新預設是單幣曝險 0.5 倍、Soft 5%、Hard 10%，接 Demo 前實作；回測報表加「套用 Soft／Hard 會觸發幾次」；刪除 Virtual Lots 原型。
 - 更正：使用者先前對多策略說的「同意」，是指先做好單策略閉環（Donchian 上 local-sim Bot 跑歷史重播，即第 2 步）。組合策略還沒同意，使用者提出保證金交叉污染與成本歸屬兩個疑問，修訂後的草案見「第 6 步的做法草案」。
 
 接下來的順序（第 1 項已完成；第 2 項的規則放寬已同意，下一個就做；其餘待確認）：
@@ -85,12 +87,12 @@
 
 - 現況：
   - Kill-Switch 總開關：共用紀錄檔 `outputs/controls/kill-switch.jsonl`（只增不改、雜湊鏈，git 忽略）。觸發中所有新 run（控制面、歷史重播、R4）啟動不了；執行中的 run 在下一根 K 線前鎖存 `manual_kill`、寫稽核列並停止，本機模擬不平倉。紀錄檔被改、被刪、被清空或讀不到，一律視同已觸發。
-  - 觸發：風控中心按鈕（填原因）、`python -m catos.cli kill engage`、`POST /api/workspace/simulation/kill-switch/engage`。解除：只限使用者，介面填原因並打字「解除」，或互動式終端機 `kill clear`；代理不得解除（紅線）。
+  - 只有使用者本人可以手動觸發或解除總開關。觸發方式有風控中心按鈕（填原因）、`python -m catos.cli kill engage`、`POST /api/workspace/simulation/kill-switch/engage`。解除：只限使用者，介面填原因並打字「解除」，或互動式終端機 `kill clear`；代理不得解除（紅線）。
   - 新預設：有效槓桿上限 1.0 倍、單幣占比 50%（單幣 0.5 倍權益）、Soft 5%／Hard 10%；舊值在 `risk.LEGACY_LIMITS`，重播用 `--limits legacy-v1`。既有帳本保存自己的上限，不會被新預設偷換。
   - 介面：風控中心有 Kill-Switch 面板；實例監控頁與命令面板導到這裡；設定頁讀後端預設值。
 - 獨立驗收：第一次 FAIL（D1：紀錄檔被刪或清空時視同未觸發），修正後第一次重驗 FAIL（R1：全新安裝時先解除會留下 `.lock`，之後無法觸發），再修後第二次重驗 PASS（M1：刪檔後在一次檢查間隔內觸發又解除，執行中的 run 不停），M1 修正後窄範圍重驗 PASS。報告與處理紀錄在 `reports/wp-b-kill-switch-acceptance-20261114/`。
 - 介面在隔離後端（測試埠 18870）用瀏覽器實際操作過 Kill 與解除對話框。
-- 新預設下的正式重播（2026-11-14，代理依授權沿用核准 `8ca25f97dbf9c87c552cc067f6006018` 代跑，核准檔只讀、前後 sha256 相同 `75414051…7910`）：run_id `dd9521ae4e9144498bc851c28722d900`，`replay-compare` 10 項全部 PASS；103 筆成交與研究回測逐筆相同，期末權益 10,373.8899095；成交摘要 sha256 和舊預設那次（`8a74592b…`）相同 `ec7b0026…715a`，新上限沒有擋到任何一筆。比對報告存在 `reports/wp-b-kill-switch-acceptance-20261114/official-replay-dd9521ae-consistency.md`。run 目錄在代理的工作樹（`outputs/` 被 git 忽略、沒有推上 GitHub），主資料夾的策略中心面板看不到；要在主資料夾留一份，`git pull` 後再跑一次同一個指令即可。
+- 新預設下的正式重播（2026-11-14，當次核准編號 `8ca25f97dbf9c87c552cc067f6006018`，核准檔只讀、前後 sha256 相同 `75414051…7910`）：run_id `dd9521ae4e9144498bc851c28722d900`，`replay-compare` 10 項全部 PASS；103 筆成交與研究回測逐筆相同，期末權益 10,373.8899095；成交摘要 sha256 和舊預設那次（`8a74592b…`）相同 `ec7b0026…715a`，新上限沒有擋到任何一筆。比對報告存在 `reports/wp-b-kill-switch-acceptance-20261114/official-replay-dd9521ae-consistency.md`。run 目錄在代理的工作樹（`outputs/` 被 git 忽略、沒有推上 GitHub），主資料夾的策略中心面板看不到；要在主資料夾留一份，`git pull` 後再跑一次同一個指令即可。
 - 未做：門檻修改與單一 Bot re-arm 的 HTTP（延到工作包 D）；研究回測套用曝險上限（另案）；優化與滾動驗證的日損觸發次數。
 - 驗證：見本次收尾回報與 commit 訊息（後端整套、前端三項與整合測試）。
 
@@ -222,7 +224,7 @@
 - 同一時間只讓一台機器、一個代理改同一批檔案；開工前先拉 `main` 最新版。
 - 獨立驗收只用在帳務、風控、執行與研究損益計算的改動，範圍與做法見 `AGENTS.md` 的「獨立驗收」。
 - 2026-11-11 改寫過歷史，2026-11-12 重建了 GitHub repo（網址不變）。另一台機器上的舊 clone 不要 pull 或 push（會把舊歷史合回來），刪掉後重新 clone。
-8. **工作包 F：短週期研究基礎與預先登錄短週期策略**（2026-11-07 使用者同意，含 1H 3 年、15m 1 年、5m 6 個月的採集授權；分支 `feat/research-overfitting` 上接續；已 commit `fc2ff409`，2026-11-08 獨立驗收 PASS 9／9，報告在 `reports/research-shortterm-acceptance-20261107/acceptance.md`。驗收的 12 項觀察 O1～O11 已在 `51500b88` 修正，2026-11-08 第二輪獨立驗收 PASS 11／11，報告在 `reports/research-shortterm-fix-acceptance-20261108/acceptance.md`；第二輪的 6 項非阻斷觀察 N1～N6 在 `c2f0cba9` 修正，第三輪獨立驗收 PASS 6／6，報告在 `reports/research-shortterm-nfix-acceptance-20261108/acceptance.md`；第三輪的 5 項觀察 P1～P5 在 `b1e637fd` 處理，第四輪獨立驗收 PASS 5／5，報告在 `reports/research-shortterm-pfix-acceptance-20261109/acceptance.md`；第四輪的 2 項觀察 Q1、Q2 只涉及文件，處理見 `docs/research-real-data-plan.md` 工作包 F 末尾表格；2026-11-09 合併進 `main`（`368092a0`），尚未推送）：
+8. **工作包 F：短週期研究基礎與預先登錄短週期策略**（2026-11-07 當時採集範圍為 1H 3 年、15m 1 年、5m 6 個月；分支 `feat/research-overfitting` 上接續；已 commit `fc2ff409`，2026-11-08 獨立驗收 PASS 9／9，報告在 `reports/research-shortterm-acceptance-20261107/acceptance.md`。驗收的 12 項觀察 O1～O11 已在 `51500b88` 修正，2026-11-08 第二輪獨立驗收 PASS 11／11，報告在 `reports/research-shortterm-fix-acceptance-20261108/acceptance.md`；第二輪的 6 項非阻斷觀察 N1～N6 在 `c2f0cba9` 修正，第三輪獨立驗收 PASS 6／6，報告在 `reports/research-shortterm-nfix-acceptance-20261108/acceptance.md`；第三輪的 5 項觀察 P1～P5 在 `b1e637fd` 處理，第四輪獨立驗收 PASS 5／5，報告在 `reports/research-shortterm-pfix-acceptance-20261109/acceptance.md`；第四輪的 2 項觀察 Q1、Q2 只涉及文件，處理見 `docs/research-real-data-plan.md` 工作包 F 末尾表格；2026-11-09 合併進 `main`（`368092a0`），尚未推送）：
    - 完成的基礎：分次接續抓取、回測上限 60,000 根、往返交易統計（勝率、賺賠比、獲利因子、期望值），回測頁顯示勝率與統計面板。
    - 修正兩個問題：延遲測試包裝（工作包 E 重跑後數字不變）、往返統計對帳的捨入殘差。
    - 結果：

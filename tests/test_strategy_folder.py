@@ -286,6 +286,35 @@ class ServiceTests(Home):
 
 
 class ApiTests(Home):
+    def test_unreadable_json_values_are_reported_per_folder(self):
+        from fastapi.testclient import TestClient
+        from catos.research_api import create_app
+
+        self.write()
+        for sid, raw in (("bad-number", "9" * 4301), ("bad-name", r'"\ud800"')):
+            path = self.write(sid) / "strategy.json"
+            manifest = json.dumps({**MANIFEST, "strategy_id": sid, "name": "placeholder"})
+            path.write_text(manifest.replace('"placeholder"', raw), encoding="utf-8")
+        # A parser error can itself contain an unpaired surrogate in a key.
+        duplicate = self.write("bad-key") / "strategy.json"
+        duplicate.write_text(r'{"\ud800": 1, "\ud800": 2}', encoding="utf-8")
+        app = create_app(output_dir=self.temp / "research")
+        with TestClient(app, base_url="http://127.0.0.1:18952") as client:
+            headers = {"X-CatOS-Build": client.get("/api/research/version").json()["build_id"]}
+            response = client.get("/api/research/catalog")
+            self.assertEqual(response.status_code, 200)
+            catalog = response.json()
+            self.assertIn(SID, [item["id"] for item in catalog["strategies"]])
+            errors = {item["strategy_id"]: item["error"] for item in catalog["strategy_folder"]["errors"]}
+            self.assertEqual(set(errors), {"bad-number", "bad-name", "bad-key"})
+            self.assertIn("utf-8", errors["bad-name"])
+            self.assertIn(r"duplicate field \ud800", errors["bad-key"])
+            for sid, detail in errors.items():
+                self.assertTrue(detail)
+                check = client.post("/api/research/strategy-checks", json={"strategy_id": sid}, headers=headers)
+                self.assertEqual(check.status_code, 422)
+                self.assertIn(detail, check.json()["detail"])
+
     def test_bad_manifest_does_not_hide_other_strategies(self):
         from fastapi.testclient import TestClient
         from catos.research_api import create_app

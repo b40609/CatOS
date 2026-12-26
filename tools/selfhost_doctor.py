@@ -182,6 +182,17 @@ def _norm_pkg_name(name):
     return re.sub(r"[-_.]+", "-", name.strip()).lower()
 
 
+def _installed_versions(site_packages):
+    # A fast install can add dist-info without advancing the directory mtime.
+    importlib.invalidate_caches()
+    paths = {} if site_packages is None else {"path": [str(p) for p in site_packages]}
+    installed = {}
+    for found in importlib.metadata.distributions(**paths):
+        if found.metadata["Name"]:
+            installed[_norm_pkg_name(found.metadata["Name"])] = found.version
+    return installed
+
+
 def lockfile_missing_packages(lockfile, *, site_packages=None):
     """Exact ``name==version`` lockfile check with PEP 508 markers; fail closed (None) on any doubt.
 
@@ -215,14 +226,7 @@ def lockfile_missing_packages(lockfile, *, site_packages=None):
         if norm in pins and pins[norm] != version:
             return None
         pins[norm] = version
-    if site_packages is not None:
-        dists = importlib.metadata.distributions(path=[str(p) for p in site_packages])
-    else:
-        dists = importlib.metadata.distributions()
-    installed = {}
-    for found in dists:
-        if found.metadata["Name"]:
-            installed[_norm_pkg_name(found.metadata["Name"])] = found.version
+    installed = _installed_versions(site_packages)
 
     def _same_version(got, want):
         if got == want:
@@ -270,10 +274,7 @@ def _missing_packages(repo):
             elif "==" in line:
                 package, _, version = line.partition("==")
                 pins[_norm_pkg_name(package)] = version.strip()
-    installed = {}
-    for found in importlib.metadata.distributions(path=[str(repo / ".venv" / "Lib" / "site-packages")]):
-        if found.metadata["Name"]:
-            installed[_norm_pkg_name(found.metadata["Name"])] = found.version
+    installed = _installed_versions([repo / ".venv" / "Lib" / "site-packages"])
     return [f"{name} {'沒裝' if name not in installed else '版本是 ' + installed[name] + '，要 ' + version}"
             for name, version in sorted(pins.items()) if installed.get(name) != version]
 

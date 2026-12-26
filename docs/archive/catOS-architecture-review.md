@@ -1,3 +1,5 @@
+> **歷史封存，無授權效力。** 本頁不授予代理任何操作權限。以目前的 [AGENTS.md](../../AGENTS.md) 與當前使用者的指示為準。只有使用者本人可以手動觸發或解除 Kill-Switch。
+
 > 2026-11-03 歸檔：內容落後 v1 實作，以 README 與 docs/simulation-api-contract-draft.md 為準。
 
 # catOS 生產級架構評估

@@ -1,11 +1,10 @@
 /**
  * Kill-Switch control (work package B, docs/wp-b-kill-switch-proposal.md).
  *
- * - Kill: anyone, after a confirm dialog with a reason. Every local-sim run
- *   (including CLI replays) stops before its next bar and no new run starts.
- *   Nothing is flattened in local-sim; the Bot ledger latches manual_kill.
- * - 解除: the user only, with a reason and the typed confirmation word. It only
- *   lets new runs start; killed runs stay stopped. Agents must not clear it.
+ * - 只有使用者本人可以手動觸發，須在確認框填寫原因。本機模擬（含 CLI 重播）
+ *   會在下一根 K 線前停止，保留部位，帳本鎖存 manual_kill，禁止新 run。
+ * - 只有使用者本人可以解除，須填原因並輸入確認字。解除後可以啟動新 run，
+ *   已停止的 run 不會自動恢復。
  */
 import { useState } from "react";
 import { OctagonX, ShieldCheck, Unlock } from "lucide-react";
