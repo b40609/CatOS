@@ -966,6 +966,8 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
     left open gives ``ok`` False plus ``halt_reason`` ``flatten_incomplete:<insts>`` and ``hedge_spot_held``.
     """
     assert_mode_authorized(broker.mode)
+    if store.legacy_warning:
+        return {"ok": False, "halt_reason": store.legacy_warning, "executed_orders": []}
     broker.bind_store(store)
     reconcile_unresolved_demo_orders(broker, store)
 
@@ -983,7 +985,7 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
                 canceled += 1
             else:
                 unconfirmed_cancels.append(f"{iid}:{cid}")
-                store.record_order(c_res)  # keeps it in the unresolved list (side / size / fills are not changed)
+                # No terminal evidence. Keep the original side, quantity and state.
         elif iid:
             skipped_foreign_orders.append(f"{iid}:{cid or oid or 'foreign'}")
 
@@ -1068,8 +1070,10 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
 
     snap_after = broker.get_snapshot()
     owned_after = store.get_owned_positions_qty()
-    rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if snap_after.positions_qty.get(k, ZERO) != ZERO}
-    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved})
+    rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if v}
+    remaining = {k: _fmt_dec(v) for k, v in snap_after.positions_qty.items() if v}
+    stuck = sorted(set(remaining) | set(rem_owned) | {u["inst_id"] for u in store.get_unresolved_orders()})
+    report["remaining_exchange"] = remaining
     halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
     detail = {"reason": reason, "remaining_owned": rem_owned, **report}
     if not stuck:

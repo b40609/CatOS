@@ -173,27 +173,7 @@ class WriteAheadIntentNeverLandedTests(unittest.TestCase):
     """RT-2：送單當下行程被殺，write-ahead 意圖在真實 OKX（查單回 51603）下永遠無法結案。"""
 
     def test_rt2_submitting_intent_that_never_reached_okx_blocks_trading_forever(self):
-        """
-        缺陷等級：P1（永久卡死，沒有任何介面或自動流程能解，要手改 SQLite）。
-
-        實盤怎麼觸發：register_order_intent 先落盤 SUBMITTING（okx_demo_broker.py:1073、:1161），再送
-        POST。這時行程被硬殺（Windows 工作排程「結束」是 TerminateProcess、Windows Update 重開機、斷電、
-        看門狗 --daemon-autostart 重拉），而這張單沒有到達 OKX。Phase B 交付文件自己列了這條沒驗：
-        「daemon 在送單途中被硬殺…Phase B 沒有新增測試」。
-
-        為什麼卡死：重啟後 reconcile_unresolved_demo_orders 查這張單。程式設計的出口是
-        「查無此單 -> CANCELED intent_never_landed」（:2563-2568），但它只認「回空陣列」。真實 OKX 對
-        不存在的委託回的是錯誤碼 51603（repo 自己的紀錄在 tests/test_catos_lite_cut2.py:521），走的是
-        except OkxDemoApiError 分支（:2535-2545）；那裡只有 UNKNOWN 才會用成交紀錄補查
-        （_record_from_fills :2359 對 SUBMITTING 直接回 False）。於是這筆永遠是 still_unresolved，
-        預檢永遠有阻擋項，日調倉、啟用、停止平倉全部拋錯。不會隨時間自己好。
-
-        後果：帳戶停在被殺當下的部位，策略訊號再也進不來，直到有人直接改 lite_demo.sqlite3。
-        （Kill-Switch／硬日損的全平不經這個閘門，仍可平倉。）
-
-        變綠判準：SUBMITTING 的委託在 OKX 明確回「不存在」（51603）且已過安全等待時間後，
-        能被判定為沒送達並結案；重啟後的調倉在重試額度內跑完，帳本不再有未決委託。
-        """
+        """送單途中斷電。重啟後若持續查不到委託，不得以時間推斷取消或重送。"""
         cfg = LitePortfolioConfig(single_coin_dir_cap_pct=D("50"), max_total_short_pct=D("200"))
         sender = _RestingOkx(equity_usdt="10000")
         with tempfile.TemporaryDirectory() as td:
@@ -211,25 +191,11 @@ class WriteAheadIntentNeverLandedTests(unittest.TestCase):
             # 行程重啟：全新的 broker 與 store 物件，同一個工作目錄。
             store2 = DemoExecutionStore(Path(td))
             broker2 = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
-            errors: list[str] = []
-            ok = False
             for attempt in range(4):
                 _backdate_orders(store2, 20 + 15 * attempt)
-                try:
-                    ok = bool(_run(broker2, store2, cfg, "pending_retry").get("ok"))
-                except DemoBrokerError as exc:
-                    errors.append(f"第 {attempt + 1} 次重試：{str(exc)[:160]}")
-                    continue
-                if ok:
-                    break
-
-            self.assertTrue(
-                ok,
-                "沒送達 OKX 的 write-ahead 意圖（OKX 回 51603）讓重啟後每一次調倉都被擋下：\n  "
-                + "\n  ".join(errors)
-                + f"\n  帳本未決委託：{[(u['cl_ord_id'], u['state']) for u in store2.get_unresolved_orders()]}",
-            )
-            self.assertEqual(store2.get_unresolved_orders(), [])
+                with self.assertRaisesRegex(DemoBrokerError, "未確認終態"):
+                    _run(broker2, store2, cfg, "pending_retry")
+                self.assertEqual([(u["cl_ord_id"], u["state"]) for u in store2.get_unresolved_orders()], stuck)
 
 
 if __name__ == "__main__":

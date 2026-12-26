@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -9,8 +10,6 @@ import tempfile
 import unittest
 
 from catos_lite import (
-    AccountSnapshot,
-    BBO,
     CATOS_ORDER_TAG,
     DailyBar,
     OrderResult,
@@ -26,6 +25,7 @@ from catos_lite import (
     reconcile_targets,
 )
 from catos_lite.cli import main as cli_main
+from catos_lite.reconciler import net_filled_qty
 from catos_lite.runner import run_paper_cycle
 
 D = Decimal
@@ -54,6 +54,34 @@ class _RejectSwapBroker(PaperBroker):
 
 
 class CatOSLiteTests(unittest.TestCase):
+    def test_carry_hedges_only_received_coins_after_repeated_spot_reports(self):
+        class CoinFeeBroker(PaperBroker):
+            def place_post_only(self, **kwargs):
+                result = super().place_post_only(**kwargs)
+                if result.inst_id == "BTC-USDT":
+                    fee = result.filled_qty / D(1000)
+                    self.positions_qty[result.inst_id] -= fee
+                    return replace(result, base_fee_delta=-fee)
+                return result
+
+        for extra in (ZERO, D("-100")):
+            with self.subTest(directional=extra):
+                broker = CoinFeeBroker(prices={"BTC-USDT": D(100), "BTC-USDT-SWAP": D(100)},
+                                       initial_cash_usdt=D(10000))
+                targets = [
+                    TargetAllocation("BTC-USDT", D(500), "MAKER_CHASE", "carry_3_spot_swap"),
+                    TargetAllocation("BTC-USDT-SWAP", D(-500), "MAKER_CHASE", "carry_3_spot_swap"),
+                ]
+                if extra:
+                    targets.append(TargetAllocation("BTC-USDT-SWAP", extra, "TAKER", "directional"))
+                outcome = reconcile_targets(broker, targets, config=ReconcileConfig(run_key="coinfee"),
+                                            risk_state=RiskState("2026-12-02", D(10000)))
+                self.assertFalse(outcome.halted)
+                self.assertEqual(broker.positions_qty["BTC-USDT"], D("4.995"))
+                self.assertEqual(broker.positions_qty["BTC-USDT-SWAP"], -D("4.995") + extra / D(100))
+                buy = outcome.executed_orders[0]
+                self.assertEqual(net_filled_qty([buy, buy, replace(buy, filled_qty=D(1))]), D("4.995"))
+
     def test_live_mode_is_hard_blocked(self):
         assert_mode_authorized("paper")
         assert_mode_authorized("demo")

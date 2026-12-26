@@ -1,18 +1,13 @@
 """錢路徑歷史修正回歸測試：補齊 866652e6 與 82b5e6db 的單元與跨行程鎖驗證。
 
 涵蓋範圍（不修改 catos_lite/ 正式程式碼）：
-1. commit 866652e6（catos_lite/okx_demo_broker.py:2839-2860）：
-   - GET /api/v5/trade/order 回 HTTP 200 空陣列（order_not_found）時，SUBMITTING 委託維持 0 秒等待期，
-     在 orders-pending 與 fills 皆無紀錄且掛單頁未滿 100 筆下，立即結案為 CANCELED (intent_never_landed)，
-     並相容 record=False（R2-B2 dry-run 預演投影不寫庫）。
-   - 同一空陣列路徑下，UNKNOWN 與 LIVE 委託仍強制要求 FILLS_CONFIRM_MIN_AGE_S（600 秒）等待期。
-   - 空陣列路徑下若 orders-pending 滿 100 筆或 fills 已有成交，SUBMITTING 仍受保護不丟帳。
+1. 空陣列、查無訂單或未滿頁時均不得推定取消。預演不寫庫，補到完整成交才可結案。
 2. commit 82b5e6db（catos_lite/demo_instances.py:1628, 1637-1640；catos_lite/okx_demo_broker.py:1259）：
    - PortfolioScheduler.stop() 等候執行中調倉執行緒逾時（join 5 秒後仍 is_alive）時，絕不釋放 scheduler.lock，
      同行程與跨子行程皆無法啟動第二個寫入者；待調倉結束後再次 stop() 才釋放鎖。
    - PortfolioScheduler.start() 會先清除 _stop 事件，同一實例在乾淨 stop() 後再次 start() 能持續運作而不立即退出。
    - GET /api/v5/trade/order 因 50013 退回 _infer_order_from_fills 時，若 orders-pending 回滿 FILLS_PAGE_LIMIT（100 筆），
-     即使前 100 筆不含該 clOrdId 且已逾 10 分鐘無成交，仍拒絕結案並保留 UNKNOWN，降至 99 筆才結案為 CANCELED。
+     即使前 100 筆不含該 clOrdId 且已逾 10 分鐘無成交，仍拒絕結案並保留 UNKNOWN，降至 99 筆仍須等待確認。
 """
 
 from __future__ import annotations
@@ -61,9 +56,9 @@ class _ConfigurablePendingOkxSender(_EdgeOkxSender):
 
 
 class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
-    """對應 commit 866652e6：空陣列查無委託下 SUBMITTING 無等待期契約與 UNKNOWN/LIVE 600s 隔離。"""
+    """對應 commit 866652e6：空陣列不論等待時間均保持未決。"""
 
-    def test_empty_list_not_found_closes_fresh_submitting_immediately_in_dry_run_and_live(self):
+    def test_empty_list_not_found_holds_fresh_submitting_in_dry_run_and_live(self):
         with tempfile.TemporaryDirectory() as td:
             sender = _ConfigurablePendingOkxSender(equity_usdt="10000")
             sender.empty_not_found = True
@@ -73,7 +68,7 @@ class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
             store.register_order_intent("mkr8666fresh", "BTC-USDT-SWAP", "buy", "post_only", D("0.02"))
             before = _db_dump(store)
 
-            # 1) R2-B2 dry-run 預演模式（record=False）：0 秒等待即投影結案，且 SQLite 零寫入
+            # 1) R2-B2 dry-run 預演模式（record=False）：沒有終態可投影，且 SQLite 零寫入
             projected: list[OrderResult] = []
             unresolved_dry = reconcile_unresolved_demo_orders(
                 broker,
@@ -82,25 +77,13 @@ class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
                 projected=projected,
                 cancel_resting=False,
             )
-            self.assertEqual(unresolved_dry, [])
-            self.assertEqual(_db_dump(store), before, "record=False 不得改動帳本")
-            self.assertEqual(len(projected), 1)
-            self.assertEqual(
-                (projected[0].cl_ord_id, projected[0].state, projected[0].reason, projected[0].filled_qty),
-                ("mkr8666fresh", "CANCELED", "intent_never_landed", ZERO),
-            )
+            self.assertTrue(unresolved_dry)
+            self.assertEqual(projected, [])
+            self.assertEqual(_db_dump(store), before)
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), unresolved_dry)
+            self.assertEqual(_db_dump(store), before)
 
-            # 2) 正式對帳（record=True）：無須滿 60 秒即寫入 CANCELED (intent_never_landed)
-            unresolved_live = reconcile_unresolved_demo_orders(broker, store)
-            self.assertEqual(unresolved_live, [])
-            self.assertEqual(store.get_unresolved_orders(), [])
-            row = store.get_history(limit=5)["orders"][0]
-            self.assertEqual(
-                (row["cl_ord_id"], row["state"], row["reason"], D(row["filled_qty"])),
-                ("mkr8666fresh", "CANCELED", "intent_never_landed", ZERO),
-            )
-
-    def test_empty_list_not_found_still_enforces_10m_grace_on_unknown_and_live(self):
+    def test_empty_list_not_found_holds_beyond_10m_on_unknown_and_live(self):
         with tempfile.TemporaryDirectory() as td:
             sender = _ConfigurablePendingOkxSender(equity_usdt="10000")
             sender.empty_not_found = True
@@ -123,12 +106,9 @@ class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
             states_fresh = {r["cl_ord_id"]: r["state"] for r in store.get_unresolved_orders()}
             self.assertEqual(states_fresh, {"unk8666": "UNKNOWN", "liv8666": "LIVE"})
 
-            # 超過 10 分鐘（11 分鐘 > 600 秒）：兩筆才結案為 CANCELED (not_pending_no_fills)
             _backdate_orders(store, 11)
-            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
-            by_id = {r["cl_ord_id"]: r for r in store.get_history(limit=10)["orders"]}
-            self.assertEqual((by_id["unk8666"]["state"], by_id["unk8666"]["reason"]), ("CANCELED", "not_pending_no_fills"))
-            self.assertEqual((by_id["liv8666"]["state"], by_id["liv8666"]["reason"]), ("CANCELED", "not_pending_no_fills"))
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), unresolved_fresh)
+            self.assertEqual({r["cl_ord_id"]: r["state"] for r in store.get_unresolved_orders()}, states_fresh)
 
     def test_empty_list_submitting_still_protects_full_pending_page_and_existing_fills(self):
         with tempfile.TemporaryDirectory() as td:
@@ -152,7 +132,7 @@ class SubmittingEmptyListZeroWaitRegressionTests(unittest.TestCase):
                     "instId": "BTC-USDT-SWAP",
                     "clOrdId": "sub_full_pend",
                     "side": "buy",
-                    "fillSz": "2",
+                    "ordId": "301", "tradeId": "1", "fillSz": "2",
                     "fillPx": "61000",
                     "fee": "-0.244",
                     "feeCcy": "USDT",
@@ -317,12 +297,11 @@ class SchedulerStopTimeoutAndPendingCapRegressionTests(unittest.TestCase):
             self.assertEqual(unresolved_capped, ["BTC-USDT-SWAP:mkr82b5cap"])
             self.assertEqual(store.get_unresolved_orders()[0]["state"], "UNKNOWN")
 
-            # 第 2 次對帳：/trade/order 仍回 50013，但掛單頁僅 99 筆（未截斷）且無該單、無成交 -> 安全結案為 CANCELED
+            # 第 2 次對帳：/trade/order 仍回 50013，但掛單頁僅 99 筆（未截斷）且無該單、無成交，仍不得假定取消
             sender.busy_get_order_calls.add(2)
             sender.extra_pending_rows = sender.extra_pending_rows[: FILLS_PAGE_LIMIT - 1]
-            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), [])
-            row = store.get_history(limit=5)["orders"][0]
-            self.assertEqual((row["cl_ord_id"], row["state"], row["reason"]), ("mkr82b5cap", "CANCELED", "not_pending_no_fills"))
+            self.assertEqual(reconcile_unresolved_demo_orders(broker, store), unresolved_capped)
+            self.assertEqual(store.get_unresolved_orders()[0]["state"], "UNKNOWN")
 
 
 if __name__ == "__main__":

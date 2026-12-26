@@ -65,6 +65,10 @@ class OrderResult:
     state: str  # "FILLED" | "PARTIAL" | "CANCELED" | "REJECTED" | "UNKNOWN"
     tag: str = CATOS_ORDER_TAG
     reason: str = ""
+    # Signed change in owned SPOT coins. Keep gross filled_qty for order completion and chase.
+    base_fee_delta: Decimal = ZERO
+    # Immutable execution facts for checking cumulative Demo replays across restarts.
+    fill_proof: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)

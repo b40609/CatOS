@@ -225,6 +225,13 @@ class R2B2DryRunZeroWriteTests(unittest.TestCase):
             before, rev0, ks_before = _db_dump(store), store.account_rev(), _file_state(root / "ks.jsonl")
 
             sender.equity_usdt = "6500"
+            with self.assertRaisesRegex(odb.DemoBrokerError, "未確認終態"):
+                _run(root, broker, store, cfg, _market(now - timedelta(days=1), False), dry=True, now=now,
+                     trigger="manual")
+            self.assertEqual(_db_dump(store), before)
+            sender.orders_by_cl["sub_probe_1"] = {
+                "instId": BTC, "clOrdId": "sub_probe_1", "side": "buy", "state": "canceled", "accFillSz": "0",
+            }
             out = _run(root, broker, store, cfg, _market(now - timedelta(days=1), False), dry=True, now=now,
                        trigger="manual")
             self.assertTrue(out["dry_run"])

@@ -327,8 +327,9 @@ class B4PartialFillShortfallTests(unittest.TestCase):
                 ("mkrr2091", "post_only", "0", "0", "0", "CANCELED"),
                 ("chs091", "market", "1", "100", "0.01", "FILLED"),
             ):
-                store.register_order_intent(cid, BTC, "buy", kind, D("10"), ref_px=D("100" if cid.startswith("chs") else "99"))
-                store.record_order(OrderResult(cid, BTC, "buy", kind, D("10"), D(qty), D(px), D(fee), state))
+                requested = D(qty) if kind == "market" else D("10")  # Chase only the remaining unit.
+                store.register_order_intent(cid, BTC, "buy", kind, requested, ref_px=D("100" if cid.startswith("chs") else "99"))
+                store.record_order(OrderResult(cid, BTC, "buy", kind, requested, D(qty), D(px), D(fee), state))
             orders = store.get_history(limit=20)["orders"]
             metrics = guard.compute_implementation_shortfall(orders, {BTC: "100"}, today_taipei=guard._taipei_day(now), now_utc=now)
             self.assertFalse(metrics["passed"])
