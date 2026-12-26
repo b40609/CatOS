@@ -661,14 +661,18 @@ export const V2EquityCard = memo(function V2EquityCard() {
     ? Boolean(fig?.baselineKnown)
     : dayBaseline !== null && dayBaseline > 0;
 
-  // 組合帳戶只有單一帳戶級災難日損門檻（disaster_daily_loss_pct），沒有 Soft，缺值顯示「門檻未知」、絕不退回 10%
-  const { softLimitPct, hardLimitPct } = useMemo(() => {
+  // 組合帳戶支援雙日損線（軟線停新增 disaster_daily_loss_pct + 硬線全平 hard_daily_loss_pct），
+  // 缺 hard 時相容單線顯示；皆缺值顯示「門檻未知」，絕不退回假 10%
+  const { softLimitPct, hardLimitPct, hasDualPfLimits } = useMemo(() => {
     if (pf) {
-      const d = fig?.disasterPct;
-      return {
-        softLimitPct: null as number | null,
-        hardLimitPct: d !== null && d !== undefined && Number.isFinite(d) && d > 0 ? d : null,
-      };
+      const s = fig?.disasterPct;
+      const h = fig?.hardPct;
+      const sOk = s !== null && s !== undefined && Number.isFinite(s) && s > 0 ? s : null;
+      const hOk = h !== null && h !== undefined && Number.isFinite(h) && h > 0 ? h : null;
+      if (sOk !== null && hOk !== null) {
+        return { softLimitPct: sOk, hardLimitPct: hOk, hasDualPfLimits: true };
+      }
+      return { softLimitPct: null as number | null, hardLimitPct: hOk ?? sOk, hasDualPfLimits: false };
     }
     const limits = risk?.limits ?? killSwitch?.default_limits ?? null;
     const sRaw = limits?.soft_loss ? toPlotNumber(limits.soft_loss) : NaN;
@@ -677,8 +681,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
       Number.isFinite(sRaw) && sRaw > 0 ? (sRaw <= 1 ? sRaw * 100 : sRaw) : null;
     const hPct =
       Number.isFinite(hRaw) && hRaw > 0 ? (hRaw <= 1 ? hRaw * 100 : hRaw) : null;
-    return { softLimitPct: sPct, hardLimitPct: hPct };
-  }, [pf, fig?.disasterPct, risk?.limits, killSwitch?.default_limits]);
+    return { softLimitPct: sPct, hardLimitPct: hPct, hasDualPfLimits: false };
+  }, [pf, fig?.disasterPct, fig?.hardPct, risk?.limits, killSwitch?.default_limits]);
 
   // 時間軸與繪圖序列
   const times = useMemo(() => primaryCurve.map((p) => p.t), [primaryCurve]);
@@ -906,14 +910,15 @@ export const V2EquityCard = memo(function V2EquityCard() {
     }
 
     const rLines: Array<{ label: string; yVal: number; color: string; dashed?: boolean }> = [];
-    const hardLinePrefix = pf ? "災難" : "Hard";
+    const softLinePrefix = pf ? "停新增" : "Soft";
+    const hardLinePrefix = pf ? (hasDualPfLimits ? "全平" : "災難") : "Hard";
     if (flags.showRiskLines && !hiddenLayerIds.has("layer:risk") && !focusedInstance) {
       if (compareMode) {
         rLines.push({ label: "0%", yVal: 0, color: "rgba(244,236,220,0.28)", dashed: true });
         const minPrimary = allVals.length ? Math.min(...allVals) : 0;
         if (softLimitPct !== null && minPrimary <= -2.5) {
           rLines.push({
-            label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+            label: `${softLinePrefix} -${formatLimitPctClean(softLimitPct)}`,
             yVal: -softLimitPct,
             color: "#E0A84B",
             dashed: true,
@@ -948,7 +953,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
         if (dayBaseline && dayBaseline > 0) {
           if (softLimitPct !== null) {
             rLines.push({
-              label: `Soft -${formatLimitPctClean(softLimitPct)}`,
+              label: `${softLinePrefix} -${formatLimitPctClean(softLimitPct)}`,
               yVal: dayBaseline * (1 - softLimitPct / 100),
               color: "#E0A84B",
               dashed: true,
@@ -1014,6 +1019,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
     multiDay,
     masked,
     pf,
+    hasDualPfLimits,
     softLimitPct,
     hardLimitPct,
     plotH,
@@ -1424,8 +1430,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
   }, [baselineKnown, dayBaseline, hardLimitPct, headlineEquity, focusedInstance]);
 
   const showRiskProgressBar =
-    softLimitPct !== null ||
-    Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)) ||
+    (!pf && softLimitPct !== null) ||
+    Boolean(pf && (pfData?.kill_switch_engaged || pfData?.hard_latched || pfData?.disaster_latched)) ||
     (baselineKnown && dayPct !== null && dayPct < 0);
 
   // 統一 9 階連續高度引擎（0..8）：每降 1 階僅平緩收斂 ~45px 內容，零大斷崖空白；並以 useLayoutEffect 實測溢位逐階精準微調，零裁切
@@ -1478,7 +1484,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
 
   // 日損風控狀態語意色（系統安全／鎖定採固定 --ok / --bad，絕不隨台股紅漲綠跌反轉）
   const riskTone = useMemo(() => {
-    const isLocked = Boolean(pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched));
+    const isLocked = Boolean(pf && (pfData?.kill_switch_engaged || pfData?.hard_latched || pfData?.disaster_latched));
     if (isLocked || (lossUsedRatio !== null && lossUsedRatio >= 85)) {
       return { dot: "var(--bad)", text: "var(--bad)", bar: "var(--bad)" };
     }
@@ -1492,7 +1498,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
       return { dot: "var(--ok)", text: "var(--ok)", bar: "var(--ok)" };
     }
     return { dot: "var(--v2-dim)", text: "var(--v2-muted)", bar: "var(--v2-dim)" };
-  }, [pf, pfData?.kill_switch_engaged, pfData?.disaster_latched, lossUsedRatio, dayPct, hardLimitPct, baselineKnown]);
+  }, [pf, pfData?.kill_switch_engaged, pfData?.hard_latched, pfData?.disaster_latched, lossUsedRatio, dayPct, hardLimitPct, baselineKnown]);
 
   // X 軸金融整點刻度（依圖表寬度自適應 3–7 格，放大時自然展開更多時間標尺）
   const xTicks = useMemo(() => {
@@ -1924,6 +1930,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                   >
                     {pf && pfData?.kill_switch_engaged ? (
                       "Kill-Switch 鎖定"
+                    ) : pf && pfData?.hard_latched ? (
+                      "硬日損全平鎖定"
                     ) : pf && pfData?.disaster_latched ? (
                       "災難日損鎖定"
                     ) : hardLimitPct === null ? (
@@ -2009,6 +2017,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                     >
                       {pf && pfData?.kill_switch_engaged ? (
                         "Kill-Switch 已鎖定"
+                      ) : pf && pfData?.hard_latched ? (
+                        "硬日損全平已鎖定"
                       ) : pf && pfData?.disaster_latched ? (
                         "災難日損已鎖定"
                       ) : hardLimitPct === null ? (
@@ -2049,8 +2059,8 @@ export const V2EquityCard = memo(function V2EquityCard() {
                         </data>
                       ) : (
                         <>
-                          Soft <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> · Hard{" "}
-                          <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
+                          {pf ? "停新增" : "Soft"} <data className="v2-num">-{formatLimitPctClean(softLimitPct)}</data> ·{" "}
+                          {pf ? "全平" : "Hard"} <data className="v2-num">-{formatLimitPctClean(hardLimitPct)}</data>
                         </>
                       )
                     ) : (
@@ -2082,7 +2092,7 @@ export const V2EquityCard = memo(function V2EquityCard() {
                       className="h-full rounded-full transition-all duration-300"
                       style={{
                         width: `${
-                          pf && (pfData?.kill_switch_engaged || pfData?.disaster_latched)
+                          pf && (pfData?.kill_switch_engaged || pfData?.hard_latched || pfData?.disaster_latched)
                             ? 100
                             : lossUsedRatio !== null
                             ? Math.max(lossUsedRatio, dayPct !== null && dayPct < 0 ? 2 : 0)

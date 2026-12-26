@@ -111,8 +111,10 @@ export interface PortfolioFigures {
   dayPnl: number | null;
   dayPct: number | null;
   taipeiDay: string | null;
-  /** 帳戶級災難日損門檻（%），觸發後禁止新開倉並告警 */
+  /** 帳戶級日損軟線門檻（%），觸發後禁止新開倉並告警 */
   disasterPct: number | null;
+  /** 帳戶級日損硬線門檻（%），觸發後強制只減倉全平並鎖定 */
+  hardPct: number | null;
   fees: number | null;
   funding: number | null;
   ordersCount: number | null;
@@ -281,6 +283,7 @@ export function portfolioFigures(data: InstancesResponse): PortfolioFigures {
     dayPct,
     taipeiDay: data.taipei_day ?? null,
     disasterPct: num(data.disaster_daily_loss_pct),
+    hardPct: num(data.hard_daily_loss_pct),
     fees: num(data.fees_total_usdt),
     funding: num(data.funding_total_usdt),
     ordersCount: typeof data.orders_total_count === 'number' ? data.orders_total_count : null,

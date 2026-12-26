@@ -681,6 +681,44 @@ def accrue_marks(instances: dict[str, dict[str, Any]], marks: dict[str, Decimal]
             rec["pnl_curve"] = curve[-CURVE_MAX_POINTS:]
 
 
+def _apply_run_shares(
+    instances: dict[str, dict[str, Any]],
+    result: dict[str, Any],
+    marks: dict[str, Decimal],
+    owned_qty: dict[str, Decimal] | None = None,
+    lot_steps: dict[str, Decimal] | None = None,
+) -> None:
+    """Apply post-run share recalculation to instances without touching last_run / runs status records."""
+    vt = result.get("strategy_virtual_targets") or {}
+    executed = result.get("executed_orders") or []
+    eff_lots = lot_steps
+    if eff_lots is None and isinstance(result.get("lot_steps"), dict):
+        eff_lots = {k: _d(v) for k, v in result["lot_steps"].items() if _d(v) > ZERO}
+    with localcontext(ACCOUNTING_CTX):
+        open_insts = {o.get("inst_id") for o in _final_orders(executed) if o.get("state") in OPEN_ORDER_STATES}
+        new_shares = _shares_after_run(
+            instances, vt, marks, executed, owned_qty,
+            stressed=result.get("stress_scaled_factor") is not None,
+            lot_steps=eff_lots, skipped=result.get("skipped") or [],
+        )
+        for sid, rec in instances.items():
+            if not (rec.get("state") == "running" or rec.get("pending_run") or is_active(rec) or is_flattening(rec)):
+                continue
+            prev_insts = {k for k, v in (rec.get("last_qty") or {}).items() if _d(v) != ZERO}
+            if sid in new_shares:
+                legs = new_shares[sid]
+                rec["last_qty"] = {inst: str(q) for inst, q in legs.items()}
+                old_marks = rec.get("last_marks") or {}
+                rec["last_marks"] = {
+                    inst: (str(marks[inst]) if marks.get(inst, ZERO) > ZERO else old_marks[inst])
+                    for inst in legs if marks.get(inst, ZERO) > ZERO or old_marks.get(inst)
+                }
+            if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten":
+                rec["pending_run"] = bool(rec.get("last_qty")) or bool(prev_insts & open_insts)
+            elif rec.get("pending_run"):
+                rec["pending_run"] = False
+
+
 def record_run(
     instances: dict[str, dict[str, Any]],
     result: dict[str, Any],
@@ -727,46 +765,15 @@ def record_run(
     now = now_utc or _now_utc()
     ts = _iso(now)
     ok = bool(result.get("ok"))
-    vt = result.get("strategy_virtual_targets") or {}
     planned = result.get("planned_orders") or []
     executed = result.get("executed_orders") or []
-    eff_lots: dict[str, Decimal] | None = lot_steps
-    if eff_lots is None and isinstance(result.get("lot_steps"), dict):
-        eff_lots = {k: _d(v) for k, v in result["lot_steps"].items() if _d(v) > ZERO}
     with localcontext(ACCOUNTING_CTX):
-        open_insts = {o.get("inst_id") for o in _final_orders(executed) if o.get("state") in OPEN_ORDER_STATES}
         if ok:
-            new_shares = _shares_after_run(
-                instances,
-                vt,
-                marks,
-                executed,
-                owned_qty,
-                stressed=result.get("stress_scaled_factor") is not None,
-                lot_steps=eff_lots,
-                skipped=result.get("skipped") or [],
-            )
+            _apply_run_shares(instances, result, marks, owned_qty=owned_qty, lot_steps=lot_steps)
         for sid, rec in instances.items():
             touched = rec.get("state") == "running" or rec.get("pending_run") or is_active(rec) or is_flattening(rec)
             if not touched:
                 continue
-            if ok:
-                prev_insts = {k for k, v in (rec.get("last_qty") or {}).items() if _d(v) != ZERO}
-                if sid in new_shares:
-                    legs = new_shares[sid]
-                    rec["last_qty"] = {inst: str(q) for inst, q in legs.items()}
-                    old_marks = rec.get("last_marks") or {}
-                    new_marks: dict[str, str] = {}
-                    for inst in legs:
-                        if marks.get(inst, ZERO) > ZERO:
-                            new_marks[inst] = str(marks[inst])
-                        elif old_marks.get(inst):
-                            new_marks[inst] = old_marks[inst]
-                    rec["last_marks"] = new_marks
-                if rec.get("state") == "stopped" and rec.get("stop_mode") == "flatten":
-                    rec["pending_run"] = bool(rec.get("last_qty")) or bool(prev_insts & open_insts)
-                elif rec.get("pending_run"):
-                    rec["pending_run"] = False
             n_planned = sum(1 for p in planned if p.get("strategy_id") in (sid, "directional_3core"))
             rec["last_run"] = {
                 "ts": ts,
@@ -1135,6 +1142,7 @@ def apply_position_adjustments(
     instances: dict[str, dict[str, Any]],
     adjustments: list[dict[str, Any]],
     lot_steps: dict[str, Decimal] | None = None,
+    *, record_log: bool = True,
 ) -> list[str]:
     """P1-3 (2026-12-07): take a verified exchange-side reduction (ADL) out of the strategies' shares.
 
@@ -1202,9 +1210,10 @@ def apply_position_adjustments(
                     else:
                         last_qty[inst] = str(new)
                     rec["last_qty"] = last_qty
-                    log = list(rec.get("external_adjustments") or [])
-                    log.append({"bill_id": bid, "inst_id": inst, "side": side, "qty": str(cut)})
-                    rec["external_adjustments"] = log[-20:]
+                    if record_log:
+                        log = list(rec.get("external_adjustments") or [])
+                        log.append({"bill_id": bid, "inst_id": inst, "side": side, "qty": str(cut)})
+                        rec["external_adjustments"] = log[-20:]
             done.append(bid)
     return done
 
@@ -1351,7 +1360,27 @@ def rebalance_instances(
     if res.get("emergency_flatten") is not None:
         # ADL recorded by this run's preflight is split into the shares in the same write (R1 B7).
         _catch_up_recorded_adl()
-        clear_flattened_shares(instances, store.get_owned_positions_qty())
+        ef, owned_now = res["emergency_flatten"], store.get_owned_positions_qty()
+        if isinstance(ef, dict):
+            if res.get("executed_orders"):
+                marks = {k: _d(v) for k, v in (res.get("mark_prices") or {}).items()}
+                accrue_marks(instances, marks)
+                pre_owned = {k: _d(v) for k, v in (ef.get("owned_before_flatten") or {}).items()} if "owned_before_flatten" in ef else owned_now
+                _apply_run_shares(instances, res, marks, owned_qty=pre_owned)
+            flat_adjs = [
+                {"bill_id": str(o.get("cl_ord_id") or f"ef:{i}"), "inst_id": str(o.get("inst_id") or ""), "side": str(o.get("side") or "").lower(), "base_qty": str(_d(o.get("filled_qty")))}
+                for i, o in enumerate(_final_orders(ef.get("executed_orders") or [])) if _d(o.get("filled_qty")) > ZERO
+            ]
+            if flat_adjs:
+                lots = {k: _d(v) for k, v in (res.get("lot_steps") or {}).items() if _d(v) > ZERO}
+                for inst in {a["inst_id"] for a in flat_adjs if a["inst_id"] not in lots}:
+                    try:
+                        sp = broker.get_spec(inst)
+                        lots[inst] = sp.lot_sz * sp.ct_val if sp.inst_type == "SWAP" else sp.lot_sz
+                    except (DemoBrokerError, OSError, AttributeError):
+                        pass
+                apply_position_adjustments(instances, flat_adjs, lots, record_log=False)
+        clear_flattened_shares(instances, owned_now)
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         _save()
         return res

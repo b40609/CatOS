@@ -145,6 +145,7 @@ export interface InstancesResponse {
   alloc_used_pct: string;
   kill_switch_engaged: boolean;
   disaster_latched: boolean;
+  hard_latched?: boolean;
   day_baseline_usdt: string;
   /** 2026-12-04：今天的基準是否真的已寫入；false 時 day_baseline_usdt 只是目前權益，不能當基準 */
   day_baseline_known?: boolean;
