@@ -62,6 +62,14 @@ test('沒有帳戶快照時權益、槓桿、基準都是 null，不拿目前權
   assert.equal(mod.fmtUsdt(fig.equity), null);
 });
 
+test('沒有 OKX 帳戶快照時同時給出免金鑰試跑路徑，分清 OKX 按鈕', async () => {
+  const mod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
+  const item = mod.portfolioActionItems(emptyPortfolio()).find((a) => a.id === 'pf-account-missing');
+  assert.match(item.fact, /虛擬.*管理本機模擬 Bot/);
+  assert.equal(item.routeLabel, '前往 OKX 模擬盤');
+  assert.equal(item.route, '/demo-bot');
+});
+
 test('基準只在 day_baseline_known 時使用，日損與槓桿從帳戶快照算', async () => {
   const mod = await server.ssrLoadModule('/src/lib/portfolio-dashboard.ts');
   const account = {

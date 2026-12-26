@@ -134,10 +134,7 @@ def resolve_data_dir(root: Path, data_dir: Path | None) -> Path:
         return data_dir
     if os.environ.get("CATOS_LITE_DATA_DIR"):
         return Path(os.environ["CATOS_LITE_DATA_DIR"])
-    if (root / "data" / "okx" / "btcdom-research").is_dir():
-        return root / "data" / "okx" / "btcdom-research"
-    if (root.parent / "CatOS" / "data" / "okx" / "btcdom-research").is_dir():
-        return root.parent / "CatOS" / "data" / "okx" / "btcdom-research"
+    # A missing archive means this installation needs the sample, even beside another CatOS.
     return root / "data" / "okx" / "btcdom-research"
 
 

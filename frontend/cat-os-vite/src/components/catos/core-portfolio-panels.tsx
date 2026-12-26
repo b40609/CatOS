@@ -1690,7 +1690,7 @@ export function CorePortfolioPaperReconcilePanel() {
         <div className="flex items-center gap-2">
           <Layers className="size-4 text-primary" />
           <span className="text-xs font-semibold text-foreground">
-            開箱四大策略 · 免金鑰 Paper 虛擬拆帳與合併實倉對帳
+            四大策略 · 本機 Paper 對帳（免金鑰）
           </span>
           <span
             className={cn(
@@ -1724,7 +1724,7 @@ export function CorePortfolioPaperReconcilePanel() {
       <div className="overflow-x-auto p-3">
         {tr.reconcile_rows.length === 0 ? (
           <p className="py-4 text-center text-xs text-muted-foreground font-mono">
-            目前 Paper 帳戶為全現金初始態，點右上「推進 1 日調倉」即可檢視四策略合併對帳明細
+            按「推進 1 日調倉」手動模擬一天，與上方 Bot 分開記錄。缺少完整行情時會用內建樣本，請先到「設定中心」確認資料來源。
           </p>
         ) : (
           <table className="w-full text-left text-xs font-mono">

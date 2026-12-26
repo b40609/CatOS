@@ -86,6 +86,22 @@ def _install_dist(site_packages: Path, name: str, version: str) -> None:
 
 
 class Fix1NoHardcodedMaintainerPathsTests(unittest.TestCase):
+    def test_portfolio_archive_never_borrows_a_sibling_checkout(self):
+        from catos_lite.portfolio_runtime import resolve_data_dir
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+            os.environ.pop("CATOS_LITE_DATA_DIR", None)
+            root = Path(tmp) / "新手 試裝"
+            root.mkdir()
+            archive = Path("data/okx/btcdom-research")
+            sibling = _write_archive(root.parent / "CatOS" / archive)
+            self.assertEqual(resolve_data_dir(root, None), root / archive)
+            own = _write_archive(root / archive)
+            self.assertEqual(resolve_data_dir(root, None), own)
+            os.environ["CATOS_LITE_DATA_DIR"] = str(sibling)
+            self.assertEqual(resolve_data_dir(root, None), sibling)
+            self.assertEqual(resolve_data_dir(root, own), own)
+
     def test_v2_strategies_has_no_fallback_main_archive_constant(self):
         self.assertFalse(hasattr(v2_strategies, "FALLBACK_MAIN_ARCHIVE"))
         source = (REPO / "catos" / "v2_strategies.py").read_text(encoding="utf-8")
@@ -208,6 +224,40 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
         self.assertEqual(res.returncode, 1, msg=res.stdout + res.stderr)
         self.assertIn("in use by another program", res.stdout + res.stderr)
         self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created when port is occupied")
+
+    def test_concurrent_setup_in_same_checkout_exits_1_without_creating_venv(self):
+        import ctypes
+        import hashlib
+
+        # Mirror scripts/start.ps1's canonical path + Local\CatOS-Start-<sha256[:32]> lock name.
+        raw_path = str(self.fake_repo.resolve())
+        buf = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetLongPathNameW(raw_path, buf, len(buf))
+        canonical = (buf.value if length else raw_path).rstrip("\\/").lower()
+        lock_name = "Local\\CatOS-Start-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.ReleaseMutex.argtypes = [ctypes.c_void_p]
+        kernel32.ReleaseMutex.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+
+        handle = kernel32.CreateMutexW(None, True, lock_name)
+        self.assertTrue(handle, f"CreateMutexW failed: {ctypes.get_last_error()}")
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.bind(("127.0.0.1", 0))
+                free_port = sock.getsockname()[1]
+            res = self._run_start_ps1(free_port)
+        finally:
+            kernel32.ReleaseMutex(handle)
+            kernel32.CloseHandle(handle)
+        self.assertEqual(res.returncode, 1, msg=res.stdout + res.stderr)
+        output = re.sub(r"\s+", "", res.stdout + res.stderr)
+        self.assertIn("alreadysettinguporstartinginanotherwindow", output)
+        self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created while another setup holds the lock")
 
 
 class Fix2UnicodeCheckoutTests(Fix2StartPs1EarlyPortCheckTests):

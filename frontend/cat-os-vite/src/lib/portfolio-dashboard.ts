@@ -574,10 +574,10 @@ export function portfolioActionItems(data: InstancesResponse, nowMs = Date.now()
       title: '還沒讀到 OKX 模擬盤帳戶',
       symbol: 'OKX 模擬盤',
       brief: '權益、持倉與保證金都顯示「未取得」',
-      fact: '這個資料根還沒有帳戶快照；啟用策略或到模擬盤頁按「更新帳戶」後才會有數字',
+      fact: '沒有金鑰？切到上方「虛擬」，按「管理本機模擬 Bot」即可試跑。有 OKX 模擬盤金鑰可到模擬盤頁按「更新帳戶」。',
       metrics: [],
       route: '/demo-bot',
-      routeLabel: '前往模擬盤',
+      routeLabel: '前往 OKX 模擬盤',
     });
   }
 
