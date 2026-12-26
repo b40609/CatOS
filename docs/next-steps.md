@@ -1,5 +1,7 @@
 # 下一步
 
+- **2026-12-26 Paper 日損全平（草稿，待獨立驗收）**：軟線觸發即全平並停到台北換日，殘倉會擋下恢復並回報明細。操作與限制見 [停損說明](stoploss-known-issues.md)。`tests/test_paper_stoploss.py` 驗證 1,000 組觸線與 100 組缺價，`frontend/cat-os-vite/tests/paper_stoploss_test.mjs` 實際點擊全平確認。未變更 Demo；未觸線時手動暫停新增的反手問題仍待處理。
+
 更新：2026-12-23。2026-11-17 前的完整沿革（研究線、工作包 A～F、v1 驗收、repo 重建、兩台機器分工）在 `docs/archive/next-steps-20261117.md`，本頁只寫現況。
 
 - **2026-12-23 朋友試裝前的必修項目（分支 `t3/friend-trial-must-fix`，草稿 PR；未合併、未部署、待獨立驗收）**：

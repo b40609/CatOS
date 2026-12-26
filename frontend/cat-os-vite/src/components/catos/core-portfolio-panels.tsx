@@ -123,6 +123,7 @@ export function CorePortfolioOverviewBand() {
     try {
       const res = await corePortfolioApi.paperStep(days);
       setOv(res.overview);
+      if (res.step.message) return toast.warning(String(res.step.message));
       toast.success(`預設組合已推進 ${days} 日並完成實倉對帳`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "推進調倉失敗");
@@ -1670,8 +1671,9 @@ export function CorePortfolioPaperReconcilePanel() {
   const handleStep = async (days: number) => {
     setBusy(true);
     try {
-      await corePortfolioApi.paperStep(days);
+      const res = await corePortfolioApi.paperStep(days);
       await load();
+      if (res.step.message) return toast.warning(String(res.step.message));
       toast.success(`Paper 組合已推進 ${days} 日並完成單一寫入者對帳`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "推進失敗");
@@ -1832,8 +1834,13 @@ export function CorePortfolioRiskActionsPanel() {
       setTr(res.trading);
       setFlattenOpen(false);
       setFlattenConfirm("");
+      if (res.action.ok !== true) {
+        const left = Object.entries(res.action.remaining_positions ?? {}).map(([id, qty]) => `${id} ${qty}`);
+        return toast.error(`全平失敗，剩餘部位 ${left.join("、")}`);
+      }
       toast.success("已完成 Paper 組合全平清倉（先平永續再賣現貨）");
     } catch (err) {
+      await load();
       toast.error(err instanceof Error ? err.message : "全平失敗");
     } finally {
       setBusy(false);
