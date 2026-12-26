@@ -15,8 +15,10 @@ import hashlib
 import json
 import threading
 from contextlib import asynccontextmanager
+import csv
 from datetime import UTC, datetime
 from decimal import Decimal
+import itertools
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -53,9 +55,11 @@ from .health_monitor import (
     clear_health_red_latch,
 )
 from .tail_guard import ALT_SHORT_ENTRIES_KV, TAIL_GUARD_STATUS_KV
-from .ledger import MarketSeriesStore
+from .ledger import DAY_MS, MarketSeriesStore
 from . import okx_demo_broker as _odb
 from .okx_demo_broker import (
+    MAX_SIGNAL_LOOKBACK_DAYS,
+    MIN_CONTIGUOUS_SIGNAL_DAYS,
     DemoBrokerError,
     HttpSender,
     flatten_demo_account,
@@ -91,37 +95,63 @@ _FETCH_MARKET_CMD = (
 )
 
 
-def _market_activation_error(market_store: MarketSeriesStore, snap: dict[str, Any]) -> str | None:
+def _csv_full_days(path: Path) -> set[int]:
+    slots: dict[int, set[int]] = {}
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                ms = int(row["open_time_ms"])
+                slots.setdefault((ms // DAY_MS) * DAY_MS, set()).add(ms)
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    return {d for d, pts in slots.items() if len(pts) >= 6}
+
+
+def _archive_problems(market_store: MarketSeriesStore) -> list[str]:
+    common = market_store.common_days
+    if len(common) < MIN_CONTIGUOUS_SIGNAL_DAYS:
+        return [f"共同交易日不足 {MIN_CONTIGUOUS_SIGNAL_DAYS} 天"]
+    window = common[-min(len(common), MAX_SIGNAL_LOOKBACK_DAYS):]
+    if any(b - a != DAY_MS for a, b in itertools.pairwise(window)):
+        return ["共同交易日存在缺日"]
+    root, problems, last_days = market_store.data_dir, [], {}
+    for sym in (*ALL_10_SWAPS, *(f"{c}-USDT" for c in CARRY_3_COINS)):
+        cpath = (root / sym / "candles_4h.csv") if root is not None else None
+        if cpath is not None and cpath.is_file():
+            days = _csv_full_days(cpath)
+        elif sym.endswith("-SWAP"):
+            days = {b.open_time_ms for b in (market_store.daily_bars.get(sym) or [])}
+        else:
+            days = set((market_store.spot_closes.get(sym) or {}).keys())
+        if len(days) < MIN_CONTIGUOUS_SIGNAL_DAYS or not all(d in days for d in window):
+            problems.append(f"{sym} K 線不完整")
+        else:
+            last_days[sym] = max(days)
+        if sym.endswith("-SWAP") and not all(d in (market_store.daily_funding_by_coin.get(sym.split("-")[0]) or {}) for d in window):
+            problems.append(f"{sym} 資金費不完整")
+    if last_days:
+        latest = max(last_days.values())
+        lagged = [s for s, d in last_days.items() if d != latest]
+        if lagged:
+            problems.append(f"{'、'.join(lagged[:3])} 最後交易日不一致")
+        elif latest != window[-1]:
+            problems.append("各標的最後交易日與共同交易日不一致")
+    return problems
+
+
+def _market_activation_error(market_store: MarketSeriesStore, snap: dict[str, Any] | None = None) -> str | None:
     """Reject strategy activation when local OKX archive is missing or incomplete."""
+    snap = snap if snap is not None else market_store.snapshot_at(len(market_store.common_days) - 1)
     fresh_ok, reason = _odb.check_market_signal_freshness(snap, max_stale_days=10**9)
     src = str(snap.get("source", ""))
     if not fresh_ok:
-        if src != "okx_local_archive":
-            return (
-                "缺少完整的 OKX 真實歷史行情（目前為範例資料），無法啟用策略。"
-                f"請先在專案資料夾執行：{_FETCH_MARKET_CMD}；下載完成後重新啟動 CatOS 再啟用。"
-            )
-        return (
-            f"本機 OKX 歷史行情不完整（{reason}），無法啟用策略。"
-            f"請補抓歷史行情：{_FETCH_MARKET_CMD}；完成後重新啟動 CatOS 再啟用。"
-        )
+        prefix = "缺少完整的 OKX 真實歷史行情（目前為範例資料）" if src != "okx_local_archive" else f"本機 OKX 歷史行情不完整（{reason}）"
+        return f"{prefix}，無法啟用策略。請先在專案資料夾執行：{_FETCH_MARKET_CMD}；下載完成後重新啟動 CatOS 再啟用。"
     if src == "okx_local_archive":
-        missing: list[str] = []
-        for sym in ALL_10_SWAPS:
-            if len(market_store.daily_bars.get(sym) or []) < 380:
-                missing.append(f"{sym} K 線")
-            elif not (market_store.daily_funding_by_coin.get(sym.split("-")[0]) or {}):
-                missing.append(f"{sym} 資金費")
-        for coin in CARRY_3_COINS:
-            sp = f"{coin}-USDT"
-            if not (market_store.spot_closes.get(sp) or {}):
-                missing.append(f"{sp} 現貨 K 線")
-        if missing:
-            head = "、".join(missing[:4]) + ("…" if len(missing) > 4 else "")
-            return (
-                f"本機 OKX 歷史行情不完整（缺少 {head}），無法啟用策略。"
-                f"請補抓歷史行情：{_FETCH_MARKET_CMD}；完成後重新啟動 CatOS 再啟用。"
-            )
+        problems = _archive_problems(market_store)
+        if problems:
+            head = "、".join(problems[:4]) + ("…" if len(problems) > 4 else "")
+            return f"本機 OKX 歷史行情不完整（{head}），無法啟用策略。請補抓歷史行情：{_FETCH_MARKET_CMD}；完成後重新啟動 CatOS 再啟用。"
     return None
 
 DEMO_48H_CHECKLIST: list[dict[str, Any]] = [
@@ -1048,12 +1078,8 @@ def mount_portfolio_routes(
             errors.append(market_err)
         stale_reason = None if market_err else stale_signal_reason(store.kv_get(XSMOM_KV), snap)
         spot_missing = sid == "carry_3_spot_swap" and spot_permission_missing(store)
-        can_enable = not errors and not spot_missing
-        if market_err:
-            legs_out: list[dict[str, str]] = []
-            gross_out: str | None = None
-            est_margin_out: str | None = None
-        else:
+        legs_out, gross_out, est_margin_out = [], None, None
+        if not market_err:
             legs, _ = single_strategy_targets(
                 cfg, snap, equity_usdt=equity, sid=sid, alloc_pct=alloc, multiplier=mult,
                 # read-only: the saved 7-tranche book is fed in, nothing is written back
@@ -1081,7 +1107,7 @@ def mount_portfolio_routes(
             "signal_as_of_utc": None if market_err else snap.get("as_of_utc"),
             "data_source": snap.get("source"),
             "data_source_label": market_store.source_label,
-            "can_enable": can_enable,
+            "can_enable": not errors and not spot_missing,
             # R1 B6: the snapshot is older than the bar XSMOM already traded on; a real run refuses to send.
             "stale_market_snapshot": stale_reason is not None,
             "stale_reason": stale_reason,
@@ -1106,10 +1132,7 @@ def mount_portfolio_routes(
             alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
             mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
             errors = validate_params(instances, sid, alloc, mult)
-            market_store = c["market_store"]
-            snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-            market_err = _market_activation_error(market_store, snap)
-            if market_err:
+            if market_err := _market_activation_error(c["market_store"]):
                 errors.append(market_err)
             if sid == "carry_3_spot_swap" and spot_permission_missing(store):
                 errors.append("模擬盤金鑰沒有現貨交易權限（OKX 50124），收租會只剩空單腿；先到 OKX 開現貨權限再啟用。")
@@ -1169,10 +1192,7 @@ def mount_portfolio_routes(
             rec = _instance_or_404(instances, sid)
             if rec.get("state") != "paused":
                 raise HTTPException(status_code=409, detail="只有已暫停的策略可以繼續。")
-            market_store = c["market_store"]
-            snap = market_store.snapshot_at(len(market_store.common_days) - 1)
-            market_err = _market_activation_error(market_store, snap)
-            if market_err:
+            if market_err := _market_activation_error(c["market_store"]):
                 raise HTTPException(status_code=422, detail=market_err)
             rec["state"] = "running"
             rec["pending_run"] = True

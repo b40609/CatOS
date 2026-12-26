@@ -17,7 +17,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from catos_lite.api import create_lite_app
+from catos_lite.api import _market_activation_error, create_lite_app
 from catos_lite.config import PRESET_PROFILES, LitePortfolioConfig
 from catos_lite.demo_instances import RUN_REQUEST_KV, load_instances, save_instances
 from catos_lite.ledger import DAY_MS, MarketSeriesStore
@@ -39,15 +39,29 @@ def _write_fake_creds(path: Path) -> Path:
     return path
 
 
-def _build_complete_archive(root: Path, *, days: int = 390, end_day_utc: datetime | None = None) -> Path:
+def _build_complete_archive(
+    root: Path,
+    *,
+    days: int = 390,
+    end_day_utc: datetime | None = None,
+    funding_ms_jitter: int = 0,
+    bnb_funding_skip_head_days: int = 0,
+) -> Path:
     """Write a deterministic local OKX archive matching MarketSeriesStore + selfhost_doctor."""
     synth = MarketSeriesStore(data_dir=Path("__nonexistent_synth__"))
     end_dt = end_day_utc or (datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1))
     end_ms = int(end_dt.timestamp() * 1000)
     start_ms = end_ms - (days - 1) * DAY_MS
 
+    def _bars_for(sym: str) -> list:
+        src = synth.daily_bars[sym]
+        if days <= len(src):
+            return src[-days:]
+        pad = [src[0]] * (days - len(src))
+        return pad + src
+
     for sym in ALL_10_SWAPS:
-        bars = synth.daily_bars[sym][-days:]
+        bars = _bars_for(sym)
         coin = sym.split("-")[0]
         fmap = synth.daily_funding_by_coin[coin]
         sdir = root / sym
@@ -63,17 +77,22 @@ def _build_complete_archive(root: Path, *, days: int = 390, end_day_utc: datetim
                     hi = max(bar.high, o, c)
                     lo = min(bar.low, o, c)
                     w.writerow([day_ms + slot * H4_MS, str(o), str(hi), str(lo), str(c), "100"])
+        skip_head = bnb_funding_skip_head_days if sym == "BNB-USDT-SWAP" else 0
         with (sdir / "funding_full.csv").open("w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["funding_time_ms", "funding_rate"])
             for i, bar in enumerate(bars):
+                if i < skip_head:
+                    continue
                 day_ms = start_ms + i * DAY_MS
                 rate = fmap.get(bar.open_time_ms, D("0.0001"))
-                w.writerow([day_ms, str(rate)])
+                for h_off in (0, 8 * 3_600_000, 16 * 3_600_000):
+                    ts = day_ms + h_off + (funding_ms_jitter if h_off == 8 * 3_600_000 else 0)
+                    w.writerow([ts, str(rate)])
 
     for coin in CARRY_3_COINS:
         sp = f"{coin}-USDT"
-        bars = synth.daily_bars[f"{coin}-USDT-SWAP"][-days:]
+        bars = _bars_for(f"{coin}-USDT-SWAP")
         sdir = root / sp
         sdir.mkdir(parents=True, exist_ok=True)
         with (sdir / "candles_4h.csv").open("w", encoding="utf-8", newline="") as fh:
@@ -287,45 +306,162 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
                         os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = prev_mode
 
     def test_partial_download_archive_blocks_activation(self):
-        cases = ("only_btc_and_3_spots", "missing_xrp_funding", "missing_doge_spot")
+        cases = (
+            "only_btc_and_3_spots",
+            "missing_xrp_funding",
+            "missing_doge_spot",
+            "link_spot_one_row",
+            "link_spot_lag_1d",
+            "btc_funding_one_row",
+            "eth_swap_lag_15d",
+        )
         for case in cases:
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as td_str:
-                td = Path(td_str)
-                archive = _build_complete_archive(td / "archive")
-                if case == "only_btc_and_3_spots":
-                    for sym in ALL_10_SWAPS:
-                        if sym != "BTC-USDT-SWAP":
-                            shutil.rmtree(archive / sym)
-                elif case == "missing_xrp_funding":
-                    (archive / "XRP-USDT-SWAP" / "funding_full.csv").unlink()
-                elif case == "missing_doge_spot":
-                    (archive / "DOGE-USDT" / "candles_4h.csv").unlink()
+            for sched_mode in ("off", "external"):
+                with self.subTest(case=case, scheduler_mode=sched_mode), tempfile.TemporaryDirectory() as td_str:
+                    td = Path(td_str)
+                    archive = _build_complete_archive(td / "archive")
+                    if case == "only_btc_and_3_spots":
+                        for sym in ALL_10_SWAPS:
+                            if sym != "BTC-USDT-SWAP":
+                                shutil.rmtree(archive / sym)
+                    elif case == "missing_xrp_funding":
+                        (archive / "XRP-USDT-SWAP" / "funding_full.csv").unlink()
+                    elif case == "missing_doge_spot":
+                        (archive / "DOGE-USDT" / "candles_4h.csv").unlink()
+                    elif case == "link_spot_one_row":
+                        p = archive / "LINK-USDT" / "candles_4h.csv"
+                        lines = p.read_text(encoding="utf-8").splitlines()
+                        p.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+                    elif case == "link_spot_lag_1d":
+                        p = archive / "LINK-USDT" / "candles_4h.csv"
+                        lines = p.read_text(encoding="utf-8").splitlines()
+                        p.write_text("\n".join(lines[:-6]) + "\n", encoding="utf-8")
+                    elif case == "btc_funding_one_row":
+                        p = archive / "BTC-USDT-SWAP" / "funding_full.csv"
+                        lines = p.read_text(encoding="utf-8").splitlines()
+                        p.write_text("\n".join(lines[:2]) + "\n", encoding="utf-8")
+                    elif case == "eth_swap_lag_15d":
+                        p = archive / "ETH-USDT-SWAP" / "candles_4h.csv"
+                        lines = p.read_text(encoding="utf-8").splitlines()
+                        p.write_text("\n".join(lines[: -15 * 6]) + "\n", encoding="utf-8")
 
-                sender = FakeOkxDemoSender(equity_usdt="10000")
-                _app, client = _make_app(td, data_dir=archive, sender=sender)
+                    prev_mode = os.environ.get("CATOS_PORTFOLIO_SCHEDULER_MODE")
+                    os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = sched_mode
+                    try:
+                        sender = FakeOkxDemoSender(equity_usdt="10000")
+                        _app, client = _make_app(td, data_dir=archive, sender=sender)
+                        sid = "carry_3_spot_swap" if case == "link_spot_lag_1d" else "core_tsmom_1d"
 
-                prev = client.post(
-                    "/api/portfolio/instances/core_tsmom_1d/preview",
-                    json={"alloc_pct": "30", "multiplier": "1"},
-                )
-                self.assertEqual(prev.status_code, 200, prev.text)
-                pj = prev.json()
-                self.assertFalse(pj["can_enable"], pj)
-                self.assertEqual(pj["legs"], [])
-                self.assertIsNone(pj["gross_usdt"])
-                self.assertIsNone(pj["est_margin_usdt"])
-                self.assertTrue(pj["errors"])
-                self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
+                        prev = client.post(
+                            f"/api/portfolio/instances/{sid}/preview",
+                            json={"alloc_pct": "20", "multiplier": "1"},
+                        )
+                        self.assertEqual(prev.status_code, 200, prev.text)
+                        pj = prev.json()
+                        self.assertFalse(pj["can_enable"], pj)
+                        self.assertEqual(pj["legs"], [])
+                        self.assertIsNone(pj["gross_usdt"])
+                        self.assertIsNone(pj["est_margin_usdt"])
+                        self.assertTrue(pj["errors"])
+                        self.assertIn("fetch_okx_multi_research.py", pj["errors"][0])
 
-                start = client.post(
-                    "/api/portfolio/instances/core_tsmom_1d/start",
-                    json={"alloc_pct": "30", "multiplier": "1"},
-                )
-                self.assertEqual(start.status_code, 422, start.text)
-                self.assertEqual(len(sender.requests), 0)
-                detail = client.get("/api/portfolio/instances/core_tsmom_1d").json()["instance"]
-                self.assertEqual(detail["state"], "stopped")
-                self.assertFalse(detail["pending_run"])
+                        start = client.post(
+                            f"/api/portfolio/instances/{sid}/start",
+                            json={"alloc_pct": "20", "multiplier": "1"},
+                        )
+                        self.assertEqual(start.status_code, 422, start.text)
+                        self.assertEqual(len(sender.requests), 0)
+                        detail = client.get(f"/api/portfolio/instances/{sid}").json()["instance"]
+                        self.assertEqual(detail["state"], "stopped")
+                        self.assertFalse(detail["pending_run"])
+
+                        store = DemoExecutionStore(td / "work")
+                        self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                        instances = load_instances(store, LitePortfolioConfig())
+                        instances[sid]["state"] = "paused"
+                        instances[sid]["pending_run"] = False
+                        save_instances(store, instances)
+                        resume = client.post(f"/api/portfolio/instances/{sid}/resume")
+                        self.assertEqual(resume.status_code, 422, resume.text)
+                        self.assertEqual(len(sender.requests), 0)
+                        self.assertIsNone(store.kv_get(RUN_REQUEST_KV))
+                    finally:
+                        if prev_mode is None:
+                            os.environ.pop("CATOS_PORTFOLIO_SCHEDULER_MODE", None)
+                        else:
+                            os.environ["CATOS_PORTFOLIO_SCHEDULER_MODE"] = prev_mode
+
+    def test_archive_all_lagged_3_days_with_jitter_and_bnb_listing_still_allows_activation(self):
+        """When all 13 files lag together by 3 days (plus ms funding jitter & early BNB listing gap),
+        activation gate must pass so normal online backfill + freshness rules handle it."""
+        with tempfile.TemporaryDirectory() as td_str, mock.patch("time.sleep", return_value=None):
+            td = Path(td_str)
+            lagged_end = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=4)
+            archive = _build_complete_archive(
+                td / "archive",
+                days=520,
+                end_day_utc=lagged_end,
+                funding_ms_jitter=17,
+                bnb_funding_skip_head_days=7,
+            )
+            sender = FakeOkxDemoSender(equity_usdt="10000")
+            _app, client = _make_app(td, data_dir=archive, sender=sender)
+
+            prev = client.post(
+                "/api/portfolio/instances/donchian_ens_9/preview",
+                json={"alloc_pct": "30", "multiplier": "1"},
+            )
+            self.assertEqual(prev.status_code, 200, prev.text)
+            pj = prev.json()
+            self.assertTrue(pj["can_enable"], pj)
+            self.assertEqual(pj["errors"], [])
+            self.assertIsNotNone(pj["gross_usdt"])
+            self.assertIsNotNone(pj["est_margin_usdt"])
+
+            # /start is NOT blocked with 422 by the newcomer gate; it hands off to normal broker flow.
+            start = client.post(
+                "/api/portfolio/instances/donchian_ens_9/start",
+                json={"alloc_pct": "30", "multiplier": "1"},
+            )
+            self.assertNotEqual(start.status_code, 422, start.text)
+            self.assertGreater(len(sender.requests), 0)
+
+    def test_real_local_okx_archive_allows_activation_readonly(self):
+        """Read-only check against the machine's real OKX archive (skipped if absent, e.g. CI)."""
+        candidates = [
+            REPO_ROOT / "data" / "okx" / "btcdom-research",
+            Path(r"C:\dev\CatOS\data\okx\btcdom-research"),
+        ]
+        real_dir = next((p for p in candidates if (p / "BTC-USDT-SWAP" / "candles_4h.csv").is_file()), None)
+        if real_dir is None:
+            self.skipTest("local real OKX archive not present on this host")
+        store = MarketSeriesStore(data_dir=real_dir)
+        self.assertEqual(store.source, "okx_local_archive")
+        snap = store.snapshot_at(len(store.common_days) - 1)
+        self.assertIsNone(_market_activation_error(store, snap))
+
+        with tempfile.TemporaryDirectory() as td_str, mock.patch("time.sleep", return_value=None):
+            td = Path(td_str)
+            sender = FakeOkxDemoSender(equity_usdt="10000")
+            _app, client = _make_app(td, data_dir=real_dir, sender=sender)
+            prev = client.post(
+                "/api/portfolio/instances/core_tsmom_1d/preview",
+                json={"alloc_pct": "20", "multiplier": "1"},
+            )
+            self.assertEqual(prev.status_code, 200, prev.text)
+            pj = prev.json()
+            self.assertTrue(pj["can_enable"], pj)
+            self.assertEqual(pj["errors"], [])
+            self.assertIsNotNone(pj["gross_usdt"])
+            start = client.post(
+                "/api/portfolio/instances/core_tsmom_1d/start",
+                json={"alloc_pct": "20", "multiplier": "1"},
+            )
+            self.assertEqual(start.status_code, 200, start.text)
+            self.assertGreater(len(sender.requests), 0)
+            age_days = (datetime.now(UTC).date() - datetime.strptime(str(snap["as_of_utc"])[:10], "%Y-%m-%d").date()).days
+            if age_days <= 2:
+                self.assertTrue(start.json()["ok"], start.text)
 
     def test_running_strategy_can_still_stop_and_flatten_when_market_interrupted(self):
         with tempfile.TemporaryDirectory() as td_str, mock.patch("time.sleep", return_value=None):
@@ -486,6 +622,11 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
 
         self.assertIn("重新啟動 CatOS", known)
         self.assertIn("Paper", known)
+        self.assertIn("硬停損無法觸發", known)
+        self.assertIn("OKX 網頁", known)
+        self.assertIn("永續與現貨", known)
+        self.assertIn("本金數字按鈕", known)
+        self.assertIn("先備份", known)
         self.assertIn("SECURITY.md", issue_tpl)
         self.assertIn("金鑰", issue_tpl)
 
