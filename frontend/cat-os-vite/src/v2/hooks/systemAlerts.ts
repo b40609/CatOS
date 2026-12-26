@@ -51,6 +51,18 @@ export function buildSystemAlerts(
     });
   }
 
+  if (st.instances?.hard_latched) {
+    items.push({
+      id: "portfolio-hard-latch",
+      severity: "critical",
+      source: "四大策略組合",
+      title: "硬日損全平線已鎖定",
+      detail: `當日回撤達硬線門檻（-${st.instances.hard_daily_loss_pct ?? "—"}%），已啟動只減倉全平並鎖定，須人工解除。`,
+      actionLabel: "前往風控頁檢視",
+      actionRoute: "/risk",
+    });
+  }
+
   if (st.instances?.disaster_latched) {
     items.push({
       id: "portfolio-disaster-latch",

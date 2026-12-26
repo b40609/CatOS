@@ -151,6 +151,8 @@ export interface InstancesResponse {
   taipei_day?: string | null;
   day_dd_pct?: string | null;
   disaster_daily_loss_pct?: string;
+  hard_daily_loss_pct?: string;
+  hard_latched?: boolean;
   fees_total_usdt?: string;
   orders_total_count?: number;
   contract_leverage: string;

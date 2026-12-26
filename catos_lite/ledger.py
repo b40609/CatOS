@@ -242,6 +242,22 @@ class MarketSeriesStore:
         }
 
 
+def _soft_latch_round_violations(before_ex: dict[str, Decimal], after_ex: dict[str, Decimal]) -> list[str]:
+    """Return offending symbols if a round opens, crosses zero, expands any net position, or widens uncovered SWAP short."""
+    bad: set[str] = set()
+    all_syms = set(before_ex) | set(after_ex)
+    for iid in all_syms:
+        b, a = before_ex.get(iid, ZERO), after_ex.get(iid, ZERO)
+        if (b == ZERO and a != ZERO) or (b > ZERO and a < ZERO) or (b < ZERO and a > ZERO) or abs(a) > abs(b):
+            bad.add(iid)
+    coins = {k[:-5] if k.endswith("-USDT") else k[:-10] for k in all_syms if k.endswith(("-USDT", "-USDT-SWAP"))}
+    for c in coins:
+        sp, sw = f"{c}-USDT", f"{c}-USDT-SWAP"
+        if max(ZERO, -after_ex.get(sw, ZERO) - max(ZERO, after_ex.get(sp, ZERO))) > max(ZERO, -before_ex.get(sw, ZERO) - max(ZERO, before_ex.get(sp, ZERO))):
+            bad.add(sp)
+    return sorted(bad)
+
+
 class LitePaperEngine:
     """Persistent SQLite WAL single-account cross/isolated Paper engine with exact virtual/exchange reconciliation."""
 
@@ -682,7 +698,7 @@ class LitePaperEngine:
                     cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
                     tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
                     dq = _quant(tgt_vq - cur_vq)
-                    if abs(dq) * px >= D("0.05"):
+                    if (reason == "kill_flatten" and dq != ZERO) or abs(dq) * px >= D("0.05"):
                         per_strat_dq[sid] = dq
                         tgt_ex_qty += tgt_vq
                     else:
@@ -713,23 +729,35 @@ class LitePaperEngine:
                     continue
 
                 is_reduce_net = abs(tgt_ex_qty) < abs(cur_ex_qty) or (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
-                is_increase_net = abs(tgt_ex_qty) > abs(cur_ex_qty)
-                if block_increase and is_increase_net:
-                    reduced_dqs = {}
-                    for sid, dq in per_strat_dq.items():
-                        cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
-                        if abs(cur_vq + dq) < abs(cur_vq):
-                            reduced_dqs[sid] = dq
-                    if not reduced_dqs:
-                        skipped.append(f"{inst_id}:blocked_increase")
-                        continue
-                    per_strat_dq = reduced_dqs
-                    net_dq = _quant(sum(per_strat_dq.values(), ZERO))
-                    is_reduce_net = True
-
                 is_swap = inst_id.endswith("-SWAP")
                 prio = (0 if is_swap else 1) if is_reduce_net else (2 if not is_swap else 3)
                 plan_items.append((prio, inst_id, per_strat_dq, net_dq, px, is_reduce_net))
+
+            if block_increase and plan_items:
+                # Whole-round soft-latch gate (exact Decimal, zero tolerance) over raw, exchange, and virtual-sum books.
+                before_ex = {k: v["qty"] for k, v in ex_state.items() if v["qty"] != ZERO}
+                after_raw, after_db = dict(before_ex), dict(before_ex)
+                vp_after = {k: v["qty"] for k, v in v_state.items() if v["qty"] != ZERO}
+                for _, iid, p_dq, ndq, _, _ in plan_items:
+                    nxt = _quant(before_ex.get(iid, ZERO) + ndq)
+                    after_raw[iid] = nxt
+                    after_db[iid] = ZERO if abs(nxt) <= D("0.0000001") else nxt
+                    for sid, dq in p_dq.items():
+                        nq = _quant(vp_after.get((sid, iid), ZERO) + dq)
+                        vp_after[(sid, iid)] = ZERO if abs(nq) <= D("0.0000001") else nq
+                after_vp: dict[str, Decimal] = {}
+                for (_, iid), q in vp_after.items():
+                    if q != ZERO:
+                        after_vp[iid] = after_vp.get(iid, ZERO) + q
+                blocked_syms = sorted(
+                    set(_soft_latch_round_violations(before_ex, after_raw))
+                    | set(_soft_latch_round_violations(before_ex, after_db))
+                    | set(_soft_latch_round_violations(before_ex, after_vp))
+                )
+                if blocked_syms:
+                    skipped.extend(f"{sym}:soft_latch_round_blocked" for sym in blocked_syms)
+                    msg = f"停止新增部位期間，本輪調倉會導致商品（{', '.join(blocked_syms)}）跨零、擴大淨倉或新增裸空，整輪不下單並保留原部位；要減碼請改用「一鍵全平」。"
+                    return {"executed_orders": [], "skipped": skipped, "soft_latch_blocked": blocked_syms, "message": msg}
 
             plan_items.sort(key=lambda x: (x[0], x[1]))
             executed_orders: list[dict[str, Any]] = []
@@ -1072,9 +1100,13 @@ class LitePaperEngine:
                 baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
                 disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
                 if saved_day != today:
-                    self._kv_set(conn, "taipei_day", today)
-                    baseline = pools["total_equity"]
-                    self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
+                    if pools["total_equity"] > ZERO:
+                        self._kv_set(conn, "taipei_day", today)
+                        baseline = pools["total_equity"]
+                        r6 = round(baseline, 6)
+                        self._kv_set(conn, "day_baseline_equity", str(r6) if r6 == baseline else str(baseline))
+                    else:
+                        baseline = ZERO
 
                 # -20% disaster alert + pause new entries (NO blind market dump at bottom!)
                 if baseline > ZERO:
@@ -1159,6 +1191,8 @@ class LitePaperEngine:
                     reason="rebalance",
                     block_increase=block_inc,
                 )
+                if res.get("soft_latch_blocked"):
+                    self._log_event(conn, "warn", "risk", res["message"], {"blocked_insts": res["soft_latch_blocked"], "as_of": snap["as_of_utc"]})
                 total_orders += len(res["executed_orders"])
                 step_count += 1
                 self._kv_set(conn, "step_count", step_count)
@@ -1284,6 +1318,13 @@ class LitePaperEngine:
                 if abs(new_ex_qty.get(inst_id, ZERO)) > abs(cur_ex_qty.get(inst_id, ZERO)) + D("0.000001"):
                     increases_net_syms.append(inst_id)
 
+            is_soft_blocked = cfg.pause_new_entries or bool(self._kv_get(conn, "disaster_latched", False))
+            if is_soft_blocked:
+                soft_blocked_syms = _soft_latch_round_violations(cur_ex_qty, new_ex_qty)
+                if soft_blocked_syms:
+                    msg = f"目前為停止新增部位狀態，單獨退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(soft_blocked_syms)}）跨零反手、擴大淨倉或新增裸空，已攔截；請改用「一鍵全平」。"
+                    return {"ok": False, "message": msg, "reject_reasons": ["blocked_increase"]}
+
             if increases_net_syms:
                 ev = evaluate_config_and_stress(
                     cfg,
@@ -1305,23 +1346,26 @@ class LitePaperEngine:
                         "reject_reasons": ev.reject_reasons,
                     }
 
-            new_en = dict(cfg.strategy_enabled)
-            new_en[strategy_id] = False
-            new_cfg = LitePortfolioConfig.from_dict({"strategy_enabled": new_en}, base=cfg)
-            self._kv_set(conn, "config", new_cfg.to_dict())
-
             step_c = int(self._kv_get(conn, "step_count", 0))
             run_key = f"exit_{strategy_id}_{step_c}_{int(datetime.now(timezone.utc).timestamp())}"
             res = self._apply_single_writer_deltas(
                 conn,
-                cfg=new_cfg,
+                cfg=cfg,
                 prices=prices,
                 target_virtual=target_qty,
                 exec_modes={inst: "TAKER" for inst in set(cur_ex_qty) | set(new_ex_qty)},
                 run_key=run_key,
                 reason=f"exit_{strategy_id}",
-                block_increase=False,
+                block_increase=is_soft_blocked,
             )
+            if res.get("soft_latch_blocked"):
+                msg = f"目前為停止新增部位狀態，單獨退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(res['soft_latch_blocked'])}）跨零反手、擴大淨倉或新增裸空，已攔截；請改用「一鍵全平」。"
+                return {"ok": False, "message": msg, "reject_reasons": ["blocked_increase"]}
+
+            new_en = dict(cfg.strategy_enabled)
+            new_en[strategy_id] = False
+            new_cfg = LitePortfolioConfig.from_dict({"strategy_enabled": new_en}, base=cfg)
+            self._kv_set(conn, "config", new_cfg.to_dict())
             rec = self._reconcile_conn(conn)
             self._kv_set(conn, "reconcile_status", rec)
             self._log_event(
@@ -1352,7 +1396,7 @@ class LitePaperEngine:
             prices = snap["latest_prices"]
 
             empty_targets: dict[str, dict[str, Decimal]] = {sid: {} for sid in STRATEGY_IDS}
-            run_key = f"kill_{int(datetime.now(timezone.utc).timestamp())}"
+            run_key = f"kill_{int(datetime.now(timezone.utc).timestamp() * 1000000)}"
             res = self._apply_single_writer_deltas(
                 conn,
                 cfg=cfg,
@@ -1361,8 +1405,11 @@ class LitePaperEngine:
                 exec_modes={},
                 run_key=run_key,
                 reason="kill_flatten",
-                block_increase=True,
+                block_increase=False,
             )
+            rem_ex = {r["inst_id"]: str(D(r["qty"])) for r in conn.execute("SELECT inst_id, qty FROM exchange_positions").fetchall() if D(r["qty"]) != ZERO}
+            rem_vp = {f"{r['strategy_id']}:{r['inst_id']}": str(D(r["qty"])) for r in conn.execute("SELECT strategy_id, inst_id, qty FROM virtual_positions").fetchall() if D(r["qty"]) != ZERO}
+            flat_ok = not rem_ex and not rem_vp
             self._kv_set(conn, "killed", True)
             self._kv_set(conn, "kill_reason", reason)
             self._kv_set(conn, "run_state", "killed")
@@ -1390,14 +1437,15 @@ class LitePaperEngine:
                 conn,
                 "error",
                 "kill",
-                f"已執行全平清倉（先平 SWAP、後賣 SPOT）並鎖定帳戶：{reason}",
-                {"executed_orders": len(res["executed_orders"]), "reconciled": rec["reconciled"]},
+                f"已執行全平清倉（先平 SWAP、後賣 SPOT）並鎖定帳戶：{reason}" if flat_ok else f"全平清倉未清空仍有殘倉並鎖定帳戶：{reason}",
+                {"executed_orders": len(res["executed_orders"]), "reconciled": rec["reconciled"], "remaining_positions": rem_ex},
             )
             return {
-                "ok": True,
+                "ok": flat_ok,
                 "killed": True,
                 "executed_orders": res["executed_orders"],
                 "reconcile": rec,
+                **({"remaining_positions": rem_ex, "remaining_virtual": rem_vp} if not flat_ok else {}),
             }
 
     def reset_paper(self, total_capital_usdt: Decimal = D("1000"), preset_id: str | None = None) -> dict[str, Any]:
