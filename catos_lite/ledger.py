@@ -7,7 +7,7 @@ Upgraded per 4.92-year (1,795-day) Astra xhigh cross-model audit:
       * 0% idle reserve silo (entire remaining USDT sits in unified live cross-margin cushion)
       * user-set directional multiplier (default 1.0x) + single-coin directional net cap (default 20%)
   - Wired `rebalance_buffer_pct` in single-writer execution to cut churn & fees.
-  - Layered daily-loss guard (fresh-install default: -10% soft pause / -15% hard flatten; existing installs keep saved values).
+  - Paper flattens at the configured soft line and stops for the Taipei day.
   - Preserves exact virtual == exchange zero-drift reconciliation across cold restarts.
 """
 
@@ -40,6 +40,7 @@ TWO = D("2")
 HUNDRED = D("100")
 DAY_MS = 86_400_000
 TAIPEI_TZ = timezone(timedelta(hours=8))
+DAILY_STOP_MESSAGE = "今天虧損達到上限，已全部平倉，明天才會恢復。"
 
 ACCOUNTING_CTX = Context(prec=50, rounding=ROUND_HALF_EVEN, Emin=-99, Emax=99)
 ACCOUNTING_CTX.traps[FloatOperation] = True
@@ -685,7 +686,7 @@ class LitePaperEngine:
                     cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
                     tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
                     dq = _quant(tgt_vq - cur_vq)
-                    if abs(dq) * px >= D("0.05"):
+                    if (reason == "kill_flatten" and dq != ZERO) or abs(dq) * px >= D("0.05"):
                         per_strat_dq[sid] = dq
                         tgt_ex_qty += tgt_vq
                     else:
@@ -740,6 +741,9 @@ class LitePaperEngine:
 
             for _, inst_id, per_strat_dq, net_dq, px, is_reduce_net in plan_items:
                 is_swap = inst_id.endswith("-SWAP")
+                # SWAP reductions run first. Keep cover for any short that could not close.
+                if reason == "kill_flatten" and ex_state.get(inst_id + "-SWAP", {}).get("qty", ZERO) < ZERO:
+                    continue
                 exec_mode = exec_modes.get(inst_id, "TAKER")
                 fee_rate = (
                     SPOT_MAKER_FEE
@@ -1024,11 +1028,34 @@ class LitePaperEngine:
             self._kv_set(conn, "usdt_cash_usdt", str(_quant(usdt_cash, "0.000001")))
         return settled
 
+    def _flat_status(self, conn: sqlite3.Connection) -> dict[str, Any]:
+        remaining = {r["inst_id"]: r["qty"] for r in conn.execute("SELECT * FROM exchange_positions") if D(r["qty"])}
+        for r in conn.execute("SELECT * FROM virtual_positions"):
+            if D(r["qty"]) and r["inst_id"] not in remaining:
+                remaining[f'{r["inst_id"]}（{r["strategy_id"]}）'] = r["qty"]
+        detail = "、".join(f"{k} {v}" for k, v in remaining.items())
+        ok = not remaining and self._reconcile_conn(conn)["reconciled"]
+        message = "全平失敗，剩餘部位 " + detail if remaining else "全平失敗，帳務對帳異常"
+        return {"ok": ok, "remaining_positions": remaining, "message": "" if ok else message}
+
+    def _daily_lock(self, conn: sqlite3.Connection) -> dict[str, Any] | None:
+        if not self._kv_get(conn, "disaster_latched", False):
+            return None
+        status = self._flat_status(conn)
+        if not status["ok"]:
+            return status
+        if self._kv_get(conn, "taipei_day") == _taipei_today():
+            return {"ok": False, "message": DAILY_STOP_MESSAGE}
+        self._kv_set(conn, "disaster_latched", False)
+        return None
+
     def step_rebalance(self, advance_days: int = 1) -> dict[str, Any]:
         days = max(0, min(int(advance_days), 30))
         with self._connect() as conn:
             if self._kv_get(conn, "killed", False):
                 return {"ok": False, "reason": "killed", "message": "帳戶已處於全平鎖定狀態，請先重置 Paper 體驗帳戶。"}
+            if lock := self._daily_lock(conn):
+                return lock
 
             ext_kill = is_kill_switch_engaged(self.external_kill_switch_path)
             if ext_kill:
@@ -1087,19 +1114,13 @@ class LitePaperEngine:
                     baseline = pools["total_equity"]
                     self._kv_set(conn, "day_baseline_equity", str(round(baseline, 6)))
 
-                # Soft daily-loss guard: alert + pause new entries (no blind market dump at bottom)
-                if baseline > ZERO:
-                    dd_pct = ((baseline - pools["total_equity"]) / baseline) * HUNDRED
-                    if dd_pct >= cfg.disaster_daily_loss_pct and not disaster_latched:
-                        disaster_latched = True
-                        self._kv_set(conn, "disaster_latched", True)
-                        self._log_event(
-                            conn,
-                            "error",
-                            "risk",
-                            f"觸發極端日損防線（-{round(dd_pct, 2)}% >= -{cfg.disaster_daily_loss_pct}%），已暫停新增部位並發出告警（不盲目低點市價割肉）",
-                            {"as_of": snap["as_of_utc"]},
-                        )
+                def breached(equity: Decimal) -> bool:
+                    return baseline > ZERO and (baseline - equity) / baseline * HUNDRED >= cfg.disaster_daily_loss_pct
+
+                if breached(pools["total_equity"]):
+                    self._kv_set(conn, "bar_index", cur_idx)
+                    self._kv_set(conn, "step_count", step_count + 1)
+                    return self._flatten_conn(conn, "daily_loss", daily=True, prior_orders=total_orders)
 
                 tranches_raw = self._kv_get(conn, "xsmom_tranches", [])
                 tranches = [{k: D(v) for k, v in tr.items()} for tr in tranches_raw] if tranches_raw else None
@@ -1178,6 +1199,8 @@ class LitePaperEngine:
                 self._kv_set(conn, "xsmom_tranches", [{k: str(v) for k, v in tr.items()} for tr in new_tranches])
 
                 pools_after = self._compute_pool_equities(conn, prices)
+                if breached(pools_after["total_equity"]):
+                    return self._flatten_conn(conn, "daily_loss", daily=True, prior_orders=total_orders)
                 rec_after = self._reconcile_conn(conn)
                 self._kv_set(conn, "reconcile_status", rec_after)
                 conn.execute(
@@ -1217,21 +1240,12 @@ class LitePaperEngine:
 
     def set_pause_new_entries(self, paused: bool) -> dict[str, Any]:
         with self._connect() as conn:
+            if lock := self._daily_lock(conn):
+                return lock
             cfg = self._load_config(conn)
             updated = LitePortfolioConfig.apply_patch({"pause_new_entries": bool(paused)}, base=cfg)
             self._kv_set(conn, "config", updated.to_dict())
             disaster_latched = bool(self._kv_get(conn, "disaster_latched", False))
-            if not paused and disaster_latched:
-                idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
-                snap = self.market_store.snapshot_at(idx)
-                pools = self._compute_pool_equities(conn, snap["latest_prices"])
-                today = _taipei_today()
-                saved_day = self._kv_get(conn, "taipei_day", today)
-                baseline = D(self._kv_get(conn, "day_baseline_equity", str(pools["total_equity"])))
-                dd_pct = ((baseline - pools["total_equity"]) / baseline * HUNDRED) if baseline > ZERO else ZERO
-                if saved_day != today or dd_pct < cfg.disaster_daily_loss_pct:
-                    disaster_latched = False
-                    self._kv_set(conn, "disaster_latched", False)
             if not self._kv_get(conn, "killed", False):
                 self._kv_set(conn, "run_state", "paused" if (paused or disaster_latched) else "running")
             self._log_event(
@@ -1267,6 +1281,8 @@ class LitePaperEngine:
         if strategy_id not in STRATEGY_IDS:
             return {"ok": False, "message": f"未知策略代碼：{strategy_id}"}
         with self._connect() as conn:
+            if lock := self._daily_lock(conn):
+                return lock
             cfg = self._load_config(conn)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
@@ -1357,6 +1373,10 @@ class LitePaperEngine:
 
     def emergency_flatten_all(self, reason: str = "operator_kill_flatten") -> dict[str, Any]:
         with self._connect() as conn:
+            return self._flatten_conn(conn, reason, daily=self._kv_get(conn, "disaster_latched", False))
+
+    def _flatten_conn(self, conn: sqlite3.Connection, reason: str, *, daily: bool, prior_orders: int = 0) -> dict[str, Any]:
+        with localcontext(ACCOUNTING_CTX):
             cfg = self._load_config(conn)
             idx = int(self._kv_get(conn, "bar_index", self.market_store.default_paper_start_index()))
             snap = self.market_store.snapshot_at(idx)
@@ -1374,9 +1394,9 @@ class LitePaperEngine:
                 reason="kill_flatten",
                 block_increase=True,
             )
-            self._kv_set(conn, "killed", True)
+            self._kv_set(conn, "disaster_latched" if daily else "killed", True)
             self._kv_set(conn, "kill_reason", reason)
-            self._kv_set(conn, "run_state", "killed")
+            self._kv_set(conn, "run_state", "paused" if daily else "killed")
             self._kv_set(conn, "open_orders_count", 0)
             rec = self._reconcile_conn(conn)
             self._kv_set(conn, "reconcile_status", rec)
@@ -1397,16 +1417,20 @@ class LitePaperEngine:
                     1 if rec["reconciled"] else 0,
                 ),
             )
+            status = self._flat_status(conn)
+            if daily and status["ok"]:
+                status["message"] = DAILY_STOP_MESSAGE
             self._log_event(
                 conn,
                 "error",
                 "kill",
-                f"已執行全平清倉（先平 SWAP、後賣 SPOT）並鎖定帳戶：{reason}",
+                status["message"] or f"已執行全平清倉（先平 SWAP、後賣 SPOT）並鎖定帳戶：{reason}",
                 {"executed_orders": len(res["executed_orders"]), "reconciled": rec["reconciled"]},
             )
             return {
-                "ok": True,
-                "killed": True,
+                **status,
+                "killed": not daily,
+                "executed_orders_count": prior_orders + len(res["executed_orders"]),
                 "executed_orders": res["executed_orders"],
                 "reconcile": rec,
             }

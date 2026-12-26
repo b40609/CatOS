@@ -752,6 +752,8 @@ def mount_portfolio_routes(
         with paper_lock:
             eng = _ctx()["engine"]
             res = eng.set_pause_new_entries(req.paused)
+            if not res["ok"]:
+                return JSONResponse(status_code=409, content=res)
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/actions/cancel-orders")
@@ -777,6 +779,8 @@ def mount_portfolio_routes(
         with paper_lock:
             eng = _ctx()["engine"]
             res = eng.emergency_flatten_all(reason=req.reason or "operator_ui_flatten")
+            if not res["ok"]:
+                return JSONResponse(status_code=409, content={"action": res, "message": res["message"]})
             return {"action": res, "trading": eng.get_trading_view()}
 
     @router.post("/backtest/run")
