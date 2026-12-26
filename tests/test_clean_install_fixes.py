@@ -32,13 +32,13 @@ sys.path.insert(0, str(REPO / "tools"))
 import selfhost_doctor as doctor  # noqa: E402
 
 
-def _make_json_server(payload: dict[str, object]) -> tuple[HTTPServer, int]:
+def _make_json_server(payload: dict[str, object], endpoint="/api/research/version") -> tuple[HTTPServer, int]:
     # Match the real API: literal UTF-8 JSON with no charset parameter.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/api/research/version":
+            if self.path == endpoint:
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -213,6 +213,16 @@ class Fix2StartPs1EarlyPortCheckTests(unittest.TestCase):
         self.assertIn("servinganotherCatOScheckout", output)
         self.assertFalse((self.fake_repo / ".venv").exists(), ".venv must not be created when another CatOS owns the port")
 
+    def test_workspace_only_response_on_requested_port_identifies_catos(self):
+        server, port = _make_json_server({"contract": "catos.workspace.v1"}, "/api/workspace/version")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        res = self._run_start_ps1(port)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn(f"127.0.0.1:{port}isalreadyrunningCatOS",
+                      re.sub(r"\s+", "", res.stdout + res.stderr))
+        self.assertFalse((self.fake_repo / ".venv").exists())
+
     def test_occupied_non_catos_port_exits_1_without_creating_venv(self):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -374,6 +384,21 @@ class Fix3ManualInstallSkipReinstallTests(unittest.TestCase):
 
 
 class Fix4PythonLockfileTests(unittest.TestCase):
+    def test_install_and_rollback_instructions_match_launcher(self):
+        launcher = (REPO / "scripts" / "start.ps1").read_text(encoding="utf-8")
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        install = (REPO / "docs" / "selfhost-install.md").read_text(encoding="utf-8")
+        self.assertIn("[version]'22.12.0'", launcher)
+        self.assertIn("[switch]$Rebuild", launcher)
+        for doc in (readme, install):
+            self.assertIn("22.12.0", doc)
+            self.assertIn("#如何退回", doc)
+        update, rollback = readme.split("## 如何更新", 1)[1].split("## 如何退回", 1)
+        self.assertLess(update.index("git rev-parse HEAD"), update.index("git pull --ff-only"))
+        self.assertLess(rollback.index("git switch --detach"), rollback.index(r".\start.bat -Rebuild"))
+        self.assertIn("無法撤回委託", rollback)
+        self.assertIn("git switch main", rollback)
+
     def test_lockfile_exists_is_strictly_pinned_and_covers_direct_deps(self):
         lock_path = REPO / "requirements-lock.txt"
         self.assertTrue(lock_path.is_file(), "requirements-lock.txt must exist")

@@ -413,14 +413,15 @@ class CardStateMachineTests(unittest.TestCase):
         self.assertEqual(lines[1]["fatal"], "RuntimeError")
 
     def test_install_task_command_is_windowless_bounded_and_single_instance(self):
-        cmd = ir.build_install_task_ps(Path("C:/dev/CatOS"))
+        repo = Path(self.tmp.name) / "CatOS"
+        cmd = ir.build_install_task_ps(repo)
         self.assertIn("pythonw.exe", cmd)
         self.assertIn("-m catos.intel_radar scan --log", cmd)
         self.assertIn("-MultipleInstances IgnoreNew", cmd)
         self.assertIn("-ExecutionTimeLimit (New-TimeSpan -Minutes 10)", cmd)
         self.assertIn("-LogonType Interactive", cmd)
         self.assertIn("-Minutes 5)", cmd)
-        s4u = ir.build_install_task_ps(Path("C:/dev/CatOS"), logon_type="s4u")
+        s4u = ir.build_install_task_ps(repo, logon_type="s4u")
         self.assertIn("-LogonType S4U -RunLevel Limited", s4u)
         self.assertNotIn("Highest", s4u)
         with self.assertRaises(ValueError):

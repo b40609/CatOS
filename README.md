@@ -1,12 +1,12 @@
 # CatOS
 
-給用 AI Agent（Claude Code、Codex 等）輔助開發策略的量化交易者：在自己電腦上把交易想法做成策略，用回測與滾動驗證檢查它扣掉成本後還剩多少，再放進受風控約束的模擬執行裡跑。全程只連 `127.0.0.1`。
+給用 AI Agent（Claude Code、Codex 等）輔助開發策略的量化交易者：在自己電腦上把交易想法做成策略，用回測與滾動驗證檢查它扣掉成本後還剩多少，再放進受風控約束的模擬執行裡跑。介面只在 `127.0.0.1` 提供服務。下載行情或使用 OKX 模擬盤時會連到 OKX。
 
 > **使用前先知道**
 >
 > - **不保證獲利，可能賠光投入的資金。** 目前只能跑模擬，沒有實盤；模擬與回測的結果不代表未來績效。見[風險](#風險)與 [`docs/risk-disclosure.md`](docs/risk-disclosure.md)。
-> - **維護者有金錢利益。** 送到 OKX 的每張委託都帶維護者的 Builder Code，OKX 會依它把部分手續費分給維護者。見 [`docs/builder-code.md`](docs/builder-code.md)。
-> - **AI 代理要先問過你**才能核准、啟停、調倉、平倉、解鎖或 push。見 [`docs/using-ai-agents.md`](docs/using-ai-agents.md)。
+> - **維護者可能獲得分潤。** 送到 OKX 的每張委託都帶維護者的 Builder Code。符合條件的交易可能產生手續費分潤，目前模擬盤沒有真實手續費。見 [分潤說明](docs/builder-code.md)。
+> - **AI 代理每次都要先取得你的同意**才能核准、啟停、調倉、平倉、解鎖或 push。[代理規則](docs/using-ai-agents.md)無法強制攔截操作。Bot 啟動後會自動送出模擬委託，停止 Bot 不保證平倉。第一次請先試免金鑰的本機模擬，並查看[已知問題](docs/known-issues.md)。
 
 ![歷史回測頁：成本拆解與往返交易統計](docs/images/backtest.png)
 
@@ -16,7 +16,7 @@
 - **Agent 介面**：研究功能有 stdio MCP（`catos.research_mcp`），Agent 可以查策略目錄、送回測與優化、讀結果與報告。
 - **模擬執行**：Supervisor／Worker／風控／帳本在本機假交易所跑完整的「策略 → 意圖 → 風控 → 成交 → 帳務」流程。行情是固定的合成 K 線，用途是驗證這條管線，不是紙上交易。
 
-- **OKX 模擬盤**：核准過的策略在 OKX 模擬盤上逐根 K 線自己下單，Kill-Switch 與 Hard 日損會平倉（見「OKX 模擬盤」）。每張委託都帶維護者的 Builder Code，說明在「[OKX 模擬盤](#okx-模擬盤)」一節開頭。
+- **OKX 模擬盤**：核准並啟動後，Bot 會按策略自動下單。運行中的 Bot 遇到 Kill-Switch 或 Hard 日損會嘗試平倉。單幣 Bot 已停機時，Kill-Switch 不會替它平倉，請到 OKX 模擬交易核對部位。每張委託都帶維護者的 Builder Code，見「[OKX 模擬盤](#okx-模擬盤)」。
 
 還不能做的：實盤下單（維持程式層硬鎖）、在介面上直接編輯或上傳策略程式碼（請透過本機 `strategies/` 資料夾或 MCP 提交）。多策略多合約全倉組合（`catos_lite`）與本機介面核准並啟動模擬盤 Bot 均已上線；早期 v1 邊界說明見「[v1 不包含](#v1-不包含)」。
 
@@ -51,9 +51,9 @@ cd CatOS
 
 （上述為 PowerShell 寫法；若使用傳統命令提示字元 CMD，可直接輸入 `start.bat`。）
 
-第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；我們實測約 7 分鐘，網路慢會更久，視窗會顯示每一步的進度，不要關掉它。之後只會啟動服務。在視窗按 Ctrl+C 停止。
+第一次執行會建立 `.venv`、安裝套件、建置介面，然後開啟 `http://127.0.0.1:8770/`；我們實測約 7 分鐘，網路慢會更久，視窗會顯示每一步的進度，不要關掉它。之後啟動時會按需安裝套件或重建介面。在視窗按 Ctrl+C 停止這個服務。已有舊版請看[如何更新](#如何更新)與[如何退回](#如何退回)。
 
-8770 被別的程式占用時，換一個埠：`.\start.bat -Port 8771`（下文的 8770 都換成你選的埠；這只能避開其他程式占用，一台電腦仍只能跑一份 CatOS）。
+8770 被別的程式占用時，可用 `.\start.bat -Port 8771` 換埠（下文的 8770 都換成你選的埠）。啟動時只檢查指定埠。新版另有跨埠共用的單實例鎖，舊版可能沒有。請先確認舊版已停止，避免兩份程式同時操作同一帳戶。
 
 若出現 `pip install failed` 或 `npm ci failed`，往上看錯誤訊息。斷網也可能顯示找不到套件版本，恢復連線後重跑 `.\start.bat` 即可。
 
@@ -99,7 +99,7 @@ $env:CATOS_LITE_DATA_DIR = 'D:\原本的安裝\data\okx\btcdom-research'
 
 - **三幣現貨＋永續資金費收租（`BTC / DOGE / LINK`）**：新安裝預設關閉（`0%`，原 `10%` 留在全倉 USDT 現金池，可自行開啟疊加與 `Maker-Chase`、跳漲成對縮倉保護）。
 - **方向三核（共享全倉 USDT 活水池）**：`BTC 日線多尺度動能 TSMOM` ＋ `九幣日線 Donchian 9 週期集成` ＋ `十幣 14D 七相位跨截面動能`（單一寫入者虛擬拆帳與合併實倉對帳）。
-- **免金鑰 Paper 與 OKX 模擬盤**：無須金鑰即可在「本機模擬盤」頁手動推進 Paper 對帳。備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；沒有這個檔時會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
+- **免金鑰 Paper 與 OKX 模擬盤**：無須金鑰即可在「本機模擬盤」頁手動推進 Paper 對帳。備妥獨立模擬盤子帳戶金鑰（存於 `~/.catos/okx-demo-portfolio.json`；若沒有這個檔或同名的 `.txt`，也沒指定組合金鑰路徑，就會改用單幣 Bot 的金鑰，兩邊就在同一個帳戶，不能同時跑）後，可直接在「OKX 模擬盤」頁預檢、Dry-Run 並由你本人輸入確認字執行調倉。架構與壓測細節見 [`docs/catos-lite-blueprint.md`](docs/catos-lite-blueprint.md)。
 
 ![滾動驗證頁：各窗樣本外結果](docs/images/validation.png)
 
@@ -124,11 +124,13 @@ CatOS 啟動後，把這個 stdio MCP 伺服器加進你的 Agent，工作目錄
 
 Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py` 兩個檔，格式與規則見 [`strategies/README.md`](strategies/README.md)，可以照 `strategies/example-sma-cross/` 複製。
 
+**先看過程式再試跑。** 主服務會讀設定與分析 Python 語法。檢查、回測、優化和滾動驗證會在研究子程序執行策略，等待上限 30 秒。單幣 Bot 由獨立 Worker 執行策略，組合的資料夾驗證與影子跟跑也使用子程序。一般例外、逾時或子程序退出會讓該次工作失敗。這些程序共用你的作業系統權限，沒有安全沙箱，無法保證阻止讀檔、連網或耗盡電腦資源。不要試跑來源不明的程式。
+
 - **流程**：`research_catalog` 會列出新策略與它的 sha256；寫錯時會寫明哪裡錯。接著用 `research_check_strategy` 試跑，再送回測、優化、滾動驗證。
 - **不用重啟**：這些步驟都不必重啟 CatOS，也不需要核准。
 - **試驗次數**：每份結果都附 `trial_log`，是這個策略累計試過幾組參數。優化結果會用這個數字另外算一次 DSR。
-- **上 Bot**：要你本人在終端機執行 `python -m catos.cli strategy approve`。核准前會先跑重啟一致性檢查，不通過就不能核准。
-- **版本控制**：`strategies/` 只追蹤說明和範例，你自己的策略不會被推上 GitHub。
+- **上 Bot**：單幣 Bot 可由你在本機介面核准並啟動，或用 CLI 分步核准、啟動。只想核准時請用 [CLI 步驟](strategies/README.md)。資料夾策略核准前會跑重啟一致性檢查，不通過就不能核准。
+- **版本控制**：`strategies/` 預設只追蹤說明和官方策略。自己的新資料夾由 Git 忽略，請另外備份。
 
 ## 現況
 
@@ -141,7 +143,7 @@ Agent 把策略寫進 `strategies/<id>/`，放 `strategy.json` 與 `strategy.py`
 | 項目 | v1 實況 |
 | --- | --- |
 | 執行環境 | 僅 local-sim：`catos/fake_exchange.py` 合成撮合，固定模板 8 根＋2 根預熱的合成 15m K 線 |
-| 策略 | Bot 只有一個登錄策略 `sma-trend`／`sma-parameters-v1`（SMA 長／平），由 `catos/research_artifacts/*.json` manifest 驅動：`catos/strategy_registry.py` 只接受 `approval_state == "approved"`，載入前核對 `source_files` 的 sha256，不符即拒絕，不退回預設策略。研究另有 `donchian-breakout`／`donchian-parameters-v1`（Donchian 通道突破，多／空），以及 2026-11-06 預先登錄的三個日線策略（`catos/research_daily.py`：`donchian-ensemble` Donchian 多週期集成、`tsmom-multi` 時間序列動能、`dcm-daily` DCM 日線版）、2026-11-07 預先登錄的兩個短週期策略（`catos/research_intraday.py`：`dcm-fade` DCM 假突破反轉、`dcm-pullback` DCM 突破後回踩），manifest 都在 Worker 不讀的 `catos/research_only_artifacts/`。2026-11-12 起（第 2 步）研究策略只有在使用者以 CLI 逐一核准部署設定後，才能在 local-sim Bot 上跑歷史重播；可核准的是 Donchian，以及通過重啟一致性檢查的 `strategies/` 資料夾策略（2026-11-17，見上面「讓 Agent 寫策略」）；其餘內建研究策略 Bot 仍選不到。見 `docs/step2-research-to-bot.md` |
+| 策略 | Bot 只有一個登錄策略 `sma-trend`／`sma-parameters-v1`（SMA 長／平），由 `catos/research_artifacts/*.json` manifest 驅動：`catos/strategy_registry.py` 只接受 `approval_state == "approved"`，載入前核對 `source_files` 的 sha256，不符即拒絕，不退回預設策略。研究另有 `donchian-breakout`／`donchian-parameters-v1`（Donchian 通道突破，多／空），以及 2026-11-06 預先登錄的三個日線策略（`catos/research_daily.py`：`donchian-ensemble` Donchian 多週期集成、`tsmom-multi` 時間序列動能、`dcm-daily` DCM 日線版）、2026-11-07 預先登錄的兩個短週期策略（`catos/research_intraday.py`：`dcm-fade` DCM 假突破反轉、`dcm-pullback` DCM 突破後回踩），manifest 都在 Worker 不讀的 `catos/research_only_artifacts/`。2026-11-12 起（第 2 步）研究策略只有在使用者逐一核准部署設定後，才能在 local-sim Bot 上跑歷史重播；可核准的是 Donchian，以及通過重啟一致性檢查的 `strategies/` 資料夾策略（2026-11-17，見上面「讓 Agent 寫策略」）；其餘內建研究策略 Bot 仍選不到。見 `docs/step2-research-to-bot.md` |
 | Bot | 單一 Bot `sim-control-sma`，單合約獨佔（`BTC-USDT-SWAP`，`cross`＋`net_mode`），單槽控制面 |
 | OKX | 模擬盤（2026-11-16，只連 Demo）：用戶端與 `demo status`／`demo first-order` 在 `catos/okx_demo.py`，策略 Bot `demo bot` 在 `catos/demo_bot.py`，經 Supervisor 與 `catos/okx_demo_exchange.py` 下單；見「OKX 模擬盤」。另保留正式對帳的核心（`catos/okx_readonly.py`、`okx_collection.py`、`account_report.py`、`reconciliation_gate.py`、`risk_period.py`：帳單收集、分類與 R1 風控期間，實盤前補手續費與資金費分類時用；目前沒有接到任何執行中的路徑），九月的 Demo 連線、帳本綁定與一次性交易授權已在 2026-11-17 刪除（git 有歷史）；研究資料抓取工具 `tools/fetch_okx_candles.py`（三個公開端點，加上部位檔位端點、只限 BTC-USDT-SWAP；不用金鑰）。**沒有** Live 連線，也沒有帳戶設定修改路徑 |
 | 研究資料 | 內建 96 根合成資料集，加上經授權抓取的 OKX 公開歷史資料（已收盤 K 線、實際資金費率、合約規格），存在本機 `data/okx/`（git 忽略）。研究端只接受 manifest 雜湊相符、無缺口的資料集，不符即拒絕；資金費必須連續到最後一根，可以晚於第一根開始（OKX 只保留約 3 個月），這時結果會明示之前未計資金費，並另列固定費率的假設情境。回測、優化與滾動驗證都有成本拆解（價格損益、手續費、滑價、資金費、每邊兩平成本）與買進持有基準（`catos/research_costs.py`）。回測、優化與滾動驗證都可選上述七個研究策略與資料集；回測另有往返交易統計（勝率、賺賠比、獲利因子、期望值，`catos/research_trades.py`）；單次回測上限 60,000 根，報告的權益圖抽樣、成交明細最多列 400 筆（完整的在 result.json）；OKX 資料集在本機有部位檔位快照時預設套用單合約全倉的保證金與強平模型（每根 K 線以最不利價檢查，強平後權益歸 0、停止交易；擴大部位時檢查初始保證金，不足拒單），結果標示是否啟用與檔位 sha256，見 `docs/research-margin-model.md`；合成資料集與沒有檔位快照時不套用並寫明原因；被強平或權益跌破 0 的執行標成爆倉，不算 Sharpe 等比率統計；優化結果附過擬合檢查（DSR、PSR、PBO，`catos/research_overfit.py`），滾動驗證附邊界選參統計，研究優化在格點點數 ≤ n_trials 時窮舉；滾動驗證結果 v2 不保存逐根明細，在 8,640 根上約 0.6 MB。見 `docs/research-real-data-plan.md` |
@@ -196,7 +198,7 @@ FastAPI 只綁定 `127.0.0.1`。介面尚未建置時，8770 的首頁會回 503
 
 **訂單帶有 Builder Code**
 
-CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定帶 `tag: 41cb53c54d6dABDE`。這是維護者在 OKX 的 Builder Code：OKX 用它認出訂單來自 CatOS，並把部分交易手續費分潤給維護者。
+CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定帶 `tag: 41cb53c54d6dABDE`。這是維護者在 OKX 的 Builder Code。符合條件的交易可能讓維護者獲得手續費分潤。
 
 - 程式沒有關閉它的開關。不想帶這個碼，就不要用 CatOS 接 OKX。
 - 目前的版本只連模擬盤，用的是模擬資金，不會有真實手續費。
@@ -213,7 +215,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 {"api_key": "金鑰", "secret": "密鑰", "passphrase": "你設的密碼"}
 ```
 
-程式找金鑰的順序：環境變數 `CATOS_OKX_DEMO_CREDENTIALS` 指定的路徑 → `~/.catos/okx-demo.json`。桌面的 `OKX_API.txt` 從 2026-12-22 起不再讀取，以前放在那裡的請自己搬到 `~/.catos/okx-demo.json`（內容不用改）。檔案也接受有標籤的文字檔（`apikey = …`、`secretkey = …`、`passphrase = …`，標題、ip 等其他行略過）；檔內有多組時，程式逐組問 OKX，剛好一組可用才採用，否則停下要你只留一組。不要把實盤金鑰放進這個檔。
+程式找金鑰的順序：環境變數 `CATOS_OKX_DEMO_CREDENTIALS` 指定的路徑 → `~/.catos/okx-demo.json`。預設不會讀桌面的 `OKX_API.txt`，缺檔提示只查它是否存在。若曾自行指定桌面檔，搬移後也請更新或移除環境變數。檔案也接受有標籤的文字檔（`apikey = …`、`secretkey = …`、`passphrase = …`，標題、ip 等其他行略過）；檔內有多組時，程式逐組問 OKX，剛好一組可用才採用，否則停下要你只留一組。不要把實盤金鑰放進這個檔。
 
 **檢查連線**
 
@@ -245,7 +247,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 
 **策略在模擬盤上跑（Bot）**
 
-回測與研究可直接使用策略。第一次把一份部署設定放上模擬盤時才需要本人核准，策略版本、程式內容或部署設定變動時要重新核准；同一份有效核准在下次啟動時可沿用。已啟動的 BTC 日線 Bot 每天在台北時間 08:00 收盤後判斷一次，平時空倉等待也是正常狀態。
+回測與研究可直接使用策略。第一次把一份部署設定放上模擬盤時才需要本人核准，策略版本、程式內容或部署設定變動時要重新核准；同一份有效核准在下次啟動時可沿用。這不代表代理能自行重開 Bot，代為啟動仍須逐次取得你的同意。已啟動的 BTC 日線 Bot 每天在台北時間 08:00 收盤後判斷一次，平時空倉等待也是正常狀態。
 
 - **在介面完成（建議）**：開啟 `http://127.0.0.1:8770/`，前往「策略中心」或「模擬盤 Bot」點擊「啟用模擬盤」。畫面會用白話列出策略行為、模擬金規模、出場規則與風控底線，並自動核對版本雜湊、資料夾策略重啟一致性、Kill-Switch 與 OKX 模擬盤部位／掛單／條件單；全部綠燈後由你本人輸入「啟動模擬盤」即可一鍵核准並啟動，啟動後同一畫面即時顯示運行狀態、目前部位與下一次策略判斷時間（亦支援介面正常停止與撤銷核准）。程式不會自動代填確認；AI 代理要先問過你、得到你明確同意才能代填（規則在 `AGENTS.md`「先問再做」）。
 - **進階用戶（CLI 保留）**：也可在終端機以同一份雜湊鏈核准檔（`outputs/strategy-approvals/approvals.jsonl`）手動操作（2026-11-16 之前的核准只涵蓋本機重播，不算數）：
@@ -265,7 +267,7 @@ CatOS 送到 OKX 的每一張委託（開倉、平倉、保底停損）都固定
 - 啟動前整個模擬盤帳戶要沒有掛單（包含其他合約）、其他合約沒有部位，否則不啟動。同一個 OKX 帳戶同時只能跑一個 Bot。
 - BTC-USDT-SWAP 有部位時會**接續**上一次的 run（帳戶紀錄記著最後一個 run 的資料夾）：那個 run 的帳本必須剛好擁有這個部位（只比對張數：停機時有人在 OKX 手動平倉再開同樣張數，分辨不出來），而且核准、策略設定、風控門檻都沒變，否則不啟動、不接管。接續時先查清狀態不明的委託、補完沒處理完的那根 K 線；上一次決定了但沒送出的委託等過期限後結束、不送出。停下期間錯過的 K 線依序補進策略，只有最新收盤的那根可以下單。停超過 299 根 K 線（15 分鐘線約 3 天）不接續。補進策略的那幾根若有反手或出場訊號，不會補做，部位要等下一個訊號才和策略一致。接續的前置步驟最壞約 2 分鐘不檢查 Kill-Switch（這段時間不送新單）。帳本裡的 Soft 鎖住只有你在停機後做過 `demo rearm` 才會解除。
 - 先抓最近的已收盤 K 線預熱，之後每根收盤做一次決策；有交易就經 Supervisor 用市價單送出，成交後核對 OKX 部位與帳本一致。
-- 每天（台北時間）第一次讀到的權益是當天的虧損基準，記在 `~/.catos/okx-demo-accounts/`（每個 OKX 帳戶一份，同一天重啟或換 `--output-root` 都沿用；這份紀錄不見或壞掉時 Bot 拒絕啟動，要重來只能由你本人連同旁邊的 `.lock` 一起刪掉）。有部位時每分鐘看一次帳戶，不必等 K 線收盤。
+- 每天（台北時間）第一次讀到的權益是當天的虧損基準，記在 `~/.catos/okx-demo-accounts/`（每個 OKX 帳戶一份，同一天重啟或換 `--output-root` 都沿用；若紀錄遺失或損壞，請保留現場、核對帳戶和備份，不要刪檔重設風控基準）。有部位時每分鐘看一次帳戶，不必等 K 線收盤。
 - 虧 5%（Soft）：停止加倉，只能減倉；策略要反手時只平掉原部位、不開反向（保底停損還沒確認、曝險額度不夠時也一樣）。重啟、跨日都不會自己解除，要你本人執行 `.venv/Scripts/python.exe -m catos.cli demo rearm --reason "原因"` 並輸入「解除」。
 - 虧 10%（Hard）：自動清倉並停止，同時觸發 Kill-Switch（紀錄的來源是「模擬盤 Bot」），解除前任何 run 都不能啟動。
 - Kill-Switch（介面右上角或 `python -m catos.cli kill engage --reason "原因"`）：Bot 在 1 秒內鎖住，用只減倉的市價單平倉到 0 再停止。清倉途中讀 OKX 失敗會重試約 2 分鐘；還是失敗就停下、結束碼 2，並提示你到 OKX 網頁手動平倉。清倉單送出時遇到網路錯誤：每張只減倉單都帶 OKX 的請求期限（`expTime`，伺服器時間 5 秒），過了期限再 10 秒還查不到，就證明 OKX 沒收到，Bot 再送一張新的只減倉單；讀不到 OKX 伺服器時間、或程式重啟後無法證明時，照舊停下、不重送。開倉與加倉的單狀態不明時一律停下、不重送。**Bot 停著時按 Kill 不會平倉**，要自己到 OKX 網頁平倉。
@@ -407,16 +409,32 @@ FastAPI (127.0.0.1:8770)  catos/workspace_api.py
 
 ## 如何更新
 
-1. 先停止 CatOS（在啟動視窗按 `Ctrl+C`；若有安裝 Windows 工作排程，請先暫停）。
-2. 備份 `outputs\`（本機帳本與紀錄）與 `%USERPROFILE%\.catos\`（金鑰與核准紀錄；請勿放進專案資料夾或上傳）。
-3. 在專案資料夾拉取最新版並重新啟動：
+以下適用於用 Git 安裝、跟隨 `main` 的版本。逐行執行，任一步出錯就停下。
+
+1. 若有模擬盤，先核對部位、掛單及運行中的策略。停止網頁服務不會替你平倉。確認可以停機後，暫停 CatOS 排程，確認 Bot 和背景程序已停止，再在啟動視窗按 `Ctrl+C`。
+2. 備份 `outputs\`（帳本、核准與風控紀錄）、`strategies\`、自備行情與自訂路徑的資料。另行妥善保管 `%USERPROFILE%\.catos\` 的設定與金鑰，請勿上傳或交給代理。
+3. 在專案資料夾執行 `git status --short --branch`。確認分支是 `main`，沒有本機修改或尚未推送的提交。用 `git rev-parse HEAD` 記下更新前的完整版本號，和備份放在一起。
 
 ```powershell
-git pull
-.\start.bat
+git pull --ff-only
+.\start.bat -Rebuild
 ```
 
-`.\start.bat` 會自動檢查 Python 套件與前端是否需要重建；啟動後建議再跑一次 `.venv\Scripts\python.exe -B tools\selfhost_doctor.py` 確認環境正常。
+`-Rebuild` 強制重建介面，啟動腳本也會按鎖定檔處理套件。用自訂埠時加回原本的 `-Port`。啟動後另開 PowerShell，在專案資料夾執行 `.\.venv\Scripts\python.exe -B tools\selfhost_doctor.py`（自訂埠加 `--port 埠號`）。確認版本、行情、帳本與模擬盤狀態相符，再決定是否恢復排程。
+
+## 如何退回
+
+**Git 只退程式，無法撤回委託、還原帳本或撤銷核准。** 先按上節停機，保留更新後的資料。若新版已寫入帳本、變更資料格式或送出委託，先核對相容性、部位和掛單。無法確認時保持停機，不要覆蓋帳本或拿舊版直接啟動。
+
+若更新失敗且資料仍相容，確認工作樹乾淨，在同一資料夾把下方引號內的文字換成之前記下的版本號。逐行執行，切換失敗就不要啟動。
+
+```powershell
+git switch --detach "更新前的完整版本號"
+git rev-parse HEAD
+.\start.bat -Rebuild
+```
+
+這會暫時停在舊版，保留 `main`。之後要回新版，先按相同步驟停機和備份，執行 `git switch main`，再依上節更新。
 
 ## 如何回報問題
 
@@ -430,7 +448,7 @@ git pull
 - [`docs/builder-code.md`](docs/builder-code.md)：Builder Code 與維護者分潤的揭露。
 - [`docs/using-ai-agents.md`](docs/using-ai-agents.md)：代理能做什麼、什麼要先問你、怎麼放寬。
 - [`CHANGELOG.md`](CHANGELOG.md)、[`docs/release-plan.md`](docs/release-plan.md)：更新紀錄，以及版本與發布方案（草案）。
-- `AGENTS.md`：給代理讀的專案規則、不變量與工作流程。維護者自己的授權紀錄在 `docs/maintainer-authorizations.md`，對其他人無效。
+- `AGENTS.md`：給代理讀的專案規則、不變量與工作流程。維護者的個人授權不適用於其他人。
 - `docs/selfhost-install.md`：在自己的電腦安裝：需求、金鑰位置、組合歷史資料、排程與限制；`tools/selfhost_doctor.py` 是配套的唯讀自檢。
 - `docs/simulation-api-contract-draft.md`：local-sim 控制面投影 HTTP 契約與第 3／4 步、v1.1 實作紀錄。
 - `docs/next-steps.md`：v1 之後的候選工作包、建議順序與收尾雜項。

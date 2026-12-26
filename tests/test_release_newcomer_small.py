@@ -574,12 +574,9 @@ class ReleaseNewcomerSmallTests(unittest.TestCase):
 
     def test_real_local_okx_archive_allows_activation_readonly(self):
         """Read-only check against the machine's real OKX archive (skipped if absent, e.g. CI)."""
-        candidates = [
-            REPO_ROOT / "data" / "okx" / "btcdom-research",
-            Path(r"C:\dev\CatOS\data\okx\btcdom-research"),
-        ]
-        real_dir = next((p for p in candidates if (p / "BTC-USDT-SWAP" / "candles_4h.csv").is_file()), None)
-        if real_dir is None:
+        # Never probe a separate installation for another user's local archive.
+        real_dir = REPO_ROOT / "data" / "okx" / "btcdom-research"
+        if not (real_dir / "BTC-USDT-SWAP" / "candles_4h.csv").is_file():
             self.skipTest("local real OKX archive not present on this host")
         store = MarketSeriesStore(data_dir=real_dir)
         self.assertEqual(store.source, "okx_local_archive")

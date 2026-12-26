@@ -798,10 +798,19 @@ class AgentPermissionRuleTests(unittest.TestCase):
 
     def test_operations_that_change_state_must_be_asked_first(self):
         ask = _section(self.rules, "### 先問再做")
-        for word in ("核准", "撤銷", "啟動", "停止", "調倉", "平倉", "解鎖", "git push", "合併"):
+        for word in ("核准", "撤銷", "啟動", "暫停", "恢復", "停止", "調倉", "平倉", "解鎖", "git push", "合併"):
             self.assertIn(word, ask)
         for command in ("strategy approve", "kill clear", "demo rearm"):
             self.assertIn(command, ask)
+        self.assertIn("一次同意只涵蓋那一次操作", ask)
+        self.assertIn("兩件事都取得明確同意", ask)
+
+    def test_personal_authorizations_stay_local(self):
+        ignored = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertIn("CLAUDE.local.md", ignored)
+        self.assertIn("/docs/maintainer-authorizations.local.md", ignored)
+        self.assertFalse((REPO / "docs" / "maintainer-authorizations.md").exists())
+        self.assertNotIn("docs/maintainer-authorizations.md", self.rules)
 
     def test_nothing_grants_those_operations_without_asking(self):
         for line in _section(self.rules, "### 直接做，不用問").splitlines():
@@ -821,6 +830,15 @@ class AgentPermissionRuleTests(unittest.TestCase):
 
 
 class BuilderCodeDisclosureTests(unittest.TestCase):
+    def test_first_screen_explains_simulation_and_links_to_limits(self):
+        intro = (REPO / "README.md").read_text(encoding="utf-8").split("![", 1)[0]
+        for phrase in ("可能賠光", "沒有實盤", "Builder Code", "可能獲得分潤", "沒有真實手續費", "自動送出模擬委託"):
+            self.assertIn(phrase, intro)
+        for name in ("risk-disclosure", "builder-code", "known-issues", "using-ai-agents"):
+            path = f"docs/{name}.md"
+            self.assertIn(f"]({path})", intro)
+            self.assertTrue((REPO / path).is_file())
+
     def test_every_order_path_uses_the_one_disclosed_tag(self):
         self.assertEqual({okx_demo.TAG, okx_demo_exchange.TAG, protection.TAG}, {CATOS_ORDER_TAG})
 

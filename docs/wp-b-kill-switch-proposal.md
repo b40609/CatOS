@@ -2,7 +2,7 @@
 
 日期：2026-11-14。基準：`main` d719103f。
 
-**定案**：使用者 2026-11-14 對第 10 節 5 題回覆「照建議」（授權原文見 `docs/maintainer-authorizations.md`）。以下是當時的提案原文，只改了這段開頭；實作與用法見文末「實作紀錄」。
+**定案**：2026-11-14 採用第 10 節的 5 項建議。以下是當時的提案原文，只改了這段開頭；實作與用法見文末「實作紀錄」。
 
 ## 0. 結論
 
@@ -13,7 +13,7 @@
 
 ## 1. 範圍確認與不一致
 
-依據：上層對話 2026-11-13 的回覆（工作包 B＝Kill-Switch＋HTTP＋新預設，做完才接 Demo；你回「同意 執行下一步」），`docs/next-steps.md:31`、`:110`，`AGENTS.md` 授權紀錄 2026-11-12。
+這是 2026-11-13 的設計提案，先做總開關、HTTP 與風控預設，再接 Demo。本文不授予操作權限，現行規則見 [AGENTS.md](../AGENTS.md)。
 
 | 項目 | 任務說明的寫法 | repo 與原文 | 處理 |
 | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ CatOS 的規則比上面都嚴（自動清倉＋鎖存），本包不放寬。�
 
 ### 誰能觸發
 
-- 人工：介面按鈕（有確認框），或 CLI `python -m catos.cli kill engage --reason "..."`。代理也可以觸發，因為這是往安全的方向。
+- 只有使用者本人可以手動觸發或解除總開關。觸發可用介面按鈕（有確認框），或 CLI `python -m catos.cli kill engage --reason "..."`。觸發可能導致模擬盤平倉。
 - 自動：不新增。Hard 日損本來就自動進 FLAT（`catos/risk.py:461-470`），Soft 禁增倉；Worker 掛掉或對帳不符走既有 DEGRADED（禁增倉）。
 
 ### 觸發後
@@ -103,7 +103,7 @@ CatOS 的規則比上面都嚴（自動清倉＋鎖存），本包不放寬。�
   - `catos/local_sim_replay.py`：`current` 改指新預設，舊值改名 `legacy-v1`，保留給舊 run 對照與續跑。
   - `catos/research_loss_limits.py:131`：回測日損診斷的「現行」改成新值，原本的「新預設」欄改為「舊預設 10%／20%」對照。
   - 前端 `settings.tsx:201`、`card-registry.ts:54` 改讀後端。
-  - `AGENTS.md` INVARIANTS 的曝險（3.0x／50%）與 R1（10%／20%）兩條；11/12 授權已寫「實作時一併改寫」。
+  - `AGENTS.md` INVARIANTS 的曝險（3.0x／50%）與 R1（10%／20%）兩條，數字為提案當時的舊值。
 - 不改：
   - `catos/demo_production_inputs.py:54` 舊 Demo 唯讀路徑釘死的舊值。改了會讓既有 Demo 帳本的預檢報 `risk_limits_mismatch`；工作包 D 再定。
   - 帳本舊 schema 升級時補 10%／20% 的邏輯，那是舊帳本的歷史語意。

@@ -109,6 +109,19 @@ class EnvironmentChecks(_Base):
         self.install("optuna", "4.9.0")
         self.assertEqual(doctor.check_venv(self.probe()).status, doctor.OK)
 
+    def test_new_dist_info_is_seen_with_unchanged_directory_timestamp(self):
+        for filename in ("requirements-http.txt", "requirements-lock.txt"):
+            with self.subTest(filename=filename):
+                repo = self.repo / filename.removesuffix(".txt")
+                _touch(repo / filename, b"optuna==4.9.0\n")
+                packages = repo / ".venv" / "Lib" / "site-packages"
+                packages.mkdir(parents=True)
+                before = packages.stat()
+                self.assertEqual(doctor._missing_packages(repo), ["optuna 沒裝"])
+                _touch(packages / "optuna-4.9.0.dist-info" / "METADATA", b"Name: optuna\nVersion: 4.9.0\n")
+                os.utime(packages, ns=(before.st_atime_ns, before.st_mtime_ns))
+                self.assertEqual(doctor._missing_packages(repo), [])
+
     def test_other_package_version_is_named(self):
         _touch(self.repo / ".venv" / "Scripts" / "python.exe")
         _touch(self.repo / "requirements-http.txt", b"mcp==2.0\n")
@@ -619,6 +632,7 @@ class WholeRun(_Base):
         self.assertEqual(code, 2)
         self.assertIn("[失敗] 介面", text)
         self.assertIn("nodejs.org", text)
+        self.assertIn("Node.js 22.12.0", text)
         self.assertIn("先處理「失敗」的項目再啟動", text)
 
     def test_ready_computer_exits_0(self):
