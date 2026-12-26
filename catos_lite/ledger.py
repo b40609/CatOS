@@ -670,31 +670,91 @@ class LitePaperEngine:
 
             plan_items: list[tuple[int, str, dict[str, Decimal], Decimal, Decimal, bool]] = []
             skipped: list[str] = []
+            eff_targets_all: dict[str, dict[str, Decimal]] = {}
+            blocked_rev_insts: set[str] = set()
+            blocked_inc_insts: set[str] = set()
 
             for inst_id in sorted(all_insts):
                 px = prices.get(inst_id)
                 if not px or px <= ZERO:
                     continue
-                cur_ex_qty = ex_state.get(inst_id, {}).get("qty", ZERO)
-                per_strat_dq: dict[str, Decimal] = {}
-                eff_targets: dict[str, Decimal] = {}
-                tgt_ex_qty = ZERO
-                blocked_reversal = False
-                blocked_increase_any = False
+                eff_map: dict[str, Decimal] = {}
                 for sid in STRATEGY_IDS:
                     cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
                     tgt_vq = _quant(target_virtual.get(sid, {}).get(inst_id, ZERO))
                     if block_increase:
                         if cur_vq == ZERO and tgt_vq != ZERO:
                             tgt_vq = ZERO
-                            blocked_increase_any = True
+                            blocked_inc_insts.add(inst_id)
                         elif (cur_vq > ZERO and tgt_vq < ZERO) or (cur_vq < ZERO and tgt_vq > ZERO):
                             tgt_vq = ZERO
-                            blocked_reversal = True
+                            blocked_rev_insts.add(inst_id)
                         elif cur_vq != ZERO and abs(tgt_vq) > abs(cur_vq):
                             tgt_vq = cur_vq
-                            blocked_increase_any = True
-                    eff_targets[sid] = tgt_vq
+                            blocked_inc_insts.add(inst_id)
+                    eff_map[sid] = tgt_vq
+                eff_targets_all[inst_id] = eff_map
+
+            if block_increase:
+                # Pair carry_3_spot_swap spot & swap reductions so soft-latch rebalance never unwinds spot without matching swap.
+                carry_sid = "carry_3_spot_swap"
+                for sp_id in sorted(k for k in eff_targets_all if not k.endswith("-SWAP")):
+                    sw_id = f"{sp_id}-SWAP"
+                    cur_sp_c = v_state.get((carry_sid, sp_id), {}).get("qty", ZERO)
+                    cur_sw_c = v_state.get((carry_sid, sw_id), {}).get("qty", ZERO)
+                    if cur_sp_c <= ZERO or cur_sw_c >= ZERO or sw_id not in eff_targets_all:
+                        continue
+                    sp_px, sw_px = prices[sp_id], prices[sw_id]
+                    sp_want = max(ZERO, cur_sp_c - eff_targets_all[sp_id][carry_sid])
+                    sw_want = max(ZERO, eff_targets_all[sw_id][carry_sid] - cur_sw_c)
+                    if sp_want <= ZERO and sw_want <= ZERO:
+                        continue
+                    cur_sw_ex = ex_state.get(sw_id, {}).get("qty", ZERO)
+                    other_sw_dq = ZERO
+                    for sid in STRATEGY_IDS:
+                        if sid == carry_sid:
+                            continue
+                        cv = v_state.get((sid, sw_id), {}).get("qty", ZERO)
+                        dq_o = _quant(eff_targets_all[sw_id][sid] - cv)
+                        if abs(dq_o) * sw_px >= D("0.05"):
+                            other_sw_dq += dq_o
+                    sw_room = max(ZERO, max(ZERO, cur_sw_ex) - cur_sw_ex - other_sw_dq)
+                    cur_sp_ex = ex_state.get(sp_id, {}).get("qty", ZERO)
+                    pair_q = _quant(min(sp_want, sw_want, sw_room, max(ZERO, cur_sp_ex)))
+                    sp_q = _quant(min(sp_want, pair_q + max(ZERO, cur_sp_c - abs(cur_sw_c)), max(ZERO, cur_sp_ex))) if (pair_q > ZERO and cur_sw_c + pair_q == ZERO) else pair_q
+
+                    def _leg_executes(iid: str, dq_c: Decimal, extra_dq: Decimal, px_l: Decimal) -> bool:
+                        cur_e = ex_state.get(iid, {}).get("qty", ZERO)
+                        ndq = _quant(dq_c + extra_dq)
+                        tgt_e = cur_e + ndq
+                        if dq_c == ZERO or abs(dq_c) * px_l < D("0.05"):
+                            return False
+                        if (cur_e > ZERO and tgt_e < ZERO) or (cur_e < ZERO and tgt_e > ZERO) or abs(tgt_e) > abs(cur_e):
+                            return False
+                        zeroing = (v_state.get((carry_sid, iid), {}).get("qty", ZERO) + dq_c) == ZERO or any(
+                            s != carry_sid and v_state.get((s, iid), {}).get("qty", ZERO) != ZERO and eff_targets_all[iid][s] == ZERO
+                            for s in STRATEGY_IDS
+                        )
+                        if not zeroing and abs(ndq) * px_l < cfg.min_trade_usdt:
+                            return False
+                        same_d = (cur_e > ZERO and tgt_e > ZERO) or (cur_e < ZERO and tgt_e < ZERO)
+                        return zeroing or not (same_d and cfg.rebalance_buffer_pct > ZERO and abs(ndq) < abs(cur_e) * cfg.rebalance_buffer_pct)
+
+                    if pair_q > ZERO and _leg_executes(sp_id, -sp_q, ZERO, sp_px) and _leg_executes(sw_id, pair_q, other_sw_dq, sw_px):
+                        eff_targets_all[sp_id][carry_sid] = _quant(cur_sp_c - sp_q)
+                        eff_targets_all[sw_id][carry_sid] = _quant(cur_sw_c + pair_q)
+                    else:
+                        eff_targets_all[sp_id][carry_sid] = cur_sp_c
+                        eff_targets_all[sw_id][carry_sid] = cur_sw_c
+
+            for inst_id, eff_targets in eff_targets_all.items():
+                px = prices[inst_id]
+                cur_ex_qty = ex_state.get(inst_id, {}).get("qty", ZERO)
+                per_strat_dq: dict[str, Decimal] = {}
+                tgt_ex_qty = ZERO
+                for sid in STRATEGY_IDS:
+                    cur_vq = v_state.get((sid, inst_id), {}).get("qty", ZERO)
+                    tgt_vq = eff_targets[sid]
                     dq = _quant(tgt_vq - cur_vq)
                     if abs(dq) * px >= D("0.05"):
                         per_strat_dq[sid] = dq
@@ -704,7 +764,7 @@ class LitePaperEngine:
 
                 net_dq = _quant(tgt_ex_qty - cur_ex_qty)
                 if not per_strat_dq:
-                    if blocked_increase_any:
+                    if inst_id in blocked_inc_insts:
                         skipped.append(f"{inst_id}:blocked_increase")
                     continue
 
@@ -714,7 +774,7 @@ class LitePaperEngine:
                     if net_expanded:
                         skipped.append(f"{inst_id}:blocked_increase")
                         continue
-                    if blocked_reversal:
+                    if inst_id in blocked_rev_insts:
                         skipped.append(f"{inst_id}:blocked_reversal_open")
 
                 is_zeroing_any = any(
@@ -736,14 +796,31 @@ class LitePaperEngine:
                     skipped.append(f"{inst_id}:within_rebalance_buffer")
                     continue
 
-                is_reduce_net = (
-                    (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
-                    or (same_dir_ex and abs(tgt_ex_qty) < abs(cur_ex_qty))
+                is_reduce_net = True if block_increase else (
+                    abs(tgt_ex_qty) < abs(cur_ex_qty) or (cur_ex_qty != ZERO and tgt_ex_qty == ZERO)
                 )
 
                 is_swap = inst_id.endswith("-SWAP")
                 prio = (0 if is_swap else 1) if is_reduce_net else (2 if not is_swap else 3)
                 plan_items.append((prio, inst_id, per_strat_dq, net_dq, px, is_reduce_net))
+
+            if block_increase and plan_items:
+                # Final safety check: no planned spot sale may increase uncovered SWAP short exposure.
+                planned_dq = {it[1]: it[3] for it in plan_items}
+                drop_spots: set[str] = set()
+                for _, iid, _, ndq, _, _ in plan_items:
+                    if iid.endswith("-SWAP") or ndq >= ZERO:
+                        continue
+                    sw_id = f"{iid}-SWAP"
+                    sp0 = ex_state.get(iid, {}).get("qty", ZERO)
+                    sw0 = ex_state.get(sw_id, {}).get("qty", ZERO)
+                    sp1 = sp0 + ndq
+                    sw1 = sw0 + planned_dq.get(sw_id, ZERO)
+                    if max(ZERO, -sw1 - max(ZERO, sp1)) > max(ZERO, -sw0 - max(ZERO, sp0)) + D("0.00000001"):
+                        drop_spots.add(iid)
+                        skipped.append(f"{iid}:blocked_naked_short")
+                if drop_spots:
+                    plan_items = [it for it in plan_items if it[1] not in drop_spots]
 
             plan_items.sort(key=lambda x: (x[0], x[1]))
             executed_orders: list[dict[str, Any]] = []
@@ -1302,13 +1379,26 @@ class LitePaperEngine:
                 if abs(new_ex_qty.get(inst_id, ZERO)) > abs(cur_ex_qty.get(inst_id, ZERO)) + D("0.000001"):
                     increases_net_syms.append(inst_id)
 
-            if increases_net_syms:
-                if cfg.pause_new_entries or bool(self._kv_get(conn, "disaster_latched", False)):
+            if cfg.pause_new_entries or bool(self._kv_get(conn, "disaster_latched", False)):
+                soft_blocked_syms: set[str] = set(increases_net_syms)
+                for inst_id in set(cur_ex_qty) | set(new_ex_qty):
+                    cq, nq = cur_ex_qty.get(inst_id, ZERO), new_ex_qty.get(inst_id, ZERO)
+                    if (cq == ZERO and nq != ZERO) or (cq > ZERO and nq < ZERO) or (cq < ZERO and nq > ZERO):
+                        soft_blocked_syms.add(inst_id)
+                for sp_id in (k for k in set(cur_ex_qty) | set(new_ex_qty) if not k.endswith("-SWAP")):
+                    sw_id = f"{sp_id}-SWAP"
+                    u0 = max(ZERO, -cur_ex_qty.get(sw_id, ZERO) - max(ZERO, cur_ex_qty.get(sp_id, ZERO)))
+                    u1 = max(ZERO, -new_ex_qty.get(sw_id, ZERO) - max(ZERO, new_ex_qty.get(sp_id, ZERO)))
+                    if u1 > u0 + D("0.000001"):
+                        soft_blocked_syms.add(sp_id)
+                if soft_blocked_syms:
                     return {
                         "ok": False,
-                        "message": f"目前為停止新增部位狀態，退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(increases_net_syms)}）實倉淨額擴大，已攔截。",
+                        "message": f"目前為停止新增部位狀態，單獨退出 {STRATEGY_LABELS[strategy_id]} 會導致重疊商品（{', '.join(sorted(soft_blocked_syms))}）跨零反手、擴大淨倉或新增裸空，已攔截；請改用「一鍵全平」。",
                         "reject_reasons": ["blocked_increase"],
                     }
+
+            if increases_net_syms:
                 ev = evaluate_config_and_stress(
                     cfg,
                     snap,

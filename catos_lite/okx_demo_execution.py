@@ -233,19 +233,16 @@ def execute_demo_rebalance(
     # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & -20% disaster latch!
     # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
     # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
-    if dry_run:
+    if dry_run or not getattr(snap, "equity_known", True):
         risk_persist = store.peek_risk_state(
-            snap.equity_usdt,
+            snap.equity_usdt if getattr(snap, "equity_known", True) else None,
             disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct,
-            now_utc=now_utc,
+            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
         )
     else:
         risk_persist = store.get_or_update_risk_state(
-            snap.equity_usdt,
-            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct,
-            now_utc=now_utc,
+            snap.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
         )
     if risk_persist["hard_latched"]:
         # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
@@ -564,15 +561,13 @@ def execute_demo_rebalance(
             if outcome.hard_latched and not was_hard:
                 ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
                 _note_hard_ks(store, ks_note, ks_rid)
-                store.log_event(
-                    "error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關",
-                    {"kill_switch": ks_note, "run_key": run_key},
-                )
+                store.log_event("error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關", {"kill_switch": ks_note, "run_key": run_key})
         else:
             risk_persist["disaster_latched"] = True
             risk_persist["hard_latched"] = bool(risk_persist["hard_latched"] or outcome.hard_latched)
 
     snap_after = broker.get_snapshot() if not dry_run else snap
+    post_flatten: dict[str, Any] | None = None
     if not dry_run and getattr(snap_after, "equity_known", True):
         post_risk = store.get_or_update_risk_state(
             snap_after.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
@@ -583,7 +578,10 @@ def execute_demo_rebalance(
             risk_persist["hard_latched"] = True
             ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_after_reconcile")
             _note_hard_ks(store, ks_note, ks_rid)
-            flatten_demo_account(broker, store, reason="hard_daily_loss_after_reconcile")
+            post_flatten = flatten_demo_account(broker, store, reason="hard_daily_loss_after_reconcile")
+            if not post_flatten.get("ok"):
+                outcome.halted = True
+                outcome.halt_reason = str(post_flatten.get("halt_reason") or "hard_daily_loss_flatten_incomplete")
             snap_after = broker.get_snapshot()
     # R2-B4: verify the result on the positions, not on the plan: a real run measures the engine's positions
     # as OKX shows them after the trades, a dry run the projection of its planned orders; both against this
@@ -742,11 +740,12 @@ def execute_demo_rebalance(
         "alerts": outcome.alerts, "new_funding_bills": new_bills,
         "equity_after_usdt": str(round(snap_after.equity_usdt, 2)),
         "hard_latched": bool(outcome.hard_latched or risk_persist["hard_latched"]),
-        "kill_switch_engaged": bool(outcome.kill_switch_active), "isolated_insts": sorted(isolated),
-        "position_adjustments": pf.get("position_adjustments"),
+        "kill_switch_engaged": bool(outcome.kill_switch_active or is_kill_switch_engaged(kill_switch_path)),
+        "isolated_insts": sorted(isolated), "position_adjustments": pf.get("position_adjustments"),
         "short_cap": short_cap or None, "alt_short_cap": alt_short_cap_info or None,
         "health_red_latched": health_red_latched,
         "short_cap_breach_unavoidable": bool(short_cap.get("short_cap_breach_unavoidable")),
+        **({"emergency_flatten": post_flatten} if post_flatten is not None else {}),
     }
 
 

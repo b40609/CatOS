@@ -285,7 +285,7 @@ def reconcile_targets(
         kill_active = is_kill_switch_engaged(config.kill_switch_path)
         outcome.kill_switch_active = kill_active
 
-        if risk_state.day_baseline_equity > ZERO:
+        if getattr(snap, "equity_known", True) and risk_state.day_baseline_equity > ZERO:
             dd_pct = ((risk_state.day_baseline_equity - snap.equity_usdt) / risk_state.day_baseline_equity) * HUNDRED
             if dd_pct >= config.hard_daily_loss_pct:
                 risk_state.hard_latched = True

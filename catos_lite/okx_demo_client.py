@@ -9,7 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -262,30 +262,30 @@ class OkxDemoBroker:
         if not rows:
             raise DemoBrokerError("OKX account/balance 回應為空")
         top = rows[0]
-        total_eq = _dec(top.get("totalEq"), ZERO)
+        raw_eq = top.get("totalEq")
+        equity_known, total_eq = False, ZERO
+        if raw_eq not in (None, ""):
+            try:
+                parsed_eq = D(str(raw_eq).strip())
+                if parsed_eq.is_finite():
+                    equity_known, total_eq = True, parsed_eq
+            except (InvalidOperation, ValueError):
+                pass
         details: dict[str, dict[str, Decimal]] = {}
         for d in top.get("details", []) or []:
             ccy = str(d.get("ccy", ""))
             if not ccy:
                 continue
             details[ccy] = {
-                "eq": _dec(d.get("eq"), ZERO),
-                "cash_bal": _dec(d.get("cashBal"), ZERO),
-                "avail_bal": _dec(d.get("availBal"), ZERO),
-                "avail_eq": _dec(d.get("availEq"), ZERO),
-                "eq_usd": _dec(d.get("eqUsd"), ZERO),
-                "frozen_bal": _dec(d.get("frozenBal"), ZERO),
+                "eq": _dec(d.get("eq"), ZERO), "cash_bal": _dec(d.get("cashBal"), ZERO),
+                "avail_bal": _dec(d.get("availBal"), ZERO), "avail_eq": _dec(d.get("availEq"), ZERO),
+                "eq_usd": _dec(d.get("eqUsd"), ZERO), "frozen_bal": _dec(d.get("frozenBal"), ZERO),
             }
-        usdt = details.get(
-            "USDT",
-            {"eq": ZERO, "cash_bal": ZERO, "avail_bal": ZERO, "avail_eq": ZERO, "eq_usd": ZERO, "frozen_bal": ZERO},
-        )
+        usdt = details.get("USDT", {"eq": ZERO, "cash_bal": ZERO, "avail_bal": ZERO, "avail_eq": ZERO, "eq_usd": ZERO, "frozen_bal": ZERO})
         return {
-            "total_eq_usd": total_eq,
-            "usdt_eq": usdt["eq"],
-            "usdt_avail": usdt["avail_bal"],
-            "usdt_cash_bal": usdt["cash_bal"],
-            "details": details,
+            "total_eq_usd": total_eq, "equity_known": equity_known,
+            "usdt_eq": usdt["eq"], "usdt_avail": usdt["avail_bal"],
+            "usdt_cash_bal": usdt["cash_bal"], "details": details,
         }
 
     def get_raw_positions(self) -> list[dict[str, Any]]:
@@ -462,10 +462,9 @@ class OkxDemoBroker:
                             mark_prices[iid] = px
 
             return AccountSnapshot(
-                equity_usdt=bal["total_eq_usd"],
-                cash_usdt=bal["usdt_avail"],
-                positions_qty=positions_qty,
-                mark_prices=mark_prices,
+                equity_usdt=bal["total_eq_usd"], cash_usdt=bal["usdt_avail"],
+                positions_qty=positions_qty, mark_prices=mark_prices,
+                equity_known=bool(bal.get("equity_known", True)),
             )
 
     def _query_order_result(

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+import json
 from pathlib import Path
+import random
 import tempfile
 import unittest
 from unittest import mock
@@ -335,6 +337,335 @@ class PaperBlockIncreaseReversalTests(unittest.TestCase):
             restarted.step_rebalance(advance_days=1)
         with restarted._connect() as conn:
             self.assertTrue(bool(restarted._kv_get(conn, "disaster_latched", False)), "cross-day must NOT clear soft latch")
+
+
+class PR29ReviewRegressionsTests(unittest.TestCase):
+    """Regressions for all 5 code findings from PR #29 cross-provider review (must fail on 2071b150)."""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self.ks = self.root / "ks.jsonl"
+        self.store = DemoExecutionStore(self.root / "store")
+        self.cfg = LitePortfolioConfig(
+            disaster_daily_loss_pct=D("10"),
+            hard_daily_loss_pct=D("15"),
+            carry_spot_pct=ZERO,
+        )
+        self.mkt = MarketSeriesStore(data_dir=Path("__nonexistent_synthetic_only__"))
+        self.engine = LitePaperEngine(work_dir=self.root / "paper", market_store=self.mkt)
+        self._p1 = mock.patch("catos_lite.okx_demo_client.MIN_INTERVAL_S", 0)
+        self._p2 = mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok"))
+        self._p1.start()
+        self._p2.start()
+
+    def tearDown(self) -> None:
+        self._p2.stop()
+        self._p1.stop()
+        self._td.cleanup()
+
+    def _new_broker(self, sender: FakeOkxDemoSender) -> odb.OkxDemoBroker:
+        b = odb.OkxDemoBroker(
+            odb.DemoCredentials("K", "S", "P"),
+            sender=sender,
+            post_only_wait_s=0.0,
+            sleep=lambda _s: None,
+        )
+        b.bind_store(self.store)
+        return b
+
+    def _set_vpos(self, conn, sid: str, inst_id: str, qty: Decimal, px: Decimal) -> None:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO virtual_positions
+              (strategy_id, inst_id, qty, avg_entry_px, realized_pnl, fees_paid, funding_pnl)
+            VALUES (?, ?, ?, ?, '0', '0', '0')
+            """,
+            (sid, inst_id, str(qty), str(px)),
+        )
+        rows = conn.execute("SELECT qty FROM virtual_positions WHERE inst_id = ?", (inst_id,)).fetchall()
+        net_q = sum((D(r["qty"]) for r in rows), ZERO)
+        if net_q == ZERO:
+            conn.execute("DELETE FROM exchange_positions WHERE inst_id = ?", (inst_id,))
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO exchange_positions
+                  (inst_id, qty, avg_entry_px, isolated_margin, td_mode, leverage)
+                VALUES (?, ?, ?, '0', 'cross', '3')
+                """,
+                (inst_id, str(net_q), str(px)),
+            )
+
+    def _net_book(self, conn) -> dict[str, Decimal]:
+        out: dict[str, Decimal] = {}
+        for r in conn.execute("SELECT inst_id, qty FROM virtual_positions").fetchall():
+            q = D(r["qty"])
+            if q != ZERO:
+                out[r["inst_id"]] = out.get(r["inst_id"], ZERO) + q
+        return {k: v for k, v in out.items() if v != ZERO}
+
+    def test_pr29_1_post_trade_missing_or_unparseable_total_eq_does_not_latch_or_flatten(self):
+        class _MissingEqSender(FakeOkxDemoSender):
+            def __init__(self, eq_tokens: list[str | None]):
+                super().__init__(equity_usdt="10000")
+                self._tokens = list(eq_tokens)
+
+            def send(self, method, target, headers, body):
+                code, raw = super().send(method, target, headers, body)
+                if target.split("?", 1)[0] == "/api/v5/account/balance":
+                    tok = self._tokens.pop(0) if self._tokens else "10000"
+                    obj = json.loads(raw.decode("utf-8"))
+                    if tok is None:
+                        obj["data"][0].pop("totalEq", None)
+                    else:
+                        obj["data"][0]["totalEq"] = tok
+                    return code, json.dumps(obj).encode("utf-8")
+                return code, raw
+
+        # preflight=10000, snap=10000, reconcile_snap=10000 (opens ~0.0166 BTC), snap_after omits totalEq!
+        sender = _MissingEqSender(["10000", "10000", "10000", None, "10000"])
+        broker = self._new_broker(sender)
+        res = execute_demo_rebalance(
+            broker, self.store, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+            virtual_targets_builder=lambda *_: (
+                {"core_tsmom_1d": {"BTC-USDT-SWAP": D("1000")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {}, "carry_3_spot_swap": {}},
+                {}, [],
+            ),
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertFalse(res["disaster_latched"], "missing totalEq must NOT latch soft")
+        self.assertFalse(res["hard_latched"], "missing totalEq must NOT latch hard")
+        self.assertFalse(bool(self.store.kv_get("hard_latched", False)))
+        self.assertFalse(is_kill_switch_engaged(self.ks))
+        self.assertGreater(sender.positions_contracts.get("BTC-USDT-SWAP", ZERO), ZERO, "must NOT falsely flatten position")
+
+        # Also verify unparseable totalEq ("N/A") and empty string ("") are treated as unknown (never 0).
+        for bad_tok in ("", "N/A"):
+            s_bad = _MissingEqSender(["10000", "10000", "10000", bad_tok, "10000"])
+            st_bad = DemoExecutionStore(self.root / f"store_bad_{len(bad_tok)}")
+            ks_bad = self.root / f"ks_bad_{len(bad_tok)}.jsonl"
+            b_bad = odb.OkxDemoBroker(odb.DemoCredentials("K", "S", "P"), sender=s_bad, post_only_wait_s=0.0, sleep=lambda _s: None)
+            b_bad.bind_store(st_bad)
+            r_bad = execute_demo_rebalance(
+                b_bad, st_bad, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=ks_bad,
+                virtual_targets_builder=lambda *_: (
+                    {"core_tsmom_1d": {"BTC-USDT-SWAP": D("1000")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {}, "carry_3_spot_swap": {}},
+                    {}, [],
+                ),
+            )
+            self.assertTrue(r_bad["ok"], r_bad)
+            self.assertFalse(r_bad["disaster_latched"])
+            self.assertFalse(r_bad["hard_latched"])
+            self.assertGreater(s_bad.positions_contracts.get("BTC-USDT-SWAP", ZERO), ZERO)
+
+        # Contrast: explicit "0" from exchange IS known and MUST trigger hard latch + flatten.
+        sender2 = _MissingEqSender(["10000", "10000", "10000", "0", "0"])
+        store2 = DemoExecutionStore(self.root / "store_zero_eq")
+        ks2 = self.root / "ks_zero_eq.jsonl"
+        broker2 = odb.OkxDemoBroker(odb.DemoCredentials("K", "S", "P"), sender=sender2, post_only_wait_s=0.0, sleep=lambda _s: None)
+        broker2.bind_store(store2)
+        res2 = execute_demo_rebalance(
+            broker2, store2, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=ks2,
+            virtual_targets_builder=lambda *_: (
+                {"core_tsmom_1d": {"BTC-USDT-SWAP": D("1000")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {}, "carry_3_spot_swap": {}},
+                {}, [],
+            ),
+        )
+        self.assertTrue(res2["hard_latched"])
+        self.assertTrue(is_kill_switch_engaged(ks2))
+        self.assertEqual(sender2.positions_contracts.get("BTC-USDT-SWAP", ZERO), ZERO)
+
+    def test_pr29_4_post_trade_hard_flatten_rejected_returns_not_ok_and_real_ks_state(self):
+        class _RejectReduceSender(_EquitySeqSender):
+            def send(self, method, target, headers, body):
+                if target.split("?", 1)[0] == "/api/v5/trade/order" and method == "POST":
+                    payload = json.loads(body.decode("utf-8"))
+                    if payload.get("reduceOnly"):
+                        return 200, json.dumps({
+                            "code": "1", "msg": "All operations failed",
+                            "data": [{"clOrdId": payload.get("clOrdId", ""), "sCode": "51008", "sMsg": "Order rejected"}],
+                        }).encode("utf-8")
+                return super().send(method, target, headers, body)
+
+        # Opens ~0.0166 BTC, then snap_after drops to 8000 (-20% >= 15% hard), flatten reduce-only order is rejected!
+        sender = _RejectReduceSender(["10000", "10000", "10000", "8000", "8000", "8000", "8000"])
+        broker = self._new_broker(sender)
+        res = execute_demo_rebalance(
+            broker, self.store, config=self.cfg, market_snap=_xs_market(0, flip=False), kill_switch_path=self.ks,
+            virtual_targets_builder=lambda *_: (
+                {"core_tsmom_1d": {"BTC-USDT-SWAP": D("1000")}, "donchian_ens_9": {}, "xsmom_14d_stagger7": {}, "carry_3_spot_swap": {}},
+                {}, [],
+            ),
+        )
+        self.assertGreater(sender.positions_contracts.get("BTC-USDT-SWAP", ZERO), ZERO)
+        self.assertFalse(res["ok"], f"rejected post-trade hard flatten MUST NOT return ok=True: {res}")
+        self.assertTrue(res["halted"])
+        self.assertTrue(res["hard_latched"])
+        self.assertTrue(res["disaster_latched"])
+        self.assertTrue(res["kill_switch_engaged"], "return kill_switch_engaged must reflect engaged switch")
+        self.assertIsInstance(res.get("emergency_flatten"), dict)
+        self.assertFalse(res["emergency_flatten"]["ok"])
+
+    def test_pr29_2_paper_soft_latch_exit_single_strategy_blocks_cross_zero_reversal(self):
+        idx = self.mkt.default_paper_start_index()
+        px_btc = self.mkt.snapshot_at(idx)["latest_prices"]["BTC-USDT-SWAP"]
+        with self.engine._connect() as conn:
+            self._set_vpos(conn, "core_tsmom_1d", "BTC-USDT-SWAP", D("0.003"), px_btc)
+            self._set_vpos(conn, "donchian_ens_9", "BTC-USDT-SWAP", D("-0.001"), px_btc)
+            self.engine._kv_set(conn, "disaster_latched", True)
+
+        # Exiting core_tsmom_1d would flip net BTC from +0.002 across zero to -0.001 -> MUST be blocked!
+        res = self.engine.exit_single_strategy("core_tsmom_1d")
+        self.assertFalse(res["ok"], f"cross-zero exit under soft latch must be refused: {res}")
+        self.assertIn("全平", res.get("message", ""))
+        with self.engine._connect() as conn:
+            self.assertEqual(self._net_book(conn).get("BTC-USDT-SWAP"), D("0.002"))
+
+    def test_pr29_3_paper_soft_latch_rebalance_keeps_carry_paired_and_never_leaves_naked_short(self):
+        # carry holds +0.0006 BTC spot & -0.0006 BTC swap; core holds +0.0003 BTC swap -> net swap = -0.0003.
+        # Under block_increase=True, carry wants to close both legs to 0 while core keeps +0.0003:
+        # swap net may at most reduce -0.0003 -> 0 (buy back 0.0003), so spot may at most sell 0.0003 (NEVER all 0.0006!).
+        prices = {"BTC-USDT": D("60000"), "BTC-USDT-SWAP": D("60000")}
+        cfg = self.engine.get_config()
+        with self.engine._connect() as conn:
+            self._set_vpos(conn, "carry_3_spot_swap", "BTC-USDT", D("0.0006"), D("60000"))
+            self._set_vpos(conn, "carry_3_spot_swap", "BTC-USDT-SWAP", D("-0.0006"), D("60000"))
+            self._set_vpos(conn, "core_tsmom_1d", "BTC-USDT-SWAP", D("0.0003"), D("60000"))
+            self.engine._apply_single_writer_deltas(
+                conn,
+                cfg=cfg,
+                prices=prices,
+                target_virtual={
+                    "carry_3_spot_swap": {"BTC-USDT": ZERO, "BTC-USDT-SWAP": ZERO},
+                    "core_tsmom_1d": {"BTC-USDT-SWAP": D("0.0003")},
+                    "donchian_ens_9": {},
+                    "xsmom_14d_stagger7": {},
+                },
+                exec_modes={"BTC-USDT": "TAKER", "BTC-USDT-SWAP": "TAKER"},
+                run_key="carry_pair_1",
+                reason="rebalance",
+                block_increase=True,
+            )
+            book = self._net_book(conn)
+            sp_after = book.get("BTC-USDT", ZERO)
+            sw_after = book.get("BTC-USDT-SWAP", ZERO)
+            uncovered = max(ZERO, -sw_after - max(ZERO, sp_after))
+            self.assertEqual(uncovered, ZERO, f"must NOT create naked short: spot={sp_after}, swap={sw_after}")
+            self.assertLessEqual(sw_after, ZERO, f"net swap must not cross zero: swap={sw_after}")
+            self.assertGreaterEqual(sw_after, D("-0.0003"))
+
+    def test_pr29_5_paper_non_breach_reversal_keeps_main_priority_and_reduce_only(self):
+        # Without block_increase, +1.0 -> -0.5 on BTC-USDT-SWAP has abs(-0.5) < abs(+1.0):
+        # main sets is_reduce_net=True (prio 0, reduce_only=1) ahead of an ETH-USDT-SWAP increase (prio 3, reduce_only=0).
+        prices = {"BTC-USDT-SWAP": D("50000"), "ETH-USDT-SWAP": D("3000")}
+        cfg = self.engine.get_config()
+        with self.engine._connect() as conn:
+            self._set_vpos(conn, "core_tsmom_1d", "BTC-USDT-SWAP", D("1.0"), D("50000"))
+            self._set_vpos(conn, "core_tsmom_1d", "ETH-USDT-SWAP", D("1.0"), D("3000"))
+            self.engine._apply_single_writer_deltas(
+                conn,
+                cfg=cfg,
+                prices=prices,
+                target_virtual={
+                    "core_tsmom_1d": {"BTC-USDT-SWAP": D("-0.5"), "ETH-USDT-SWAP": D("2.0")},
+                    "donchian_ens_9": {},
+                    "xsmom_14d_stagger7": {},
+                    "carry_3_spot_swap": {},
+                },
+                exec_modes={"BTC-USDT-SWAP": "TAKER", "ETH-USDT-SWAP": "TAKER"},
+                run_key="main_parity_1",
+                reason="rebalance",
+                block_increase=False,
+            )
+            rows = conn.execute("SELECT inst_id, side, reduce_only, filled_qty FROM orders ORDER BY rowid").fetchall()
+            self.assertEqual(
+                [(r["inst_id"], r["side"], r["reduce_only"], D(r["filled_qty"])) for r in rows],
+                [
+                    ("BTC-USDT-SWAP", "sell", 1, D("1.5")),
+                    ("ETH-USDT-SWAP", "buy", 0, D("1.0")),
+                ],
+            )
+
+    def test_pr29_paper_soft_latch_randomized_rebalance_and_exit_invariants(self):
+        # Fixed-seed randomized property test: under soft latch, random rebalances and single-strategy exits
+        # must NEVER cross zero, NEVER expand any net position, NEVER open from 0, and NEVER add uncovered short.
+        rng = random.Random(20261226)
+        idx = self.mkt.default_paper_start_index()
+        snap = self.mkt.snapshot_at(idx)
+        prices = snap["latest_prices"]
+        cfg = self.engine.get_config()
+        sids = ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7", "carry_3_spot_swap")
+        coins = ("BTC", "DOGE", "LINK")
+
+        def _uncovered(book: dict[str, Decimal]) -> dict[str, Decimal]:
+            return {
+                c: max(ZERO, -book.get(f"{c}-USDT-SWAP", ZERO) - max(ZERO, book.get(f"{c}-USDT", ZERO)))
+                for c in coins
+            }
+
+        for trial in range(120):
+            with self.engine._connect() as conn:
+                conn.execute("DELETE FROM virtual_positions")
+                conn.execute("DELETE FROM exchange_positions")
+                conn.execute("DELETE FROM orders")
+                self.engine._kv_set(conn, "disaster_latched", True)
+                self.engine._kv_set(conn, "config", cfg.to_dict())
+                for c in coins:
+                    sp_id, sw_id = f"{c}-USDT", f"{c}-USDT-SWAP"
+                    if rng.random() < 0.65:
+                        cq = D(str(rng.choice(["0.0004", "0.0008", "0.0012"]))) if c == "BTC" else (D(str(rng.choice(["100", "200", "300"]))) if c == "DOGE" else D(str(rng.choice(["1", "2", "3"]))))
+                        self._set_vpos(conn, "carry_3_spot_swap", sp_id, cq, prices[sp_id])
+                        self._set_vpos(conn, "carry_3_spot_swap", sw_id, -cq, prices[sw_id])
+                    for sid in ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7"):
+                        if rng.random() < 0.55:
+                            unit = D("0.0003") if c == "BTC" else (D("50") if c == "DOGE" else D("1"))
+                            q = unit * D(str(rng.choice([-3, -2, -1, 1, 2, 3])))
+                            self._set_vpos(conn, sid, sw_id, q, prices[sw_id])
+                before = self._net_book(conn)
+                uncov_before = _uncovered(before)
+
+                if trial % 3 == 0:
+                    pass
+                else:
+                    tgt: dict[str, dict[str, Decimal]] = {sid: {} for sid in sids}
+                    for c in coins:
+                        sp_id, sw_id = f"{c}-USDT", f"{c}-USDT-SWAP"
+                        if rng.random() < 0.7:
+                            cq = D(str(rng.choice(["0", "0", "0.0004", "0.001"]))) if c == "BTC" else (D(str(rng.choice(["0", "0", "100", "250"]))) if c == "DOGE" else D(str(rng.choice(["0", "0", "1", "3"]))))
+                            tgt["carry_3_spot_swap"][sp_id] = cq
+                            tgt["carry_3_spot_swap"][sw_id] = -cq
+                        for sid in ("core_tsmom_1d", "donchian_ens_9", "xsmom_14d_stagger7"):
+                            unit = D("0.0003") if c == "BTC" else (D("50") if c == "DOGE" else D("1"))
+                            tgt[sid][sw_id] = unit * D(str(rng.choice([-3, -1, 0, 0, 1, 3])))
+                    self.engine._apply_single_writer_deltas(
+                        conn,
+                        cfg=cfg,
+                        prices=prices,
+                        target_virtual=tgt,
+                        exec_modes={k: "TAKER" for k in prices},
+                        run_key=f"rnd_soft_{trial}",
+                        reason="rebalance",
+                        block_increase=True,
+                    )
+                    after = self._net_book(conn)
+            if trial % 3 == 0:
+                self.engine.exit_single_strategy(rng.choice(sids))
+                with self.engine._connect() as conn:
+                    after = self._net_book(conn)
+            uncov_after = _uncovered(after)
+            for iid in set(before) | set(after):
+                b, a = before.get(iid, ZERO), after.get(iid, ZERO)
+                if b == ZERO:
+                    self.assertEqual(a, ZERO, f"trial {trial} opened {iid} from 0 -> {a}")
+                else:
+                    self.assertFalse((b > ZERO and a < ZERO) or (b < ZERO and a > ZERO), f"trial {trial} crossed zero on {iid}: {b} -> {a}")
+                    self.assertLessEqual(abs(a), abs(b) + D("0.00000001"), f"trial {trial} expanded {iid}: {b} -> {a}")
+            for c in coins:
+                self.assertLessEqual(
+                    uncov_after[c], uncov_before[c] + D("0.00000001"),
+                    f"trial {trial} added uncovered short on {c}: {uncov_before[c]} -> {uncov_after[c]} (before={before}, after={after})",
+                )
 
 
 if __name__ == "__main__":
