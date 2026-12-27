@@ -4,7 +4,7 @@ import re
 from decimal import Decimal as D
 from hashlib import sha256
 
-from catos.demo_trial import require
+from catos.demo_trial import Blocked, require
 from catos.okx_demo import TAG, DemoClient, HttpsSender, account_issues
 from catos_lite.strategies import ALL_10_SWAPS, DailyBar
 
@@ -103,21 +103,33 @@ class SyncClient(DemoClient):
                 and num(row, "ctMult", True) == 1)
         return [str(num(row, key, True)) for key in ("ctVal", "lotSz", "minSz")]
 
-    def positions_net(self):
-        positions = {}
-        for r in self.get("/api/v5/account/positions"):
-            qty = num(r, "pos")
-            if qty:
-                sym = r["instId"]
-                # Include untracked net positions as evidence. Submission remains restricted to ALL_10_SWAPS.
-                require(isinstance(sym, str) and sym and sym not in positions and r["posSide"] == "net"
-                        and r["mgnMode"] == "cross", "發現陌生部位，請到 OKX 核對")
+    def positions_net(self, retained):
+        """Never net isolated, hedge-mode, malformed or duplicate rows into a tradable position."""
+        groups, positions = {}, {}
+        for row in self.get("/api/v5/account/positions"):
+            sym = row.get("instId")
+            require(isinstance(sym, str) and sym.strip() == sym and sym, "部位缺少合約識別，暫停全部送單")
+            try:
+                qty = num(row, "pos")
+            except (KeyError, ValueError, Blocked):
+                qty = None
+            if qty != 0:
+                groups.setdefault(sym, []).append((row, qty))
+        for sym, entries in groups.items():
+            row, qty = entries[0]
+            if len(entries) > 1:
+                reason = "同合約混合模式或重複部位，整個合約保留"
+            elif qty is None:
+                reason = "部位張數無法辨認"
+            elif row.get("mgnMode") == "isolated":
+                reason = "逐倉部位，已保留"
+            elif row.get("mgnMode") != "cross" or row.get("posSide") != "net":
+                reason = "非單向全倉，已保留"
+            else:
                 positions[sym] = qty
+                continue
+            retained[sym] = ("、".join(str(q) if q is not None else "未知" for _, q in entries), reason)
         return positions
-
-    def no_orders(self):
-        for row in self.open_orders():
-            require(False, f"{row.get('instId', '未知合約')} 有未結委託，請到 OKX 核對")
 
     def open_orders(self):
         for kind in (None, *self.ALGO_TYPES, "iceberg", "twap", "chase", "smart_iceberg"):

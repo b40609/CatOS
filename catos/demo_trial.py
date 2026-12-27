@@ -196,6 +196,16 @@ class Supervisor:
         self.save()
         require(sym and self.b["closing"], f"{sym or '未知合約'} {reason}，請至 OKX 核對")
 
+    def read_positions(self):
+        retained = {}
+        positions = self.client.positions_net(retained)
+        self.retained = retained
+        for sym, (qty, reason) in retained.items():
+            if self.b["foreign_symbols"].get(sym) != reason:
+                self.distrust(sym, reason)
+            self.exit_issue(sym, reason, qty)
+        return positions
+
     def reconcile(self, now):
         from catos.demo_sync import DAY, parse_fills
         c, b = self.client, self.b
@@ -251,10 +261,10 @@ class Supervisor:
                 f.update(recent[k])
             if int(f["ts"]) >= start and recent.get(k) != f:
                 self.issues[f["instId"]] = "成交明細缺漏或矛盾"
-        actual, own = c.positions_net(), own_positions(b)
+        actual, own = self.read_positions(), own_positions(b)
         for sym in actual.keys() | own.keys():
             after, qty = own.get(sym, D(0)), actual.get(sym, D(0))
-            if sym in waiting or qty == after:
+            if sym in self.retained or sym in waiting or qty == after:
                 continue
             before = D(b.get("prior", {}).get(sym, after))
             reason = f"部位與自家成交不符，OKX 回報 {qty} 張"
@@ -278,7 +288,7 @@ class Supervisor:
         b, actual = self.b, self.actual
         symbols = set(b.get("exit_symbols", [])) | actual.keys() | self.issues.keys()
         b["exit_symbols"] = sorted(symbols)
-        self.exits = [dict(sym=s, qty=str(actual.get(s, 0)),
+        self.exits = [dict(sym=s, qty=self.retained[s][0] if s in self.retained else str(actual.get(s, 0)),
                            reason=self.issues.get(s, "待平倉" if s in actual else "已核實空倉"))
                       for s in b["exit_symbols"]]
 
@@ -437,10 +447,12 @@ class Supervisor:
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
             if closing:
+                position = self.read_positions().get(sym, D(0))
+                if sym in self.issues:
+                    continue
                 try:
                     face, step, minimum = map(D, c.spec(sym))
                     require(face == D(b["specs"][sym][0]), "合約面額變更，請核對")
-                    position = c.positions_net().get(sym, D(0))
                     if position != self.actual[sym]:
                         reason = f"送單前部位變更，OKX 回報 {position} 張"
                         self.distrust(sym, reason)
