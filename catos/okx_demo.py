@@ -91,9 +91,17 @@ def confirmed_rejection(status, doc, payload):
 
     def contradictory(row):
         message = f"{row.get('msg', '')} {row.get('sMsg', '')}"
+        if "sz" in row:
+            size = row["sz"]
+            if (not isinstance(size, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", size)
+                    or Decimal(size) != Decimal(payload["sz"])):
+                return True
+        reduce = row.get("reduceOnly", payload["reduceOnly"])
         return (row.keys() & evidence or
-                any(row.get(k, payload[k]) != payload[k] for k in ("instId", "tag")) or
-                re.search(r"timed?\s*out|unknown|uncertain|逾時|超時|超时|未知|不明", message, re.I))
+                any(row.get(k, payload[k]) != payload[k] for k in ("instId", "tag", "side")) or
+                str(reduce).lower() != str(payload["reduceOnly"]).lower() or
+                re.search(r"timed?\s*out|unknown|uncertain|already[\s_-]*filled|pending|已成交|待處理|待处理|逾時|超時|超时|未知|不明",
+                          message, re.I))
 
     if doc.keys() & {"ordId", "clOrdId", "sCode"} or contradictory(doc):
         return False

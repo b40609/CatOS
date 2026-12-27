@@ -161,6 +161,20 @@ class Supervisor:
     def check_uid(self):
         require(self.client.identity() == self.b["uid"], "帳戶 UID 已變更，禁止交易")
 
+    def unverified_refusals(self):
+        settled = {o["payload"]["clOrdId"] for o in self.b["orders"]}
+        return {r["payload"]["clOrdId"]: r for r in self.b.get("rejections", [])
+                if r["payload"]["clOrdId"] not in settled}
+
+    def recover_refusal(self, original, oid=None):
+        p = original["payload"]
+        t = dict(payload=p, id=oid, mark=original.get("mark"), time=0, cum="0", seen={}, refused=True)
+        if original.get("spec"):
+            # A new trial preview may already have loaded a different contract face value.
+            self.b["specs"][p["instId"]] = original["spec"]
+        self.b.setdefault("unresolved", []).append(t)
+        return t
+
     def settle_orders(self, closing, cancel, tickets):
         b = self.b
         require(len({t["payload"]["clOrdId"] for t in tickets}) == len(tickets))
@@ -174,6 +188,10 @@ class Supervisor:
                     raise Blocked(f"{sym} {message}") from None
                 self.issues[sym] = message
                 continue
+            finally:
+                if t.get("refused") and t["id"]:
+                    b["conflict"] = sym + " 拒單後仍出現委託或成交，已鎖住新增委託，請核對後全平"
+                    self.save()
             require(not (fills.keys() & b["fills"].keys()) and all(o["id"] != t["id"] for o in b["orders"]))
             b.setdefault("prior", {})[sym] = str(own_positions(b).get(sym, 0))
             b["fills"].update(fills)
@@ -226,9 +244,7 @@ class Supervisor:
         self.settle_orders(closing, cancel, tickets)
         # A refusal is evidence, not permission to forget the original client ID.
         waiting = {t["payload"]["clOrdId"]: t for t in b.get("unresolved", [])}
-        settled = {o["payload"]["clOrdId"] for o in b["orders"]}
-        refused = {r["payload"]["clOrdId"]: r for r in b.get("rejections", [])
-                   if r["payload"]["clOrdId"] not in settled}
+        refused = self.unverified_refusals()
         recovered = []
 
         def ticket_for(row):
@@ -240,12 +256,7 @@ class Supervisor:
                 if (row.get("instId") != p["instId"] or row.get("side") != p["side"]
                         or row.get("tag", p["tag"]) != p["tag"] or not str(row.get("ordId", "")).isdigit()):
                     return None
-                t = dict(payload=p, id=row["ordId"], mark=original.get("mark"), time=0, cum="0", seen={})
-                if original.get("spec"):
-                    b["specs"].setdefault(p["instId"], original["spec"])
-                waiting[cid] = t
-                b.setdefault("unresolved", []).append(t)
-                b["conflict"] = p["instId"] + " 拒單後仍出現委託或成交，已鎖住新增委託，請核對後全平"
+                t = waiting[cid] = self.recover_refusal(original, row["ordId"])
                 recovered.append(t)
                 self.save()
             if t and row.get("instId") == t["payload"]["instId"] and (not t["id"] or row.get("ordId") == t["id"]):
@@ -295,6 +306,9 @@ class Supervisor:
             after, qty = own.get(sym, D(0)), actual.get(sym, D(0))
             if sym in self.retained or sym in waiting_symbols or qty == after:
                 continue
+            if sym not in actual:
+                self.issues[sym] = self.missing_position(after)
+                continue
             before = D(b.get("prior", {}).get(sym, after))
             reason = f"部位與自家成交不符，OKX 回報 {qty} 張"
             if min(before, after) <= qty <= max(before, after):
@@ -315,11 +329,18 @@ class Supervisor:
         if self.issues and not cancel:
             raise Blocked(self.exit_error())
 
+    @staticmethod
+    def missing_position(expected):
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
+        return f"{stamp} OKX 未回報部位，自家成交為 {expected} 張，請重新核對"
+
     def exit_snapshot(self):
         b, actual = self.b, self.actual
         symbols = set(b.get("exit_symbols", [])) | actual.keys() | self.issues.keys()
         b["exit_symbols"] = sorted(symbols)
-        self.exits = [dict(sym=s, qty=self.retained[s][0] if s in self.retained else str(actual.get(s, 0)),
+        own = own_positions(b)
+        self.exits = [dict(sym=s, qty=self.retained[s][0] if s in self.retained else
+                           str(actual.get(s, "未知" if s in own else 0)),
                            reason=self.issues.get(s, "待平倉" if s in actual else "已核實空倉"))
                       for s in b["exit_symbols"]]
 
@@ -477,6 +498,16 @@ class Supervisor:
             if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
+            if opening:
+                # Empty account snapshots cannot disprove acceptance. Persist the original
+                # client IDs before GET so a crash or 51603 cannot authorize a retry.
+                originals = [self.recover_refusal(r) for r in self.unverified_refusals().values()
+                             if r["payload"]["instId"] == sym]
+                if originals:
+                    self.actual = self.updated = None
+                    self.save()
+                    self.settle_orders(False, None, originals)
+                    raise Blocked(b["conflict"])
             if closing:
                 try:
                     face, step, minimum = map(D, c.spec(sym))
@@ -488,8 +519,11 @@ class Supervisor:
                     b.setdefault("exit_failures", {})[sym] = reason
                     self.exit_issue(sym, reason)
                     continue
-                position = self.read_positions().get(sym, D(0))
+                position = self.read_positions().get(sym)
                 if sym in self.issues:
+                    continue
+                if position is None:
+                    self.exit_issue(sym, self.missing_position(self.actual[sym]), "未知")
                     continue
                 if position != self.actual[sym] or position != own_positions(b)[sym]:
                     reason = f"送單前部位變更，OKX 回報 {position} 張"

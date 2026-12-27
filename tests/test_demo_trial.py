@@ -280,6 +280,149 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(len(submitted), 1)
         return submitted[0]
 
+    def test_refusal_hidden_fill_requires_direct_lookup_before_reopening(self):
+        base = self.root
+        for code in ("51008", "50102", "50011", "50036", "51121", "51020", "51010"):
+            for probe in (True, False):
+                with self.subTest(code=code, probe=probe):
+                    self.root = base / (code + str(probe))
+                    self.root.mkdir()
+                    self.ex = Exchange()
+                    self.restart()
+                    first = self.capture_failure(code, probe)
+                    self.assertIsNone(self.s.b["pending"])
+                    sym, cid = first["instId"], first["clOrdId"]
+                    qty = 1 if probe else 183
+                    self.ex.route(ORDER, {}, first)
+                    route, queries = self.ex.route, []
+
+                    def lag(path, params, body):
+                        if path.endswith("/positions") or (path == FILLS and not params.get("ordId")):
+                            return []
+                        if path == ORDER and body is None:
+                            queries.append(params.get("clOrdId"))
+                        return route(path, params, body)
+
+                    with patch.object(self.ex, "route", lag):
+                        self.restart()
+                        if probe:
+                            self.cmd("flatten", "全平模擬盤")
+                            self.cmd("preview", "")
+                            self.cmd("probe", "只試最小一筆")
+                        else:
+                            self.cmd()
+                        self.assertEqual((self.ex.pos[sym], queries), (qty, [cid]))
+                        self.assertEqual(len(self.ex.orders), 1)
+                        self.assertEqual(own_positions(self.s.b), {sym: qty})
+                        self.assertTrue(self.s.view()["conflict"])
+                    self.restart()
+                    self.cmd("flatten", "全平模擬盤")
+                    self.settle()
+                    self.assertEqual(self.ex.pos[sym], 0)
+                    self.assertEqual([o["reduceOnly"] for o in self.ex.orders.values()], [False, True])
+
+    def test_refusal_missing_fill_details_and_changed_probe_spec(self):
+        first = self.capture_failure("51121", probe=True)
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.route(ORDER, {}, first)
+        self.ex.fault = "missing"
+        changed = ["0.1", "1", "1"]
+        with patch.object(self.ex.client, "positions_net", return_value={}), patch.object(
+            self.ex.client, "spec", return_value=changed
+        ):
+            self.cmd("preview", "")
+            self.cmd("probe", "只試最小一筆")
+            self.assertTrue(self.s.view()["pending"])
+            self.assertIn("逐筆成交未齊", self.s.error)
+            self.assertEqual(len(self.ex.orders), 1)
+        self.ex.fault = "delay"
+        self.restart()
+        self.assertTrue(self.s.view()["pending"])
+        self.ex.fault = ""
+        with patch.object(self.ex.client, "spec", return_value=changed):
+            self.cmd("flatten", "全平模擬盤")
+            self.assertEqual(self.ex.pos, {"BTC-USDT-SWAP": 1})
+            self.assertIn("面額", self.s.error)
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
+    def test_refusal_missing_original_never_released_by_51603(self):
+        first = self.capture_failure("51121")
+        self.ex.fault = "delay"
+        self.restart()
+        self.cmd()
+        self.assertTrue(self.s.view()["pending"])
+        self.assertIn("51603", self.s.error)
+        self.restart()
+        self.s.command("refresh", {})
+        with self.assertRaises(Blocked):
+            self.cmd()
+        self.assertFalse(self.ex.orders)
+        self.ex.fault = ""
+        self.ex.route(ORDER, {}, first)
+        self.s.command("refresh", {})
+        self.assertEqual(own_positions(self.s.b), {"ADA-USDT-SWAP": 183})
+        self.assertTrue(self.s.view()["conflict"])
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
+    def test_refusal_contradictory_fields_remain_pending(self):
+        base = self.root
+        for i, extra in enumerate([dict(side="sell"), dict(sz="184"), dict(reduceOnly=True),
+                                   dict(reduceOnly="true"), dict(sMsg="ALREADY filled"),
+                                   dict(sMsg="Pending confirmation")]):
+            with self.subTest(extra=extra):
+                self.root = base / str(i)
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                send = self.ex.send
+
+                def contradiction(method, target, headers, body):
+                    if method == "POST":
+                        row = dict(json.loads(body), ordId="", sCode="51121")
+                        row.update(extra)
+                        return 200, json.dumps(dict(code="1", data=[row])).encode()
+                    return send(method, target, headers, body)
+
+                with patch.object(self.ex, "send", contradiction):
+                    self.cmd()
+                self.ex.fault = "delay"
+                self.restart()
+                self.assertTrue(self.s.view()["pending"])
+                self.assertFalse(self.s.b.get("rejections"))
+                self.assertFalse(self.ex.orders)
+
+    def test_missing_position_recovers_without_discarding_real_foreign_evidence(self):
+        self.start()
+        self.s.command("stop", {})
+        self.s.command("refresh", {})
+        self.assertEqual(self.s.actual, self.ex.pos)
+        with patch.object(self.ex.client, "positions_net", return_value={}):
+            self.s.command("refresh", {})
+            self.assertIsNone(self.s.actual)
+            self.assertIn("ADA-USDT-SWAP", self.s.error)
+            self.assertFalse(self.s.b["foreign"])
+        self.restart()
+        self.assertEqual(self.s.actual, self.ex.pos)
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
+    def test_missing_position_at_last_exit_check_requires_fresh_snapshot(self):
+        self.start()
+        with patch.object(self.ex.client, "positions_net", side_effect=[dict(self.ex.pos), {}]):
+            self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(self.s.view()["exits"][0]["qty"], "未知")
+        self.assertIn("未回報", self.s.error)
+        self.assertFalse(self.s.b["foreign"])
+        self.assertEqual(len(self.ex.orders), 1)
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
     def test_recheck_unknown_delay_no_second_confirmation(self):
         base = self.root
         for probe, qty in [(True, 1), (False, 183)]:
