@@ -259,8 +259,188 @@ class DemoTests(unittest.TestCase):
         self.settle()
         self.assertFalse(any(self.ex.pos.values()))
 
+    def capture_failure(self, code, probe=False, message=""):
+        send, submitted = self.ex.send, []
+
+        def delay(method, target, headers, body):
+            if method == "POST" and target == ORDER:
+                p = json.loads(body)
+                submitted.append(p)
+                row = dict(clOrdId=p["clOrdId"], instId=p["instId"], tag=TAG,
+                           ordId="", sCode=code, sMsg=message)
+                return 200, json.dumps(dict(code="1", data=[row])).encode()
+            return send(method, target, headers, body)
+
+        with patch.object(self.ex, "send", delay):
+            if probe:
+                self.cmd("preview", "")
+                self.cmd("probe", "只試最小一筆")
+            else:
+                self.cmd()
+        self.assertEqual(len(submitted), 1)
+        return submitted[0]
+
+    def test_recheck_unknown_delay_no_second_confirmation(self):
+        base = self.root
+        for probe, qty in [(True, 1), (False, 183)]:
+            with self.subTest(probe=probe):
+                self.root = base / str(qty)
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                first = self.capture_failure("59998", probe, "Request timed out, outcome unknown")
+                sym = first["instId"]
+                self.ex.fault = "delay"
+                self.restart()
+                if probe:
+                    self.cmd("flatten", "全平模擬盤")
+                try:
+                    if probe:
+                        self.cmd("preview", "")
+                        self.cmd("probe", "只試最小一筆")
+                    else:
+                        self.cmd()
+                except Blocked:
+                    pass
+                self.ex.fault = ""
+                self.ex.route(ORDER, {}, first)
+                self.restart()
+                self.assertEqual((self.ex.pos[sym], own_positions(self.s.b).get(sym)), (qty, qty))
+                self.assertEqual(len(self.ex.orders), 1)
+                self.cmd("flatten", "全平模擬盤")
+                self.settle()
+                self.assertFalse(any(self.ex.pos.values()))
+
+    def test_recheck_known_refusal_later_filled(self):
+        first = self.capture_failure("51121")
+        self.assertIsNone(self.s.b["pending"])
+        self.restart()
+        self.ex.route(ORDER, {}, first)
+        self.s.command("refresh", {})
+        self.assertEqual(own_positions(self.s.b), self.ex.pos)
+        self.assertEqual(self.s.b["orders"][0]["payload"], first)
+        self.assertFalse(self.s.b["foreign"])
+        self.restart()
+        with self.assertRaises(Blocked):
+            self.cmd()
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+        with self.assertRaises(Blocked):
+            self.cmd("preview", "")
+        self.assertEqual(len(self.ex.orders), 2)
+
+    def test_recheck_seven_and_isolated(self):
+        self.start()
+        self.settle()
+        self.assertEqual(len(self.ex.pos), 7)
+        self.assertNotIn("XRP-USDT-SWAP", self.ex.pos)
+        route = self.ex.route
+
+        def mixed(path, params, p):
+            rows = route(path, params, p)
+            if path.endswith("/positions"):
+                rows.append(dict(instId="XRP-USDT-SWAP", pos="9", posSide="net", mgnMode="isolated"))
+            return rows
+
+        with patch.object(self.ex, "route", mixed):
+            self.cmd("flatten", "全平模擬盤")
+            self.settle()
+            self.assertEqual(sum(q == 0 for q in self.ex.pos.values()), 7, str(self.ex.pos))
+            xrp = next(r for r in self.s.view()["exits"] if r["sym"] == "XRP-USDT-SWAP")
+            self.assertIn("逐倉", xrp["reason"])
+            self.assertEqual(xrp["qty"], "9")
+            self.assertTrue(self.s.view()["closing"])
+            self.assertEqual(len(self.ex.orders), 14)
+
+    def test_recheck_mixed_modes_retained(self):
+        self.start()
+        self.s.run_once()
+        route = self.ex.route
+
+        def mixed(path, params, p):
+            rows = route(path, params, p)
+            if path.endswith("/positions"):
+                rows.insert(0, dict(instId="ADA-USDT-SWAP", pos="3", posSide="long", mgnMode="isolated"))
+            return rows
+
+        with patch.object(self.ex, "route", mixed):
+            self.cmd("flatten", "全平模擬盤")
+            self.settle()
+            self.assertEqual(self.ex.pos, {"ADA-USDT-SWAP": 183, "AVAX-USDT-SWAP": 0})
+            self.assertIn("混合", self.s.error)
+
+    def test_recheck_random_two_windows_restart(self):
+        from concurrent.futures import ThreadPoolExecutor
+        rng = random.Random(413)
+        for i in range(12):
+            code = str(rng.randrange(52000, 60000))
+            with self.subTest(code=code):
+                self.ex = Exchange()
+                root = self.root / str(i)
+                root.mkdir()
+                self.s = Supervisor(Trial(root / "demo").engine)
+                send = self.ex.send
+                submitted = []
+
+                def delay(method, target, headers, body):
+                    if method != "POST":
+                        return send(method, target, headers, body)
+                    p = json.loads(body)
+                    submitted.append(p)
+                    row = dict(clOrdId=p["clOrdId"], tag=TAG, sCode=code, ordId="")
+                    return 200, json.dumps(dict(code="1", data=[row])).encode()
+
+                origin = "http://127.0.0.1:19982"
+                with patch.object(workspace_api, "ROOT", root), patch(
+                    "catos.demo_trial.Supervisor", return_value=self.s
+                ), patch("catos.demo_sync.SyncClient", return_value=self.ex.client), patch.object(
+                    self.ex, "send", delay
+                ), ThreadPoolExecutor(2) as pool:
+                    http = TestClient(workspace_api.create_app(), base_url=origin, headers={"origin": origin})
+                    connected = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p")).json()
+                    preview = http.post("/api/demo/preview", json=connected).json()
+                    body = dict(preview, confirm="只試最小一筆")
+                    replies = list(pool.map(lambda _: http.post("/api/demo/probe", json=body), range(2)))
+                    self.assertEqual(sorted(r.status_code for r in replies), [200, 409])
+                    self.assertTrue(self.s.view()["pending"])
+                    self.assertEqual(len(submitted), 1)
+                self.ex.fault = "delay"
+                self.s = Supervisor(Trial(root / "demo").engine)
+                self.s.command("connect", {}, self.ex.client)
+                for _ in range(rng.randint(1, 3)):
+                    self.cmd("flatten", "全平模擬盤")
+                    with self.assertRaises(Blocked):
+                        self.cmd("preview", "")
+                self.ex.fault = ""
+                self.ex.route(ORDER, {}, submitted[0])
+                self.cmd("flatten", "全平模擬盤")
+                self.settle()
+                self.assertEqual([o["reduceOnly"] for o in self.ex.orders.values()], [False, True])
+                self.assertEqual(self.s.actual, {})
+
+    def test_recheck_refusal_message_and_late_evidence(self):
+        self.capture_failure("51121", message="Request timed out, outcome unknown")
+        self.assertTrue(self.s.view()["pending"])
+
+    def test_recheck_refused_probe_fill_after_flat_snapshot(self):
+        first = self.capture_failure("51020", probe=True)
+        self.assertIn("最低委託量", self.s.error)
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.route(ORDER, {}, first)
+        self.ex.fault = "delay"
+        self.restart()
+        self.assertTrue(self.s.view()["pending"])
+        self.assertFalse(self.s.b["foreign"])
+        self.ex.fault = ""
+        self.restart()
+        self.assertEqual(own_positions(self.s.b), {"BTC-USDT-SWAP": 1})
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
     def test_review_4_reject_then_restart_flatten(self):
-        for code in ("51008", "50102", "50011", "50036", "51121", "51020", "59987"):
+        for code in ("51008", "50102", "50011", "50036", "51121", "51020", "51010"):
             with self.subTest(code=code):
                 self.root = self.root / code
                 self.root.mkdir()
@@ -295,7 +475,7 @@ class DemoTests(unittest.TestCase):
     def test_review_4_ambiguous_post_never_releases_ticket(self):
         for status, doc in (
             *((200, dict(code="1", data=[dict(sCode=code, ordId="")]))
-              for code in ("50004", "51054", "51149", "51603", "50026", "51016", "0", "")),
+              for code in ("59987", "59998", "50004", "51054", "51149", "51603", "50026", "51016", "0", "")),
             (200, dict(code="51121", data=[])),
             (200, dict(code="51603", data=[])),
             (504, dict(code="50011", data=[])),

@@ -8,7 +8,7 @@ type Demo = {
   preview?: {sym:string; qty:string; usdt:string} | null;
   testing: boolean; probe: string[];
   exits: {sym:string; qty:string; reason:string}[];
-  pending: boolean; closing: boolean; soft: boolean; hard: boolean;
+  conflict: boolean; pending: boolean; closing: boolean; soft: boolean; hard: boolean;
   strategies: {id:string; name:string; enabled:boolean; pnl:string|null}[];
   rows: {sym:string; legs:string[]; raw:string; rounding:string; target:string; actual:string|null; gap:string|null}[];
   fills: Record<string,string>[];
@@ -104,9 +104,9 @@ export function DemoTrial() {
         <div className="trial-actions">
           {!running && <>
             <button disabled={!!busy} onClick={() => load("refresh")}><RefreshCw size={15}/>重新核對</button>
-            {!data.soft && !data.hard && !data.closing && <button disabled={!!busy || data.pending}
+            {!data.conflict && !data.soft && !data.hard && !data.closing && <button disabled={!!busy || data.pending}
               onClick={() => load("preview", {uid:data.uid, version:data.version})}>只試最小一筆</button>}
-            {!data.hard && !data.closing && <button className="primary" disabled={!!busy || !data.updated || data.pending}
+            {!data.conflict && !data.hard && !data.closing && <button className="primary" disabled={!!busy || !data.updated || data.pending}
               onClick={() => confirm("start","啟動模擬盤","啟用全部三個方向策略，按此帳戶權益計算並送模擬市價單。收租不送單。")}>
               <Play size={15}/>啟動三個方向策略</button>}
           </>}

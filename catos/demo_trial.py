@@ -158,15 +158,9 @@ class Supervisor:
     def check_uid(self):
         require(self.client.identity() == self.b["uid"], "帳戶 UID 已變更，禁止交易")
 
-    def settle_orders(self, closing, cancel):
+    def settle_orders(self, closing, cancel, tickets):
         b = self.b
-        tickets = list(b.get("unresolved", []))
-        if b["pending"]:
-            tickets.append(b["pending"])
-        require(len({t["payload"]["instId"] for t in tickets}) == len(tickets))
-        if closing:
-            # Keep every ticket durable through lookup, cancellation and partial fills.
-            b.update(unresolved=tickets, pending=None)
+        require(len({t["payload"]["clOrdId"] for t in tickets}) == len(tickets))
         for t in tickets:
             sym = t["payload"]["instId"]
             try:
@@ -221,23 +215,47 @@ class Supervisor:
                 "離線超出成交核對窗口，請到 OKX 核對")
         self.issues = dict(b.get("exit_failures", {})) if closing else {}
         cancel = (lambda: not self.halt.is_set()) if closing and b["status"] == "running" else None
-        self.settle_orders(closing, cancel)
-        waiting = {t["payload"]["instId"]: t for t in b.get("unresolved", [])}
+        tickets = list(b.get("unresolved", []))
+        if b["pending"]:
+            tickets.append(b["pending"])
+        if closing:
+            b.update(unresolved=tickets, pending=None)
+        self.settle_orders(closing, cancel, tickets)
+        # A refusal is evidence, not permission to forget the original client ID.
+        waiting = {t["payload"]["clOrdId"]: t for t in b.get("unresolved", [])}
+        settled = {o["payload"]["clOrdId"] for o in b["orders"]}
+        refused = {r["payload"]["clOrdId"]: r for r in b.get("rejections", [])
+                   if r["payload"]["clOrdId"] not in settled}
+        recovered = []
 
-        def matches_ticket(row):
-            t = waiting.get(row.get("instId"))
-            return (t and row.get("clOrdId") == t["payload"]["clOrdId"]
-                    and (not t["id"] or row.get("ordId") == t["id"]))
+        def ticket_for(row):
+            cid = row.get("clOrdId")
+            t = waiting.get(cid)
+            if not t and cid in refused:
+                original = refused[cid]
+                p = original["payload"]
+                if (row.get("instId") != p["instId"] or row.get("side") != p["side"]
+                        or row.get("tag", p["tag"]) != p["tag"] or not str(row.get("ordId", "")).isdigit()):
+                    return None
+                t = dict(payload=p, id=row["ordId"], mark=original.get("mark"), time=0, cum="0", seen={})
+                waiting[cid] = t
+                b.setdefault("unresolved", []).append(t)
+                b["conflict"] = p["instId"] + " 拒單後仍出現委託或成交，已鎖住新增委託，請核對後全平"
+                recovered.append(t)
+                self.save()
+            if t and row.get("instId") == t["payload"]["instId"] and (not t["id"] or row.get("ordId") == t["id"]):
+                return t
+            return None
 
         for row in c.open_orders():
-            if not matches_ticket(row):
+            if not ticket_for(row):
                 self.distrust(row.get("instId"), "陌生未結委託")
         rows = []
         for row in c.fill_rows(begin=str(start)):
             sym = row.get("instId")
-            if matches_ticket(row):
-                # A later, older lookup must not erase fills first seen in the account stream.
-                t = waiting[sym]
+            t = ticket_for(row)
+            if t:
+                # Preserve account-stream evidence until terminal order lookup corroborates it.
                 try:
                     seen = parse_fills([row])
                     require(row["side"] == t["payload"]["side"] and
@@ -246,6 +264,8 @@ class Supervisor:
                     self.distrust(sym, "原單成交證據矛盾")
                     continue
                 t["seen"].update(seen)
+                if t in recovered:
+                    rows.append(row)
                 continue
             key = str(sym) + "/" + str(row.get("tradeId"))
             known = b["fills"].get(key)
@@ -253,6 +273,10 @@ class Supervisor:
                 self.distrust(sym, "發現陌生成交")
                 continue
             rows.append(row)
+        if recovered:
+            self.save()
+            self.settle_orders(closing, None, recovered)
+        waiting_symbols = {t["payload"]["instId"] for t in b.get("unresolved", [])}
         recent = parse_fills(rows)
         for k, f in b["fills"].items():
             if "ts" not in f:
@@ -264,7 +288,7 @@ class Supervisor:
         actual, own = self.read_positions(), own_positions(b)
         for sym in actual.keys() | own.keys():
             after, qty = own.get(sym, D(0)), actual.get(sym, D(0))
-            if sym in self.retained or sym in waiting or qty == after:
+            if sym in self.retained or sym in waiting_symbols or qty == after:
                 continue
             before = D(b.get("prior", {}).get(sym, after))
             reason = f"部位與自家成交不符，OKX 回報 {qty} 張"
@@ -279,6 +303,8 @@ class Supervisor:
             b["prior"] = {}
             b["last"] = now
         self.actual = actual
+        if b.get("conflict") and not closing:
+            raise Blocked(b["conflict"])
         if closing:
             self.exit_snapshot()
         if self.issues and not cancel:
@@ -430,7 +456,7 @@ class Supervisor:
         c, b = self.client, self.b
         closing = b["closing"] and not trial
         require(b["status"] == "running" and not b["pending"])
-        require(closing or (not b.get("unresolved") and self.actual == own_positions(b)))
+        require(closing or (not b.get("conflict") and not b.get("unresolved") and self.actual == own_positions(b)))
         if closing:
             plans = [(False, sym, -qty) for sym, qty in self.actual.items() if sym not in self.issues]
         elif trial:
@@ -452,6 +478,9 @@ class Supervisor:
                     continue
                 try:
                     face, step, minimum = map(D, c.spec(sym))
+                    # A completed probe may have restored an empty strategy specification.
+                    if sym not in b["specs"] and b.get("conflict"):
+                        b["specs"][sym] = [str(face), str(step), str(minimum)]
                     require(face == D(b["specs"][sym][0]), "合約面額變更，請核對")
                     if position != self.actual[sym]:
                         reason = f"送單前部位變更，OKX 回報 {position} 張"
@@ -582,6 +611,8 @@ class Supervisor:
             require(b["status"] == "stopped")
             self.run_once()
             return
+        if b.get("conflict") and action != "flatten":
+            raise Blocked(b["conflict"])
         require(body.get("version") == b["version"] and body.get("uid") == b["uid"],
                 "帳戶或停止狀態已變更，請重新整理")
         if action in ("preview", "probe"):
@@ -643,7 +674,7 @@ class Supervisor:
             fills.append({**f, "slip": str(slip)})
         basis = b["basis"]
         return dict(status=b["status"], uid=b["uid"], version=b["version"], connected=self.client is not None,
-                    error=self.error, updated=self.updated, equity=self.equity if actual is not None else None,
+                    error=self.error or b.get("conflict", ""), conflict=bool(b.get("conflict")), updated=self.updated, equity=self.equity if actual is not None else None,
                     preview=self.preview[3] if self.preview else None, probe=b.get("probe", []),
                     testing=b.get("testing", False), pending=pending, exits=self.exits, closing=b["closing"], soft=b["soft"], hard=b["hard"],
                     strategies=strategies, rows=rows, fills=fills[::-1], basis=basis, day=b["day"],
