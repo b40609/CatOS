@@ -479,6 +479,40 @@ class DemoTests(unittest.TestCase):
         self.assertFalse(self.s.view()["closing"])
         self.assertEqual(self.s.actual, {})
 
+    def test_exit_manual_outside_strategy_universe(self):
+        self.start()
+        self.ex.pos["OTHER-USDT-SWAP"] = 7
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.ex.pos["ADA-USDT-SWAP"], 0)
+        self.assertEqual(self.ex.pos["OTHER-USDT-SWAP"], 7)
+        self.assertIn("OTHER-USDT-SWAP", self.s.error)
+        self.assertTrue(self.s.b["foreign"])
+
+    def test_exit_manual_reduction_of_pending_leg(self):
+        self.start()
+        self.s.run_once()
+        first, second = self.ex.pos
+        self.ex.pos[second] -= 1
+        unchanged = self.ex.pos[second]
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.ex.pos[first], 0)
+        self.assertEqual(self.ex.pos[second], unchanged)
+        self.assertTrue(self.s.view()["closing"])
+
+    def test_exit_position_changes_at_last_read_then_stale(self):
+        self.start()
+        before = dict(self.ex.pos)
+        changed = {s: q+1 for s,q in before.items()}
+        with patch.object(self.ex.client, "positions_net", side_effect=[before, changed]):
+            self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(self.s.view()["exits"][0]["qty"], str(next(iter(changed.values()))))
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(self.ex.pos, before)
+        self.assertTrue(self.s.b["foreign"])
+
     def test_exit_refreshes_minimum_before_sending(self):
         self.start()
         self.ex.minimum = "200"
@@ -486,6 +520,8 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(len(self.ex.orders), 1)
         self.assertIn("ADA-USDT-SWAP", self.s.error)
         self.assertIn("200", self.s.error)
+        self.s.command("refresh", {})
+        self.assertIn("200", self.s.view()["exits"][0]["reason"])
         self.ex.minimum = "1"
         self.cmd("flatten", "全平模擬盤")
         self.settle()

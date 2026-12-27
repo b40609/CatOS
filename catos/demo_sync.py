@@ -109,7 +109,8 @@ class SyncClient(DemoClient):
             qty = num(r, "pos")
             if qty:
                 sym = r["instId"]
-                require(sym in ALL_10_SWAPS and sym not in positions and r["posSide"] == "net"
+                # Include untracked net positions as evidence. Submission remains restricted to ALL_10_SWAPS.
+                require(isinstance(sym, str) and sym and sym not in positions and r["posSide"] == "net"
                         and r["mgnMode"] == "cross", "發現陌生部位，請到 OKX 核對")
                 positions[sym] = qty
         return positions
