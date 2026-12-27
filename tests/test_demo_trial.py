@@ -403,6 +403,82 @@ class DemoTests(unittest.TestCase):
         self.settle()
         self.assertFalse(any(self.ex.pos.values()))
 
+    def test_exit_mixed_unknown_rejected_manual_and_normal(self):
+        self.start()
+        for _ in range(4):
+            self.s.run_once()
+        self.assertEqual(len(self.ex.pos), 5)
+        rejected, manual, *normal, unknown = self.ex.pos
+        self.ex.pos[manual] += 1
+        initial = dict(self.ex.pos)
+        original = self.ex.send
+        attempts = []
+
+        def faults(method, target, headers, body):
+            if target.startswith(ORDER + "?") and unknown in target:
+                return 200, b'{"code":"51603","data":[]}'
+            if method == "POST" and target == ORDER:
+                p = json.loads(body)
+                attempts.append(p)
+                if p["instId"] == rejected:
+                    row = dict(clOrdId=p["clOrdId"], ordId="", tag=TAG, sCode="51121")
+                    return 200, json.dumps(dict(code="1", data=[row])).encode()
+            return original(method, target, headers, body)
+
+        with patch.object(self.ex, "send", faults):
+            self.cmd("flatten", "全平模擬盤")
+            for _ in range(10):
+                if self.s.b["status"] == "stopped":
+                    break
+                self.s.run_once()
+            self.assertCountEqual([p["instId"] for p in attempts], [rejected, *normal])
+            self.assertTrue(all(p["reduceOnly"] for p in attempts))
+            view = self.s.view()
+            self.assertTrue(view["closing"] and view["pending"])
+            self.assertEqual(view["status"], "stopped")
+            rows = {r["sym"]: r for r in view["exits"]}
+            for sym, reason in [(unknown, "51603"), (manual, "不符"), (rejected, "51121")]:
+                self.assertEqual(self.ex.pos[sym], initial[sym])
+                self.assertEqual(rows[sym]["qty"], str(initial[sym]))
+                self.assertIn(reason, rows[sym]["reason"])
+            for sym in normal:
+                self.assertEqual(self.ex.pos[sym], 0)
+                self.assertEqual(rows[sym]["qty"], "0")
+                self.assertEqual(rows[sym]["reason"], "已核實空倉")
+            self.restart()
+            self.assertTrue(self.s.view()["pending"])
+            self.assertEqual(len(attempts), 3)
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual({s: q for s, q in self.ex.pos.items() if q}, {manual: initial[manual]})
+        self.assertTrue(self.s.view()["closing"])
+
+    def test_exit_duplicate_click_lost_close_then_restart(self):
+        self.start()
+        self.s.run_once()
+        body = dict(self.s.view(), confirm="全平模擬盤")
+        self.ex.fault = "lost"
+        self.s.command("flatten", body)
+        with self.assertRaises(Blocked):
+            self.s.command("flatten", body)
+        self.assertEqual(len(self.ex.orders), 3)
+        self.ex.fault = "offline"
+        self.s.run_once()
+        self.ex.fault = "delay"
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 4)
+        self.s.run_once()
+        self.assertTrue(self.s.view()["closing"])
+        self.assertTrue(self.s.view()["pending"])
+        self.assertIsNone(self.s.actual)
+        self.ex.fault = ""
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 4)
+        self.assertFalse(self.s.view()["closing"])
+        self.assertEqual(self.s.actual, {})
+
     def test_exit_refreshes_minimum_before_sending(self):
         self.start()
         self.ex.minimum = "200"
