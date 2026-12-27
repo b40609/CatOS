@@ -66,31 +66,54 @@ class Trial:
         require(self.pointer.is_file())
         meta = json.loads(self.pointer.read_text(encoding="utf-8"))
         require(isinstance(meta, dict) and meta.get("sample") == self.sample)
-        self.game = meta.get("game")
-        require(isinstance(self.game, str) and re.fullmatch("[0-9a-f]{32}", self.game))
-        folder = root / self.game
+        self.history = meta.get("history", [])
+        require(isinstance(self.history, list))
+        self.engine = self._open(meta)
+        self.game = meta["game"]
+
+    def _open(self, meta, *, archived=False):
+        game = meta.get("game")
+        require(isinstance(game, str) and re.fullmatch("[0-9a-f]{32}", game))
+        folder = self.root / game
         check_path(folder)
         for path in folder.iterdir():
             check_path(path)
         require((folder / "lite_paper.sqlite3").is_file())
         require(meta.get("file") == file_id(folder / "lite_paper.sqlite3"))
-        self.engine = TrialEngine(work_dir=folder, market_store=self.store, identity=meta)
+        return TrialEngine(work_dir=folder, market_store=self.store, identity=meta, archived=archived)
 
-    def _new(self):
+    def _new(self, previous=None):
         game = uuid4().hex
         folder = self.root / game
         folder.mkdir()
-        meta = {"game": game, "sample": self.sample}
+        history = []
+        if previous is not None:
+            history = [{"game": self.game, "file": self.engine.identity["file"],
+                        "ended": datetime.now(UTC).isoformat(), "days": previous["step_count"],
+                        "equity": previous["account"]["total_equity_usdt"]}, *self.history]
+        # Publish the new game and its archive index together, without changing the old ledger.
+        meta = {"game": game, "sample": self.sample, "history": history}
         engine = TrialEngine(work_dir=folder, market_store=self.store, identity=meta, fresh=True)
         meta["file"] = file_id(engine.db_path)
         engine.fresh = False
         temp = folder / "active.tmp"
         temp.write_text(json.dumps(meta), encoding="utf-8")
         temp.replace(self.pointer)
-        self.game, self.engine = game, engine
+        self.game, self.engine, self.history = game, engine, history
 
-    def view(self):
-        engine = self.engine
+    def archive(self, game):
+        with self.lock:
+            item = next((h for h in self.history if h["game"] == game), None)
+            if not item or game == self.game:
+                raise HTTPException(404, "找不到這一局")
+            try:
+                engine = self._open({**item, "sample": self.sample}, archived=True)
+                return self.view(engine)
+            except (sqlite3.Error, OSError, ValueError):
+                raise HTTPException(503, "無法核對舊局，請保留原始資料") from None
+
+    def view(self, engine=None):
+        engine = engine or self.engine
         with engine._connect() as conn:
             stop = engine.control(conn)
             daily = engine._kv_get(conn, "disaster_latched") and (
@@ -106,7 +129,11 @@ class Trial:
             overview["run_state"] = "stopped"
         elif complete:
             overview["run_state"] = "complete"
-        return {**overview, "game": self.game, "sample": self.sample, "complete": complete,
+        if engine.archived:
+            overview.update(can_step_forward=False, run_state="archived")
+        return {**overview, "game": engine.identity["game"], "sample": self.sample, "complete": complete,
+                "archived": engine.archived,
+                "history": [{k: h[k] for k in ("game", "ended", "days", "equity")} for h in self.history],
                 "stop": stop, "positions": trading["reconcile_rows"], "fills": trading["fills"],
                 "fundings": trading["fundings"]}
 
@@ -125,6 +152,11 @@ class Trial:
                     engine.set_stop(action, body)
                 else:
                     view = self.view()
+                    if action == "new":
+                        if body.get("game") != self.game or body.get("confirm") != "重新開始":
+                            raise HTTPException(422, "請確認重新開始")
+                        self._new(view)
+                        return self.view()
                     if view["stop"]["stopped"]:
                         raise HTTPException(409, "已停止，持倉保留")
                     if action == "carry":
@@ -136,10 +168,6 @@ class Trial:
                         })
                         if not result["applied"]:
                             raise HTTPException(409, "策略未通過組合風控檢查")
-                    elif action == "new":
-                        if body.get("game") != self.game or not (view["complete"] or view["account"]["killed"]):
-                            raise HTTPException(409, "本局尚未結束")
-                        self._new()
                     elif action in ("step", "flatten"):
                         if action == "step" and view["daily_locked"]:
                             raise HTTPException(409, "日損保護中，請確認持倉已全平並等候台北換日")
@@ -161,7 +189,8 @@ class Trial:
 class TrialEngine(LitePaperEngine):
     """An existing game must never enter the legacy upgrade/reset code."""
 
-    def __init__(self, *, identity, fresh=False, **kwargs):
+    def __init__(self, *, identity, fresh=False, archived=False, **kwargs):
+        self.archived = archived
         self.identity = identity
         self.binding = {k: identity[k] for k in ("game", "sample")}
         self.fresh = fresh
@@ -179,7 +208,8 @@ class TrialEngine(LitePaperEngine):
         with self.db_path.open("rb") as stream:
             header = stream.read(20)
         require(header[:16] == b"SQLite format 3\0" and header[18:20] == b"\x02\x02")
-        conn = sqlite3.connect(self.db_path.as_uri() + "?mode=rw", uri=True, timeout=15)
+        mode = "ro" if self.archived else "rw"
+        conn = sqlite3.connect(self.db_path.as_uri() + "?mode=" + mode, uri=True, timeout=15)
         try:
             conn.row_factory = sqlite3.Row
             with conn:
@@ -237,6 +267,10 @@ def mount_paper(app, trial):
     @app.get("/api/paper")
     def paper():
         return trial.perform("view", {})
+
+    @app.get("/api/paper/history/{game}")
+    def history(game: str):
+        return trial.archive(game)
 
     @app.post("/api/paper/{action}")
     def command(request: Request, action: str, body: dict):

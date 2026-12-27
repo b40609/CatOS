@@ -274,6 +274,71 @@ if loaded:
         self.assertTrue(flat["account"]["killed"])
         self.assertFalse(flat["can_step_forward"])
 
+    def test_restart_mid_game_is_confirmed_and_history_is_read_only(self):
+        c = self.app()
+        for _ in range(3):
+            old = c.post("/api/paper/step", json={}).json()
+        game = old["game"]
+        self.assertEqual(c.post("/api/paper/new", json={"game": game}).status_code, 422)
+        self.assertEqual(c.get("/api/paper").json()["game"], game)
+        request = {"game": game, "confirm": "重新開始"}
+        fresh = c.post("/api/paper/new", json=request).json()
+        self.assertNotEqual(fresh["game"], game)
+        self.assertEqual(fresh["step_count"], 0)
+        self.assertEqual(fresh["account"]["total_equity_usdt"], "1000.00")
+        self.assertFalse(fresh["fills"])
+        self.assertEqual(c.post("/api/paper/new", json=request).status_code, 409)
+        self.assertEqual(c.post("/api/paper/step", json={"game": game}).status_code, 409)
+        c = self.app()
+        self.assertEqual(c.get("/api/paper").json()["history"][0]["game"], game)
+        archived = c.get("/api/paper/history/" + game).json()
+        self.assertTrue(archived["archived"])
+        self.assertFalse(archived["can_step_forward"])
+        for key in ("step_count", "account", "fills", "positions", "strategies", "equity_curve", "fundings"):
+            self.assertEqual(archived[key], old[key], key)
+        self.assertEqual(c.get("/api/paper/history/" + fresh["game"]).status_code, 404)
+        self.assertEqual(c.get("/api/paper/history/sync-v1").status_code, 404)
+        self.assertEqual(c.get("/api/paper").json()["game"], fresh["game"])
+
+    def test_unreadable_archive_does_not_disable_current_game(self):
+        c = self.app()
+        old = c.get("/api/paper").json()["game"]
+        new = c.post("/api/paper/new", json={"game": old, "confirm": "重新開始"}).json()
+        original = self.home / "trial-v1" / old / "lite_paper.sqlite3"
+        before = original.read_bytes()
+        with patch("catos.trial.file_id", return_value=[-1, -1]), patch("sqlite3.connect") as connect:
+            self.assertEqual(c.get("/api/paper/history/" + old).status_code, 503)
+            connect.assert_not_called()
+        self.assertEqual(c.post("/api/paper/step", json={"game": new["game"]}).json()["step_count"], 1)
+        self.assertEqual(c.get("/api/paper/history/" + old).json()["step_count"], 0)
+        self.assertEqual(original.read_bytes(), before)
+
+    def test_restart_from_stop_keeps_old_stop_and_history(self):
+        c = self.app()
+        for i in range(2):
+            stopped = c.post("/api/paper/stop", json={}).json()
+            fresh = c.post("/api/paper/new", json={"game": stopped["game"], "confirm": "重新開始"}).json()
+            self.assertFalse(fresh["stop"]["stopped"])
+            self.assertEqual(len(fresh["history"]), i + 1)
+            old = c.get("/api/paper/history/" + stopped["game"]).json()
+            self.assertEqual(old["stop"], stopped["stop"])
+        self.assertEqual(len(list(self.home.rglob("lite_paper.sqlite3"))), 3)
+
+    def test_carry_opt_in_resets_each_game_and_reconciles_three_days(self):
+        c = self.app()
+        for count, equity in ((3, "1010.34"), (4, "1010.30")):
+            if count == 4:
+                c.post("/api/paper/carry", json={"enabled": True}).raise_for_status()
+            for _ in range(3):
+                view = c.post("/api/paper/step", json={}).json()
+            self.assertEqual(sum(row["enabled"] for row in view["strategies"]), count)
+            self.assertEqual(view["account"]["total_equity_usdt"], equity)
+            pnl = sum(Decimal(row["net_pnl_usdt"]) for row in view["strategies"])
+            self.assertEqual(Decimal(equity), 1000 + pnl)
+            self.assertEqual(c.post("/api/paper/carry", json={"enabled": True}).status_code, 409)
+            fresh = c.post("/api/paper/new", json={"game": view["game"], "confirm": "重新開始"}).json()
+            self.assertEqual(sum(row["enabled"] for row in fresh["strategies"]), 3)
+
     def test_fixed_end_and_archive(self):
         with patch("catos_lite.ledger.MarketSeriesStore._load_okx_archive", side_effect=AssertionError):
             c = self.app()
@@ -284,7 +349,7 @@ if loaded:
                 end = c.post("/api/paper/step", json={}).json()
             self.assertTrue(end["complete"])
             self.assertEqual(c.post("/api/paper/step", json={}).status_code, 409)
-            new = c.post("/api/paper/new", json={"game": end["game"]}).json()
+            new = c.post("/api/paper/new", json={"game": end["game"], "confirm": "重新開始"}).json()
             self.assertEqual(new["step_count"], 0)
             self.assertNotEqual(new["game"], end["game"])
             self.assertEqual(self.app().get("/api/paper").json()["game"], new["game"])
