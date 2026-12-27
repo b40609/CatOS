@@ -150,7 +150,6 @@ class Supervisor:
             raise Blocked("寫入失敗，停止狀態未知，請到 OKX 核對") from None
 
     def stop(self):
-        self.halt.set()
         self.b.update(status="stopped", version=uuid4().hex)
         self.save()
 
@@ -285,7 +284,7 @@ class Supervisor:
             if legs != b["legs"]:
                 mark_legs(b, legs, prices)
         self.updated = datetime.now(UTC).isoformat()
-        self.error = ""
+        self.error = "新增部位至少需要 100 USDT 權益" if eq is not None and eq < 100 else ""
         if not active:
             self.save()
             return
@@ -310,7 +309,7 @@ class Supervisor:
                 plans.append((actual * delta >= 0, sym, delta))
         for opening, sym, delta in sorted(plans):
             if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
-                self.error = "已擋下超過曝險、保證金或壓力測試上限的增倉"
+                self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
             self.check_uid()
             # Cap the order at both UTC signal expiry and the Taipei risk-period boundary.
@@ -371,11 +370,16 @@ class Supervisor:
         if action == "stop":
             require(b["status"] != "new")
             self.stop()
+            # Only the stop command can acknowledge its interrupt, after durable stop.
+            self.halt.clear()
             return
         if action == "connect":
             require(b["status"] != "running", "請先停止")
             self.client = self.actual = self.equity = self.updated = None
-            uid = client.identity()
+            try:
+                uid = client.identity()
+            except Exception as exc:
+                raise Blocked(safe_error(exc)) from None
             if b["status"] == "new":
                 self.b = initial(uid)
             else:
@@ -413,7 +417,6 @@ class Supervisor:
             b["closing"] = True
         else:
             raise Blocked("不支援此操作")
-        self.halt.clear()
         b.update(status="running", version=uuid4().hex)
         self.save()
         self.run_once()
@@ -514,7 +517,10 @@ def mount_demo(app, root):
                     if action == "connect":
                         from catos.demo_sync import SyncClient
                         from catos.okx_demo import Credentials
-                        client = SyncClient(Credentials(body["key"], body["secret"], body["passphrase"]))
+                        try:
+                            client = SyncClient(Credentials(body["key"], body["secret"], body["passphrase"]))
+                        except Exception:
+                            raise Blocked("請完整輸入模擬 API 三個欄位，不要包含空白") from None
                     obj.command(action, body, client)
                 return obj.view()
         except Blocked as exc:

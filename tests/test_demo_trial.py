@@ -187,6 +187,30 @@ class DemoTests(unittest.TestCase):
             self.assertFalse(self.ex.orders)
             self.assertIsNone(supervisor.b["pending"])
 
+    def test_stop_waiting_for_command_gate_cannot_be_cleared_by_start(self):
+        state = self.s.view()
+        self.s.halt.set()  # HTTP stop has signaled but does not own the command lock yet.
+        self.s.command("start", dict(state, confirm="啟動模擬盤"))
+        self.assertFalse(self.ex.orders)
+        self.s.command("stop", {})
+        self.assertEqual(self.s.b["status"], "stopped")
+        self.start()
+
+    def test_low_balance_and_connection_guidance(self):
+        from catos.okx_demo import OkxApiError
+        self.ex.eq = "99"
+        self.restart()
+        self.assertIn("100 USDT", self.s.view()["error"])
+        self.cmd()
+        self.assertFalse(self.ex.orders)
+        self.assertIn("100 USDT", self.s.error)
+        self.s.command("stop", {})
+        for code, hint in (("50102", "時間"), ("50120", "權限"), ("50101", "模擬")):
+            with patch.object(self.ex.client, "identity", side_effect=OkxApiError(code, "untrusted")):
+                with self.assertRaisesRegex(Blocked, hint) as err:
+                    self.s.command("connect", {}, self.ex.client)
+                self.assertNotIn("untrusted", str(err.exception))
+
     def test_review_2_disable_preserves_other_legs(self):
         self.start()
         self.settle()
