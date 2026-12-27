@@ -141,6 +141,13 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(len(self.ex.orders), 1, self.s.error)
         self.assertEqual(len(self.s.view()["strategies"]), 3)
 
+    def settle(self):
+        for _ in range(20):
+            if not self.s.b["pending"]:
+                return
+            self.s.run_once()
+        self.fail(self.s.error)
+
     def test_review_1_http_stop_during_rate_wait(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
@@ -214,17 +221,6 @@ class DemoTests(unittest.TestCase):
         self.cmd("flatten", "全平模擬盤")
         self.settle()
         self.assertFalse(any(self.ex.pos.values()))
-
-    def test_review_3_stopped_soft_next_day(self):
-        self.start()
-        self.s.command("stop", {})
-        self.ex.now += DAY
-        self.s.command("refresh", {})
-        self.ex.eq = "9500"
-        self.s.command("refresh", {})
-        self.assertTrue(self.s.b["soft"])
-        self.assertFalse(self.s.b["hard"])
-        self.assertEqual(len(self.ex.orders), 1)
 
     def test_review_4_reject_then_restart_flatten(self):
         for code in ("51008", "50102", "50011"):
@@ -323,6 +319,63 @@ class DemoTests(unittest.TestCase):
         self.s.command("refresh", {})
         self.assertIsNotNone(self.s.actual, self.s.error)
         self.assertEqual(next(iter(self.s.b["fills"].values()))["ts"], self.ex.fills[0]["ts"])
+
+    def test_review_6_midnight_during_quotes(self):
+        self.start()
+        self.ex.now = 20001 * DAY - 100
+        quotes = self.ex.client.quotes
+
+        def cross(symbols, now):
+            self.ex.now += 150
+            self.ex.mark = "101"
+            return quotes(symbols, now)
+
+        with patch.object(self.ex.client, "quotes", cross):
+            self.s.run_once()
+        self.assertEqual(len(self.ex.orders), 1)
+        self.s.run_once()
+        self.assertEqual(self.s.b["day"], 20001)
+        self.assertEqual(self.s.b["status"], "running")
+        self.settle()
+        orders = list(self.ex.orders.values())
+        self.assertEqual([(o["instId"], o["side"], o["sz"]) for o in orders[:3]], [
+            ("ADA-USDT-SWAP", "buy", "183"),
+            ("ADA-USDT-SWAP", "sell", "2"),
+            ("AVAX-USDT-SWAP", "buy", "181"),
+        ])
+        self.assertTrue(orders[1]["reduceOnly"])
+        self.assertEqual(self.ex.pos["AVAX-USDT-SWAP"], 181)
+
+    def test_review_6_midnight_during_post_wait(self):
+        self.start()
+        self.ex.now = 20001 * DAY - 100
+        with patch("catos.demo_trial.monotonic_ns", side_effect=[0, 250_000_000]):
+            self.s.run_once()
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertIsNone(self.s.b["pending"])
+
+    def test_review_6_taipei_boundary_during_post_wait(self):
+        self.start()
+        self.ex.now = 20001 * DAY - 28_800_000 - 100
+        with patch("catos.demo_trial.monotonic_ns", side_effect=[0, 250_000_000]):
+            self.s.run_once()
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertIsNone(self.s.b["pending"])
+        self.ex.now += 200
+        self.s.run_once()
+        self.assertEqual(self.s.b["basis"]["time"], self.ex.now)
+        self.assertEqual(len(self.ex.orders), 2)
+
+    def test_review_3_stopped_soft_next_day(self):
+        self.start()
+        self.s.command("stop", {})
+        self.ex.now += DAY
+        self.s.command("refresh", {})
+        self.ex.eq = "9500"
+        self.s.command("refresh", {})
+        self.assertTrue(self.s.b["soft"])
+        self.assertFalse(self.s.b["hard"])
+        self.assertEqual(len(self.ex.orders), 1)
 
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()

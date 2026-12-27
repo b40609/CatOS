@@ -5,12 +5,12 @@ from datetime import UTC, datetime
 from decimal import ROUND_DOWN
 from decimal import Decimal as D
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, monotonic_ns
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
 
-from catos.risk import Limits, taipei_day
+from catos.risk import TAIPEI_OFFSET_MS, Limits, taipei_day
 from catos_lite.config import DIRECTIONAL_STRATEGY_IDS as IDS
 from catos_lite.config import STRATEGY_LABELS, LitePortfolioConfig
 from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
@@ -273,7 +273,9 @@ class Supervisor:
         if refresh:
             # Slow history fetch must not authorize a trade on the earlier account snapshot.
             now = c.server_time_ms()
-            require(day == now // DAY)
+            if day != now // DAY:
+                self.actual = None
+                return
             self.reconcile(now)
             eq, ratio = self.observe(now, active)
             if not b["closing"]:
@@ -296,6 +298,7 @@ class Supervisor:
         self.trade(eq, ratio)
 
     def trade(self, eq, ratio):
+        from catos.demo_sync import DAY
         from catos.okx_demo import TAG, NotSubmitted, OkxApiError
         c, b = self.client, self.b
         require(b["status"] == "running" and not b["pending"] and self.actual == own_positions(b))
@@ -310,6 +313,21 @@ class Supervisor:
                 self.error = "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
             self.check_uid()
+            # Cap the order at both UTC signal expiry and the Taipei risk-period boundary.
+            # Measure elapsed time from BEFORE the server clock query, including throttle waits.
+            deadline = None
+            if not b["closing"]:
+                started = monotonic_ns()
+                now = c.server_time_ms()
+                risk_end = (taipei_day(b["basis"]["time"]) + 1) * DAY - TAIPEI_OFFSET_MS
+                deadline = min((b["day"] + 1) * DAY, risk_end) - 1
+                if now // DAY != b["day"] or taipei_day(now) != taipei_day(b["basis"]["time"]):
+                    return
+
+            def still_valid():
+                return not self.halt.is_set() and (deadline is None or
+                    now + (monotonic_ns() - started) // 1_000_000 <= deadline)
+
             p = dict(instId=sym, side="buy" if delta > 0 else "sell", sz=format(abs(delta), "f"),
                      ordType="market", tdMode="cross", posSide="net", reduceOnly=not opening,
                      tag=TAG, clOrdId=uuid4().hex)
@@ -319,7 +337,7 @@ class Supervisor:
             self.save()
             self.actual = self.updated = None
             try:
-                c.post(t, before_send=lambda: not self.halt.is_set())
+                c.post(t, before_send=still_valid, deadline=deadline)
             except NotSubmitted:
                 b["pending"] = None
                 self.save()

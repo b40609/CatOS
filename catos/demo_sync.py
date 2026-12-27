@@ -112,8 +112,9 @@ class SyncClient(DemoClient):
             require(not self.get("/api/v5/trade/orders-algo-pending", ordType=kind),
                     "帳戶有條件委託，請到 OKX 核對")
 
-    def post(self, ticket, *, before_send):
-        row = one(self._request("POST", ORDER, payload=ticket["payload"], before_send=before_send))
+    def post(self, ticket, *, before_send, deadline):
+        row = one(self._request("POST", ORDER, payload=ticket["payload"],
+                                exp_time_ms=deadline, before_send=before_send))
         require(row["clOrdId"] == ticket["payload"]["clOrdId"] and row["sCode"] == "0"
                 and row["tag"] == TAG and row["ordId"].isdecimal())
         ticket["id"] = row["ordId"]
