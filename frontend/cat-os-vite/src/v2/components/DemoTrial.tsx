@@ -46,6 +46,7 @@ export function DemoTrial() {
     return () => clearTimeout(timer);
   }, [data, busy, load]);
   const running = data?.status === "running";
+  const enabled = data?.strategies?.filter(s => s.enabled).length ?? 0;
   const confirm = (action:string, word:string, note:string, strategy?:string) => {
     if (window.prompt(note + "\n請輸入「" + word + "」確認") === word) {
       void load(action, {version:data?.version, uid:data?.uid, confirm:word, strategy});
@@ -56,8 +57,15 @@ export function DemoTrial() {
       <div className="trial-line">
         <h1>OKX 模擬盤 <span>永續合約 · 單向全倉</span></h1>
         <strong>{error ? "狀態未知" : !data ? "讀取中…" : !data.connected ? "未連線" :
-          running ? data.closing ? "正在全平" : "三策略組合運行中" : "已停止下單 · 可能留倉"}</strong>
+          running && data.closing ? "正在全平" : !enabled ? "策略已全部停用" :
+          !running ? "已停止下單 · 可能留倉" : enabled === 3 ? "三策略組合運行中" : enabled + " 個策略運行中"}</strong>
       </div>
+      <small>增倉至少需要 100 USDT 權益。連線前請同步電腦日期和時間。</small>
+      <details open={!!data?.soft || !!data?.error}>
+        <summary>日損與鎖定後如何重新開始（試用版無解鎖功能）</summary>
+        <p>虧損達 5% 只允許減倉，達 10% 禁止重啟，運行中會嘗試全平。停止期間仍檢查日損，但不自動平倉。回升、換日或重啟都不解鎖。</p>
+        <p>結果未知先按「重新核對」。遇到陌生交易、持倉離線超過約三天或日損鎖，請停止並到 OKX 核對委託及部位。確認沒有掛單和持倉後，保留原帳本，改用全新安裝資料夾和另一個空白模擬子帳戶重新試用。</p>
+      </details>
       {error && <p role="alert">{error}</p>}
       {error && <button onClick={() => load()}>重新讀取</button>}
       {data && !data.connected && <>
@@ -107,7 +115,8 @@ export function DemoTrial() {
         <div className="demo-strategies">{data.strategies.map(s => <div key={s.id}>
           <small>{s.name}</small><h2>{s.pnl ?? "待核對"} USDT</h2>
           {running && s.enabled && !data.closing ? <button disabled={!!busy} onClick={() => confirm("disable","停用策略",
-            "移除「"+s.name+"」的目標。抵銷消失可能增加淨倉或改變方向。",s.id)}>停用此策略</button> :
+            enabled === 1 ? "這是最後一個策略。停用會將目標歸零，嘗試全平已核對的自家部位後停止。" :
+              "移除「"+s.name+"」的目標。抵銷消失可能增加淨倉或改變方向。",s.id)}>停用此策略</button> :
             <small>{s.enabled ? "已停止" : "已停用"}</small>}
         </div>)}</div>
         <small>三幣資金費收租只在本機帳戶提供。{data.day && " 日線收盤時間　"+time(data.day * 86400000)}</small>

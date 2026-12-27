@@ -61,7 +61,9 @@ try {
   page.once("dialog", d => d.accept("停用策略"));
   await button("停用此策略").first().click();
   await page.getByText("已停用",{exact:true}).waitFor();
+  await page.getByText("2 個策略運行中",{exact:true}).waitFor();
   await button("全部停止，保留部位").click();
+  await page.getByText("已停止下單 · 可能留倉",{exact:true}).waitFor();
   await button("重新核對").click();
   await page.locator("table").last().locator("tbody tr").first().waitFor();
   await page.reload();
