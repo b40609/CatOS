@@ -185,7 +185,7 @@ class DemoTests(unittest.TestCase):
         self.assertIn("部位", self.s.error)
 
     def test_gap_pending_and_live_never_trade(self):
-        for fault in ("gap", "pending", "live"):
+        for fault in ("gap", "live", "pending"):
             self.ex.fault = fault
             self.cmd()
             self.assertFalse(self.ex.orders)
@@ -235,6 +235,48 @@ class DemoTests(unittest.TestCase):
             c2 = TestClient(workspace_api.create_app(), base_url=origin)
             self.assertFalse(c2.get("/api/demo").json()["connected"])
             self.assertFalse(any(b"secret-for-test" in p.read_bytes() for p in self.root.rglob("*.sqlite3")))
+
+
+    def test_foreign_evidence_survives_stale_refresh(self):
+        self.start()
+        self.ex.fills.append(dict(self.ex.fills[0], clOrdId="", tradeId="98", ordId="98"))
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.fills.pop()
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertTrue(self.s.b["foreign"])
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_hard_and_manual_exit_without_quotes(self):
+        for hard in (False, True):
+            self.root = self.root / "next"
+            self.root.mkdir()
+            self.ex = Exchange()
+            self.restart()
+            self.start()
+            with patch.object(self.ex.client, "quotes", side_effect=TimeoutError):
+                if hard:
+                    self.ex.eq = "8100"
+                    self.s.run_once()
+                else:
+                    self.cmd("flatten", "全平模擬盤")
+                self.assertEqual(len(self.ex.orders), 2, self.s.error)
+                self.assertTrue(list(self.ex.orders.values())[-1]["reduceOnly"])
+                self.s.run_once()
+                self.assertFalse(any(self.ex.pos.values()))
+                self.assertIsNone(self.s.view()["strategies"][0]["pnl"])
+
+    def test_stale_equity_and_missing_basis(self):
+        self.start()
+        with patch.object(self.ex.client, "account_snapshot",
+                          return_value=dict(usdt_eq=D("10000"), u_time=self.ex.now-300000, mgn_ratio=D(10))):
+            self.s.run_once()
+        self.assertIn("餘額", self.s.error)
+        self.s.b["basis"] = None
+        self.s.save()
+        self.restart()
+        self.assertIn("基準", self.s.error)
+        self.assertEqual(len(self.ex.orders), 1)
 
 
 class StressTests(unittest.TestCase):

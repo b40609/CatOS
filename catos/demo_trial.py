@@ -50,7 +50,7 @@ from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and
 def initial(uid):
     return dict(uid=uid, status="stopped", version=uuid4().hex, pending=None, fills={}, orders=[],
                 legs={sid: {} for sid in IDS}, cash={sid: "0" for sid in IDS}, specs={}, tranches=[],
-                disabled=[], day=None, soft=False, hard=False, basis=None, closing=False, last=None)
+                disabled=[], day=None, soft=False, hard=False, basis=None, closing=False, last=None, foreign=False, balance_time=0, price_gap=False)
 
 
 def own_positions(b):
@@ -135,6 +135,8 @@ class Supervisor:
         from catos.demo_sync import FILLS, DAY, parse_fills
         c, b = self.client, self.b
         self.check_uid()
+        require(not b["foreign"], "曾發現陌生交易，已鎖住此帳戶，請至 OKX 核對")
+        require(not (b["orders"] or b["pending"] or b["fills"]) or b["basis"], "風控基準遺失，請至 OKX 核對")
         t = b["pending"]
         if t:
             fills = c.lookup(t, self.save)
@@ -144,16 +146,35 @@ class Supervisor:
             b["pending"] = None
             self.save()
             require(fills, "委託零成交，已停止，請核對後再決定是否啟動")
-        c.no_orders()
+        try:
+            c.no_orders()
+        except Blocked:
+            b["foreign"] = True
+            self.save()
+            raise
         # Account-wide, including spot. Reject truncated or contradictory evidence.
         start = now - 3 * DAY + 60_000
         require(not b["last"] or not own_positions(b) or start <= b["last"],
                 "離線超出成交核對窗口，請到 OKX 核對")
-        recent = parse_fills(c.get(FILLS, begin=str(start), limit="100"))
+        rows = c.get(FILLS, begin=str(start), limit="100")
+        for row in rows:
+            key = str(row.get("instId")) + "/" + str(row.get("tradeId"))
+            known = b["fills"].get(key)
+            if not known or any(row.get(k) != known[k] for k in ("ordId", "clOrdId", "side")):
+                b["foreign"] = True
+                self.save()
+                raise Blocked("發現陌生成交，已鎖住此帳戶，請至 OKX 核對")
+        recent = parse_fills(rows)
         expected = {k: f for k, f in b["fills"].items() if int(f["fillTime"]) >= start}
         require(recent == expected, "發現陌生成交或明細缺漏，已停止，請到 OKX 核對")
         actual = c.positions_net()
-        require(actual == own_positions(b), "部位與自家成交不符，禁止調倉或全平")
+        if actual != own_positions(b):
+            # A lagging position query can omit a known leg. Never accept a new or larger one.
+            own = own_positions(b)
+            if any(not own.get(k) or q * own[k] < 0 or abs(q) > abs(own[k]) for k, q in actual.items()):
+                b["foreign"] = True
+                self.save()
+            raise Blocked("部位與自家成交不符，禁止調倉或全平")
         b["last"] = now
         self.actual = actual
 
@@ -161,6 +182,9 @@ class Supervisor:
         a, b = self.client.account_snapshot(), self.b
         eq = a["usdt_eq"]
         self.equity = str(eq)
+        require(a["u_time"] >= max(b["balance_time"], max((int(f["fillTime"]) for f in b["fills"].values()), default=0)),
+                "餘額回報早於成交或前次核對，已停止")
+        b["balance_time"] = a["u_time"]
         if active:
             basis = b["basis"]
             if not basis or taipei_day(now) != taipei_day(basis["time"]):
@@ -183,14 +207,23 @@ class Supervisor:
         now = c.server_time_ms()
         self.actual = self.updated = None
         self.reconcile(now)
-        eq, ratio = self.observe(now, active)
+        if active and b["closing"]:
+            eq, ratio, self.equity = None, None, None
+        else:
+            eq, ratio = self.observe(now, active)
         day = now // DAY
         refresh = active and not b["closing"] and day != b["day"]
         if refresh:
             require(b["day"] is None or day > b["day"])
             market, specs = c.market(day)
         symbols = ALL_10_SWAPS if refresh else b["specs"]
-        prices = c.quotes(symbols, c.server_time_ms()) if symbols else {}
+        try:
+            prices = c.quotes(symbols, c.server_time_ms()) if symbols else {}
+        except Exception:
+            if not (active and b["closing"]):
+                raise
+            prices = {}
+            b["price_gap"] = True
         self.prices = prices
         if refresh:
             # Slow history fetch must not authorize a trade on the earlier account snapshot.
@@ -205,7 +238,10 @@ class Supervisor:
         if not active:
             return
         if b["closing"]:
-            mark_legs(b, {sid: {} for sid in IDS}, prices)
+            if prices:
+                mark_legs(b, {sid: {} for sid in IDS}, prices)
+            else:
+                b["legs"] = {sid: {} for sid in IDS}
         self.save()
         self.trade(eq, ratio)
 
@@ -229,7 +265,7 @@ class Supervisor:
                      tag=TAG, clOrdId=uuid4().hex)
             if self.halt.is_set():
                 return
-            t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, mark=str(self.prices[sym]))
+            t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, mark=str(self.prices[sym]) if sym in self.prices else None)
             self.save()
             if self.halt.is_set():
                 b["pending"] = None
@@ -268,6 +304,11 @@ class Supervisor:
                 require(uid == b["uid"], "此安裝已綁定其他 UID")
             self.client = client
             self.run_once()
+            if b["status"] == "new" and self.actual is None:
+                self.client = None
+                self.b = b
+                self.save()
+                raise Blocked(self.error)
             if self.actual is not None:
                 self.stop()
             return
@@ -307,7 +348,7 @@ class Supervisor:
         rows, strategies = [], []
         for sid in IDS:
             pnl = None
-            if actual is not None:
+            if actual is not None and not b["price_gap"]:
                 pnl = D(b["cash"][sid]) + sum(D(q) * self.prices[s] for s, q in b["legs"][sid].items())
             strategies.append(dict(id=sid, name=STRATEGY_LABELS[sid], enabled=sid not in b["disabled"],
                                    pnl=None if pnl is None else f"{pnl:.4f}"))
@@ -321,15 +362,15 @@ class Supervisor:
         tickets = {o["id"]: o for o in b["orders"]}
         fills = []
         for f in list(b["fills"].values())[-60:]:
-            mark = D(tickets[f["ordId"]]["mark"])
-            slip = (D(f["fillPx"]) - mark) * (1 if f["side"] == "buy" else -1)
+            mark = tickets[f["ordId"]]["mark"]
+            slip = (D(f["fillPx"]) - D(mark)) * (1 if f["side"] == "buy" else -1) if mark else "未知"
             fills.append({**f, "slip": str(slip)})
         basis = b["basis"]
         return dict(status=b["status"], uid=b["uid"], version=b["version"], connected=self.client is not None,
                     error=self.error, updated=self.updated, equity=self.equity if actual is not None else None,
                     pending=bool(b["pending"]), closing=b["closing"], soft=b["soft"], hard=b["hard"],
                     strategies=strategies, rows=rows, fills=fills[::-1], basis=basis, day=b["day"],
-                    period=None if not basis or actual is None else str(D(self.equity) - D(basis["equity"])))
+                    period=None if not basis or actual is None or self.equity is None else str(D(self.equity) - D(basis["equity"])))
 
 
 import asyncio

@@ -34,3 +34,11 @@
   .trial-panel { padding:16px 14px }
   .trial-paper button { padding:10px; gap:4px }
 }
+
+
+.trial-panel p { margin-top:12px; line-height:1.7 }
+.demo-balance { margin:18px 0 }
+.demo-strategies { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:18px; margin:20px 0 }
+.demo-strategies > div { border-left:2px solid var(--v2-accent); padding-left:14px }
+.demo-strategies h2 { margin:8px 0 }
+.trial-actions input { max-width:100% }

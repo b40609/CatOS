@@ -9,6 +9,7 @@ import "./styles/scrollbar.css";
 import "./trial.css";
 
 const pages: Record<string, ComponentType> = {
+  "/demo": lazy(() => import("./v2/components/DemoTrial").then(m => ({default: m.DemoTrial}))),
   "/intel-hub": lazy(() => import("./pages/radar").then(m => ({default: m.Route.component}))),
   "/radar": lazy(() => import("./pages/radar").then(m => ({default: m.Route.component}))),
   "/pro-chart": lazy(() => import("./pages/pro-chart").then(m => ({default: m.Route.component}))),
@@ -18,7 +19,7 @@ const pages: Record<string, ComponentType> = {
   "/research-lab": lazy(() => import("./pages/research-lab").then(m => ({default: m.Route.component}))),
   "/ai-lab": lazy(() => import("./pages/ai-lab").then(m => ({default: m.Route.component}))),
 };
-const nav = [["/", "模擬帳戶"], ["/radar", "市場雷達"], ["/pro-chart", "公開行情"],
+const nav = [["/", "本機虛擬帳戶"], ["/demo", "OKX 模擬盤"], ["/radar", "市場雷達"], ["/pro-chart", "公開行情"],
   ["/backtest", "歷史回測"], ["/optimization", "參數優化"], ["/validation", "滾動驗證"], ["/research-lab", "研究工具"]];
 
 type Row = Record<string, string>;
