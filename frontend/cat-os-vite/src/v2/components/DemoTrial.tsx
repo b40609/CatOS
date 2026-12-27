@@ -7,6 +7,7 @@ type Demo = {
   equity?: string; period?: string; basis?: {time:number}; day?:number;
   preview?: {sym:string; qty:string; usdt:string} | null;
   testing: boolean; probe: string[];
+  exits: {sym:string; qty:string; reason:string}[];
   pending: boolean; closing: boolean; soft: boolean; hard: boolean;
   strategies: {id:string; name:string; enabled:boolean; pnl:string|null}[];
   rows: {sym:string; legs:string[]; raw:string; rounding:string; target:string; actual:string|null; gap:string|null}[];
@@ -59,7 +60,8 @@ export function DemoTrial() {
       <div className="trial-line">
         <h1>OKX 模擬盤 <span>永續合約 · 單向全倉</span></h1>
         <strong>{error ? "狀態未知" : !data ? "讀取中…" : !data.connected ? "未連線" :
-          running && data.testing ? "最小一筆核對中" : running && data.closing ? "正在全平" : !enabled ? "策略已全部停用" :
+          running && data.testing ? "最小一筆核對中" : data.closing ? (running ? "正在全平" : "全平未完成") :
+          !enabled ? "策略已全部停用" :
           !running ? "已停止下單 · 可能留倉" : enabled === 3 ? "三策略組合運行中" : enabled + " 個策略運行中"}</strong>
       </div>
       <p><strong>下單門檻 · 帳戶權益至少 100 USDT</strong>（只減倉不受限）</p>
@@ -94,7 +96,9 @@ export function DemoTrial() {
           <div><small>帳戶指紋　{data.uid.slice(0,10)}</small><br/>
             <small>最近核對　{data.updated ? time(data.updated) : "尚未確認"}</small></div>
         </div>
-        {data.pending && <p role="alert">原單待核對，部位未知。未確認前不會送下一張單。</p>}
+        {data.pending && <p role="alert">{data.closing
+          ? "有委託尚待核對。即使回報為 0 張，原單仍可能成交。只會繼續平其他已核實的合約。"
+          : "原單待核對，部位未知。暫停策略送單。"}</p>}
         {data.error && <p role="alert">{data.error}</p>}
         {data.soft && <p role="alert">{data.hard ? "已觸發硬日損，禁止重新啟動" : "已觸發軟日損，只允許減倉"}</p>}
         <div className="trial-actions">
@@ -108,8 +112,15 @@ export function DemoTrial() {
           </>}
           <button disabled={busy === "stop"} onClick={() => load("stop")}><Square size={15}/>全部停止，保留部位</button>
           <button disabled={!!busy || (running && data.closing)} onClick={() => confirm("flatten","全平模擬盤",
-            "將全部目標歸零，只平已核對的自家部位。任何未知都會中止，請確認剩餘部位。")}>全平模擬盤</button>
+            "將全部目標歸零，先撤已確認的自家未結單，再只減倉。無法核實的合約會保留，其他合約繼續平倉。")}>全平模擬盤</button>
         </div>
+        {!!data.exits?.length && <section className="demo-exits" aria-live="polite">
+          <div className="trial-line"><h2>逐合約平倉結果</h2><small>最近一次 OKX 回報 · 正數做多，負數做空</small></div>
+          <ul aria-label="逐合約平倉結果">{data.exits.map(row => <li key={row.sym}>
+            <strong>{row.sym}</strong><span>{row.qty} 張</span><span>{row.reason}</span>
+          </li>)}</ul>
+          {!running && data.closing && <p>請先到 OKX 核對留倉與未結單。按「重新核對」只會查詢，不會送單。</p>}
+        </section>}
         {data.preview && !running && !data.closing && <div>
           <p><strong>{data.preview.sym} · 買入 {data.preview.qty} 張 · 約 {data.preview.usdt} USDT</strong></p>
           <p>預覽尚未送單。確認後送出一筆模擬市價單，核實成交後只減倉平掉，不啟動策略。斷線或全部停止可能留倉。</p>
@@ -117,7 +128,7 @@ export function DemoTrial() {
             confirm("probe","只試最小一筆",data.preview!.sym+" 買入 "+data.preview!.qty+" 張，約 "+data.preview!.usdt+" USDT。成交後嘗試平倉。")}>確認試單</button>
           <small>　預覽有效 60 秒。逾時請再按「只試最小一筆」。</small>
         </div>}
-        {!!data.probe?.length && <div aria-live="polite">
+        {!!data.probe?.length && (data.testing || (!data.closing && !data.day)) && <div aria-live="polite">
           <p><strong>最近一次試單</strong></p>
           <ol>{data.probe.map((step,i) => <li key={i}>{step}</li>)}</ol>
           {data.testing && !running && <p role="alert">試單已中斷。請核對原單，確認後按「全平模擬盤」繼續核對與平倉。</p>}

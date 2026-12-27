@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
     def control():
         for line in sys.stdin:
             if line.strip() == "foreign":
-                ex.pos["BTC-USDT-SWAP"] = 1
+                ex.pos["ADA-USDT-SWAP"] += 1
         server.should_exit = True
     threading.Thread(target=control, daemon=True).start()
     print(sock.getsockname()[1], flush=True)
@@ -129,10 +129,29 @@ try {
   await page.getByText("正在全平").waitFor();
   await button("重新核對").waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll("table:first-of-type tbody tr td b")].every(el => el.innerText === "0"));
+  const count = await page.locator("table").last().locator("tbody tr").count();
+  page.once("dialog", d => d.accept("啟動模擬盤"));
+  await button("啟動三個方向策略").click();
+  await page.locator("table").last().locator("tbody tr").nth(count).waitFor();
+  await button("全部停止，保留部位").click();
+  await button("重新核對").waitFor();
   fixture.stdin.write("foreign\n"); // Stopped sessions must refresh without another click.
   await page.getByRole("alert").filter({hasText:"部位與自家成交不符"}).waitFor();
   assert.equal(await page.locator("td b").filter({hasText:"未知"}).count(),10);
   assert.ok(!(await page.locator("body").innerText()).includes("已確認空倉"));
+  page.once("dialog", d => d.accept("全平模擬盤"));
+  await button("全平模擬盤").click();
+  await page.getByText("全平未完成",{exact:true}).waitFor();
+  const results = page.getByRole("list",{name:"逐合約平倉結果"});
+  const ada = results.getByRole("listitem").filter({hasText:"ADA-USDT-SWAP"});
+  const avax = results.getByRole("listitem").filter({hasText:"AVAX-USDT-SWAP"});
+  assert.match(await ada.innerText(),/184 張.*不符/s);
+  assert.match(await avax.innerText(),/0 張.*已核實空倉/s);
+  assert.equal(await page.getByText("全平完成",{exact:true}).count(),0);
+  await page.reload();
+  await page.getByText("全平未完成",{exact:true}).waitFor();
+  assert.match(await ada.innerText(),/184 張.*不符/s);
+  console.log("PASS 手動 ADA 184 張保留，AVAX 0 張，重整仍顯示全平未完成");
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(() => document.querySelector(".trial").scrollWidth <= 390));
   assert.deepEqual(errors,[]);

@@ -47,6 +47,12 @@
 .trial-carry small, .trial-restart small { display:block; margin-top:4px }
 .trial-carry-note { color:var(--v2-muted) }
 .demo-balance { margin:18px 0 }
+.demo-exits { margin-top:18px; overflow-wrap:anywhere }
+.demo-exits li { display:grid; grid-template-columns:10rem 8rem minmax(0,1fr); gap:12px; padding:10px 0; border-bottom:1px solid var(--v2-border) }
+@media(max-width:700px) {
+  .demo-exits li { grid-template-columns:1fr auto; gap:4px 12px }
+  .demo-exits li span:last-child { grid-column:1/-1 }
+}
 .demo-strategies { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:18px; margin:20px 0 }
 .demo-strategies > div { border-left:2px solid var(--v2-accent); padding-left:14px }
 .demo-strategies h2 { margin:8px 0 }
