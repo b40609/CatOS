@@ -170,6 +170,11 @@ class DirectHttpsSender:
         self._conn_fail_prefix = conn_fail_prefix
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
+        if method != "GET":
+            raise self._error_cls("只允許單策略模擬盤交易出口")
+        return self._exchange(method, target, headers, body)
+
+    def _exchange(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         req_headers = {k: v for k, v in headers.items() if k.lower() != SIMULATED_HEADER[0]}
         req_headers[SIMULATED_HEADER[0]] = SIMULATED_HEADER[1]
         too_large = False

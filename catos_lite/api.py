@@ -37,7 +37,6 @@ from .demo_instances import (
     STRATEGY_META,
     XSMOM_KV,
     PortfolioScheduler,
-    attribute_positions,
     clear_flattened_shares,
     committed_alloc_pct,
     load_instances,
@@ -486,6 +485,7 @@ def mount_portfolio_routes(
     auto_scheduler: bool = False,
     notifier: Any = None,
     scheduler_mode: str | None = None,
+    paper_only: bool = False,
 ) -> FastAPI:
     root = (project_root or Path.cwd()).resolve()
     resolved_work = work_dir if work_dir is not None else (root / "outputs" / "core-portfolio")
@@ -512,6 +512,7 @@ def mount_portfolio_routes(
         demo_sender=demo_sender,
         lazy=lazy,
         on_ctx=_publish_ctx,
+        paper_only=paper_only,
     )
     app.state.portfolio_runtime = runtime
     app.state.portfolio_scheduler_mode = mode
@@ -679,7 +680,7 @@ def mount_portfolio_routes(
             "version": LITE_VERSION,
             "mode": "paper",
             "zero_key_ready": True,
-            "demo_broker_ready": True,
+            "demo_broker_ready": not paper_only,
             "pro_modules_loaded": pro_modules_loaded,
             "live_locked": True,
             "data_source": m_store.source,
@@ -941,6 +942,11 @@ def mount_portfolio_routes(
                 resp["scan_warning"] = scan_warning
             return resp
 
+    # The trial workspace exposes Paper here. The old portfolio routes remain for isolated replay tests.
+    paper_router = router
+    if paper_only:
+        router = APIRouter()
+
     @router.get("/demo/history")
     def portfolio_demo_history() -> dict[str, Any]:
         """Local ledger only (no OKX request, no lock): recent orders, events and engine-owned positions."""
@@ -1110,7 +1116,7 @@ def mount_portfolio_routes(
             "scheduler": _scheduler_status(instances),
             "account": account,
             "equity_curve": (store.kv_get(EQUITY_CURVE_KV, []) or [])[-600:],
-            "attribution": attribute_positions(account, instances),
+            "attribution": [],
             "recent_orders": hist["orders"],
             # Obs-R2-1 (2026-12-08): every order of the current Taipei day (the 40-row window above is for
             # display; segmented BBO chases can exceed it, and the guard's daily statistics need all rows).
@@ -1151,14 +1157,12 @@ def mount_portfolio_routes(
 
     @router.get("/instances/{sid}")
     def portfolio_instance_detail(sid: str) -> dict[str, Any]:
-        c = _ctx()
-        store = c["demo_store"]
         instances = runtime.peek_instances()
         rec = _instance_or_404(instances, sid)
         return {
             "instance": _public_instance(sid, rec, curve_points=2000),
             "scheduler": _scheduler_status(instances),
-            "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
+            "attribution": [],
         }
 
     @router.post("/instances/{sid}/preview")
@@ -1466,6 +1470,8 @@ def mount_portfolio_routes(
             )
             return {"ok": True, "health_monitor": updated}
 
+    router = paper_router
+
     @router.get("/extensions")
     def portfolio_extensions(request: Request) -> dict[str, Any]:
 
@@ -1490,11 +1496,11 @@ def mount_portfolio_routes(
                 },
                 {
                     "id": "demo",
-                    "name": "OKX Demo 模擬盤（48 小時實機驗收）",
+                    "name": "OKX 模擬盤",
                     "status": "ready" if cred_exists else "needs_key",
                     "needs_api_key": True,
                     "private_requests_allowed": True,
-                    "summary": (
+                    "summary": "請回首頁檢查單策略模擬帳戶連線。" if paper_only else (
                         f"已偵測本機模擬盤金鑰檔（{cred_path.name}，強制帶 x-simulated-trading: 1）。點擊「連線預檢 OKX Demo」即時核對帳戶權益、最小張數與資金費帳單。"
                         if cred_exists
                         else "尚未偵測到模擬盤金鑰檔（先找 ~/.catos/okx-demo-portfolio.json，沒有就用主線單幣 Bot 的金鑰）。"
@@ -1510,7 +1516,7 @@ def mount_portfolio_routes(
                 },
             ],
             "demo_48h_checklist": DEMO_48H_CHECKLIST,
-            "demo_history": demo_store.get_history(limit=15),
+            "demo_history": {} if paper_only else demo_store.get_history(limit=15),
             "folder_strategies": scan_folder_strategies(root, approval_ledger),
             "approval_chain_ok": chain_ok,
             "agent_mcp": {

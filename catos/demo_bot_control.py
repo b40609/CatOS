@@ -49,7 +49,7 @@ from catos.demo_bot import (
 from catos.demo_bot_liveness import claimed_running, judge, newest_run
 from catos.local_sim_r4 import atomic_json
 from catos.local_sim_replay import worker_config
-from catos.okx_demo import DemoError, account_issues, connect, credentials_path
+from catos.okx_demo import DemoError, account_issues, credentials_path
 
 D = Decimal
 CONTRACT = "catos.demo-bot.v1"
@@ -399,6 +399,7 @@ def _spawn_demo_bot(
     kill_path: Path | None,
     accounts_dir: Path | None,
     log_path: Path,
+    trial_version: str | None = None,
 ):
     """Launch `catos.cli demo bot` as a detached process that survives 8770 restarts."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -417,6 +418,8 @@ def _spawn_demo_bot(
         "--output-root", str(output_root),
         "--disaster-stop", disaster_stop,
     ]
+    if trial_version:
+        cmd.extend(["--trial-version", trial_version])
     creationflags = 0
     if sys.platform == "win32":
         creationflags = (
@@ -494,7 +497,8 @@ class DemoBotControlService:
         self.approvals_path_override = Path(approvals_path) if approvals_path is not None else None
         self.kill_path_override = Path(kill_path) if kill_path is not None else None
         self.accounts_dir_override = Path(accounts_dir) if accounts_dir is not None else None
-        self.client_factory = client_factory or connect
+        from catos.demo_trial import connect_trial
+        self.client_factory = client_factory or connect_trial
         self.launcher = launcher or _spawn_demo_bot
         self.handshake_timeout_s = handshake_timeout_s
         self.poll_interval_s = poll_interval_s
@@ -853,6 +857,8 @@ class DemoBotControlService:
 
         try:
             client, note = self.client_factory()
+            if getattr(client, "stopped", lambda: False)():
+                raise DemoError("請先在首頁允許模擬盤下單")
             account_info["note"] = note
             config = client.account_config()
             issues = account_issues(config)
@@ -1016,6 +1022,7 @@ class DemoBotControlService:
             with self._lock:
                 self._prune_tokens_locked(now_mono)
                 self._tokens[token] = {
+                    "trial_version": getattr(client, "version", None),
                     "profile": profile,
                     "profile_canonical": strategy_approvals.canonical(profile),
                     "strategy_id": profile["strategy_id"],
@@ -1100,6 +1107,10 @@ class DemoBotControlService:
                 self._launching = False
 
     async def _commit_approve_and_start(self, *, request_id: str, entry: dict) -> dict:
+        from catos.demo_trial import Switch
+        version = entry.get("trial_version")
+        if version and not Switch(self._accounts_dir()).enabled(version):
+            raise DemoControlError("停止狀態已更新，請重新預檢", 409)
         profile = entry["profile"]
         approvals_path = self._approvals_path()
         kill_path = self._kill_path()
@@ -1169,6 +1180,7 @@ class DemoBotControlService:
                 kill_path=kill_path,
                 accounts_dir=self._accounts_dir(),
                 log_path=log_path,
+                trial_version=version,
             )
         except Exception as exc:  # noqa: BLE001
             raise DemoControlError(
@@ -1299,6 +1311,8 @@ class DemoBotControlService:
                 self._remember_idempotent_locked(f"stop:{run_id}:{request_id}", result)
             return result
 
+        from catos.demo_trial import Switch
+        await run_in_threadpool(Switch(self._accounts_dir()).change, True)
         stop_file = run_dir / "stop.request"
         stop_file.write_text(f"operator_stop_ui {datetime.now(timezone.utc).isoformat()}\n", encoding="utf-8")
 
@@ -1393,6 +1407,73 @@ def mount_demo_bot_control(app, control: DemoBotControlService):
     def _error_response(exc: DemoControlError):
         payload = {"detail": exc.detail, **exc.extra}
         return stamp(JSONResponse(payload, status_code=exc.status))
+
+    from catos.demo_trial import Switch, TrialClient
+    from catos.demo_bot import BotStopped
+    from catos_lite.process_lock import ExecLockBusy
+
+    switch = Switch(control._accounts_dir())
+    permits = {}
+
+    def issue_permit():
+        with control._lock:
+            while len(permits) >= 64:
+                permits.pop(next(iter(permits)))
+            permit = secrets.token_hex(16)
+            permits[permit] = time.monotonic() + PREFLIGHT_TTL_S
+            return permit
+
+    actions = {"check": "", "snapshot": "", "stop": "停止", "enable": "允許模擬盤下單",
+               "trial": "最小單試單", "flatten": "全平模擬盤"}
+
+    @app.get("/api/workspace/demo-trial")
+    def trial_state():
+        return stamp(JSONResponse(dict(switch.read(), permit=issue_permit())))
+
+    def run_action(action, version):
+        if action == "stop":
+            return switch.change(True)
+        if action == "enable":
+            return switch.change(False, version)
+        client, _ = control.client_factory()
+        if not isinstance(client, TrialClient) or client.switch.path != switch.path:
+            raise DemoError("模擬盤未設定")
+        if action in ("check", "snapshot"):
+            return client.snapshot(check=action == "check")
+        if client.version != version:
+            raise DemoError("頁面已過期，請重新整理")
+        if action == "flatten" and not client.stopped():
+            raise DemoError("請先停止策略，再全平")
+        return dict(orders=client.manual(action == "trial"), permit=issue_permit())
+
+    @app.post("/api/workspace/demo-trial/{action}")
+    async def trial_action(action: str, request: Request):
+        try:
+            data = await parse_json_body(request, bound=action != "stop")
+            if action in ("trial", "flatten"):
+                permit = data.pop("permit", None)
+                with control._lock:
+                    if not isinstance(permit, str) or permits.pop(permit, 0) <= time.monotonic():
+                        raise DemoControlError("確認已使用或過期，請重新整理", 409)
+            if (action not in actions or set(data) != {"version", "confirm"}
+                    or data["confirm"] != actions[action] or not isinstance(data["version"], str)):
+                raise DemoControlError("請確認操作與確認字", 422)
+            return stamp(JSONResponse(await run_in_threadpool(run_action, action, data["version"])))
+        except DemoControlError as exc:
+            return _error_response(exc)
+        except (BotStopped, ExecLockBusy):
+            return _error_response(DemoControlError("帳戶使用中或狀態異常，請先確認策略已停止", 409))
+        except kill_switch.KillSwitchError:
+            return _error_response(DemoControlError("總開關鎖定或無法確認，禁止開倉", 409))
+        except DemoError as exc:
+            from catos.okx_demo import OkxApiError
+            if isinstance(exc, OkxApiError):
+                message = "金鑰與模擬盤不符（50101）" if exc.code == "50101" else "OKX 查詢失敗"
+            else:
+                message = str(exc)
+            return _error_response(DemoControlError(message, 409))
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+            return _error_response(DemoControlError("資料未知，請在 OKX 核對", 503))
 
     @app.get("/api/workspace/demo-bot/deployable")
     def deployable():

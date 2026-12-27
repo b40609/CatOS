@@ -305,6 +305,14 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
                           evidence_root=evidence_root, ui_dist=ui_dist)
     # Read-only approvals and Bot replay progress (step 2); UI approval/launch lives under /api/workspace/demo-bot.
     mount_replay(app, root=replay_root)
+    iso_hint = portfolio_root or demo_bot_root or simulation_root or output_dir
+    if iso_hint is not None and demo_bot_accounts_dir is None:
+        demo_bot_accounts_dir = Path(iso_hint).resolve().parent / "isolated-main-accounts"
+    if iso_hint is not None and demo_bot_client_factory is None:
+        from catos.okx_demo import DemoError
+
+        def demo_bot_client_factory():
+            raise DemoError("隔離模式未提供假交易所")
     # OKX Demo Bot runs + localhost UI approval/preflight/launch/stop controls (user authorised 2026-12-02).
     from catos.demo_bot_view import mount_demo_bot
     mount_demo_bot(
@@ -316,7 +324,6 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     )
     # Out-of-the-box 4-engine v3 cross-margin portfolio (Paper + OKX Demo + 3x3 plateau + folder approval).
     from catos_lite.api import mount_portfolio_routes
-    iso_hint = portfolio_root or demo_bot_root or simulation_root or output_dir
     is_isolated = iso_hint is not None
     if portfolio_root is not None:
         resolved_portfolio_root = Path(portfolio_root)
@@ -330,6 +337,9 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         resolved_portfolio_ks = Path(resolved_portfolio_root) / "kill-switch.jsonl"
 
     resolved_portfolio_creds = portfolio_demo_credentials_path
+    if not is_isolated:
+        from catos.okx_demo import credentials_path
+        resolved_portfolio_creds = credentials_path()
     if (
         resolved_portfolio_creds is None
         and is_isolated
@@ -354,18 +364,10 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         prefixes=("/api/portfolio", "/api/lite"),
         lazy=True,
         pro_modules_loaded=True,
-        # 2026-12-03: strategies run on their own daily schedule until the user stops them (production root only).
-        auto_scheduler=not is_isolated and os.environ.get("CATOS_PORTFOLIO_SCHEDULER", "1") != "0",
+        paper_only=not is_isolated,
+        auto_scheduler=False,
         notifier=_portfolio_owner_alert,
-        # 2026-12-07 Phase B: "external" = the standalone catos_lite.portfolio_daemon trades, this web process
-        # only reads (lock-free) and queues start/resume/stop for it; "embedded" = the old in-process thread;
-        # "off" = no scheduler. Unset keeps the auto_scheduler behaviour above. Isolated roots (tests) never
-        # read the environment variable, only the explicit argument.
-        scheduler_mode=(
-            portfolio_scheduler_mode
-            if portfolio_scheduler_mode is not None or is_isolated
-            else (os.environ.get("CATOS_PORTFOLIO_SCHEDULER_MODE") or None)
-        ),
+        scheduler_mode=portfolio_scheduler_mode if is_isolated else "off",
     )
     # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
     from catos.pro_analytics import mount_pro_analytics
