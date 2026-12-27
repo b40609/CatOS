@@ -2,13 +2,13 @@ import type { Plugin, ProxyOptions } from 'vite';
 import { realpathSync } from 'node:fs';
 
 // The test runner supplies a separate loopback port and fresh data roots.
-// Production always uses the existing 8770 owner; arbitrary upstream URLs are not accepted.
-export function localIntegration(backendPort = 8770): Plugin {
+// Production always uses the existing 8876 owner; arbitrary upstream URLs are not accepted.
+export function localIntegration(backendPort = 8876): Plugin {
   if (!Number.isSafeInteger(backendPort) || backendPort < 1024 || backendPort > 65535) {
     throw new Error('invalid_local_backend_port');
   }
   const target = `http://127.0.0.1:${backendPort}`;
-  const prefixes = ['/api/research', '/api/workspace', '/api/portfolio'];
+  const prefixes = ['/api/research', '/api/workspace', '/api/paper', '/api/demo', '/api/pro/', ...(backendPort === 8876 ? [] : ['/api/portfolio'])];
   const proxy: Record<string, ProxyOptions> = Object.fromEntries(prefixes.map((prefix) => [prefix, {
     target,
     changeOrigin: true,

@@ -3,7 +3,9 @@
 Isolated approval file, Kill-Switch file, account locks and output directory.
 """
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import asyncio
+from contextlib import closing
 import io
 from decimal import Decimal
 import json
@@ -1356,7 +1358,7 @@ class ResumeProtectionMarkTests(unittest.TestCase):
 
         status = self.run_bot(self.make_bot(fake, clock, on_sleep=stop_while_pending, disaster_stop=D("0.10")))
         self.assertEqual(status["position"], "1", status)
-        with sqlite3.connect(self.root / "run" / "state.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "run" / "state.sqlite3")) as db, db:
             state = json.loads(db.execute("SELECT state_json FROM protection WHERE bot_id='demo-bot'").fetchone()[0])
         self.assertTrue(state["pending"] or state["uncertain"], state)
         fake.algo_lag = 0
@@ -1380,7 +1382,7 @@ class ResumeProtectionMarkTests(unittest.TestCase):
         self.assertEqual(status["position"], "1", status)
         algo = next(iter(fake.algos.values()))
         algo["state"] = "canceled"  # the stopped run's cancel reached OKX; its answer did not
-        with sqlite3.connect(self.root / "run" / "state.sqlite3") as db:
+        with closing(sqlite3.connect(self.root / "run" / "state.sqlite3")) as db, db:
             row = json.loads(db.execute("SELECT state_json FROM protection WHERE bot_id='demo-bot'").fetchone()[0])
             row["pending"] = {"operation": "algo_cancel", "payload": row["active"]["payload"]}
             row["uncertain"] = True

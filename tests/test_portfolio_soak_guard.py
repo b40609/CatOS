@@ -399,7 +399,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             root = Path(td)
             work_dir = root / "isolated_work"
             work_dir.mkdir(parents=True, exist_ok=True)
-            cmd = [str(exe), "-B", str(TOOLS / "catos_e2e_accept.py"), "--serve-isolated", str(work_dir), str(port)]
+            cmd = [str(exe), "-B", "-m", "tests.legacy_workspace", str(work_dir), str(port)]
             try:
                 res = guard._autostart_server(
                     REPO,
@@ -457,7 +457,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             guard.append_attestation(att, {"taipei_day": "2026-12-06", "all_passed": True})
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--verify-chain", "--attestations", str(att)])
+                rc = guard._legacy_main(["--verify-chain", "--attestations", str(att)])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["ok"])
@@ -466,7 +466,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             att.write_text(att.read_text(encoding="utf-8").replace("true", "false", 1), encoding="utf-8")
             buf2 = io.StringIO()
             with contextlib.redirect_stdout(buf2):
-                rc2 = guard.main(["--verify-chain", "--attestations", str(att)])
+                rc2 = guard._legacy_main(["--verify-chain", "--attestations", str(att)])
             self.assertEqual(rc2, 2)
             self.assertFalse(json.loads(buf2.getvalue())["ok"])
 
@@ -480,7 +480,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             self.assertTrue(ok_day0, errs_day0)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--verify-chain", "--attestations", str(missing)])
+                rc = guard._legacy_main(["--verify-chain", "--attestations", str(missing)])
             self.assertEqual(rc, 2)
             out = json.loads(buf.getvalue())
             self.assertFalse(out["ok"])
@@ -492,7 +492,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             empty_f.write_text("\n   \n", encoding="utf-8")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--verify-chain", "--attestations", str(empty_f)])
+                rc = guard._legacy_main(["--verify-chain", "--attestations", str(empty_f)])
             self.assertEqual(rc, 2)
             self.assertEqual(json.loads(buf.getvalue())["status"], "empty_no_evidence")
 
@@ -507,7 +507,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             self.assertTrue(any("line 3: unparseable JSON" in e for e in errs_t), errs_t)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--verify-chain", "--attestations", str(trunc)])
+                rc = guard._legacy_main(["--verify-chain", "--attestations", str(trunc)])
             self.assertEqual(rc, 2)
             out = json.loads(buf.getvalue())
             self.assertFalse(out["ok"])
@@ -522,7 +522,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
             self.assertEqual(len(errs_g), 2)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--verify-chain", "--attestations", str(garbage)])
+                rc = guard._legacy_main(["--verify-chain", "--attestations", str(garbage)])
             self.assertEqual(rc, 2)
             out = json.loads(buf.getvalue())
             self.assertFalse(out["ok"])
@@ -565,19 +565,12 @@ class PortfolioSoakGuardTests(unittest.TestCase):
         self.assertIn("--once --soak-start-day 2026-12-15'", recorded_cmds[0][-1])
         self.assertIn("--once --soak-start-day 2026-12-15'", res_default["admin_s4u_upgrade_command"])
 
-        # 2) CLI --install-task --soak-start-day 明確指定日期（全程 mock subprocess.run，絕不註冊真實排程）
-        recorded_cmds.clear()
-        with mock.patch.object(guard.subprocess, "run", side_effect=fake_run):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = guard.main(["--install-task", "--soak-start-day", "2026-12-19"])
-        self.assertEqual(rc, 0)
-        cli_out = json.loads(buf.getvalue())
-        self.assertTrue(cli_out["ok"])
-        self.assertEqual(cli_out["soak_start_day"], "2026-12-19")
-        self.assertEqual(len(recorded_cmds), 1)
-        self.assertIn("--once --soak-start-day 2026-12-19'", recorded_cmds[0][-1])
+        # The retired CLI must never register a task, including a well-formed request.
+        with mock.patch.object(guard.subprocess, "run") as run:
+            self.assertNotEqual(guard.main(["--install-task", "--soak-start-day", "2026-12-19"]), 0)
+            run.assert_not_called()
 
+        recorded_cmds.clear()
         # 3) 非法日期與注入字串一律拒絕，且不會呼叫 PowerShell
         recorded_cmds.clear()
         for bad in ("", "2026-2-3", "2026-13-01", "2026/12/10", "2026-12-10'; whoami"):
@@ -588,7 +581,7 @@ class PortfolioSoakGuardTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit) as ctx,
             ):
-                guard.main(["--install-task", "--soak-start-day", bad])
+                guard._legacy_main(["--install-task", "--soak-start-day", bad])
             self.assertEqual(ctx.exception.code, 2)
         self.assertEqual(recorded_cmds, [])
 

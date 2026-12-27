@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
 
+from catos.okx_shared import check_public_request
+
 from catos.okx_shared import (
     _CRED_LABELS,
     _CRED_LINE_RE,
@@ -76,7 +78,51 @@ class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
 
 
+# OKX V5 REST API Error Code and Place Order, response parameters.
+# Only these admission checks can reject before an order ID is issued.
+_REQUEST_REFUSALS = {"50102": (401,), "50011": (200, 429), "50036": (200,)}  # clock, throttle, expiry
+_ORDER_REFUSALS = {"51008", "51010", "51020", "51121"}  # margin, account mode, minimum, lot step
+
+
+def confirmed_rejection(status, doc, payload):
+    """Require a documented direct refusal. Absence of an order is never proof by itself."""
+    code, data = doc.get("code"), doc.get("data")
+    evidence = {"accFillSz", "fillSz", "fillPx", "fillTime", "tradeId", "state", "avgPx", "fills"}
+
+    def contradictory(row):
+        message = f"{row.get('msg', '')} {row.get('sMsg', '')}"
+        if "sz" in row:
+            size = row["sz"]
+            if (not isinstance(size, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", size)
+                    or Decimal(size) != Decimal(payload["sz"])):
+                return True
+        reduce = row.get("reduceOnly", payload["reduceOnly"])
+        return (row.keys() & evidence or
+                any(row.get(k, payload[k]) != payload[k] for k in ("instId", "tag", "side")) or
+                str(reduce).lower() != str(payload["reduceOnly"]).lower() or
+                re.search(r"timed?\s*out|unknown|uncertain|already[\s_-]*filled|pending|已成交|待處理|待处理|逾時|超時|超时|未知|不明",
+                          message, re.I))
+
+    if doc.keys() & {"ordId", "clOrdId", "sCode"} or contradictory(doc):
+        return False
+    if data == []:
+        return isinstance(code, str) and status in _REQUEST_REFUSALS.get(code, ())
+    if status != 200 or code != "1" or not isinstance(data, list) or len(data) != 1:
+        return False
+    row = data[0]
+    return (isinstance(row, dict) and not contradictory(row)
+            and row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
+            and isinstance(row.get("sCode"), str)
+            and (row["sCode"] in _ORDER_REFUSALS or row["sCode"] in _REQUEST_REFUSALS))
+
+
+class NotSubmitted(DemoError):
+    """The local gate refused before calling the sender."""
+
+
 class OkxApiError(DemoError):
+    rejected = False
+
     def __init__(self, code: str, msg: str):
         super().__init__(f"OKX 回應錯誤 {code}：{msg}")
         self.code = code
@@ -167,6 +213,7 @@ def connect(path: Path | None = None, sender: Sender | None = None) -> tuple[Dem
 
     回傳 (client, 說明)；說明只含第幾組與 OKX 上的金鑰名稱，不含金鑰內容。
     """
+    check_public_request("GET", "/api/v5/account/config", DemoError)
     sets = load_credential_sets(path)
     if len(sets) == 1:
         return DemoClient(sets[0], sender), "金鑰檔只有一組"
@@ -262,8 +309,12 @@ class DemoClient:
     def __repr__(self):
         return "DemoClient(<demo>)"
 
+    def _check_request(self, method, path):
+        check_public_request(method, path, DemoError)
+
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
-                 exp_time_ms: int | None = None) -> list:
+                 exp_time_ms: int | None = None, *, before_send=None) -> list:
+        self._check_request(method, path)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoError(f"端點不在白名單：{method} {path}")
@@ -291,6 +342,8 @@ class DemoClient:
                 stamp = _timestamp(self._clock_ms())
                 headers["OK-ACCESS-TIMESTAMP"] = stamp
                 headers["OK-ACCESS-SIGN"] = sign(self._credentials.secret, stamp, method, target, body)
+            if before_send is not None and not before_send():
+                raise NotSubmitted("送出前已停止或交易日變更")
             try:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoError:
@@ -307,12 +360,19 @@ class DemoClient:
         if not isinstance(doc, dict):
             raise DemoError(f"OKX 回應不是 JSON（HTTP {status}）")
         code = str(doc.get("code", ""))
+        if code == "0" and status != 200:
+            raise DemoError("OKX HTTP 狀態與回報不符")
         if code != "0":
             # 下單類的失敗原因在 data[].sCode／sMsg。
             data = doc.get("data")
             if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("sCode") not in (None, "", "0"):
-                raise OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
-            raise OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+                error = OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
+            else:
+                error = OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+            if method == "POST" and path == "/api/v5/trade/order" and payload and before_send is not None:
+                # Only the direct response can establish non-acceptance. Never infer it from lookup.
+                error.rejected = confirmed_rejection(status, doc, payload)
+            raise error
         data = doc.get("data")
         if not isinstance(data, list):
             raise DemoError("OKX 回應缺少 data")
@@ -610,6 +670,8 @@ class DemoClient:
                 oldest = ts if oldest is None else min(oldest, ts)
                 if r[8] != "1":
                     continue
+                if ts in collected:
+                    raise DemoError("日線時間重複")
                 collected[ts] = {"open_time_ms": ts, "open": Decimal(r[1]), "high": Decimal(r[2]),
                                  "low": Decimal(r[3]), "close": Decimal(r[4])}
             if len(collected) >= limit or oldest is None or (after is not None and oldest >= after):
@@ -805,6 +867,8 @@ def render_status(report: dict) -> str:
 
 
 def cli_main(argv: list[str]) -> int:
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     import argparse
     import sys
     if argv and argv[0] == "bot":

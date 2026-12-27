@@ -71,7 +71,10 @@ try {
   const { localIntegration } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
   const loaded = await loadConfigFromFile({}, path.join(frontend, 'vite.config.ts'));
   vite = await createServer({ ...loaded.config, root: frontend, configFile: false,
-    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort)],
+    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort),
+      // Preserve the retired dashboard regression suite in this isolated fixture only.
+      { name: 'legacy-dashboard-fixture', transformIndexHtml: { order: 'pre',
+        handler: html => html.replace('/src/trial.tsx', '/src/v2/main.tsx') } }],
     server: { host: '127.0.0.1', port: vitePort, strictPort: true } });
   await vite.listen();
   let interactionFailure;

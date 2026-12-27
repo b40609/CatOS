@@ -1,6 +1,6 @@
 """Starting the CatOS service: chosen port, one service per computer, visible CLI commands.
 
-Every case uses a free port and a lock file in a temporary folder; port 8770 is never
+Every case uses a free port and a lock file in a temporary folder; port 8876 is never
 contacted (the probe of it is replaced) and no real server runs.
 """
 import contextlib
@@ -33,7 +33,7 @@ class LaunchTests(unittest.TestCase):
         self.lock_path = Path(temp.name) / "service.lock"
         self.served, self.asked = [], []
         for item in (
-                patch.dict("os.environ", {"CATOS_SERVICE_LOCK": str(self.lock_path)}),
+                patch.object(workspace_api, "service_lock_path", return_value=self.lock_path),
                 patch.object(workspace_api, "create_app", lambda: "app"),
                 patch.object(workspace_api, "catos_on", lambda port: self.asked.append(port) or False),
                 patch("uvicorn.Server.run", self.serve), patch("uvicorn.Config", lambda app, host, port: (host, port))):
@@ -55,28 +55,33 @@ class LaunchTests(unittest.TestCase):
         port = free_port()
         code, text = self.run_main("--port", str(port))
         self.assertEqual((code, self.served), (0, [(("127.0.0.1", port), False)]))
+        self.assertEqual(self.asked, [])
         self.assertIn(f"http://127.0.0.1:{port}/", text)
         after = SingleInstanceLock(self.lock_path)
         self.assertTrue(after.acquire())
         after.release()
 
-    def test_default_port_stays_8770(self):
-        self.assertEqual(workspace_api.DEFAULT_PORT, 8770)
-        self.assertIn("[int]$Port = 8770", (REPO / "scripts" / "start.ps1").read_text(encoding="utf-8"))
+    def test_default_port_stays_8876(self):
+        self.assertEqual(workspace_api.DEFAULT_PORT, 8876)
+        self.assertIn("[int]$Port = 8876", (REPO / "scripts" / "start.ps1").read_text(encoding="utf-8"))
 
     def test_second_service_is_refused_on_any_port(self):
         holder = SingleInstanceLock(self.lock_path)
-        self.assertTrue(holder.acquire(purpose="port 8770, C:/somewhere"))
+        self.assertTrue(holder.acquire(purpose="port 8876, C:/somewhere"))
         self.addCleanup(holder.release)
         code, text = self.run_main("--port", str(free_port()))
         self.assertEqual((code, self.served), (2, []))
-        self.assertIn("port 8770, C:/somewhere", text)
+        self.assertIn("port 8876, C:/somewhere", text)
 
-    def test_older_catos_on_the_default_port_without_a_lock_is_noticed(self):
-        with patch.object(workspace_api, "catos_on", lambda port: port == workspace_api.DEFAULT_PORT):
-            code, text = self.run_main("--port", str(free_port()))
+    def test_older_catos_is_identified_only_on_the_requested_port(self):
+        with socket.socket() as owner, patch.object(workspace_api, "catos_on", return_value=True) as probe:
+            owner.bind(("127.0.0.1", 0))
+            owner.listen()
+            port = owner.getsockname()[1]
+            code, text = self.run_main("--port", str(port))
+            probe.assert_called_once_with(port)
         self.assertEqual((code, self.served), (2, []))
-        self.assertIn("already running on port 8770", text)
+        self.assertIn(f"already running on port {port}", text)
 
     def test_occupied_port_is_refused_without_touching_its_owner(self):
         with socket.socket() as owner:
@@ -88,7 +93,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual((code, self.served, self.lock_path.exists()), (2, [], False))
 
     def test_invalid_ports_are_refused(self):
-        for value in ("80", "65536", "0", "-1", "abc", "8770.0"):
+        for value in ("80", "65536", "0", "-1", "abc", "8876.0"):
             with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit) as caught:
                 workspace_api.main([f"--port={value}"])

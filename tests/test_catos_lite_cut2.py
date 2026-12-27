@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib

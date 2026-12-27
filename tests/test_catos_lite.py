@@ -9,8 +9,6 @@ import tempfile
 import unittest
 
 from catos_lite import (
-    AccountSnapshot,
-    BBO,
     CATOS_ORDER_TAG,
     DailyBar,
     OrderResult,
@@ -25,7 +23,7 @@ from catos_lite import (
     compute_xsmom_14d_stagger7,
     reconcile_targets,
 )
-from catos_lite.cli import main as cli_main
+from tests.legacy_lite_cli import main as cli_main
 from catos_lite.runner import run_paper_cycle
 
 D = Decimal

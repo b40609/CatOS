@@ -20,11 +20,12 @@ runs the embedded scheduler, that one holds ``scheduler.lock`` and this daemon e
 
 from __future__ import annotations
 
-import argparse
+if __name__ == "__main__":
+    raise SystemExit("paper-only: disabled")
+
 import json
 import os
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -147,6 +148,8 @@ def run_daemon(
     stop_event: threading.Event | None = None,
     install_signals: bool = True,
 ) -> int:
+    if work_dir is None or demo_sender is None:
+        raise RuntimeError("paper-only: scheduler disabled")
     stop = stop_event or threading.Event()
     runtime = PortfolioRuntime(
         project_root=project_root,
@@ -282,58 +285,6 @@ def build_install_task_ps(
     )
 
 
-def _path_or_none(raw: str | None) -> Path | None:
-    return Path(raw) if raw else None
-
-
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="CatOS portfolio scheduler daemon (OKX Demo only; Live stays hard-locked)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="run the scheduler loop in this process")
-    r.add_argument("--project-root", default=str(ROOT))
-    r.add_argument("--work-dir", default=None, help="portfolio work dir (default <root>/outputs/core-portfolio)")
-    r.add_argument("--data-dir", default=None)
-    r.add_argument("--kill-switch", default=None)
-    r.add_argument("--credentials", default=None, help="OKX Demo credentials file (default: same lookup as 8770)")
-    r.add_argument("--main-bot-accounts-dir", default=None)
-    r.add_argument("--log", default=None, help="append JSON lines here instead of stdout (5 MB rotation)")
-    r.add_argument("--once", action="store_true", help="one tick, then exit")
-    r.add_argument("--tick-seconds", type=float, default=DEFAULT_TICK_S)
-    r.add_argument("--heartbeat-seconds", type=float, default=DEFAULT_HEARTBEAT_S)
-    r.add_argument("--no-notify", action="store_true", help="do not send phone alerts (tests)")
-    it = sub.add_parser("install-task", help="register the windowless Windows Scheduled Task and exit")
-    it.add_argument("--logon-type", choices=("interactive", "s4u"), default="interactive")
-    it.add_argument("--restart-minutes", type=int, default=5)
-    it.add_argument("--task-name", default=TASK_NAME)
-    it.add_argument("--print-only", action="store_true", help="print the PowerShell command, register nothing")
-    args = ap.parse_args(argv)
-
-    if args.cmd == "install-task":
-        cmd = build_install_task_ps(ROOT, task_name=args.task_name, logon_type=args.logon_type,
-                                    restart_minutes=args.restart_minutes)
-        if args.print_only:
-            print(cmd)
-            return 0
-        out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
-                             capture_output=True, text=True, check=False)
-        print((out.stdout or "").strip() or (out.stderr or "").strip()[-2000:])
-        return out.returncode
-
-    root = Path(args.project_root).resolve()
-    return run_daemon(
-        project_root=root,
-        work_dir=_path_or_none(args.work_dir),
-        data_dir=_path_or_none(args.data_dir),
-        kill_switch_path=_path_or_none(args.kill_switch),
-        credentials_path=_path_or_none(args.credentials),
-        main_bot_accounts_dir=_path_or_none(args.main_bot_accounts_dir),
-        log_path=args.log,
-        once=bool(args.once),
-        tick_seconds=max(0.2, float(args.tick_seconds)),
-        heartbeat_seconds=max(0.2, float(args.heartbeat_seconds)),
-        notifier=None if args.no_notify else default_notifier(),
-    )
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+def main(argv=None) -> int:
+    print("paper-only: disabled", file=sys.stderr)
+    return 1

@@ -214,6 +214,10 @@ class PaperStopTests(unittest.TestCase):
         self.seed([(CORE, SWAP, ".003")])
         with patch("catos_lite.ledger.datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2026, 12, 26, 3, tzinfo=timezone.utc)
+            # setUp created the baseline on the host's date. Keep it on the frozen day
+            # so the first rebalance hits the seeded loss before the deliberate rollover.
+            with e._connect() as c:
+                e._kv_set(c, "taipei_day", "2026-12-26")
             self.assertTrue(e.step_rebalance()["ok"])
             with patch("catos_lite.ledger._taipei_today", return_value="2026-12-27"):
                 with e._connect() as c:

@@ -6,7 +6,7 @@ looks; nothing is created, changed, started or stopped.
 
 - Credential files are checked for existence only. They are never opened.
 - The scheduled tasks are read with ``Get-ScheduledTask``; none is registered or run.
-- The port (8770 unless ``--port``) is probed with one GET of the version endpoint; nothing is bound.
+- The port (8876 unless ``--port``) is probed with one GET of the version endpoint; nothing is bound.
 
 Usage (repo root):
     .venv/Scripts/python.exe -B tools/selfhost_doctor.py [--json] [--offline] [--port PORT]
@@ -36,7 +36,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_PORT = 8770
+DEFAULT_PORT = 8876
 TAIPEI_OFFSET = timedelta(hours=8)
 
 OK, WARN, FAIL, INFO = "ok", "warn", "fail", "info"
@@ -494,11 +494,8 @@ def check_timezone(probe):
 
 
 def run_checks(probe):
-    checks = [check_platform(probe), check_python(probe), check_venv(probe), check_frontend(probe),
-              check_line_endings(probe), check_market_data(probe), check_credentials(probe), check_alerts(probe)]
-    checks += check_tasks(probe)
-    checks += [check_port(probe), check_timezone(probe)]
-    return checks
+    return [check_platform(probe), check_python(probe), check_venv(probe), check_frontend(probe),
+            check_line_endings(probe), check_port(probe), check_timezone(probe)]
 
 
 def list_tasks_powershell(run=subprocess.run):
@@ -562,7 +559,7 @@ def main(argv=None, *, probe=None):
     args = parser.parse_args(argv)
     if probe is None:
         probe = (Probe(port=args.port) if args.offline
-                 else Probe(port=args.port, list_tasks=list_tasks_powershell, fetch_version=fetch_version))
+                 else Probe(port=args.port, fetch_version=fetch_version))
     checks = run_checks(probe)
     for stream in (sys.stdout, sys.stderr):
         if stream is not None and hasattr(stream, "reconfigure"):

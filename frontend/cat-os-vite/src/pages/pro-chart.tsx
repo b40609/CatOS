@@ -4,7 +4,6 @@ import { init, dispose, type Chart, type KLineData } from "klinecharts";
 import {
   AlertTriangle,
   ArrowUpRight,
-  Bot,
   ChevronDown,
   Layers,
   Plus,
@@ -231,6 +230,10 @@ function ProChartPage() {
         if (reqGenRef.current === gen) setLoading(false);
       });
 
+    if (!currentSymbolMeta) {
+      setSmc(null);
+      return;
+    }
     fetchProSmcAnalysis(activeTab.symbol, smcInterval, forceRefresh)
       .then((smcData) => {
         if (reqGenRef.current !== gen) return;
@@ -245,7 +248,7 @@ function ProChartPage() {
   useEffect(() => {
     reloadData(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab.symbol, activeTab.interval, dataSource]);
+  }, [activeTab.symbol, activeTab.interval, dataSource, currentSymbolMeta]);
 
   // Init KLineChart once (ResizeObserver 用 rAF 節流避免側欄動畫或縮放期間重複重繪 Canvas)
   useEffect(() => {
@@ -554,6 +557,8 @@ function ProChartPage() {
                 role="radio"
                 aria-checked={dataSource === "archive"}
                 data-active={dataSource === "archive"}
+                disabled={!currentSymbolMeta}
+                title={currentSymbolMeta ? undefined : "此商品尚無本機歷史行情"}
                 onClick={() => switchDataSource("archive")}
                 className="v2-seg-btn"
               >
@@ -710,13 +715,7 @@ function ProChartPage() {
                   <Sparkles className="size-3.5" />
                   <span>計畫審查</span>
                 </Link>
-                <Link
-                  to="/bot-studio"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 text-t2 font-medium text-foreground/90 hover:bg-white/[0.08]"
-                >
-                  <Bot className="size-3.5" />
-                  <span>網格試算</span>
-                </Link>
+
               </div>
             </div>
           </div>
@@ -946,7 +945,7 @@ function ProChartPage() {
                   </div>
                 </>
               ) : (
-                <p className="text-t2 text-muted-foreground">載入結構資料中…</p>
+                <p className="text-t2 text-muted-foreground">{currentSymbolMeta ? "暫無結構資料" : "結構分析需要本機歸檔。"}</p>
               )}
             </section>
 

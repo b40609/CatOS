@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta

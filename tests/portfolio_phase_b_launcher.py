@@ -48,6 +48,7 @@ def _patches():
 
     far = datetime(2999, 1, 1, tzinfo=timezone(timedelta(hours=8)))
     return [
+        mock.patch("catos_lite.okx_demo_client.check_public_request", return_value=None),
         mock.patch.object(odb, "check_market_signal_freshness", return_value=(True, "ok")),
         mock.patch.object(demo_instances, "daily_run_at", lambda _day: far),
     ]
@@ -90,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             notifier=None,
         )
 
-    from catos.workspace_api import create_app
+    from tests.legacy_workspace import create_app
 
     scratch = Path(args.scratch)
     app = create_app(

@@ -151,6 +151,19 @@ class HttpSender(Protocol):
         """Execute one HTTP request without retry or redirect."""
 
 
+# Legacy clients have no authenticated transport, even for simulated trading.
+_PUBLIC_GET = frozenset({
+    "/api/v5/public/time", "/api/v5/public/instruments", "/api/v5/public/mark-price",
+    "/api/v5/public/funding-rate", "/api/v5/public/funding-rate-history",
+    "/api/v5/market/ticker", "/api/v5/market/tickers", "/api/v5/market/candles",
+})
+
+
+def check_public_request(method, path, error_cls):
+    if method != "GET" or path not in _PUBLIC_GET:
+        raise error_cls("paper-only: OKX 私有請求已停用")
+
+
 class DirectHttpsSender:
     """Direct TLS connection to fixed OKX Demo host (no env proxy, no cookies, simulated header enforced)."""
 
@@ -170,6 +183,12 @@ class DirectHttpsSender:
         self._conn_fail_prefix = conn_fail_prefix
 
     def send(self, method: str, target: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
+        check_public_request(method, target.partition("?")[0], self._error_cls)
+        if body or any(k.lower() not in {"accept", "content-type", SIMULATED_HEADER[0]} for k in headers):
+            raise self._error_cls("paper-only: 僅允許公開行情")
+        return self._exchange(method, target, headers, body)
+
+    def _exchange(self, method, target, headers, body):
         req_headers = {k: v for k, v in headers.items() if k.lower() != SIMULATED_HEADER[0]}
         req_headers[SIMULATED_HEADER[0]] = SIMULATED_HEADER[1]
         too_large = False

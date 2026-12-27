@@ -6,6 +6,7 @@ import { localIntegration } from './vite.local-integration';
 // reload localIntegration plugins
 
 export default defineConfig({
+  envFile: false,
   plugins: [react(), tailwindcss(), localIntegration()],
   resolve: {
     alias: {

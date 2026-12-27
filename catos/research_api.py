@@ -178,7 +178,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="CatOS research API only (no UI); fixed default port, no fallback. "
                     "Use `python -m catos.workspace_api` for the full app.")
-    parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--port", type=int, default=8876)
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
         parser.error("port must be in [1024, 65535]")

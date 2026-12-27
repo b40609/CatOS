@@ -7,6 +7,7 @@ Offline: in-memory fake OKX, temp dirs, fake credentials.
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
