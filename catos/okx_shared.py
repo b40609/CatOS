@@ -151,7 +151,7 @@ class HttpSender(Protocol):
         """Execute one HTTP request without retry or redirect."""
 
 
-# This build has no authenticated transport, even for simulated trading.
+# Legacy clients have no authenticated transport, even for simulated trading.
 _PUBLIC_GET = frozenset({
     "/api/v5/public/time", "/api/v5/public/instruments", "/api/v5/public/mark-price",
     "/api/v5/public/funding-rate", "/api/v5/public/funding-rate-history",
@@ -186,6 +186,9 @@ class DirectHttpsSender:
         check_public_request(method, target.partition("?")[0], self._error_cls)
         if body or any(k.lower() not in {"accept", "content-type", SIMULATED_HEADER[0]} for k in headers):
             raise self._error_cls("paper-only: 僅允許公開行情")
+        return self._exchange(method, target, headers, body)
+
+    def _exchange(self, method, target, headers, body):
         req_headers = {k: v for k, v in headers.items() if k.lower() != SIMULATED_HEADER[0]}
         req_headers[SIMULATED_HEADER[0]] = SIMULATED_HEADER[1]
         too_large = False

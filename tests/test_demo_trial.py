@@ -1,4 +1,4 @@
-﻿"""Offline proof for the combined beta."""
+"""Offline proof for the combined beta."""
 from decimal import Decimal as D
 import unittest
 
@@ -14,3 +14,307 @@ class NetTests(unittest.TestCase):
         self.assertEqual(difference(-3, 2, 1), -2)
         self.assertEqual(difference(-3, 0, 1, True), 0)
         self.assertEqual(difference(0, -1, 2, True), 1)
+
+
+import json
+import random
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs
+
+from fastapi.testclient import TestClient
+from catos import workspace_api
+from catos.demo_sync import DAY, ORDER, FILLS, SyncClient, DemoWire
+from catos.demo_trial import Supervisor, Blocked, IDS, targets, own_positions
+from catos.okx_demo import Credentials, TAG
+from catos.trial import Trial
+from catos_lite.strategies import ALL_10_SWAPS
+
+
+class Exchange:
+    """Independent REST double. Positions change on submission even when the response is lost."""
+    def __init__(self):
+        self.now = DAY * 20000 + 12345
+        self.uid = "12"
+        self.eq = "10000"
+        self.orders, self.fills, self.pos = {}, [], {}
+        self.fault = ""
+        self.client = SyncClient(Credentials("dummy", "offline", "fake"), self, sleep=lambda _: None)
+
+    def send(self, method, target, headers, body):
+        assert headers["x-simulated-trading"] == "1"
+        path, _, query = target.partition("?")
+        params = {k: v[0] for k, v in parse_qs(query).items()}
+        if self.fault == "offline":
+            raise TimeoutError
+        if self.fault == "live":
+            return 401, b'{"code":"50101","data":[]}'
+        if self.fault == "delay" and path == ORDER and method == "GET":
+            return 200, b'{"code":"51603","data":[]}'
+        data = self.route(path, params, json.loads(body) if body else None)
+        return 200, json.dumps(dict(code="0", data=data)).encode()
+
+    def route(self, path, params, p):
+        sym = params.get("instId")
+        if path.endswith("/time"):
+            return [dict(ts=str(self.now))]
+        if path.endswith("/config"):
+            return [dict(uid=self.uid, mainUid="1", perm="read,trade", posMode="net_mode", acctLv="2")]
+        if path.endswith("/balance"):
+            return [dict(uTime=str(self.now), details=[dict(ccy="USDT", eq=self.eq, mgnRatio="12")])]
+        if path.endswith("orders-pending") or path.endswith("algo-pending"):
+            return [{}] if self.fault == "pending" else []
+        if path.endswith("/positions"):
+            return [dict(instId=s, pos=str(q), posSide="net", mgnMode="cross") for s, q in self.pos.items() if q]
+        if path.endswith("/instruments"):
+            return [dict(instId=sym, state="live", ctType="linear", settleCcy="USDT", ctValCcy=sym.split("-")[0],
+                         ctVal="0.01", ctMult="1", minSz="1", lotSz="1")]
+        if path.endswith("/mark-price"):
+            return [dict(instId=s, ts=str(self.now), markPx="100") for s in ALL_10_SWAPS]
+        if path.endswith("/candles"):
+            end = int(params.get("after", (self.now // DAY) * DAY))
+            i = ALL_10_SWAPS.index(sym)
+            out = []
+            for j in range(1, 301):
+                ts = end - DAY * j
+                px = 4000 + (ts // DAY - 20000) * (i - 4) + (j % 5)
+                out.append([str(ts), str(px), str(px + 1), str(px - 1), str(px), "1", "1", "1", "1"])
+            if self.fault == "gap":
+                out[55][0] = str(end - DAY * 5000)
+            return out
+        if path == FILLS:
+            rows = [f for f in self.fills if not params.get("ordId") or f["ordId"] == params["ordId"]]
+            if self.fault == "missing":
+                return []
+            return rows + rows[:1] if self.fault == "duplicate" else rows
+        assert path == ORDER
+        if p is None:
+            return [next(o for o in self.orders.values() if all(o[k] == v for k, v in params.items()))]
+        assert p["tag"] == TAG and p["clOrdId"] not in self.orders and p["tdMode"] == "cross"
+        oid, s = str(len(self.orders) + 1), p["instId"]
+        size = D(p["sz"])
+        assert size > 0
+        if self.fault in ("shrink", "partial") and size >= 2:
+            size = size // 2
+        delta = size if p["side"] == "buy" else -size
+        old = self.pos.get(s, 0)
+        assert not p["reduceOnly"] or (old * delta < 0 and abs(delta) <= abs(old))
+        self.pos[s] = old + delta
+        order = dict(p, ordId=oid, sCode="0", uTime=str(self.now), accFillSz=str(size), state="filled")
+        if self.fault == "partial":
+            order["state"] = "partially_filled"
+        else:
+            order["sz"] = str(size)
+        self.orders[p["clOrdId"]] = order
+        self.fills.append(dict(order, tradeId=oid, fillTime=str(self.now), fillSz=str(size), fillPx="101",
+                               feeCcy="USDT", fee="-0.01"))
+        if self.fault == "lost":
+            raise TimeoutError
+        return [order]
+
+
+class DemoTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.ex = Exchange()
+        self.restart()
+
+    def restart(self):
+        self.s = Supervisor(Trial(self.root / "demo").engine)
+        self.s.command("connect", {}, self.ex.client)
+
+    def cmd(self, action="start", confirm="啟動模擬盤", **kwargs):
+        self.s.command(action, dict(self.s.view(), confirm=confirm, **kwargs))
+
+    def start(self):
+        self.cmd()
+        self.assertEqual(len(self.ex.orders), 1, self.s.error)
+        self.assertEqual(len(self.s.view()["strategies"]), 3)
+
+    def test_delay_no_duplicate_even_after_reconnect(self):
+        self.start()
+        self.ex.fault = "delay"
+        self.s.run_once()
+        self.assertTrue(self.s.b["pending"])
+        self.assertEqual(self.s.b["status"], "stopped")
+        self.ex.fault = ""
+        self.restart()
+        self.assertEqual(own_positions(self.s.b), self.ex.pos)
+        self.cmd()
+        self.assertEqual(len([o for o in self.ex.orders.values() if o["instId"] == self.ex.fills[0]["instId"]]), 1)
+
+    def test_foreign_round_trip_same_net_blocks_flatten(self):
+        self.start()
+        self.ex.fills.append(dict(self.ex.fills[0], tradeId="991", ordId="991", clOrdId="other"))
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertIn("陌生", self.s.error)
+        self.assertIsNone(self.s.actual)
+
+    def test_changed_uid_blocks_start_and_flatten(self):
+        self.ex.uid = "44"
+        self.cmd()
+        self.assertIn("UID", self.s.error)
+        self.cmd("flatten", "全平模擬盤")
+        self.assertFalse(self.ex.orders)
+        with self.assertRaises(Blocked):
+            self.s.command("connect", {}, self.ex.client)
+
+    def test_partial_then_older_zero_cannot_erase_evidence(self):
+        self.ex.fault = "partial"
+        self.start()
+        self.s.run_once()
+        seen = self.s.b["pending"]["seen"]
+        self.assertTrue(seen)
+        self.ex.fault = "missing"
+        next(iter(self.ex.orders.values())).update(state="canceled", uTime="1", accFillSz="0")
+        self.restart()
+        self.assertEqual(self.s.b["pending"]["seen"], seen)
+        self.assertIn("倒退", self.s.error)
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_no_stale_flat_snapshot(self):
+        self.assertIsNotNone(self.s.view()["updated"])
+        self.ex.pos[ALL_10_SWAPS[0]] = 1
+        self.s.command("refresh", {})
+        self.assertIsNone(self.s.view()["updated"])
+        self.assertIsNone(self.s.view()["equity"])
+        self.assertIn("部位", self.s.error)
+
+    def test_gap_pending_and_live_never_trade(self):
+        for fault in ("gap", "pending", "live"):
+            self.ex.fault = fault
+            self.cmd()
+            self.assertFalse(self.ex.orders)
+            self.assertTrue(self.s.error)
+            self.ex.fault = ""
+            self.s.command("refresh", {})
+
+    def test_stop_and_hard_lock_persist(self):
+        self.start()
+        stale = self.s.view()
+        self.s.command("stop", {})
+        self.restart()
+        self.assertEqual(self.s.b["status"], "stopped")
+        with self.assertRaises(Blocked):
+            self.s.command("start", dict(stale, confirm="啟動模擬盤"))
+        self.ex.eq = "9499"
+        self.cmd()
+        self.assertTrue(self.s.b["soft"])
+        self.assertTrue(all(o["reduceOnly"] for o in list(self.ex.orders.values())[1:]))
+        self.ex.eq = "8900"
+        self.s.run_once()
+        self.assertTrue(self.s.b["hard"])
+        self.assertTrue(list(self.ex.orders.values())[-1]["reduceOnly"])
+        self.s.run_once()
+        self.restart()
+        with self.assertRaises(Blocked):
+            self.cmd()
+        self.assertFalse(any(self.ex.pos.values()))
+
+    def test_wire_forces_demo_at_tls_boundary(self):
+        with patch("http.client.HTTPSConnection") as tls:
+            tls.return_value.getresponse.return_value.read.return_value = b"{}"
+            DemoWire().send("GET", ORDER, {"X-Simulated-Trading": "0"}, b"")
+            self.assertEqual(tls.call_args.args[:2], ("openapi.okx.com", 443))
+            self.assertEqual(tls.return_value.request.call_args.kwargs["headers"], {"x-simulated-trading": "1"})
+
+    def test_http_only_memory_and_same_origin(self):
+        origin = "http://127.0.0.1:19982"
+        with patch.object(workspace_api, "ROOT", self.root), patch("catos.demo_sync.SyncClient", return_value=self.ex.client):
+            c = TestClient(workspace_api.create_app(), base_url=origin)
+            data = dict(key="dummy", secret="secret-for-test", passphrase="offline")
+            self.assertEqual(c.post("/api/demo/connect", json=data).status_code, 403)
+            c.headers["origin"] = origin
+            resp = c.post("/api/demo/connect", json=data)
+            self.assertTrue(resp.json()["connected"])
+            self.assertNotIn("secret-for-test", resp.text)
+            c2 = TestClient(workspace_api.create_app(), base_url=origin)
+            self.assertFalse(c2.get("/api/demo").json()["connected"])
+            self.assertFalse(any(b"secret-for-test" in p.read_bytes() for p in self.root.rglob("*.sqlite3")))
+
+
+class StressTests(unittest.TestCase):
+    def test_random_restarts_and_execution(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+
+        # Round trips through the same JSON representation as SQLite. Separate demo tests use real WAL.
+        def memory():
+            state = {"demo": '{"status": "new"}'}
+            return SimpleNamespace(_connect=nullcontext,
+                                   _kv_set=lambda _, k, v: state.update({k: json.dumps(v)}),
+                                   _kv_get=lambda _, k: json.loads(state[k]))
+
+        source = Exchange()
+        market = source.client.market(source.now // DAY)
+        faults = ["delay", "duplicate", "lost", "partial", "shrink", "offline", "restart", "missing", ""]
+        counts = dict.fromkeys(faults, 0)
+        for seed in range(32):
+            rng = random.Random(seed)
+            engine, ex = memory(), Exchange()
+            ex.client.market = lambda _: market
+            s = Supervisor(engine)
+            s.command("connect", {}, ex.client)
+            s.command("start", dict(s.view(), confirm="啟動模擬盤"))
+            self.assertTrue(all(s.b["legs"][sid] for sid in IDS))
+            for _step in range(24):
+                ex.now += 1000
+                fault = rng.choice(faults)
+                ex.fault = fault
+                counts[fault] += 1
+                before, pending = len(ex.orders), s.b["pending"]
+                if fault == "restart":
+                    s = Supervisor(engine)
+                    s.command("connect", {}, ex.client)
+                    self.assertEqual(s.b["status"], "stopped")
+                elif s.b["status"] == "running":
+                    s.run_once()
+                elif s.actual is None:
+                    s.command("refresh", {})
+                else:
+                    s.command("start", dict(s.view(), confirm="啟動模擬盤"))
+                if before != len(ex.orders):
+                    self.assertEqual(len(ex.orders), before + 1)
+                    self.assertIsNotNone(s.b["pending"])
+                    if pending:
+                        self.assertTrue(any(o["payload"] == pending["payload"] for o in s.b["orders"]))
+                if pending and fault in ("delay", "offline", "missing"):
+                    self.assertEqual(before, len(ex.orders))
+                    self.assertEqual(s.b["status"], "stopped")
+                known = own_positions(s.b)
+                for sym, (_, target) in targets(s.b).items():
+                    # Fixed fake value=0.01 coin per contract, lot=min=1. Independent truncation oracle.
+                    want = int(sum(D(leg.get(sym, "0")) for leg in s.b["legs"].values()) * 100)
+                    self.assertEqual(want, target)
+                    actual = ex.pos.get(sym, 0)
+                    local = known.get(sym, 0)
+                    ticket = s.b["pending"]
+                    if ticket and ticket["payload"]["instId"] == sym:
+                        self.assertIsNone(s.actual)
+                        self.assertLessEqual(abs(actual - want), abs(local - want))
+                        self.assertEqual(abs(actual - local), D(ex.orders[ticket["payload"]["clOrdId"]]["accFillSz"]))
+                    else:
+                        self.assertEqual(local, actual)
+                        if s.actual is not None:
+                            self.assertEqual(s.actual.get(sym, 0), actual)
+                for order in ex.orders.values():
+                    if order["state"] == "partially_filled":
+                        order["state"] = "canceled"
+            ex.fault = ""
+            for _ in range(20):
+                if s.b["status"] == "running":
+                    s.run_once()
+                elif s.actual is None:
+                    s.command("refresh", {})
+                else:
+                    s.command("start", dict(s.view(), confirm="啟動模擬盤"))
+                if s.actual is not None and s.b["status"] == "running":
+                    break
+            self.assertEqual(s.actual, own_positions(s.b), (seed, s.error))
+            self.assertEqual(s.actual, {k: v for k, v in ex.pos.items() if v})
+            self.assertEqual(s.actual, {k: v for k, (_, v) in targets(s.b).items() if v})
+        self.assertTrue(all(counts.values()))

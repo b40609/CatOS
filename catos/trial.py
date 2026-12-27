@@ -198,6 +198,7 @@ class TrialEngine(LitePaperEngine):
                 from catos_lite.config import LitePortfolioConfig
                 self._reset_conn(conn, LitePortfolioConfig())
                 self._kv_set(conn, "trial", self.binding)
+                self._kv_set(conn, "demo", {"status": "new"})
                 self._kv_set(conn, "stop", {"stopped": False, "stop_id": None})
             self.control(conn)
 

@@ -265,9 +265,12 @@ class DemoClient:
     def __repr__(self):
         return "DemoClient(<demo>)"
 
+    def _check_request(self, method, path):
+        check_public_request(method, path, DemoError)
+
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
                  exp_time_ms: int | None = None) -> list:
-        check_public_request(method, path, DemoError)
+        self._check_request(method, path)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoError(f"端點不在白名單：{method} {path}")
@@ -311,6 +314,8 @@ class DemoClient:
         if not isinstance(doc, dict):
             raise DemoError(f"OKX 回應不是 JSON（HTTP {status}）")
         code = str(doc.get("code", ""))
+        if code == "0" and status != 200:
+            raise DemoError("OKX HTTP 狀態與回報不符")
         if code != "0":
             # 下單類的失敗原因在 data[].sCode／sMsg。
             data = doc.get("data")
@@ -614,6 +619,8 @@ class DemoClient:
                 oldest = ts if oldest is None else min(oldest, ts)
                 if r[8] != "1":
                     continue
+                if ts in collected:
+                    raise DemoError("日線時間重複")
                 collected[ts] = {"open_time_ms": ts, "open": Decimal(r[1]), "high": Decimal(r[2]),
                                  "low": Decimal(r[3]), "close": Decimal(r[4])}
             if len(collected) >= limit or oldest is None or (after is not None and oldest >= after):

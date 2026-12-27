@@ -287,7 +287,9 @@ def create_app():
     app = mount_workspace(research_app(output_dir=trial.root / "research"), evidence_root=trial.root / "empty")
     mount_live_intel(app, data_root=trial.root / "market")
     mount_pro_analytics(app, data_root=trial.root / "market")
+    from catos.demo_trial import mount_demo
     mount_paper(app, trial)
+    mount_demo(app, trial.root / "sync-v1")
     return app
 
 

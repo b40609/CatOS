@@ -1,4 +1,4 @@
-﻿"""Single writer for the dedicated, net-mode OKX simulated account."""
+"""Single writer for the dedicated, net-mode OKX simulated account."""
 from decimal import Decimal as D, ROUND_DOWN
 
 from catos_lite.config import DIRECTIONAL_STRATEGY_IDS as IDS
@@ -36,3 +36,387 @@ def difference(target, actual, minimum, reduce_only=False):
 def targets(book):
     return {sym: lots([book["legs"][sid].get(sym, "0") for sid in IDS], spec)
             for sym, spec in book["specs"].items()}
+
+
+from datetime import datetime, UTC
+from threading import Lock, Event
+from uuid import uuid4
+
+from catos.risk import Limits, taipei_day
+from catos_lite.config import LitePortfolioConfig, STRATEGY_LABELS
+from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
+
+
+def initial(uid):
+    return dict(uid=uid, status="stopped", version=uuid4().hex, pending=None, fills={}, orders=[],
+                legs={sid: {} for sid in IDS}, cash={sid: "0" for sid in IDS}, specs={}, tranches=[],
+                disabled=[], day=None, soft=False, hard=False, basis=None, closing=False, last=None)
+
+
+def own_positions(b):
+    net = {}
+    for f in b["fills"].values():
+        sym = f["instId"]
+        net[sym] = net.get(sym, D(0)) + D(f["fillSz"]) * (1 if f["side"] == "buy" else -1)
+    return {s: q for s, q in net.items() if q}
+
+
+def mark_legs(b, legs, prices):
+    # Self-financing virtual legs at the common decision mark, before costs.
+    for sid in IDS:
+        old, new = b["legs"][sid], legs[sid]
+        for sym in old.keys() | new.keys():
+            delta = D(new.get(sym, 0)) - D(old.get(sym, 0))
+            b["cash"][sid] = str(D(b["cash"][sid]) - delta * prices[sym])
+        b["legs"][sid] = {sym: str(q) for sym, q in new.items()}
+
+
+def rebalance(b, market, specs, prices, eq, day):
+    cfg = LitePortfolioConfig()
+    require(not b["specs"] or specs == b["specs"], "合約規格變更，請核對")
+    tranches = [{s: D(v) for s, v in tr.items()} for tr in b["tranches"]]
+    virtual, _, _, new, _ = compute_virtual_and_net_targets(
+        cfg, market, total_equity_usdt=eq, prev_xsmom_tranches=tranches)
+    # Stopping a strategy never redistributes its budget to the other strategies.
+    legs = {sid: {} if sid in b["disabled"] else {s: v / prices[s] for s, v in virtual[sid].items()}
+            for sid in IDS}
+    mark_legs(b, legs, prices)
+    b.update(specs=specs, day=day, tranches=[{s: str(v) for s, v in tr.items()} for tr in new])
+
+
+def allowed(b, actual, sym, delta, prices, eq, ratio):
+    cfg = LitePortfolioConfig()
+    if b["soft"] or eq < 100 or (actual and (ratio is None or ratio < cfg.min_stress_mgn_ratio)):
+        return False
+    projected = dict(actual)
+    projected[sym] = projected.get(sym, D(0)) + delta
+    notionals = {s: q * D(b["specs"][s][0]) * prices[s] for s, q in projected.items()}
+    return (sum(map(abs, notionals.values())) <= eq * Limits().leverage
+            and abs(notionals[sym]) <= eq * cfg.single_coin_dir_cap_pct / 100
+            and sum(-n for n in notionals.values() if n < 0) <= eq * cfg.max_total_short_pct / 100
+            and evaluate_config_and_stress(cfg, {}, total_equity_usdt=eq,
+                                           forced_virtual_targets={IDS[0]: notionals}).approved)
+
+
+class Supervisor:
+    """One outstanding market order account-wide. Persist before POST, recover only by identity."""
+    def __init__(self, engine):
+        self.engine = engine
+        self.gate, self.halt = Lock(), Event()
+        self.client = self.actual = self.equity = self.updated = None
+        self.prices = {}
+        self.error = ""
+        self.failed = False
+        with engine._connect() as conn:
+            self.b = engine._kv_get(conn, "demo")
+        require(self.b and self.b["status"] in ("new", "running", "stopped"))
+        if self.b["status"] != "new":
+            self.stop()
+
+    def save(self):
+        require(not self.failed, "寫入失敗，停止狀態未知")
+        try:
+            with self.engine._connect() as conn:
+                self.engine._kv_set(conn, "demo", self.b)
+        except Exception:
+            self.failed = True
+            self.halt.set()
+            raise Blocked("寫入失敗，停止狀態未知，請到 OKX 核對") from None
+
+    def stop(self):
+        self.halt.set()
+        self.b.update(status="stopped", version=uuid4().hex)
+        self.save()
+
+    def check_uid(self):
+        require(self.client.identity() == self.b["uid"], "帳戶 UID 已變更，禁止交易")
+
+    def reconcile(self, now):
+        from catos.demo_sync import FILLS, DAY, parse_fills
+        c, b = self.client, self.b
+        self.check_uid()
+        t = b["pending"]
+        if t:
+            fills = c.lookup(t, self.save)
+            require(not (fills.keys() & b["fills"].keys()) and all(o["id"] != t["id"] for o in b["orders"]))
+            b["fills"].update(fills)
+            b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark")})
+            b["pending"] = None
+            self.save()
+            require(fills, "委託零成交，已停止，請核對後再決定是否啟動")
+        c.no_orders()
+        # Account-wide, including spot. Reject truncated or contradictory evidence.
+        start = now - 3 * DAY + 60_000
+        require(not b["last"] or not own_positions(b) or start <= b["last"],
+                "離線超出成交核對窗口，請到 OKX 核對")
+        recent = parse_fills(c.get(FILLS, begin=str(start), limit="100"))
+        expected = {k: f for k, f in b["fills"].items() if int(f["fillTime"]) >= start}
+        require(recent == expected, "發現陌生成交或明細缺漏，已停止，請到 OKX 核對")
+        actual = c.positions_net()
+        require(actual == own_positions(b), "部位與自家成交不符，禁止調倉或全平")
+        b["last"] = now
+        self.actual = actual
+
+    def observe(self, now, active):
+        a, b = self.client.account_snapshot(), self.b
+        eq = a["usdt_eq"]
+        self.equity = str(eq)
+        if active:
+            basis = b["basis"]
+            if not basis or taipei_day(now) != taipei_day(basis["time"]):
+                require(not basis or now > basis["time"])
+                require(eq > 0)
+                basis = b["basis"] = dict(time=now, equity=str(eq))
+            limits = Limits()
+            if eq <= D(basis["equity"]) * (1 - limits.soft_loss):
+                b["soft"] = True
+            if eq <= D(basis["equity"]) * (1 - limits.hard_loss):
+                b.update(hard=True, closing=True)
+            self.save()
+        return eq, a["mgn_ratio"]
+
+    def cycle(self):
+        from catos.demo_sync import DAY
+        from catos_lite.strategies import ALL_10_SWAPS
+        c, b = self.client, self.b
+        active = b["status"] == "running"
+        now = c.server_time_ms()
+        self.actual = self.updated = None
+        self.reconcile(now)
+        eq, ratio = self.observe(now, active)
+        day = now // DAY
+        refresh = active and not b["closing"] and day != b["day"]
+        if refresh:
+            require(b["day"] is None or day > b["day"])
+            market, specs = c.market(day)
+        symbols = ALL_10_SWAPS if refresh else b["specs"]
+        prices = c.quotes(symbols, c.server_time_ms()) if symbols else {}
+        self.prices = prices
+        if refresh:
+            # Slow history fetch must not authorize a trade on the earlier account snapshot.
+            now = c.server_time_ms()
+            require(day == now // DAY)
+            self.reconcile(now)
+            eq, ratio = self.observe(now, active)
+            if not b["closing"]:
+                rebalance(b, market, specs, prices, eq, day)
+        self.updated = datetime.now(UTC).isoformat()
+        self.error = ""
+        if not active:
+            return
+        if b["closing"]:
+            mark_legs(b, {sid: {} for sid in IDS}, prices)
+        self.save()
+        self.trade(eq, ratio)
+
+    def trade(self, eq, ratio):
+        from catos.okx_demo import TAG
+        c, b = self.client, self.b
+        require(b["status"] == "running" and not b["pending"] and self.actual == own_positions(b))
+        plans = []
+        for sym, (_, target) in targets(b).items():
+            actual = self.actual.get(sym, D(0))
+            delta = difference(target, actual, D(b["specs"][sym][2]), b["soft"] or b["closing"])
+            if delta:
+                plans.append((actual * delta >= 0, sym, delta))
+        for opening, sym, delta in sorted(plans):
+            if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
+                self.error = "已擋下超過曝險、保證金或壓力測試上限的增倉"
+                continue
+            self.check_uid()
+            p = dict(instId=sym, side="buy" if delta > 0 else "sell", sz=format(abs(delta), "f"),
+                     ordType="market", tdMode="cross", posSide="net", reduceOnly=not opening,
+                     tag=TAG, clOrdId=uuid4().hex)
+            if self.halt.is_set():
+                return
+            t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, mark=str(self.prices[sym]))
+            self.save()
+            if self.halt.is_set():
+                b["pending"] = None
+                self.save()
+                return
+            self.actual = self.updated = None
+            c.post(t)
+            self.save()
+            return
+        if b["closing"]:
+            require(not self.actual, "仍有無法平掉的部位，請至 OKX 核對")
+            b.update(closing=False, day=None)
+            self.stop()
+
+    def run_once(self):
+        try:
+            self.cycle()
+        except Exception as exc:
+            self.actual = self.updated = None
+            self.error = str(exc) if isinstance(exc, Blocked) else "查詢或送單結果未知，請重新核對，未重送"
+            self.stop()
+
+    def command(self, action, body, client=None):
+        b = self.b
+        if action == "stop":
+            require(b['status'] != 'new')
+            self.stop()
+            return
+        if action == "connect":
+            require(b["status"] != "running", "請先停止")
+            self.client = self.actual = self.equity = self.updated = None
+            uid = client.identity()
+            if b["status"] == "new":
+                self.b = initial(uid)
+            else:
+                require(uid == b["uid"], "此安裝已綁定其他 UID")
+            self.client = client
+            self.run_once()
+            if self.actual is not None:
+                self.stop()
+            return
+        require(self.client is not None, "請先連線檢查")
+        if action == "refresh":
+            require(b["status"] == "stopped")
+            self.run_once()
+            return
+        require(body.get("version") == b["version"] and body.get("uid") == b["uid"],
+                "帳戶或停止狀態已變更，請重新整理")
+        if action == "disable":
+            sid = body.get("strategy")
+            require(b["status"] == "running" and not b["closing"] and sid in IDS and
+                    body.get("confirm") == "停用策略" and sid not in b["disabled"])
+            b["disabled"].append(sid)
+            b["day"] = None
+        elif action == "start":
+            require(b["status"] == "stopped" and not b["hard"] and not b["closing"]
+                    and self.actual is not None and body.get("confirm") == "啟動模擬盤")
+            b.update(disabled=[], day=None)
+        elif action == "flatten":
+            require(body.get("confirm") == "全平模擬盤")
+            b["closing"] = True
+        else:
+            raise Blocked("不支援此操作")
+        self.halt.clear()
+        b.update(status="running", version=uuid4().hex)
+        self.save()
+        self.run_once()
+
+
+    def view(self):
+        b = self.b
+        if b["status"] == "new":
+            return {"connected": False, "status": "new"}
+        actual = self.actual if not self.failed and not b["pending"] else None
+        rows, strategies = [], []
+        for sid in IDS:
+            pnl = None
+            if actual is not None:
+                pnl = D(b["cash"][sid]) + sum(D(q) * self.prices[s] for s, q in b["legs"][sid].items())
+            strategies.append(dict(id=sid, name=STRATEGY_LABELS[sid], enabled=sid not in b["disabled"],
+                                   pnl=None if pnl is None else f"{pnl:.4f}"))
+        for sym, (raw, target) in targets(b).items():
+            value = D(b["specs"][sym][0])
+            legs = [f"{D(b['legs'][sid].get(sym, 0)) / value:.6f}" for sid in IDS]
+            qty = None if actual is None else actual.get(sym, D(0))
+            rows.append(dict(sym=sym, legs=legs, raw=f"{raw:.6f}", target=str(target),
+                             actual=None if qty is None else str(qty), gap=None if qty is None else str(target - qty),
+                             rounding=f"{raw - target:.6f}"))
+        tickets = {o["id"]: o for o in b["orders"]}
+        fills = []
+        for f in list(b["fills"].values())[-60:]:
+            mark = D(tickets[f["ordId"]]["mark"])
+            slip = (D(f["fillPx"]) - mark) * (1 if f["side"] == "buy" else -1)
+            fills.append({**f, "slip": str(slip)})
+        basis = b["basis"]
+        return dict(status=b["status"], uid=b["uid"], version=b["version"], connected=self.client is not None,
+                    error=self.error, updated=self.updated, equity=self.equity if actual is not None else None,
+                    pending=bool(b["pending"]), closing=b["closing"], soft=b["soft"], hard=b["hard"],
+                    strategies=strategies, rows=rows, fills=fills[::-1], basis=basis, day=b["day"],
+                    period=None if not basis or actual is None else str(D(self.equity) - D(basis["equity"])))
+
+
+import asyncio
+from contextlib import asynccontextmanager
+from fastapi import HTTPException, Request
+
+
+def mount_demo(app, root):
+    # No creation of the sync account or loading any credential until explicit connection.
+    instance = None
+    init_lock = Lock()
+    shutdown = Event()
+    previous = app.router.lifespan_context
+
+    def current(create=False):
+        nonlocal instance
+        with init_lock:
+            if instance is None and (create or root.exists()):
+                from catos.trial import Trial, check_path
+                check_path(root)
+                instance = Supervisor(Trial(root).engine)
+            return instance
+
+    def tick():
+        obj = instance
+        if obj and obj.client and obj.gate.acquire(blocking=False):
+            try:
+                if not shutdown.is_set() and not obj.halt.is_set() and obj.b["status"] == "running":
+                    obj.run_once()
+            finally:
+                obj.gate.release()
+
+    @asynccontextmanager
+    async def lifespan(application):
+        async def runner():
+            while not shutdown.is_set():
+                await asyncio.sleep(2)
+                await asyncio.to_thread(tick)
+        async with previous(application):
+            task = asyncio.create_task(runner())
+            try:
+                yield
+            finally:
+                shutdown.set()
+                if instance:
+                    instance.halt.set()
+                await task
+
+    app.router.lifespan_context = lifespan
+
+    def execute(action, body):
+        try:
+            obj = current(action == "connect")
+            if not obj:
+                require(action == "view", "請先連線檢查")
+                return {"connected": False, "status": "new"}
+            if action == "stop":
+                obj.halt.set()
+            with obj.gate:
+                require(not shutdown.is_set() and not obj.failed, "停止狀態未知，請核對帳戶")
+                if action != "view":
+                    client = None
+                    if action == "connect":
+                        from catos.okx_demo import Credentials
+                        from catos.demo_sync import SyncClient
+                        client = SyncClient(Credentials(body["key"], body["secret"], body["passphrase"]))
+                    obj.command(action, body, client)
+                return obj.view()
+        except Blocked as exc:
+            raise HTTPException(409, str(exc)) from None
+        except Exception:
+            raise HTTPException(503, "無法確認帳戶或停止狀態，請檢查模擬金鑰、連線及本機資料") from None
+
+    @app.get("/api/demo")
+    def demo():
+        return execute("view", {})
+
+    @app.post("/api/demo/{action}")
+    async def command(request: Request, action: str):
+        if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+            raise HTTPException(403)
+        if request.headers.get("content-type") != "application/json":
+            raise HTTPException(415)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "請檢查輸入") from None
+        return await asyncio.to_thread(execute, action, body)
