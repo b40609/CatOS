@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import contextlib
 import io
 import json

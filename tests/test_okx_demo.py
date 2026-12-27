@@ -1,3 +1,4 @@
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import base64
 from decimal import Decimal
 import hashlib
@@ -322,7 +323,7 @@ class CredentialFileTests(unittest.TestCase):
             with redirect_stderr(err), redirect_stdout(io.StringIO()):
                 from catos.cli import main
                 self.assertEqual(main(["demo", "status"]), 1)
-        self.assertIn("找不到金鑰檔", err.getvalue())
+        self.assertIn("paper-only", err.getvalue())
 
 
 class ClosedCandlesPaginationTests(unittest.TestCase):

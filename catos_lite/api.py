@@ -487,6 +487,8 @@ def mount_portfolio_routes(
     notifier: Any = None,
     scheduler_mode: str | None = None,
 ) -> FastAPI:
+    if work_dir is None:
+        raise RuntimeError("paper-only: standalone trading API disabled")
     root = (project_root or Path.cwd()).resolve()
     resolved_work = work_dir if work_dir is not None else (root / "outputs" / "core-portfolio")
     resolved_dist = dist_dir if dist_dir is not None else (root / "frontend" / "cat-os-vite" / "dist")
@@ -1624,6 +1626,8 @@ def create_lite_app(
     main_bot_accounts_dir: Path | None = None,
     demo_sender: HttpSender | None = None,
 ) -> FastAPI:
+    if work_dir is None:
+        raise RuntimeError("paper-only: standalone trading API disabled")
     root = (project_root or Path.cwd()).resolve()
     resolved_work = work_dir if work_dir is not None else (root / "outputs" / "catos-lite-ui")
     resolved_dist = dist_dir if dist_dir is not None else (root / "frontend" / "cat-os-vite" / "dist")

@@ -4,7 +4,6 @@ import { Play, CheckCircle2, ArrowUpRight, ArrowDownLeft, AlertCircle, RefreshCw
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import { QuantLabSubNav } from "@/components/catos/section-subnav";
-import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -535,7 +534,6 @@ function BacktestPage() {
         }
       />
 
-      {!showcaseEnabled && <CorePortfolioBacktestLabPanel mode="backtest" />}
 
       <div className="space-y-3">
         {/* ==================== 狀態指示與版本橫幅 ==================== */}

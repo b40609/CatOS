@@ -327,7 +327,7 @@ class EachWatchesTheOtherTests(_Base):
         with mock.patch.object(autostart, "gate_once", side_effect=RuntimeError("x")), \
                 mock.patch.object(autostart.notifier, "toast", local), \
                 mock.patch.object(autostart.notifier, "external", phone):
-            code = autostart.main(["--root", str(self.runs), "--state-dir", str(self.state_dir)])
+            code = autostart._legacy_main(["--root", str(self.runs), "--state-dir", str(self.state_dir)])
         self.assertEqual((code, local.call_count, phone.call_count), (1, 1, 1))
         self.assertIn("RuntimeError", (self.state_dir / "errors.log").read_text(encoding="utf-8"))
 
@@ -384,7 +384,7 @@ class SecondReviewTests(_Base):
         """R3: ``start`` defaulted to the real launcher, so a test that forgot it ran schtasks.exe."""
         self.lost()
         never = mock.Mock(side_effect=AssertionError("schtasks.exe must not run from a test"))
-        with mock.patch.object(autostart.subprocess, "run", never):
+        with mock.patch("subprocess.run", never):
             result = autostart.gate_once(root=self.runs, state_dir=self.state_dir, now_ms=NOW_MS,
                                          kill_path=self.kill, notify=lambda t, b: {"ok": True},
                                          external=lambda t, b: {"ok": True})
@@ -392,17 +392,10 @@ class SecondReviewTests(_Base):
         self.assertEqual((result["action"], result["reason"]), ("refuse", "launch_failed"))
         self.assertEqual(result["launch"]["detail"], "not_the_real_run_folders")
 
-    def test_launch_reads_a_big5_answer_without_failing(self):
-        """R1: schtasks answers in the console code page; in UTF-8 mode that raised in the reader."""
-        calls = []
-
-        def run(arguments, **options):
-            calls.append(options)
-            return autostart.subprocess.CompletedProcess(arguments, 0, stdout=None, stderr=None)
-
-        with mock.patch.object(autostart.subprocess, "run", run):
-            self.assertEqual(autostart.launch(), {"ok": True, "detail": "schtasks:0"})
-        self.assertEqual(calls[0].get("errors"), "replace")
+    def test_launch_never_contacts_task_scheduler(self):
+        with mock.patch("subprocess.run") as run:
+            self.assertEqual(autostart.launch(), {"ok": False, "detail": "paper-only"})
+            run.assert_not_called()
 
 
 if __name__ == "__main__":

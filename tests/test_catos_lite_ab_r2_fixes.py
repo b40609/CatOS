@@ -9,6 +9,7 @@ outputs/core-portfolio, port 8770, a real OKX account or any credential.
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import shutil
 import sqlite3
 import sys

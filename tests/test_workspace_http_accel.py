@@ -19,7 +19,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401
 
-from catos.workspace_api import UI_CSP, create_app
+from catos.workspace_api import UI_CSP
+from tests.legacy_workspace import create_app
 
 
 def _write_test_dist(root: Path) -> Path:

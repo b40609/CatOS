@@ -116,7 +116,7 @@ class OpsStatusUnitTests(unittest.TestCase):
     def test_populated_soak_and_intel_sqlite_and_http_route(self):
         from fastapi.testclient import TestClient
 
-        from catos.workspace_api import create_app
+        from tests.legacy_workspace import create_app
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

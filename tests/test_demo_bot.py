@@ -3,6 +3,7 @@
 Isolated approval file, Kill-Switch file, account locks and output directory.
 """
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import asyncio
 import io
 from decimal import Decimal
