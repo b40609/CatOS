@@ -35,6 +35,7 @@ class Exchange:
         self.now = DAY * 20000 + 12345
         self.uid = "12"
         self.eq = "10000"
+        self.mark = "100"
         self.orders, self.fills, self.pos = {}, [], {}
         self.fault = ""
         self.client = SyncClient(Credentials("dummy", "offline", "fake"), self, sleep=lambda _: None)
@@ -68,7 +69,7 @@ class Exchange:
             return [dict(instId=sym, state="live", ctType="linear", settleCcy="USDT", ctValCcy=sym.split("-")[0],
                          ctVal="0.01", ctMult="1", minSz="1", lotSz="1")]
         if path.endswith("/mark-price"):
-            return [dict(instId=s, ts=str(self.now), markPx="100") for s in ALL_10_SWAPS]
+            return [dict(instId=s, ts=str(self.now), markPx=self.mark) for s in ALL_10_SWAPS]
         if path.endswith("/candles"):
             end = int(params.get("after", (self.now // DAY) * DAY))
             i = ALL_10_SWAPS.index(sym)
@@ -308,19 +309,25 @@ class StressTests(unittest.TestCase):
                                    _kv_get=lambda _, k: json.loads(state[k]))
 
         source = Exchange()
-        market = source.client.market(source.now // DAY)
+        markets = {}
+        for _ in range(2):
+            markets[source.now // DAY] = source.client.market(source.now // DAY)
+            source.now += DAY
         faults = ["delay", "duplicate", "lost", "partial", "shrink", "offline", "restart", "missing", ""]
         counts = dict.fromkeys(faults, 0)
         for seed in range(32):
             rng = random.Random(seed)
             engine, ex = memory(), Exchange()
-            ex.client.market = lambda _: market
+            ex.client.market = markets.__getitem__
             s = Supervisor(engine)
             s.command("connect", {}, ex.client)
             s.command("start", dict(s.view(), confirm="啟動模擬盤"))
             self.assertTrue(all(s.b["legs"][sid] for sid in IDS))
-            for _step in range(24):
+            for step in range(24):
                 ex.now += 1000
+                if step == 12:
+                    ex.now += DAY
+                    ex.mark = str(rng.randrange(95, 106))
                 fault = rng.choice(faults)
                 ex.fault = fault
                 counts[fault] += 1
@@ -372,6 +379,7 @@ class StressTests(unittest.TestCase):
                     s.command("start", dict(s.view(), confirm="啟動模擬盤"))
                 if s.actual is not None and s.b["status"] == "running":
                     break
+            self.assertEqual(s.b["day"], ex.now // DAY)
             self.assertEqual(s.actual, own_positions(s.b), (seed, s.error))
             self.assertEqual(s.actual, {k: v for k, v in ex.pos.items() if v})
             self.assertEqual(s.actual, {k: v for k, (_, v) in targets(s.b).items() if v})

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_DOWN
 from decimal import Decimal as D
 from threading import Event, Lock
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
@@ -109,6 +110,7 @@ class Supervisor:
         self.prices = {}
         self.error = ""
         self.failed = False
+        self.checked = 0
         with engine._connect() as conn:
             self.b = engine._kv_get(conn, "demo")
         require(self.b and self.b["status"] in ("new", "running", "stopped"))
@@ -182,7 +184,8 @@ class Supervisor:
                     b["foreign"] = True
                     self.save()
                     break
-            raise Blocked("部位與自家成交不符，禁止調倉或全平")
+            detail = "、".join(f"{key} {value} 張" for key, value in actual.items()) or "本次未回報持倉"
+            raise Blocked(f"部位與自家成交不符，禁止調倉或全平。OKX 回報 {detail}")
         b.pop("prior", None)
         b["last"] = now
         self.actual = actual
@@ -298,11 +301,13 @@ class Supervisor:
             self.actual = self.updated = None
             self.error = str(exc) if isinstance(exc, Blocked) else "查詢或送單結果未知，請重新核對，未重送"
             self.stop()
+        finally:
+            self.checked = monotonic()
 
     def command(self, action, body, client=None):
         b = self.b
         if action == "stop":
-            require(b['status'] != 'new')
+            require(b["status"] != "new")
             self.stop()
             return
         if action == "connect":
@@ -349,7 +354,6 @@ class Supervisor:
         b.update(status="running", version=uuid4().hex)
         self.save()
         self.run_once()
-
 
     def view(self):
         b = self.b
@@ -404,8 +408,13 @@ def mount_demo(app, root):
         obj = instance
         if obj and obj.client and obj.gate.acquire(blocking=False):
             try:
-                if not shutdown.is_set() and not obj.halt.is_set() and obj.b["status"] == "running":
-                    obj.run_once()
+                if shutdown.is_set() or obj.failed or obj.b["foreign"]:
+                    return
+                if obj.b["status"] == "running":
+                    if not obj.halt.is_set():
+                        obj.run_once()
+                elif monotonic() - obj.checked >= 15:
+                    obj.run_once()  # Stopped sessions refresh evidence only, never trade.
             finally:
                 obj.gate.release()
 

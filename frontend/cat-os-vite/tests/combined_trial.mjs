@@ -71,8 +71,7 @@ try {
   await page.getByText("正在全平").waitFor();
   await button("重新核對").waitFor();
   await page.waitForFunction(() => [...document.querySelectorAll("table:first-of-type tbody tr td b")].every(el => el.innerText === "0"));
-  fixture.stdin.write("foreign\n");
-  await button("重新核對").click();
+  fixture.stdin.write("foreign\n"); // Stopped sessions must refresh without another click.
   await page.getByRole("alert").filter({hasText:"部位與自家成交不符"}).waitFor();
   assert.equal(await page.locator("td b").filter({hasText:"未知"}).count(),10);
   assert.ok(!(await page.locator("body").innerText()).includes("已確認空倉"));

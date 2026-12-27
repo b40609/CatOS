@@ -58,7 +58,8 @@ class SyncClient(DemoClient):
     def identity(self):
         row = one(self.get("/api/v5/account/config"))
         uid = row["uid"]
-        require(isinstance(uid, str) and uid.isascii() and uid.isdecimal() and uid != row["mainUid"],
+        require(all(isinstance(x, str) and x.isascii() and x.isdecimal() for x in (uid, row["mainUid"]))
+                and uid != row["mainUid"],
                 "請使用專用的 OKX 模擬子帳戶")
         require(row["acctLv"] == "2" and not account_issues(
             dict(acct_lv=row["acctLv"], pos_mode=row["posMode"], perm=row["perm"])),
