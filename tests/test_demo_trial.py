@@ -50,6 +50,12 @@ class Exchange:
             return 401, b'{"code":"50101","data":[]}'
         if self.fault == "delay" and path == ORDER and method == "GET":
             return 200, b'{"code":"51603","data":[]}'
+        if method == "POST" and self.fault in ("50102", "50011"):
+            return (401 if self.fault == "50102" else 429), json.dumps(dict(code=self.fault, data=[])).encode()
+        if method == "POST" and self.fault in ("51008", "wrong_reject"):
+            cid = json.loads(body)["clOrdId"] if self.fault == "51008" else "wrong"
+            row = dict(clOrdId=cid, ordId="", tag=TAG, sCode="51008")
+            return 200, json.dumps(dict(code="1", data=[row])).encode()
         data = self.route(path, params, json.loads(body) if body else None)
         return 200, json.dumps(dict(code="0", data=data)).encode()
 
@@ -216,6 +222,65 @@ class DemoTests(unittest.TestCase):
         self.assertTrue(self.s.b["soft"])
         self.assertFalse(self.s.b["hard"])
         self.assertEqual(len(self.ex.orders), 1)
+
+    def test_review_4_reject_then_restart_flatten(self):
+        for code in ("51008", "50102", "50011"):
+            with self.subTest(code=code):
+                self.root = self.root / code
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                self.start()
+                self.ex.fault = code
+                self.s.run_once()
+                self.assertEqual(self.s.b["status"], "stopped")
+                self.ex.fault = "delay"
+                self.restart()
+                self.assertIsNone(self.s.b["pending"])
+                self.assertEqual(self.s.b["rejections"][-1]["code"], code)
+                self.ex.fault = ""
+                self.cmd("flatten", "全平模擬盤")
+                self.settle()
+                self.assertFalse(any(self.ex.pos.values()))
+                self.assertEqual(len(self.ex.orders), 2)
+
+    def test_review_4_unproven_rejections_stay_unknown(self):
+        self.start()
+        self.ex.fault = "wrong_reject"
+        self.s.run_once()
+        self.ex.fault = "delay"
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertTrue(self.s.b["pending"])
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_review_4_ambiguous_post_never_releases_ticket(self):
+        for status, doc in (
+            (200, dict(code="51603", data=[])),
+            (504, dict(code="50011", data=[])),
+            (200, dict(code="1", data=[dict(sCode="51008", ordId="123")])),
+            (200, dict(code="1", data=[dict(sCode="51008", ordId="", accFillSz="1")])),
+        ):
+            with self.subTest(doc=doc):
+                self.root = self.root / "next"
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                send = self.ex.send
+
+                def reply(method, target, headers, body):
+                    if method != "POST":
+                        return send(method, target, headers, body)
+                    if doc["data"]:
+                        doc["data"][0]["clOrdId"] = json.loads(body)["clOrdId"]
+                    return status, json.dumps(doc).encode()
+
+                with patch.object(self.ex, "send", reply):
+                    self.cmd()
+                self.ex.fault = "delay"
+                self.restart()
+                self.assertIsNotNone(self.s.b["pending"])
+                self.assertFalse(self.ex.orders)
 
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()

@@ -25,6 +25,28 @@ def require(ok, message="回報缺漏或矛盾，已停單，請到 OKX 模擬�
         raise Blocked(message)
 
 
+def safe_error(exc):
+    from catos.okx_demo import DemoError, OkxApiError
+    if isinstance(exc, Blocked):
+        return str(exc)
+    if isinstance(exc, OkxApiError):
+        messages = {
+            "50102": "請求時間過期，請同步 Windows 日期和時間後重新核對",
+            "50101": "金鑰環境不符，請使用模擬交易 API",
+            "50120": "權限不足，請檢查模擬 API 讀取與交易權限",
+            "50110": "請檢查模擬 API 允許的 IP",
+            "50011": "請求過於頻繁，請稍後重新核對",
+            "51008": "可用保證金不足，請核對帳戶和持倉",
+            "50036": "請求超過有效時間，請重新核對",
+            "51603": "暫時查不到原單，結果未知，請稍後重新核對",
+        }
+        if exc.code.isascii() and exc.code.isdecimal() and len(exc.code) == 5:
+            return f'OKX {exc.code} · ' + messages.get(exc.code, "請檢查模擬 API 資料、權限及帳戶狀態")
+    if isinstance(exc, (DemoError, OSError)):
+        return "無法確認 OKX 回應，請檢查網路、電腦時間及模擬 API 資料，再重新核對"
+    return "查詢或送單結果未知，請重新核對，未重送"
+
+
 def lots(legs, spec):
     """All legs in base coins. Round once after internal crossing."""
     value, step, minimum = map(D, spec)
@@ -267,7 +289,7 @@ class Supervisor:
         self.trade(eq, ratio)
 
     def trade(self, eq, ratio):
-        from catos.okx_demo import TAG, NotSubmitted
+        from catos.okx_demo import TAG, NotSubmitted, OkxApiError
         c, b = self.client, self.b
         require(b["status"] == "running" and not b["pending"] and self.actual == own_positions(b))
         plans = []
@@ -295,6 +317,13 @@ class Supervisor:
                 b["pending"] = None
                 self.save()
                 return
+            except OkxApiError as exc:
+                if exc.rejected:
+                    b.setdefault("rejections", []).append(dict(payload=p, code=exc.code))
+                    b["pending"] = None
+                    self.save()
+                    raise Blocked("委託未受理，已停單。" + safe_error(exc)) from None
+                raise
             self.save()
             return
         if b["closing"]:
@@ -307,7 +336,7 @@ class Supervisor:
             self.cycle()
         except Exception as exc:
             self.actual = self.updated = None
-            self.error = str(exc) if isinstance(exc, Blocked) else "查詢或送單結果未知，請重新核對，未重送"
+            self.error = safe_error(exc)
             self.stop()
         finally:
             self.checked = monotonic()

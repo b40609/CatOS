@@ -78,11 +78,26 @@ class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
 
 
+def confirmed_rejection(status, doc, payload):
+    codes = {"51008", "50102", "50011", "50036"}
+    code, data = doc.get("code"), doc.get("data")
+    if data == []:
+        return (status == 200 and code in codes) or (status, code) in {(401, "50102"), (429, "50011")}
+    if status != 200 or code != "1" or not isinstance(data, list) or len(data) != 1:
+        return False
+    row = data[0]
+    return (isinstance(row, dict) and row.get("clOrdId") == payload["clOrdId"]
+            and not row.keys() & {"accFillSz", "fillSz", "tradeId", "state"}
+            and row.get("tag", TAG) == TAG and row.get("ordId") == "" and row.get("sCode") in codes)
+
+
 class NotSubmitted(DemoError):
     """The local gate refused before calling the sender."""
 
 
 class OkxApiError(DemoError):
+    rejected = False
+
     def __init__(self, code: str, msg: str):
         super().__init__(f"OKX 回應錯誤 {code}：{msg}")
         self.code = code
@@ -326,8 +341,13 @@ class DemoClient:
             # 下單類的失敗原因在 data[].sCode／sMsg。
             data = doc.get("data")
             if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("sCode") not in (None, "", "0"):
-                raise OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
-            raise OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+                error = OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
+            else:
+                error = OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+            if method == "POST" and path == "/api/v5/trade/order" and payload and before_send is not None:
+                # Only the direct response can establish non-acceptance. Never infer it from lookup.
+                error.rejected = confirmed_rejection(status, doc, payload)
+            raise error
         data = doc.get("data")
         if not isinstance(data, list):
             raise DemoError("OKX 回應缺少 data")
