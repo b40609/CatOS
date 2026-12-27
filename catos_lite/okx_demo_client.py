@@ -1040,7 +1040,6 @@ def refresh_market_snapshot_from_okx(
             "daily_funding_rate": daily_funding_rate,
         }
 
-
 def connect_okx_demo(
     *,
     path: Path | None = None,
@@ -1050,6 +1049,8 @@ def connect_okx_demo(
     post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
     post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
+    if sender is None:
+        raise DemoBrokerError("組合模擬盤已停用，請使用首頁的單策略模擬盤")
     cred_sets, resolved_path = load_demo_credential_sets(path)
     if len(cred_sets) == 1:
         broker = OkxDemoBroker(

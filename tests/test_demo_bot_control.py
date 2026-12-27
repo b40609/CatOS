@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +13,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from catos import kill_switch, risk, strategy_approvals
+from catos import kill_switch, strategy_approvals
 from catos.demo_bot_control import (
     REVOKE_CONFIRM_WORD,
     START_CONFIRM_WORD,
@@ -321,6 +320,21 @@ class DemoBotControlTests(unittest.TestCase):
         )
         self.assertEqual(reused.status_code, 409)
         self.assertEqual(reused.json()["detail"], "preflight_expired_or_invalid")
+
+    def test_preflight_before_stop_and_reenable_cannot_launch(self):
+        from catos.demo_trial import Switch
+        switch = Switch(self.accounts)
+        self.fake_client.version = switch.change(False, "initial")["version"]
+        pre = self.client.post("/api/workspace/demo-bot/preflight", headers=self._headers(),
+                               json={"profile": self._donchian_profile(), "disaster_stop_pct": "10"})
+        self.assertTrue(pre.json()["ready"])
+        switch.change(False, switch.change(True)["version"])
+        start = self.client.post("/api/workspace/demo-bot/approve-and-start", headers=self._headers(),
+                                 json={"request_id": REQ1, "preflight_token": pre.json()["preflight_token"],
+                                       "confirm": START_CONFIRM_WORD})
+        self.assertEqual(start.status_code, 409)
+        self.assertFalse(self.approvals.exists())
+        self.assertFalse(self.launched)
 
     def test_existing_valid_approval_is_reused_without_duplicate_record(self):
         profile = self._donchian_profile()

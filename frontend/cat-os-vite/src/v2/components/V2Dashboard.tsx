@@ -16,6 +16,7 @@ import {
   buildV2Short175Tree,
   useV2LayoutLabStore,
 } from "@/v2/store/v2LayoutLabStore";
+import { DemoTrial } from "./DemoTrial";
 import { V2EnvDataScope } from "./V2EnvDataScope";
 import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
@@ -228,11 +229,13 @@ function DashboardWorkspace() {
 /**
  * 總覽三軌資料口徑：
  * - 虛擬 (local)：讀真實本機模擬後端 (catStore)
- * - OKX 模擬 (demo)：讀真實 OKX Demo 四大策略帳本 (PortfolioDashboardProvider)
+ * - OKX 模擬 (demo)：直接讀 OKX 回報
  * - OKX 實盤 (live)：程式層硬鎖，顯示明確標註之示範假資料 (StaticPortfolioDashboardProvider)
  */
 export function V2Dashboard() {
   const isMobile = useIsMobile();
+  const envMode = useV2WorkspaceStore((s) => s.envMode);
+  if (envMode === "demo") return <DemoTrial />;
   return (
     <div
       className={

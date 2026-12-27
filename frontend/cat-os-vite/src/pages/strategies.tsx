@@ -4,10 +4,7 @@ import { ArrowUpRight, Cpu, Layers, Lock, Play, Radio } from "lucide-react";
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2Tooltip } from "@/v2/components/V2Tooltip";
 import { TabCount } from "@/v2/components/TabCount";
-import { DemoInstancePanel } from "@/components/catos/demo-instance-panel";
-import { MyStrategiesSection } from "@/components/catos/my-strategies-section";
 import { LightweightAreaChart } from "@/components/catos/lightweight-svg-charts";
-import { useInstances, useSingleBot } from "@/state/instancesStore";
 import { ReplayPanel } from "@/components/catos/replay-panel";
 import { RiskCalculatorPanel } from "@/components/catos/risk-calculator-panel";
 import { BOT_STATE_LABEL } from "@/components/catos/v0-bot-table";
@@ -164,8 +161,6 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
       setTab((curr) => (curr === "local" ? "catalog" : curr));
     }
   }, [envMode]);
-  const instances = useInstances(15000);
-  const singleBot = useSingleBot();
   const strategies = useCatStore((s) => s.strategies);
   const bots = useCatStore((s) => s.bots);
   const events = useCatStore((s) => s.events);
@@ -404,7 +399,6 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
         }
       />
 
-      <MyStrategiesSection data={instances.data} error={instances.error} onChanged={() => void instances.reload()} singleBot={singleBot.run} />
 
       <div className="mb-3 mt-6 flex flex-wrap items-baseline gap-2">
         <h2 className="text-base font-semibold text-foreground">策略庫與研究</h2>
@@ -413,7 +407,6 @@ export function StrategyCenter({ initialTab }: { initialTab?: StrategyHubTab | s
         </span>
       </div>
 
-      {active && <DemoInstancePanel strategyId={active.strategy_id} />}
 
       {!active ? (
         <Panel title="已登錄策略">

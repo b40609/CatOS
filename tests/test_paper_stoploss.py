@@ -212,6 +212,10 @@ class PaperStopTests(unittest.TestCase):
         from datetime import datetime, timezone
         e = self.engine
         self.seed([(CORE, SWAP, ".003")])
+        # The fixture was created on the machine's current day. Match the frozen first
+        # day so this test exercises the loss close instead of rolling the baseline.
+        with e._connect() as c:
+            e._kv_set(c, "taipei_day", "2026-12-26")
         with patch("catos_lite.ledger.datetime", wraps=datetime) as clock:
             clock.now.return_value = datetime(2026, 12, 26, 3, tzinfo=timezone.utc)
             self.assertTrue(e.step_rebalance()["ok"])
