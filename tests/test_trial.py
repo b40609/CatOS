@@ -226,9 +226,13 @@ if loaded:
                 self.app()
             sql.assert_not_called()
 
+    def step(self, c):
+        current = c.get("/api/paper").json()
+        return c.post("/api/paper/step", json={"game": current["game"], "step_count": current["step_count"]})
+
     def test_stop_persists_and_stale_clear_cannot_unlock(self):
         c = self.app()
-        self.assertTrue(c.post("/api/paper/step", json={}).json()["fills"])
+        self.assertTrue(self.step(c).json()["fills"])
         first = c.post("/api/paper/stop", json={}).json()
         self.assertEqual(self.app().get("/api/paper").json()["stop"], first["stop"])
         clear = {"stop_id": first["stop"]["stop_id"], "reason": "繼續", "confirm": "解除停止", "request_id": "one"}
@@ -266,7 +270,7 @@ if loaded:
         c = self.app()
         enabled = c.post("/api/paper/carry", json={"enabled": True}).json()
         self.assertTrue(all(s["enabled"] for s in enabled["strategies"]))
-        first = c.post("/api/paper/step", json={}).json()
+        first = self.step(c).json()
         self.assertEqual(len(first["strategies"]), 4)
         self.assertTrue(any(not f["inst_id"].endswith("-SWAP") for f in first["fills"]))
         self.assertEqual(c.post("/api/paper/carry", json={"enabled": False}).status_code, 409)
@@ -277,7 +281,7 @@ if loaded:
     def test_restart_mid_game_is_confirmed_and_history_is_read_only(self):
         c = self.app()
         for _ in range(3):
-            old = c.post("/api/paper/step", json={}).json()
+            old = self.step(c).json()
         game = old["game"]
         self.assertEqual(c.post("/api/paper/new", json={"game": game}).status_code, 422)
         self.assertEqual(c.get("/api/paper").json()["game"], game)
@@ -309,7 +313,7 @@ if loaded:
         with patch("catos.trial.file_id", return_value=[-1, -1]), patch("sqlite3.connect") as connect:
             self.assertEqual(c.get("/api/paper/history/" + old).status_code, 503)
             connect.assert_not_called()
-        self.assertEqual(c.post("/api/paper/step", json={"game": new["game"]}).json()["step_count"], 1)
+        self.assertEqual(c.post("/api/paper/step", json={"game": new["game"], "step_count": 0}).json()["step_count"], 1)
         self.assertEqual(c.get("/api/paper/history/" + old).json()["step_count"], 0)
         self.assertEqual(original.read_bytes(), before)
 
@@ -330,7 +334,7 @@ if loaded:
             if count == 4:
                 c.post("/api/paper/carry", json={"enabled": True}).raise_for_status()
             for _ in range(3):
-                view = c.post("/api/paper/step", json={}).json()
+                view = self.step(c).json()
             self.assertEqual(sum(row["enabled"] for row in view["strategies"]), count)
             self.assertEqual(view["account"]["total_equity_usdt"], equity)
             pnl = sum(Decimal(row["net_pnl_usdt"]) for row in view["strategies"])
@@ -339,6 +343,17 @@ if loaded:
             fresh = c.post("/api/paper/new", json={"game": view["game"], "confirm": "重新開始"}).json()
             self.assertEqual(sum(row["enabled"] for row in fresh["strategies"]), 3)
 
+    def test_two_windows_cannot_step_the_same_day(self):
+        from concurrent.futures import ThreadPoolExecutor
+        c = self.app()
+        view = c.get("/api/paper").json()
+        body = dict(game=view["game"], step_count=0)
+        with ThreadPoolExecutor(2) as pool:
+            codes = list(pool.map(lambda _: c.post("/api/paper/step", json=body).status_code, range(2)))
+        self.assertEqual(sorted(codes), [200, 409])
+        self.assertEqual(self.app().get("/api/paper").json()["step_count"], 1)
+        self.assertEqual(c.post("/api/paper/step", json={}).status_code, 409)
+
     def test_fixed_end_and_archive(self):
         with patch("catos_lite.ledger.MarketSeriesStore._load_okx_archive", side_effect=AssertionError):
             c = self.app()
@@ -346,9 +361,9 @@ if loaded:
             self.assertEqual(start["account"]["total_equity_usdt"], "1000.00")
             self.assertEqual(len(start["sample"]["sha256"]), 64)
             for _ in range(31):
-                end = c.post("/api/paper/step", json={}).json()
+                end = self.step(c).json()
             self.assertTrue(end["complete"])
-            self.assertEqual(c.post("/api/paper/step", json={}).status_code, 409)
+            self.assertEqual(self.step(c).status_code, 409)
             new = c.post("/api/paper/new", json={"game": end["game"], "confirm": "重新開始"}).json()
             self.assertEqual(new["step_count"], 0)
             self.assertNotEqual(new["game"], end["game"])

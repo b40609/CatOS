@@ -169,6 +169,10 @@ class Trial:
                         if not result["applied"]:
                             raise HTTPException(409, "策略未通過組合風控檢查")
                     elif action in ("step", "flatten"):
+                        if action == "step" and (body.get("game") != self.game or
+                                                 type(body.get("step_count")) is not int or
+                                                 body["step_count"] != view["step_count"]):
+                            raise HTTPException(409, "本局進度已變更，請重新讀取帳戶")
                         if action == "step" and view["daily_locked"]:
                             raise HTTPException(409, "日損保護中，請確認持倉已全平並等候台北換日")
                         if view["complete"] or view["account"]["killed"]:

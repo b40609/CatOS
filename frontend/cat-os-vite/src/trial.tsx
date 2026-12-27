@@ -127,7 +127,7 @@ function Paper() {
         <div className="trial-actions">
           {stopped ? <button disabled={busy} onClick={() => ask(data.stop.stop_id)}><Play size={15}/>解除停止</button> :
             !ended && <>
-              <button className="primary" disabled={busy || data.daily_locked} onClick={() => load("step")}>模擬下一天<ChevronRight size={16}/></button>
+              <button className="primary" disabled={busy || data.daily_locked} onClick={() => load("step", {step_count:data.step_count})}>模擬下一天<ChevronRight size={16}/></button>
               <button disabled={busy} onClick={() => load("stop")}><Pause size={15}/>停止</button>
               {data.step_count > 0 && <button disabled={busy} onClick={() => {
                 if (window.confirm("以合成價格平掉本局所有持倉並結束本局？")) void load("flatten", {confirm:"本機全平"});
