@@ -97,7 +97,7 @@ def confirmed_rejection(status, doc, payload):
     # A timeout, system fault, ID conflict or missing order cannot disprove acceptance.
     if not isinstance(result, str) or not re.fullmatch(r"[1-9][0-9]{4}", result):
         return False
-    if result in {"50004", "51149", "50013", "50026", "50071", "51011", "51016", "51603"}:
+    if result in {"50004", "51054", "51149", "51412", "51784", "50013", "50026", "50071", "51011", "51016", "51603"}:
         return False
     return (row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
             and row.get("tag", TAG) == TAG and row.get("instId", payload["instId"]) == payload["instId"])

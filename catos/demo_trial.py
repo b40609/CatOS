@@ -164,14 +164,18 @@ class Supervisor:
         require(not (b["orders"] or b["pending"] or b["fills"]) or b["basis"], "風控基準遺失，請至 OKX 核對")
         t = b["pending"]
         if t:
-            fills = c.lookup(t, self.save)
+            can_cancel = b["status"] == "running" and b["closing"]
+            try:
+                fills = c.lookup(t, self.save, (lambda: not self.halt.is_set()) if can_cancel else None)
+            except Exception as exc:
+                raise Blocked(f"{t['payload']['instId']} 原單待核對，{safe_error(exc)}") from None
             require(not (fills.keys() & b["fills"].keys()) and all(o["id"] != t["id"] for o in b["orders"]))
             b["prior"] = {k: str(v) for k, v in own_positions(b).items()}
             b["fills"].update(fills)
             b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark")})
             b["pending"] = None
             self.save()
-            require(fills, "委託零成交，已停止，請核對後再決定是否啟動")
+            require(fills or (can_cancel and not t["payload"]["reduceOnly"]), "委託零成交，已停止，請核對後再決定是否啟動")
         try:
             c.no_orders()
         except Blocked:
@@ -311,6 +315,13 @@ class Supervisor:
             if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
+            if b["closing"]:
+                face, step, minimum = map(D, c.spec(sym))
+                require(face == D(b["specs"][sym][0]), f"{sym} 合約面額變更，請核對")
+                position = c.positions_net().get(sym, D(0))
+                require(position == self.actual[sym] and not opening, f"{sym} 部位變更，請重新核對")
+                delta = -(position // step) * step
+                require(abs(delta) >= minimum, f"{sym} 剩 {position} 張，步長 {step}、最低 {minimum} 張，無法安全平倉")
             self.check_uid()
             # Cap the order at both UTC signal expiry and the Taipei risk-period boundary.
             # Measure elapsed time from BEFORE the server clock query, including throttle waits.

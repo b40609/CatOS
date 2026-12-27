@@ -8,6 +8,7 @@ from catos.demo_trial import require
 from catos.okx_demo import TAG, DemoClient, HttpsSender, account_issues
 from catos_lite.strategies import ALL_10_SWAPS, DailyBar
 
+CANCEL = "/api/v5/trade/cancel-order"
 ORDER = "/api/v5/trade/order"
 FILLS = "/api/v5/trade/fills"
 DAY = 86_400_000
@@ -30,13 +31,17 @@ def num(row, key, positive=False):
 
 
 def check(method, path):
-    require((method == "GET" and path in READS) or (method == "POST" and path == ORDER))
+    require((method == "GET" and path in READS) or (method == "POST" and path in (ORDER, CANCEL)))
 
 
 class DemoWire(HttpsSender):
     def send(self, method, target, headers, body):
         check(method, target.partition("?")[0])
-        if method == "POST":
+        if method == "POST" and target == CANCEL:
+            p = json.loads(body)
+            require(set(p) == {"instId", "ordId"} and p["instId"] in ALL_10_SWAPS
+                    and re.fullmatch("[0-9]+", p["ordId"]))
+        elif method == "POST":
             p = json.loads(body)
             require(target == ORDER and p["instId"] in ALL_10_SWAPS and p["tag"] == TAG
                     and p["tdMode"] == "cross" and p["ordType"] == "market" and p["posSide"] == "net"
@@ -87,13 +92,16 @@ class SyncClient(DemoClient):
                 require(bar.open_time_ms == (day - 366 + i) * DAY and
                         0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high,
                         "日線缺漏、過期或價格錯誤")
-            row = one(self.get("/api/v5/public/instruments", instType="SWAP", instId=sym))
-            require(row["instId"] == sym and row["state"] == "live" and row["ctType"] == "linear"
-                    and row["ctValCcy"] == sym.split("-")[0] and row["settleCcy"] == "USDT"
-                    and num(row, "ctMult", True) == 1)
-            specs[sym] = [str(num(row, key, True)) for key in ("ctVal", "lotSz", "minSz")]
+            specs[sym] = self.spec(sym)
         return dict(daily_bars=bars, daily_closes={s: [b.close for b in bs] for s, bs in bars.items()},
                     day_slot=(day - 1) % 7), specs
+
+    def spec(self, sym):
+        row = one(self.get("/api/v5/public/instruments", instType="SWAP", instId=sym))
+        require(row["instId"] == sym and row["state"] == "live" and row["ctType"] == "linear"
+                and row["ctValCcy"] == sym.split("-")[0] and row["settleCcy"] == "USDT"
+                and num(row, "ctMult", True) == 1)
+        return [str(num(row, key, True)) for key in ("ctVal", "lotSz", "minSz")]
 
     def positions_net(self):
         positions = {}
@@ -107,10 +115,15 @@ class SyncClient(DemoClient):
         return positions
 
     def no_orders(self):
-        require(not self.get("/api/v5/trade/orders-pending"), "帳戶有未結委託，請到 OKX 核對")
-        for kind in (*self.ALGO_TYPES, "iceberg", "twap", "chase", "smart_iceberg"):
-            require(not self.get("/api/v5/trade/orders-algo-pending", ordType=kind),
-                    "帳戶有條件委託，請到 OKX 核對")
+        for row in self.open_orders():
+            require(False, f"{row.get('instId', '未知合約')} 有未結委託，請到 OKX 核對")
+
+    def open_orders(self):
+        for kind in (None, *self.ALGO_TYPES, "iceberg", "twap", "chase", "smart_iceberg"):
+            rows = (self.get("/api/v5/trade/orders-algo-pending", ordType=kind) if kind
+                    else self.get("/api/v5/trade/orders-pending"))
+            yield from rows
+            require(len(rows) < 100, "未結委託可能不完整，請到 OKX 核對")
 
     def post(self, ticket, *, before_send, deadline):
         row = one(self._request("POST", ORDER, payload=ticket["payload"],
@@ -137,7 +150,7 @@ class SyncClient(DemoClient):
             params["after"] = str(cursor)
         require(False, "成交頁數過多，無法確認完整性")
 
-    def lookup(self, t, save):
+    def lookup(self, t, save, cancel_guard=None):
         p = t["payload"]
         key = {"ordId": t["id"]} if t["id"] else {"clOrdId": p["clOrdId"]}
         r = one(self.get(ORDER, instId=p["instId"], **key))
@@ -151,6 +164,12 @@ class SyncClient(DemoClient):
                 "委託回報倒退或數量不符，維持未知")
         t.update(cum=str(qty), time=stamp)
         save()
+        if cancel_guard and r["state"] in ("live", "partially_filled"):
+            # A cancellation acknowledgement is not a terminal state. Read the order again.
+            ack = one(self._request("POST", CANCEL, payload={"instId": p["instId"], "ordId": oid},
+                                    before_send=cancel_guard))
+            require(ack["sCode"] == "0" and ack["ordId"] == oid and ack["clOrdId"] == p["clOrdId"])
+            return self.lookup(t, save)
         fills = parse_fills(self.fill_rows(instId=p["instId"], ordId=oid))
         require(all(f["ordId"] == oid and all(f[k] == p[k] for k in ("clOrdId", "instId", "side"))
                     for f in fills.values()))
