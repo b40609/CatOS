@@ -198,7 +198,8 @@ class Supervisor:
                 "餘額回報早於成交或前次核對，已停止")
         require(a["u_time"] > 0, "無法確認餘額更新時間")
         b["balance_time"] = a["u_time"]
-        if active:
+        # A stop suspends submissions, not loss detection. A pristine check has no risk period.
+        if active or b["basis"]:
             basis = b["basis"]
             if not basis or taipei_day(now) != taipei_day(basis["time"]):
                 require(not basis or now > basis["time"])
@@ -208,7 +209,9 @@ class Supervisor:
             if eq <= D(basis["equity"]) * (1 - limits.soft_loss):
                 b["soft"] = True
             if eq <= D(basis["equity"]) * (1 - limits.hard_loss):
-                b.update(hard=True, closing=True)
+                b["hard"] = True
+                if active:
+                    b["closing"] = True
             self.save()
         return eq, a["mgn_ratio"]
 

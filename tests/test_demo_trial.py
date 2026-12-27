@@ -188,6 +188,35 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(self.s.b["status"], "stopped")
         self.assertFalse(any(self.ex.pos.values()))
 
+    def test_review_3_stopped_loss_survives_recovery_restart(self):
+        self.start()
+        self.settle()
+        self.s.command("stop", {})
+        n = len(self.ex.orders)
+        self.ex.eq = "8900"
+        self.s.command("refresh", {})
+        self.assertEqual(self.s.view()["period"], "-1100")
+        self.ex.eq = "10000"
+        self.restart()
+        self.assertTrue(self.s.b["hard"] and self.s.b["soft"])
+        with self.assertRaises(Blocked):
+            self.cmd()
+        self.assertEqual(len(self.ex.orders), n)
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertFalse(any(self.ex.pos.values()))
+
+    def test_review_3_stopped_soft_next_day(self):
+        self.start()
+        self.s.command("stop", {})
+        self.ex.now += DAY
+        self.s.command("refresh", {})
+        self.ex.eq = "9500"
+        self.s.command("refresh", {})
+        self.assertTrue(self.s.b["soft"])
+        self.assertFalse(self.s.b["hard"])
+        self.assertEqual(len(self.ex.orders), 1)
+
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()
         self.ex.fault = "delay"
