@@ -37,6 +37,15 @@
 
 
 .trial-panel p { margin-top:12px; line-height:1.7 }
+.trial-history, .trial-carry, .trial-restart { margin-top:14px }
+.trial-history select { max-width:100%; min-width:0; padding:8px; color:inherit; background:var(--v2-surface); border:1px solid var(--v2-border); border-radius:8px }
+.trial-carry, .trial-restart { background:var(--v2-accent-soft); border-radius:10px; padding:12px 14px }
+.trial-carry { display:flex; align-items:center; gap:12px; cursor:pointer }
+.trial-carry input { width:18px; height:18px; flex:none; accent-color:var(--v2-accent) }
+.trial-carry strong, .trial-paper h2 span { color:var(--v2-accent) }
+.trial-paper h2 span { font-size:13px; margin-left:8px }
+.trial-carry small, .trial-restart small { display:block; margin-top:4px }
+.trial-carry-note { color:var(--v2-muted) }
 .demo-balance { margin:18px 0 }
 .demo-strategies { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr)); gap:18px; margin:20px 0 }
 .demo-strategies > div { border-left:2px solid var(--v2-accent); padding-left:14px }
