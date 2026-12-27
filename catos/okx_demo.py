@@ -79,16 +79,28 @@ class DemoError(Exception):
 
 
 def confirmed_rejection(status, doc, payload):
-    codes = {"51008", "50102", "50011", "50036"}
+    """Only a direct single-order refusal, never a failed lookup or a generic HTTP error."""
     code, data = doc.get("code"), doc.get("data")
+    evidence = {"accFillSz", "fillSz", "fillPx", "fillTime", "tradeId", "state", "avgPx", "fills"}
+    if doc.keys() & (evidence | {"ordId", "clOrdId", "sCode"}):
+        return False
     if data == []:
-        return (status == 200 and code in codes) or (status, code) in {(401, "50102"), (429, "50011")}
+        # Documented pre-admission gates (timestamp, throttle, expiry) lack per-order data.
+        return ((status in (200, 401) and code == "50102") or
+                (status in (200, 429) and code == "50011") or (status == 200 and code == "50036"))
     if status != 200 or code != "1" or not isinstance(data, list) or len(data) != 1:
         return False
     row = data[0]
-    return (isinstance(row, dict) and row.get("clOrdId") == payload["clOrdId"]
-            and not row.keys() & {"accFillSz", "fillSz", "tradeId", "state"}
-            and row.get("tag", TAG) == TAG and row.get("ordId") == "" and row.get("sCode") in codes)
+    if not isinstance(row, dict) or row.keys() & evidence:
+        return False
+    result = row.get("sCode")
+    # A timeout, system fault, ID conflict or missing order cannot disprove acceptance.
+    if not isinstance(result, str) or not re.fullmatch(r"[1-9][0-9]{4}", result):
+        return False
+    if result in {"50004", "51149", "50013", "50026", "50071", "51011", "51016", "51603"}:
+        return False
+    return (row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
+            and row.get("tag", TAG) == TAG and row.get("instId", payload["instId"]) == payload["instId"])
 
 
 class NotSubmitted(DemoError):

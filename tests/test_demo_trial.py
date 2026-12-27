@@ -52,9 +52,9 @@ class Exchange:
             return 200, b'{"code":"51603","data":[]}'
         if method == "POST" and self.fault in ("50102", "50011"):
             return (401 if self.fault == "50102" else 429), json.dumps(dict(code=self.fault, data=[])).encode()
-        if method == "POST" and self.fault in ("51008", "wrong_reject"):
-            cid = json.loads(body)["clOrdId"] if self.fault == "51008" else "wrong"
-            row = dict(clOrdId=cid, ordId="", tag=TAG, sCode="51008")
+        if method == "POST" and (self.fault.isdecimal() or self.fault == "wrong_reject"):
+            cid = json.loads(body)["clOrdId"] if self.fault != "wrong_reject" else "wrong"
+            row = dict(clOrdId=cid, ordId="", tag=TAG, sCode=self.fault if self.fault.isdecimal() else "51008")
             return 200, json.dumps(dict(code="1", data=[row])).encode()
         data = self.route(path, params, json.loads(body) if body else None)
         return 200, json.dumps(dict(code="0", data=data)).encode()
@@ -247,7 +247,7 @@ class DemoTests(unittest.TestCase):
         self.assertFalse(any(self.ex.pos.values()))
 
     def test_review_4_reject_then_restart_flatten(self):
-        for code in ("51008", "50102", "50011"):
+        for code in ("51008", "50102", "50011", "50036", "51121", "51020", "59987"):
             with self.subTest(code=code):
                 self.root = self.root / code
                 self.root.mkdir()
@@ -279,6 +279,9 @@ class DemoTests(unittest.TestCase):
 
     def test_review_4_ambiguous_post_never_releases_ticket(self):
         for status, doc in (
+            *((200, dict(code="1", data=[dict(sCode=code, ordId="")]))
+              for code in ("50004", "51149", "51603", "50026", "51016", "0", "")),
+            (200, dict(code="51121", data=[])),
             (200, dict(code="51603", data=[])),
             (504, dict(code="50011", data=[])),
             (200, dict(code="1", data=[dict(sCode="51008", ordId="123")])),
