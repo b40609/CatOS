@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 import socket
 import urllib.request
 from datetime import UTC, datetime
@@ -18,22 +17,8 @@ from starlette.requests import Request
 from catos.workspace_snapshot import LocalSimReader, SnapshotError
 
 
-def _portfolio_owner_alert(title: str, body: str) -> dict:
-    """Phone alert through OmniKeep (tools/demo_bot_notify.external); this computer's toast when that fails."""
-    import sys
-
-    tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import demo_bot_notify
-
-    res = demo_bot_notify.external(title, body)
-    if not res.get("ok"):
-        demo_bot_notify.toast(title, body)
-    return res
-
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PORT = 8770
+DEFAULT_PORT = 8876
 UI_DIST = ROOT / "frontend" / "cat-os-vite" / "dist"
 # Explicit types: Windows registry MIME lookups can label .js as text/plain, which
 # browsers refuse to run as a module script. Unlisted suffixes are not served.
@@ -292,123 +277,18 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
     return app
 
 
-def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_dist=None, replay_root=None,
-               demo_bot_root=None, demo_bot_accounts_dir=None, demo_bot_client_factory=None,
-               demo_bot_launcher=None, portfolio_root=None, portfolio_data_dir=None,
-               portfolio_demo_sender=None, portfolio_kill_switch_path=None,
-               portfolio_demo_credentials_path=None, portfolio_scheduler_mode=None,
-               ops_soak_state_dir=None, ops_owner_alert_path=None, ops_intel_db_path=None):
-    from catos.local_sim_control_api import mount_simulation
-    from catos.replay_api import mount_replay
-    from catos.research_api import create_app as create_research_app
-    app = mount_workspace(create_research_app(output_dir=output_dir),
-                          evidence_root=evidence_root, ui_dist=ui_dist)
-    # Read-only approvals and Bot replay progress (step 2); UI approval/launch lives under /api/workspace/demo-bot.
-    mount_replay(app, root=replay_root)
-    iso_hint = portfolio_root or demo_bot_root or simulation_root or output_dir
-    if iso_hint is not None and demo_bot_accounts_dir is None:
-        demo_bot_accounts_dir = Path(iso_hint).resolve().parent / "isolated-main-accounts"
-    if iso_hint is not None and demo_bot_client_factory is None:
-        from catos.okx_demo import DemoError
-
-        def demo_bot_client_factory():
-            raise DemoError("隔離模式未提供假交易所")
-    # OKX Demo Bot runs + localhost UI approval/preflight/launch/stop controls (user authorised 2026-12-02).
-    from catos.demo_bot_view import mount_demo_bot
-    mount_demo_bot(
-        app,
-        root=demo_bot_root or ROOT / "outputs" / "okx-demo-bot",
-        accounts_dir=demo_bot_accounts_dir,
-        client_factory=demo_bot_client_factory,
-        launcher=demo_bot_launcher,
-    )
-    # Out-of-the-box 4-engine v3 cross-margin portfolio (Paper + OKX Demo + 3x3 plateau + folder approval).
-    from catos_lite.api import mount_portfolio_routes
-    is_isolated = iso_hint is not None
-    if portfolio_root is not None:
-        resolved_portfolio_root = Path(portfolio_root)
-    elif iso_hint is not None:
-        resolved_portfolio_root = Path(iso_hint).resolve().parent / "core-portfolio"
-    else:
-        resolved_portfolio_root = ROOT / "outputs" / "core-portfolio"
-
-    resolved_portfolio_ks = portfolio_kill_switch_path
-    if resolved_portfolio_ks is None and is_isolated and not os.environ.get("CATOS_KILL_SWITCH"):
-        resolved_portfolio_ks = Path(resolved_portfolio_root) / "kill-switch.jsonl"
-
-    resolved_portfolio_creds = portfolio_demo_credentials_path
-    if not is_isolated:
-        from catos.okx_demo import credentials_path
-        resolved_portfolio_creds = credentials_path()
-    if (
-        resolved_portfolio_creds is None
-        and is_isolated
-        and not os.environ.get("CATOS_PORTFOLIO_DEMO_CREDENTIALS")
-    ):
-        resolved_portfolio_creds = Path(resolved_portfolio_root) / "isolated-no-demo-creds.json"
-
-    resolved_main_accounts = demo_bot_accounts_dir
-    if resolved_main_accounts is None and is_isolated and not os.environ.get("CATOS_OKX_DEMO_ACCOUNTS"):
-        resolved_main_accounts = Path(resolved_portfolio_root) / "isolated-main-accounts"
-
-    mount_portfolio_routes(
-        app,
-        project_root=ROOT,
-        data_dir=portfolio_data_dir,
-        work_dir=Path(resolved_portfolio_root),
-        dist_dir=Path(ui_dist) if ui_dist is not None else UI_DIST,
-        external_kill_switch_path=Path(resolved_portfolio_ks) if resolved_portfolio_ks is not None else None,
-        demo_credentials_path=Path(resolved_portfolio_creds) if resolved_portfolio_creds is not None else None,
-        main_bot_accounts_dir=Path(resolved_main_accounts) if resolved_main_accounts is not None else None,
-        demo_sender=portfolio_demo_sender,
-        prefixes=("/api/portfolio", "/api/lite"),
-        lazy=True,
-        pro_modules_loaded=True,
-        paper_only=not is_isolated,
-        auto_scheduler=False,
-        notifier=_portfolio_owner_alert,
-        scheduler_mode=portfolio_scheduler_mode if is_isolated else "off",
-    )
-    # Read-only CatOS Pro local analytics & simulation endpoints (no external network).
-    from catos.pro_analytics import mount_pro_analytics
-    mount_pro_analytics(app)
-    # Read-only CatOS Pro live public-market & macro intel endpoints (user authorised 2026-12-02).
+def create_app():
+    from catos.trial import Trial, mount_paper
+    from catos.research_api import create_app as research_app
     from catos.live_intel import mount_live_intel
-    mount_live_intel(app)
-    # Yaozi replacement engine: radar / options lab / Mountain Capital sources, read-only, own SQLite
-    # (data/intel_radar.sqlite3) written by a separate scanner process; never shares the portfolio lock.
-    from catos.intel_v2_api import mount_intel_v2
-    mount_intel_v2(app)
-    # Read-only operations & watchdog status (SoakGuard, attestations, owner-alert readiness, scanner).
-    from catos.ops_status import mount_ops_status
-    resolved_soak_state = (
-        Path(ops_soak_state_dir)
-        if ops_soak_state_dir is not None
-        else (Path(resolved_portfolio_root).parent / "portfolio-soak-guard" if is_isolated else ROOT / "outputs" / "portfolio-soak-guard")
-    )
-    resolved_demo_watch = (
-        Path(demo_bot_root).parent / "demo-bot-guardian"
-        if demo_bot_root is not None
-        else (Path(resolved_portfolio_root).parent / "demo-bot-guardian" if is_isolated else ROOT / "outputs" / "demo-bot-guardian")
-    )
-    resolved_intel_db = (
-        Path(ops_intel_db_path)
-        if ops_intel_db_path is not None
-        else (Path(resolved_portfolio_root).parent / "intel_radar.sqlite3" if is_isolated else ROOT / "data" / "intel_radar.sqlite3")
-    )
-    mount_ops_status(
-        app,
-        soak_state_dir=resolved_soak_state,
-        portfolio_dir=Path(resolved_portfolio_root),
-        demo_watch_dir=resolved_demo_watch,
-        owner_alert_path=Path(ops_owner_alert_path) if ops_owner_alert_path is not None else None,
-        intel_db_path=resolved_intel_db,
-        use_default_owner_alert=not is_isolated,
-    )
-    # CatOS V2 Declarative Backtest Engine & Unified Multi-Strategy Portfolio Workbench (read-only).
-    from catos.backtest_os_api import mount_backtest_os
-    mount_backtest_os(app, data_dir=portfolio_data_dir)
-    return mount_simulation(app, simulation_root or ROOT / "outputs" / "local-sim-control")
+    from catos.pro_analytics import mount_pro_analytics
+
+    trial = Trial(ROOT / "trial-v1")
+    app = mount_workspace(research_app(output_dir=trial.root / "research"), evidence_root=trial.root / "empty")
+    mount_live_intel(app, data_root=trial.root / "market")
+    mount_pro_analytics(app, data_root=trial.root / "market")
+    mount_paper(app, trial)
+    return app
 
 
 def _port(value):
@@ -418,14 +298,7 @@ def _port(value):
 
 
 def service_lock_path():
-    """One CatOS service per Windows user, whatever its port or folder.
-
-    The ledger and scheduler locks are per checkout. While 8770 was the only port it
-    also kept a second checkout from trading the same OKX account; with ``--port`` this
-    lock does. The environment variable is for isolated tests only.
-    """
-    override = os.environ.get("CATOS_SERVICE_LOCK")
-    return Path(override) if override else Path.home() / ".catos" / "workspace-service.lock"
+    return ROOT / ".trial-v1.lock"
 
 
 def catos_on(port):
@@ -451,15 +324,14 @@ def main(argv=None):
         listener.bind(("127.0.0.1", port))
     except OSError:
         listener.close()
-        print(f"Port {port} already in use; no owner stopped or alternate port selected.")
+        if catos_on(port):
+            print(f"CatOS is already running on port {port}. It was not stopped.")
+        else:
+            print(f"Port {port} already in use; no owner stopped or alternate port selected.")
         return 2
     from catos_lite.process_lock import SingleInstanceLock, read_owner
     lock = SingleInstanceLock(service_lock_path())
     try:
-        # An older CatOS on the default port does not hold the lock, so ask that port too.
-        if port != DEFAULT_PORT and catos_on(DEFAULT_PORT):
-            print(f"CatOS is already running on port {DEFAULT_PORT}; one per computer. It was not stopped.")
-            return 2
         try:
             acquired = lock.acquire(purpose=f"port {port}, {ROOT}")
         except OSError as error:
@@ -467,7 +339,7 @@ def main(argv=None):
             return 2
         if not acquired:
             print("CatOS is already running "
-                  f"({read_owner(lock.path).get('purpose') or 'owner unknown'}); one per computer. It was not stopped.")
+                  f"({read_owner(lock.path).get('purpose') or 'owner unknown'}); one per installation. It was not stopped.")
             return 2
         import uvicorn
         print(f"CatOS http://127.0.0.1:{port}/")

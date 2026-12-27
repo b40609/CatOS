@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
 
+from catos.okx_shared import check_public_request
+
 from catos.okx_shared import (
     _CRED_LABELS,
     _CRED_LINE_RE,
@@ -74,10 +76,6 @@ _CL_ORD_ID = re.compile(r"[A-Za-z0-9]{1,32}\Z")
 
 class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
-
-
-class BeforeSubmission(DemoError):
-    """A local gate refused this new client order id before any POST was possible."""
 
 
 class OkxApiError(DemoError):
@@ -171,6 +169,7 @@ def connect(path: Path | None = None, sender: Sender | None = None) -> tuple[Dem
 
     回傳 (client, 說明)；說明只含第幾組與 OKX 上的金鑰名稱，不含金鑰內容。
     """
+    check_public_request("GET", "/api/v5/account/config", DemoError)
     sets = load_credential_sets(path)
     if len(sets) == 1:
         return DemoClient(sets[0], sender), "金鑰檔只有一組"
@@ -268,6 +267,7 @@ class DemoClient:
 
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
                  exp_time_ms: int | None = None) -> list:
+        check_public_request(method, path, DemoError)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoError(f"端點不在白名單：{method} {path}")
@@ -311,19 +311,11 @@ class DemoClient:
         if not isinstance(doc, dict):
             raise DemoError(f"OKX 回應不是 JSON（HTTP {status}）")
         code = str(doc.get("code", ""))
-        if code == "0" and status != 200:
-            raise DemoError("OKX HTTP 狀態與回報不符")
         if code != "0":
             # 下單類的失敗原因在 data[].sCode／sMsg。
             data = doc.get("data")
             if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("sCode") not in (None, "", "0"):
-                error = OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
-                if (status == 200 and code == "1" and len(data) == 1 and path == "/api/v5/trade/order"
-                        and method == "POST" and payload and data[0].get("clOrdId") == payload.get("clOrdId")
-                        and data[0].get("tag") == TAG and data[0].get("ordId") == ""
-                        and type(data[0]["sCode"]) is str):
-                    error.matched_rejection = True
-                raise error
+                raise OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
             raise OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
         data = doc.get("data")
         if not isinstance(data, list):
@@ -336,7 +328,7 @@ class DemoClient:
 
     def instrument(self, inst_id: str = DEFAULT_INST) -> dict:
         rows = self._request("GET", "/api/v5/public/instruments", {"instType": "SWAP", "instId": _inst(inst_id)})
-        if len(rows) != 1 or rows[0].get("instId") != inst_id:
+        if len(rows) != 1:
             raise DemoError(f"找不到合約 {inst_id}")
         row = rows[0]
         return {"inst_id": row["instId"], "ct_val": _dec(row, "ctVal"), "lot_sz": _dec(row, "lotSz"),
@@ -362,9 +354,8 @@ class DemoClient:
             raise DemoError("餘額回應筆數不對")
         account = rows[0]
         usdt = next((d for d in account.get("details", []) if d.get("ccy") == "USDT"), {})
-        available = _dec(usdt, "availEq")
-        return {"total_eq_usd": _dec(account, "totalEq"), "usdt_eq": _dec(usdt, "eq"),
-                "usdt_avail": available if available is not None else _dec(usdt, "availBal")}
+        return {"total_eq_usd": _dec(account, "totalEq"), "usdt_eq": _dec(usdt, "eq") or Decimal(0),
+                "usdt_avail": _dec(usdt, "availEq") if _dec(usdt, "availEq") is not None else _dec(usdt, "availBal") or Decimal(0)}
 
     def positions(self, inst_id: str | None = None) -> list[dict]:
         params = {"instType": "SWAP"}
@@ -372,9 +363,7 @@ class DemoClient:
             params["instId"] = _inst(inst_id)
         result = []
         for row in self._request("GET", "/api/v5/account/positions", params):
-            size = _dec(row, "pos")
-            if size is None or not size.is_finite():
-                raise DemoError("部位數量未知")
+            size = _dec(row, "pos") or Decimal(0)
             if size == 0:
                 continue
             result.append({"inst_id": row.get("instId"), "pos": size, "mgn_mode": row.get("mgnMode"),
@@ -539,9 +528,8 @@ class DemoClient:
         if len(rows) != 1:
             raise DemoError("查條件單回應筆數不對")
         row = self._algo_row(rows[0])
-        if (row["inst_id"] != _inst(inst_id) or row["algo_cl_ord_id"] != algo_cl_ord_id
-                or row["ord_type"] != "conditional" or row["tag"] != TAG or not row["algo_id"].isdecimal()):
-            raise DemoError("條件單身分不符")
+        if row["inst_id"] != _inst(inst_id):
+            raise DemoError("條件單的合約不對")
         return row
 
     ALGO_HISTORY_STATES = ("effective", "canceled", "order_failed")
@@ -707,7 +695,7 @@ def first_order(client: DemoClient, inst_id: str = DEFAULT_INST, *,
     """最小單買進，核對部位；再減倉賣出，核對歸零與餘額變化。
 
     開始前帳戶設定要合格，且這個合約沒有部位、沒有掛單（陌生部位不碰）。
-    平倉用 reduceOnly，只會減少部位。中途出錯就停，不重送，也不接管未能核對的部位。
+    平倉用 reduceOnly，只會減少部位。中途出錯就停，不重送；已開的部位會試一次平倉。
     """
     report: dict = {"inst_id": inst_id, "steps": []}
     config = client.account_config()
@@ -722,7 +710,7 @@ def first_order(client: DemoClient, inst_id: str = DEFAULT_INST, *,
     size = spec["min_sz"]
     before = client.usdt_balance()
     report.update({"size": size, "ct_val": spec["ct_val"], "usdt_eq_before": before["usdt_eq"]})
-    if before["usdt_avail"] is None or before["usdt_avail"] <= 0:
+    if before["usdt_avail"] <= 0:
         raise FirstOrderStop("USDT 可用餘額是 0，無法下單", report)
 
     stamp = stamp or str(time.time_ns() // 1_000_000)
@@ -740,6 +728,7 @@ def first_order(client: DemoClient, inst_id: str = DEFAULT_INST, *,
             raise DemoError(f"部位對不上：成交 {opened['acc_fill_sz']} 張，OKX 部位 {held} 張")
         report["steps"].append("開倉成交，部位核對相符")
     except DemoError as exc:
+        _try_close(client, inst_id, report, stamp)
         raise FirstOrderStop(str(exc), report) from None
 
     try:
@@ -763,6 +752,16 @@ def first_order(client: DemoClient, inst_id: str = DEFAULT_INST, *,
     report["balance_matches"] = report["usdt_eq_change"] == expected
     report["steps"].append("餘額已核對")
     return report
+
+
+def _try_close(client: DemoClient, inst_id: str, report: dict, stamp: str) -> None:
+    try:
+        held = _position_size(client, inst_id)
+        if held > 0:
+            ord_id = client.place_market_order(inst_id, "sell", held, reduce_only=True, cl_ord_id=f"catosm1x{stamp}")
+            report["steps"].append(f"出錯後已送出減倉委託 {ord_id}，請到 OKX 網頁確認部位已歸零")
+    except DemoError as exc:
+        report["steps"].append(f"出錯後試著平倉也失敗（{exc}），請到 OKX 網頁手動平倉")
 
 
 def render_first_order(report: dict) -> str:
@@ -810,6 +809,8 @@ def render_status(report: dict) -> str:
 
 
 def cli_main(argv: list[str]) -> int:
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     import argparse
     import sys
     if argv and argv[0] == "bot":
@@ -837,15 +838,13 @@ def cli_main(argv: list[str]) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     try:
-        if args.cmd == "first-order":
-            from catos.demo_trial import connect_trial
-            client, _ = connect_trial()
-            print("OKX 模擬盤已確認空倉", *client.manual(True))
-            return 0
         client, note = connect()
         print(f"金鑰：{credentials_path()}，{note}\n")
         if args.cmd == "status":
             print(render_status(status(client, args.inst)))
+            return 0
+        if args.cmd == "first-order":
+            print(render_first_order(first_order(client, args.inst)))
             return 0
     except FirstOrderStop as exc:
         print(render_first_order(exc.report))

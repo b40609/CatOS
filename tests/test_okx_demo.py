@@ -1,3 +1,4 @@
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import base64
 from decimal import Decimal
 import hashlib
@@ -222,12 +223,12 @@ class FirstOrderTests(unittest.TestCase):
                 self.run_first(fake)
             self.assertEqual(fake.posts, [])
 
-    def test_open_not_filled_does_not_adopt_unattributed_position(self):
+    def test_open_not_filled_stops_and_tries_reduce_only_close(self):
         fake = FakeOkx(fill_states=["canceled"])
         with self.assertRaises(okx_demo.FirstOrderStop) as ctx:
             self.run_first(fake)
-        self.assertEqual(len(fake.posts), 1)
-        self.assertGreater(fake.pos, 0)
+        self.assertEqual(fake.posts[-1]["reduceOnly"], True)
+        self.assertEqual(fake.pos, 0)
         self.assertIn("被取消", str(ctx.exception))
 
     def test_close_rejected_reports_position_may_remain(self):
@@ -322,7 +323,7 @@ class CredentialFileTests(unittest.TestCase):
             with redirect_stderr(err), redirect_stdout(io.StringIO()):
                 from catos.cli import main
                 self.assertEqual(main(["demo", "status"]), 1)
-        self.assertIn("找不到金鑰檔", err.getvalue())
+        self.assertIn("paper-only", err.getvalue())
 
 
 class ClosedCandlesPaginationTests(unittest.TestCase):

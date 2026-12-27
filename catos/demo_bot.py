@@ -77,7 +77,7 @@ from catos.kill_switch import KillSwitchError, terminal_confirm
 from catos.journal import Reconciliation
 from catos.local_sim_r4 import atomic_json, durable_view
 from catos.local_sim_replay import fill_config, worker_config
-from catos.okx_demo import DemoClient, DemoError, account_issues, altered_stop, credentials_path
+from catos.okx_demo import DemoClient, DemoError, account_issues, altered_stop, connect, credentials_path
 from catos.okx_demo_exchange import OkxDemoExchange
 from catos.research_catalog import ROOT
 from catos.supervisor import LocalSupervisor, SupervisorUnavailable
@@ -368,8 +368,6 @@ class DemoBot:
         while self.wall_ms() < end_ms:
             self._maybe_heartbeat()
             if not flattening:
-                if getattr(self.client, "stopped", lambda: False)():
-                    raise BotStopped("operator_stop")
                 if self.stop is not None and self.stop.is_set():
                     raise BotStopped("operator_stop")
                 if self.output_dir.exists() and (self.output_dir / "stop.request").exists():
@@ -664,8 +662,6 @@ class DemoBot:
             partial = row["state"] != "FILLED" and D(row["filled"]) != 0
             if row["state"] != "FILLED" and not partial:
                 self.log.event("order", f"委託未成交：{row['state']}", row={k: row[k] for k in ("cl_ord_id", "state")})
-                if row["state"] == "REJECTED" and getattr(self.client, "stopped", lambda: False)():
-                    raise BotStopped("operator_stop")
                 raise BotStopped(f"order_{row['state'].lower()}")
             await self._record_fill(row, "部分成交" if partial else "反手平倉" if closing_leg else
                                     "反手只平倉" if receipt.reason == "reversal_close_only" else
@@ -757,8 +753,6 @@ class DemoBot:
         raise BotStopped("manual_kill:" + fired)
 
     async def _stop_checks(self):
-        if getattr(self.client, "stopped", lambda: False)():
-            raise BotStopped("operator_stop")
         if self.stop is not None and self.stop.is_set():
             raise BotStopped("operator_stop")
         if (self.output_dir / "stop.request").exists():
@@ -1385,7 +1379,6 @@ def _parser():
     parser.add_argument("--disaster-stop", type=_percent, default=None, metavar="10%",
                         help="保底停損：價格從進場均價反向這麼多時，由 OKX 以市價整倉平倉（電腦當機、斷線時的最後保險）。"
                              "開新的 run 一定要寫（不掛就明寫 0%%），沒寫不會啟動；接續時不寫會沿用上一次的比例，要撤掉請明寫 0%%")
-    parser.add_argument("--trial-version", help=argparse.SUPPRESS)
     parser.add_argument("--new-run", action="store_true",
                         help="OKX 空倉時一定開新的 run，不接續上一次有委託沒結清的 run（舊帳本保留、不結清）。"
                              "新 run 只沿用帳戶紀錄裡的 Soft 鎖住，不讀舊帳本")
@@ -1393,14 +1386,13 @@ def _parser():
 
 
 def cli_main(argv):
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     args = _parser().parse_args(argv)
     try:
         profile = strategy_approvals.load_profile(args.profile)
         record = find_demo_approval(profile)
-        from catos.demo_trial import connect_trial
-        client, note = connect_trial()
-        if client.stopped() or (args.trial_version and args.trial_version != client.version):
-            raise DemoError("請先在首頁允許模擬盤下單")
+        client, note = connect()
     except strategy_approvals.ApprovalError as exc:
         hint = {"no_active_approval_for_profile": "這份部署設定還沒核准",
                 "approval_predates_demo_coverage": "這筆核准是 11/16 之前的版本（只涵蓋本機重播），請重新核准"}.get(str(exc), "")

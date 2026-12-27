@@ -22,7 +22,7 @@ from catos.pro_analytics import (
     evaluate_trade_plan,
     simulate_bot,
 )
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 
 
 def _write_synthetic_okx_fixture(root: Path) -> None:

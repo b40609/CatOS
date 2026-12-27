@@ -10,7 +10,7 @@ import argparse
 import csv
 import os
 from collections import deque
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, localcontext
 from pathlib import Path
 import sys
 
@@ -172,35 +172,10 @@ def run_cli(
 
 def main(argv: list[str] | None = None) -> int:
     args_in = sys.argv[1:] if argv is None else list(argv)
-    # Step 2 (2026-11-12): `strategy` (approvals, user-only for approve/revoke),
-    # `replay` and `replay-compare` subcommands; everything else is the SMA backtest CLI.
-    if args_in and args_in[0] == "strategy":
-        from catos.strategy_approvals import cli_main
-        return cli_main(args_in[1:])
-    if args_in and args_in[0] == "replay":
-        from catos.local_sim_replay import cli_main
-        return cli_main(args_in[1:])
-    if args_in and args_in[0] == "replay-compare":
-        from catos.replay_consistency import cli_main
-        return cli_main(args_in[1:])
-    # Work package B (2026-11-14): Kill-Switch; `kill clear` is user-only (interactive terminal).
-    if args_in and args_in[0] == "kill":
-        from catos.kill_switch import cli_main
-        return cli_main(args_in[1:])
-    # M1 (2026-11-16): OKX 模擬盤連線，只連 Demo。
-    if args_in and args_in[0] == "demo":
-        from catos.okx_demo import cli_main
-        return cli_main(args_in[1:])
-    parser = argparse.ArgumentParser(
-        description="catOS Dual SMA Strategy Backtest CLI（沒有子指令時）",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=("子指令（各自加 --help 看用法）：\n"
-                "  strategy        研究策略上 Bot 的核准：identity、list 唯讀；approve、revoke 只限使用者本人\n"
-                "  replay          local-sim 歷史重播\n"
-                "  replay-compare  重播與研究回測的一致性比對\n"
-                "  kill            Kill-Switch；解除只限使用者本人\n"
-                "  demo            OKX 模擬盤（連線、Bot、Soft 解除只限使用者本人）"),
-    )
+    if args_in and args_in[0] in {"demo", "strategy", "replay", "replay-compare", "kill"}:
+        print("paper-only: 此版本只提供研究命令", file=sys.stderr)
+        return 1
+    parser = argparse.ArgumentParser(description="CatOS Dual SMA Strategy Backtest CLI")
     parser.add_argument("--csv", required=True, help="Path to candle CSV file")
     parser.add_argument("--symbol", required=True, help="Contract symbol matching caller-supplied specs")
     parser.add_argument("--base-per-contract", required=True, help="Explicit base-asset units per contract")

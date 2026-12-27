@@ -56,7 +56,7 @@ class ResearchMcpTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
         self.app = create_app(output_dir=root / "research")
-        self.client = TestClient(self.app, base_url="http://127.0.0.1:8770")
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8876")
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
 
@@ -64,7 +64,7 @@ class ResearchMcpTests(unittest.TestCase):
             self.assertEqual(timeout, 5)
             target = urlsplit(request.full_url)
             self.assertEqual((target.scheme, target.hostname, target.port),
-                             ("http", "127.0.0.1", 8770))
+                             ("http", "127.0.0.1", 8876))
             response = self.client.request(
                 request.get_method(), target.path,
                 content=request.data,
@@ -170,7 +170,7 @@ class ResearchMcpTests(unittest.TestCase):
 
     def test_rejects_arbitrary_inputs_external_endpoint_and_stale_source(self):
         with self.assertRaisesRegex(ValueError, "127_0_0_1"):
-            ResearchHttpBridge("https://example.invalid:8770")
+            ResearchHttpBridge("https://example.invalid:8876")
         with self.assertRaisesRegex(ResearchMcpError, "invalid_run_id"):
             self.bridge.get_run("../../anything")
         invalid = {**copy_json(DEFAULT_REQUEST), "python": "print(1)"}

@@ -6,7 +6,7 @@ import sys
 import uvicorn
 
 from catos import account_lock
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 
 
 async def held_runner(directory, run_id, stop, emit, update, source_ok):
@@ -25,10 +25,7 @@ if __name__ == "__main__":
     os.environ["CATOS_OKX_DEMO_CREDENTIALS"] = str(root / "okx-demo-credentials.json")
     os.environ["CATOS_OKX_DEMO_ACCOUNTS"] = str(root / "okx-demo-accounts")
     account_lock.LOCK_DIRECTORY = root / "locks"
-    from tests.test_demo_trial import Exchange, make_client
-    exchange = Exchange()
     app = create_app(
-        demo_bot_client_factory=lambda: (make_client(root / "okx-demo-accounts", exchange), "fixture"),
         output_dir=root / "research",
         evidence_root=root / "evidence",
         simulation_root=root / "simulation",

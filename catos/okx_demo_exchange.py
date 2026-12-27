@@ -30,7 +30,7 @@ import time
 
 from catos import ipc
 from catos.fake_exchange import TAG, Fill, Report
-from catos.okx_demo import BeforeSubmission, DemoClient, DemoError, OkxApiError, altered_stop
+from catos.okx_demo import DemoClient, DemoError, OkxApiError, altered_stop
 from catos.protection import Report as ProtectionReport
 
 D = Decimal
@@ -101,8 +101,6 @@ class OkxDemoExchange:
         try:
             await self._call(self._client.submit_supervisor_payload, payload, deadline)
             self._deadlines.pop(cl_ord_id, None)  # OKX answered with an ordId: it was taken (O5)
-        except BeforeSubmission:
-            return Report(cl_ord_id, "rejected" + cl_ord_id, 1, "REJECTED", Decimal("0"), (), True)
         except OkxApiError as exc:
             if exc.code in _REQUEST_REJECTED:
                 return Report(cl_ord_id, "rejected" + cl_ord_id, 1, "REJECTED", Decimal("0"), (), True)

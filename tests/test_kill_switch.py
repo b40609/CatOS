@@ -21,14 +21,14 @@ from test_journal import proof
 from test_risk import snapshot
 from test_step2_deployment import CONTRACT, bars, profile, yes
 
-from catos import account_lock, cli, ipc, local_sim_replay, risk
+from catos import account_lock, ipc, local_sim_replay, risk
 from catos import kill_switch as ks
 from catos import local_sim_control as control
 from catos import simulation_catalog as catalog
 from catos import strategy_approvals as approvals
 from catos.local_sim_control_api import PREFIX
 from catos.supervisor import LocalSupervisor
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 
 D = Decimal
 REQ_A, REQ_B, REQ_C = "a" * 32, "b" * 32, "c" * 32
@@ -297,7 +297,7 @@ class CliTests(IsolatedSwitch):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            code = cli.main(["kill", *argv])
+            code = ks.cli_main(list(argv))
         return code, out.getvalue() + err.getvalue()
 
     def test_engage_status_and_clear_needs_an_interactive_terminal(self):

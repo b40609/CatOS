@@ -190,32 +190,6 @@ export async function checkDashboardInteractions({ origin, evidence, check }) {
   ]) {
     const browser = await engine.launch();
     try {
-      if (engine === chromium) {
-        await check("demo trial checks connection, trades once, stops and stays stopped", async () => {
-          const page = await browser.newPage(options);
-          page.setDefaultTimeout(10000);
-          const button = name => page.getByRole("button", { name, exact: true });
-          await page.goto(origin);
-          await button("連線檢查").click();
-          await page.getByText("模擬盤驗證成功", { exact: false }).waitFor();
-          page.once("dialog", d => d.accept("允許模擬盤下單"));
-          await button("允許模擬盤下單").click();
-          page.once("dialog", d => d.accept("最小單試單"));
-          await button("最小單試單").click();
-          await page.getByText("已確認空倉 · OKX 單號 4000 / 4001").waitFor();
-          await page.getByText("單號 4001", { exact: true }).waitFor();
-          await button("停止新倉").click();
-          await page.getByText("已停止新倉", { exact: true }).waitFor();
-          await page.reload();
-          await page.getByText("已停止新倉", { exact: true }).waitFor();
-          assert.ok(await button("最小單試單").isDisabled());
-          await page.route("**/api/workspace/demo-trial/check", route => route.abort());
-          await button("連線檢查").click();
-          await page.getByText(/結果未知/).waitFor();
-          assert.ok(await button("允許模擬盤下單").isDisabled());
-          await page.close();
-        });
-      }
       for (const [name, scene, run] of cases) {
         const ctx = await browser.newContext(options);
         try {
@@ -223,7 +197,6 @@ export async function checkDashboardInteractions({ origin, evidence, check }) {
           await check(name, async () => {
             const page = await ctx.newPage();
             page.setDefaultTimeout(10000);
-            await page.addInitScript(() => localStorage.setItem("catos_v2_env_mode_v1", "local"));
             await page.goto(`${origin}/?multi=3A&scene=${scene}`, { waitUntil: 'domcontentloaded' });
             await page.locator(leaf('equity')).waitFor();
             await page.evaluate(() => document.fonts.ready.then(() => true));

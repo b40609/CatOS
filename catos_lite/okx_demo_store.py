@@ -498,12 +498,31 @@ class DemoExecutionStore:
             return row is not None
 
     def get_owned_positions_qty(self) -> dict[str, Decimal]:
-        return self._replay_orders()[0]
+        """Exact net base-asset ownership computed from this engine's own filled orders."""
+        with localcontext(ACCOUNTING_CTX):
+            with self._connect() as conn:
+                rows = conn.execute("SELECT inst_id, side, filled_qty FROM demo_orders").fetchall()
+                adj = conn.execute(
+                    "SELECT inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
+                ).fetchall()
+            net: dict[str, Decimal] = {}
+            for r in rows:
+                fq = D(str(r["filled_qty"] or "0"))
+                if fq <= ZERO:
+                    continue
+                iid = str(r["inst_id"])
+                signed = fq if str(r["side"]).lower() == "buy" else -fq
+                net[iid] = net.get(iid, ZERO) + signed
+            # Verified exchange-side reductions (ADL) without an order of ours.
+            for r in adj:
+                q = D(str(r["base_qty"] or "0"))
+                if q <= ZERO:
+                    continue
+                iid = str(r["inst_id"])
+                net[iid] = net.get(iid, ZERO) + (q if str(r["side"]).lower() == "buy" else -q)
+            return {k: v for k, v in net.items() if abs(v) > D("1e-12")}
 
     def position_starts_ms(self, projected_orders: list[OrderResult] | None = None) -> dict[str, int]:
-        return self._replay_orders(projected_orders)[1]
-
-    def _replay_orders(self, projected_orders=None) -> tuple[dict[str, Decimal], dict[str, int]]:
         """2026-12-08 R1 B5: per instrument, when the CURRENT continuous holding of this engine began (ms).
 
         Replays our own fills (write-ahead time, always <= the fill) and applied ADL adjustments in time
@@ -567,8 +586,7 @@ class DemoExecutionStore:
                     start.pop(iid, None)
                 elif abs(before) <= eps or (before > ZERO) != (after > ZERO):
                     start[iid] = ms  # opened from flat, or flipped through zero
-            held = {k: v for k, v in net.items() if abs(v) > eps}
-            return held, {k: start[k] for k in held}
+            return {k: v for k, v in start.items() if abs(net.get(k, ZERO)) > eps}
 
     def has_managed_spot_orders(self, inst_id: str) -> bool:
         with self._connect() as conn:

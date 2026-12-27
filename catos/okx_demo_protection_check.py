@@ -236,7 +236,7 @@ async def run_check(client: DemoClient, inst: str, *, sleep=asyncio.sleep, stamp
 async def _wait_trigger(client, exchange, inst, algo_cl, base, stamp, wait_seconds, sleep, report):
     """Poll every 5 seconds until the stop leaves ``live``; record what OKX shows afterwards."""
     looks = 0
-    for looks in range(1, wait_seconds // 5 + 2):
+    for looks in range(1, wait_seconds // 5 + 2):  # noqa: B007 - reported after loop
         found = _probe_algo(client, inst, algo_cl)
         states = [r.get("state") for r in found["rows"]]
         if found["code"] != "0" or states != ["live"]:
@@ -300,6 +300,8 @@ def render(report: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     import argparse
     import sys
     from catos.okx_demo import DEFAULT_INST, connect, credentials_path

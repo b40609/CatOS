@@ -182,7 +182,6 @@ class PortfolioRuntime:
         main_bot_accounts_dir: Path | None = None,
         demo_sender: HttpSender | None = None,
         lazy: bool = False,
-        paper_only: bool = False,
         on_ctx: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.root = Path(project_root).resolve()
@@ -194,7 +193,6 @@ class PortfolioRuntime:
         self.demo_credentials_path = demo_credentials_path
         self.main_bot_accounts_dir = main_bot_accounts_dir
         self.demo_sender = demo_sender
-        self.paper_only = paper_only
         self.lazy = lazy
         self._on_ctx = on_ctx
         self._init_lock = threading.Lock()
@@ -221,7 +219,7 @@ class PortfolioRuntime:
                 m_store = get_cached_market_store(self.data_dir) if self.lazy else MarketSeriesStore(self.data_dir)
                 eng = LitePaperEngine(work_dir=self.work_dir, market_store=m_store,
                                       external_kill_switch_path=self.resolve_ks(), explicit_market=self._explicit_market)
-                d_store = None if self.paper_only else DemoExecutionStore(self.work_dir)
+                d_store = DemoExecutionStore(self.work_dir)
                 a_ledger = StrategyApprovalLedger(self.resolve_approvals())
                 built = {"market_store": m_store, "engine": eng, "demo_store": d_store, "approval_ledger": a_ledger}
                 if self._on_ctx is not None:

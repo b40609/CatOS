@@ -1550,6 +1550,43 @@ def append_equity_point(store: Any, equity_usdt: str, now_utc: datetime | None =
     store.kv_set(EQUITY_CURVE_KV, curve[-CURVE_MAX_POINTS:])
 
 
+def attribute_positions(
+    account: dict[str, Any] | None, instances: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Split each account position into the strategies' virtual shares plus whatever is left over."""
+    if not account:
+        return []
+    out: list[dict[str, Any]] = []
+    with localcontext(ACCOUNTING_CTX):
+        held = {p["inst_id"]: p for p in account.get("positions", [])}
+        for sp in account.get("spot", []):
+            held.setdefault(f"{sp['ccy']}-USDT", {"inst_id": f"{sp['ccy']}-USDT", "qty": sp["qty"], "spot": True})
+        insts = set(held)
+        for rec in instances.values():
+            insts |= {k for k, v in (rec.get("last_qty") or {}).items() if _d(v) != ZERO}
+        for inst in sorted(insts):
+            pos = held.get(inst)
+            total_qty = _d(pos.get("qty")) if pos else ZERO
+            shares = []
+            share_sum = ZERO
+            for sid, rec in instances.items():
+                q = _d((rec.get("last_qty") or {}).get(inst))
+                if q != ZERO:
+                    shares.append({"strategy_id": sid, "qty": str(q)})
+                    share_sum += q
+            other = total_qty - share_sum
+            out.append(
+                {
+                    "inst_id": inst,
+                    "qty": str(total_qty),
+                    "position": pos,
+                    "shares": shares,
+                    "other_qty": str(round(other, 10)),
+                }
+            )
+    return out
+
+
 # ---------------------------------------------------------------- queued run requests (external mode)
 
 

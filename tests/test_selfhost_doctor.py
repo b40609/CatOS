@@ -2,7 +2,7 @@
 
 Throwaway folders stand in for the repo and the home folder. The port check runs against a
 real loopback HTTP server on a free port; the scheduled tasks are answered by a stand-in for
-PowerShell. Nothing here touches the real scheduled tasks, port 8770 or any credential file.
+PowerShell. Nothing here touches the real scheduled tasks, port 8876 or any credential file.
 """
 
 import contextlib
@@ -496,6 +496,10 @@ class ScheduledTasks(_Base):
             self.assertEqual(target, targets[name], name)
             usage = subprocess.run([sys.executable, "-B", *target, "--help"], cwd=REPO, capture_output=True,
                                    text=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+            if name in {portfolio_soak_guard.TASK_NAME, portfolio_daemon.TASK_NAME}:
+                self.assertNotEqual(usage.returncode, 0)
+                self.assertIn("paper-only", usage.stderr)
+                continue
             self.assertEqual(usage.returncode, 0, usage.stderr)
             self.assertEqual(len(rest), 1, text)
             self.assertIn(rest[0], usage.stdout, name)  # the flag or subcommand the tool itself lists
@@ -594,10 +598,10 @@ class Port(_Base):
         self.assertEqual(verdict(("other", None)).status, doctor.WARN)
         self.assertEqual(verdict(("json", {"no": "workspace"})).status, doctor.WARN)
 
-    def test_asks_the_version_endpoint_of_port_8770_only(self):
+    def test_asks_the_version_endpoint_of_port_8876_only(self):
         asked = []
         doctor.check_port(self.probe(fetch_version=lambda url: asked.append(url) or ("closed", None)))
-        self.assertEqual(asked, ["http://127.0.0.1:8770/api/research/version"])
+        self.assertEqual(asked, ["http://127.0.0.1:8876/api/research/version"])
 
     def test_chosen_port_is_the_one_asked_and_an_occupied_one_gets_a_way_out(self):
         asked = []
@@ -634,8 +638,7 @@ class WholeRun(_Base):
         rows = json.loads(text)
         self.assertEqual(code, 0)
         self.assertEqual([row["id"] for row in rows],
-                         ["platform", "python", "venv", "frontend", "line_endings", "market_data", "credentials",
-                          "alerts", "tasks", "port", "timezone"])
+                         ["platform", "python", "venv", "frontend", "line_endings", "port", "timezone"])
         self.assertTrue(all(set(row) == {"id", "status", "title", "detail", "fix"} for row in rows))
 
     def test_nothing_is_written_anywhere(self):

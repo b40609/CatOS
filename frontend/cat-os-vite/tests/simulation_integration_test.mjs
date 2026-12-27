@@ -71,7 +71,10 @@ try {
   const { localIntegration } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
   const loaded = await loadConfigFromFile({}, path.join(frontend, 'vite.config.ts'));
   vite = await createServer({ ...loaded.config, root: frontend, configFile: false,
-    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort)],
+    plugins: [...loaded.config.plugins.filter(p => p.name !== 'catos-local-integration'), localIntegration(backendPort),
+      // Preserve the retired dashboard regression suite in this isolated fixture only.
+      { name: 'legacy-dashboard-fixture', transformIndexHtml: { order: 'pre',
+        handler: html => html.replace('/src/trial.tsx', '/src/v2/main.tsx') } }],
     server: { host: '127.0.0.1', port: vitePort, strictPort: true } });
   await vite.listen();
   let interactionFailure;
@@ -159,8 +162,13 @@ try {
   await check('dashboard DOM shows the real run and no NaN / mock values', async () => {
     const { text, shot } = await page('/', 'dashboard');
     for (const bad of FORBIDDEN) assert.ok(!text.includes(bad), `dashboard contains "${bad}"`);
-    assert.ok(text.includes('OKX 模擬盤') && text.includes('連線檢查'));
-    assert.ok(text.includes('最後更新') && text.includes('未知'));
+    // the overview shows the OKX Demo portfolio, not local-sim
+    // (local-sim lives on /bots, checked below). The isolated root has no Demo account snapshot.
+    // 2026-12-04: 8888 cards read the four-strategy portfolio ledger and label the environment;
+    // without an account snapshot the money figures must say 未取得, never a fake value.
+    assert.ok(text.includes('Bot策略持倉'), 'dashboard strategy card missing');
+    assert.ok(text.includes('OKX 模擬盤 · 四大策略'), 'dashboard environment label missing');
+    assert.ok(text.includes('未取得'), 'missing account figures must read 未取得');
     console.log(`screenshot ${shot}`);
   });
   await check('bots page DOM shows the real run and no NaN / mock values', async () => {
