@@ -78,6 +78,10 @@ class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
 
 
+class NotSubmitted(DemoError):
+    """The local gate refused before calling the sender."""
+
+
 class OkxApiError(DemoError):
     def __init__(self, code: str, msg: str):
         super().__init__(f"OKX 回應錯誤 {code}：{msg}")
@@ -269,7 +273,7 @@ class DemoClient:
         check_public_request(method, path, DemoError)
 
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
-                 exp_time_ms: int | None = None) -> list:
+                 exp_time_ms: int | None = None, *, before_send=None) -> list:
         self._check_request(method, path)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
@@ -298,6 +302,8 @@ class DemoClient:
                 stamp = _timestamp(self._clock_ms())
                 headers["OK-ACCESS-TIMESTAMP"] = stamp
                 headers["OK-ACCESS-SIGN"] = sign(self._credentials.secret, stamp, method, target, body)
+            if before_send is not None and not before_send():
+                raise NotSubmitted("送出前已停止或交易日變更")
             try:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoError:

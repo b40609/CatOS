@@ -260,7 +260,7 @@ class Supervisor:
         self.trade(eq, ratio)
 
     def trade(self, eq, ratio):
-        from catos.okx_demo import TAG
+        from catos.okx_demo import TAG, NotSubmitted
         c, b = self.client, self.b
         require(b["status"] == "running" and not b["pending"] and self.actual == own_positions(b))
         plans = []
@@ -281,12 +281,13 @@ class Supervisor:
                 return
             t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, mark=str(self.prices[sym]) if sym in self.prices else None)
             self.save()
-            if self.halt.is_set():
+            self.actual = self.updated = None
+            try:
+                c.post(t, before_send=lambda: not self.halt.is_set())
+            except NotSubmitted:
                 b["pending"] = None
                 self.save()
                 return
-            self.actual = self.updated = None
-            c.post(t)
             self.save()
             return
         if b["closing"]:

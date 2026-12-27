@@ -132,6 +132,45 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(len(self.ex.orders), 1, self.s.error)
         self.assertEqual(len(self.s.view()["strategies"]), 3)
 
+    def test_review_1_http_stop_during_rate_wait(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        waiting, release = Event(), Event()
+        origin = "http://127.0.0.1:19982"
+        client = self.ex.client
+        post = client.post
+
+        def throttle(_):
+            waiting.set()
+            if not release.wait(10):
+                raise TimeoutError
+
+        def submit(*args, **kwargs):
+            with patch.object(client, "_sleep", throttle), patch.object(client, "_monotonic", return_value=client._last):
+                return post(*args, **kwargs)
+
+        supervisor = Supervisor(Trial(self.root / "http").engine)
+        with patch.object(workspace_api, "ROOT", self.root), patch(
+            "catos.demo_trial.Supervisor", return_value=supervisor
+        ), patch("catos.demo_sync.SyncClient", return_value=client), patch.object(
+            client, "post", submit
+        ), ThreadPoolExecutor(2) as pool:
+            http = TestClient(workspace_api.create_app(), base_url=origin, headers={"origin": origin})
+            state = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p")).json()
+            future = pool.submit(http.post, "/api/demo/start", json=dict(state, confirm="啟動模擬盤"))
+            try:
+                self.assertTrue(waiting.wait(10))
+                stop = pool.submit(http.post, "/api/demo/stop", json={})
+                self.assertTrue(supervisor.halt.wait(5))
+                self.assertFalse(self.ex.orders)
+            finally:
+                release.set()
+            self.assertEqual(future.result().status_code, 200)
+            self.assertEqual(stop.result().json()["status"], "stopped")
+            self.assertFalse(self.ex.orders)
+            self.assertIsNone(supervisor.b["pending"])
+
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()
         self.ex.fault = "delay"
