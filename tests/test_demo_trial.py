@@ -171,6 +171,23 @@ class DemoTests(unittest.TestCase):
             self.assertFalse(self.ex.orders)
             self.assertIsNone(supervisor.b["pending"])
 
+    def test_review_2_disable_preserves_other_legs(self):
+        self.start()
+        self.settle()
+        before = dict(self.s.b["legs"])
+        n = len(self.ex.orders)
+        self.ex.mark = "99"
+        self.cmd("disable", "停用策略", strategy=IDS[0])
+        self.settle()
+        changed = [o["instId"] for o in list(self.ex.orders.values())[n:]]
+        self.assertEqual(changed, ["BTC-USDT-SWAP"])
+        self.assertEqual(self.s.b["legs"], {**before, IDS[0]: {}})
+        for sid in IDS[1:]:
+            self.cmd("disable", "停用策略", strategy=sid)
+            self.settle()
+        self.assertEqual(self.s.b["status"], "stopped")
+        self.assertFalse(any(self.ex.pos.values()))
+
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()
         self.ex.fault = "delay"

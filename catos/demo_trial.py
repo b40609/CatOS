@@ -246,6 +246,10 @@ class Supervisor:
             eq, ratio = self.observe(now, active)
             if not b["closing"]:
                 rebalance(b, market, specs, prices, eq, day)
+        elif active and not b["closing"] and b["disabled"]:
+            legs = {sid: {} if sid in b["disabled"] else leg for sid, leg in b["legs"].items()}
+            if legs != b["legs"]:
+                mark_legs(b, legs, prices)
         self.updated = datetime.now(UTC).isoformat()
         self.error = ""
         if not active:
@@ -341,11 +345,12 @@ class Supervisor:
             require(b["status"] == "running" and not b["closing"] and sid in IDS and
                     body.get("confirm") == "停用策略" and sid not in b["disabled"])
             b["disabled"].append(sid)
-            b["day"] = None
+            b["closing"] = len(b["disabled"]) == len(IDS)
         elif action == "start":
             require(b["status"] == "stopped" and not b["hard"] and not b["closing"]
                     and self.actual is not None and body.get("confirm") == "啟動模擬盤")
-            b.update(disabled=[], day=None)
+            if b["disabled"]:
+                b.update(disabled=[], day=None)
         elif action == "flatten":
             require(body.get("confirm") == "全平模擬盤")
             b["closing"] = True
