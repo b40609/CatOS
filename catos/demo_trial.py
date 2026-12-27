@@ -36,6 +36,9 @@ def safe_error(exc):
             "50120": "權限不足，請檢查模擬 API 讀取與交易權限",
             "50110": "請檢查模擬 API 允許的 IP",
             "50011": "請求過於頻繁，請稍後重新核對",
+            "51121": "委託張數不符合合約步長，請核對最新張數規格",
+            "51020": "張數低於合約最低委託量，請核對最小張數",
+            "51010": "目前帳戶模式不支援此委託，請核對模擬帳戶設定",
             "51008": "可用保證金不足，請核對帳戶和持倉",
             "50036": "請求超過有效時間，請重新核對",
             "51603": "暫時查不到原單，結果未知，請稍後重新核對",
@@ -238,6 +241,8 @@ class Supervisor:
                         or row.get("tag", p["tag"]) != p["tag"] or not str(row.get("ordId", "")).isdigit()):
                     return None
                 t = dict(payload=p, id=row["ordId"], mark=original.get("mark"), time=0, cum="0", seen={})
+                if original.get("spec"):
+                    b["specs"].setdefault(p["instId"], original["spec"])
                 waiting[cid] = t
                 b.setdefault("unresolved", []).append(t)
                 b["conflict"] = p["instId"] + " 拒單後仍出現委託或成交，已鎖住新增委託，請核對後全平"
@@ -294,7 +299,7 @@ class Supervisor:
             reason = f"部位與自家成交不符，OKX 回報 {qty} 張"
             if min(before, after) <= qty <= max(before, after):
                 # An exact pre-close snapshot after a verified exit may be stale account-wide.
-                require(closing and not (after == 0 and qty == before), f"{sym} {reason}，等候更新")
+                require(closing and not (after == 0 and qty == before), f"{sym} {reason}，請等回報更新，按「重新核對」後再確認全平")
                 self.issues[sym] = reason + "，等候更新"
             else:
                 self.distrust(sym, reason)
@@ -473,29 +478,23 @@ class Supervisor:
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
             if closing:
-                position = self.read_positions().get(sym, D(0))
-                if sym in self.issues:
-                    continue
                 try:
                     face, step, minimum = map(D, c.spec(sym))
-                    # A completed probe may have restored an empty strategy specification.
-                    if sym not in b["specs"] and b.get("conflict"):
-                        b["specs"][sym] = [str(face), str(step), str(minimum)]
-                    require(face == D(b["specs"][sym][0]), "合約面額變更，請核對")
-                    if position != self.actual[sym]:
-                        reason = f"送單前部位變更，OKX 回報 {position} 張"
-                        self.distrust(sym, reason)
-                        self.exit_issue(sym, reason, position)
-                        continue
-                    require(position == own_positions(b)[sym], "自家成交不符，請重新核對")
-                    delta = -(position // step) * step
-                    require(abs(delta) >= minimum, f"剩 {position} 張，步長 {step}、最低 {minimum} 張，無法安全平倉")
+                    require(sym in b["specs"] and face == D(b["specs"][sym][0]), "合約面額變更或缺少原規格，請核對")
+                    delta = -(self.actual[sym] // step) * step
+                    require(abs(delta) >= minimum, f"剩 {self.actual[sym]} 張，步長 {step}、最低 {minimum} 張，無法安全平倉")
                 except Exception as exc:
-                    if self.failed:
-                        raise
                     reason = safe_error(exc)
                     b.setdefault("exit_failures", {})[sym] = reason
                     self.exit_issue(sym, reason)
+                    continue
+                position = self.read_positions().get(sym, D(0))
+                if sym in self.issues:
+                    continue
+                if position != self.actual[sym] or position != own_positions(b)[sym]:
+                    reason = f"送單前部位變更，OKX 回報 {position} 張"
+                    self.distrust(sym, reason)
+                    self.exit_issue(sym, reason, position)
                     continue
                 for row in self.exits:
                     if row["sym"] == sym:
@@ -537,7 +536,8 @@ class Supervisor:
                 if isinstance(exc, OkxApiError) and exc.rejected:
                     if b.get("testing"):
                         b["probe"].append("委託遭拒 " + exc.code)
-                    b.setdefault("rejections", []).append(dict(payload=p, code=exc.code))
+                    b.setdefault("rejections", []).append(dict(payload=p, code=exc.code, mark=t["mark"],
+                                                               spec=b["specs"][sym]))
                     b["pending"] = None
                     if closing:
                         reason = "平倉遭拒，" + safe_error(exc)
@@ -549,7 +549,7 @@ class Supervisor:
                     self.save()
                     raise Blocked("委託未受理，已停單。" + safe_error(exc)) from None
                 if not closing:
-                    raise
+                    raise Blocked(f"{sym} 送單結果未知，保留原單待查。{safe_error(exc)}") from None
                 # POST may have reached OKX. Keep the ticket and resolve it on the next tick.
                 self.exit_issue(sym, "平倉結果未知，" + safe_error(exc))
                 self.error = self.exit_error()

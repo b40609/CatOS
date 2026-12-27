@@ -313,6 +313,7 @@ class DemoTests(unittest.TestCase):
 
     def test_recheck_known_refusal_later_filled(self):
         first = self.capture_failure("51121")
+        self.assertIn("張數", self.s.error)
         self.assertIsNone(self.s.b["pending"])
         self.restart()
         self.ex.route(ORDER, {}, first)
@@ -369,6 +370,25 @@ class DemoTests(unittest.TestCase):
             self.settle()
             self.assertEqual(self.ex.pos, {"ADA-USDT-SWAP": 183, "AVAX-USDT-SWAP": 0})
             self.assertIn("混合", self.s.error)
+
+    def test_recheck_unidentified_position_stops_entire_exit(self):
+        self.start()
+        self.s.run_once()
+        before = dict(self.ex.pos)
+        route = self.ex.route
+
+        def unidentified(path, params, p):
+            rows = route(path, params, p)
+            if path.endswith("/positions"):
+                rows.append(dict(pos="1", posSide="net", mgnMode="isolated"))
+            return rows
+
+        with patch.object(self.ex, "route", unidentified):
+            self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(self.ex.pos, before)
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertIn("合約識別", self.s.error)
+        self.assertTrue(self.s.b["closing"])
 
     def test_recheck_random_two_windows_restart(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -438,6 +458,15 @@ class DemoTests(unittest.TestCase):
         self.cmd("flatten", "全平模擬盤")
         self.settle()
         self.assertEqual(self.s.actual, {})
+
+    def test_recheck_late_fill_checks_original_face_value(self):
+        first = self.capture_failure("51121", probe=True)
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.route(ORDER, {}, first)
+        with patch.object(self.ex.client, "spec", return_value=["0.1", "1", "1"]):
+            self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(self.ex.pos["BTC-USDT-SWAP"], 1)
+        self.assertIn("面額", self.s.error)
 
     def test_review_4_reject_then_restart_flatten(self):
         for code in ("51008", "50102", "50011", "50036", "51121", "51020", "51010"):

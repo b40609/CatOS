@@ -78,29 +78,34 @@ class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
 
 
+# OKX V5 REST API Error Code and Place Order, response parameters.
+# Only these admission checks can reject before an order ID is issued.
+_REQUEST_REFUSALS = {"50102": (401,), "50011": (200, 429), "50036": (200,)}  # clock, throttle, expiry
+_ORDER_REFUSALS = {"51008", "51010", "51020", "51121"}  # margin, account mode, minimum, lot step
+
+
 def confirmed_rejection(status, doc, payload):
-    """Only a direct single-order refusal, never a failed lookup or a generic HTTP error."""
+    """Require a documented direct refusal. Absence of an order is never proof by itself."""
     code, data = doc.get("code"), doc.get("data")
     evidence = {"accFillSz", "fillSz", "fillPx", "fillTime", "tradeId", "state", "avgPx", "fills"}
-    if doc.keys() & (evidence | {"ordId", "clOrdId", "sCode"}):
+
+    def contradictory(row):
+        message = f"{row.get('msg', '')} {row.get('sMsg', '')}"
+        return (row.keys() & evidence or
+                any(row.get(k, payload[k]) != payload[k] for k in ("instId", "tag")) or
+                re.search(r"timed?\s*out|unknown|uncertain|逾時|超時|超时|未知|不明", message, re.I))
+
+    if doc.keys() & {"ordId", "clOrdId", "sCode"} or contradictory(doc):
         return False
     if data == []:
-        # Documented pre-admission gates (timestamp, throttle, expiry) lack per-order data.
-        return ((status in (200, 401) and code == "50102") or
-                (status in (200, 429) and code == "50011") or (status == 200 and code == "50036"))
+        return isinstance(code, str) and status in _REQUEST_REFUSALS.get(code, ())
     if status != 200 or code != "1" or not isinstance(data, list) or len(data) != 1:
         return False
     row = data[0]
-    if not isinstance(row, dict) or row.keys() & evidence:
-        return False
-    result = row.get("sCode")
-    # A timeout, system fault, ID conflict or missing order cannot disprove acceptance.
-    if not isinstance(result, str) or not re.fullmatch(r"[1-9][0-9]{4}", result):
-        return False
-    if result in {"50004", "51054", "51149", "51412", "51784", "50013", "50026", "50071", "51011", "51016", "51603"}:
-        return False
-    return (row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
-            and row.get("tag", TAG) == TAG and row.get("instId", payload["instId"]) == payload["instId"])
+    return (isinstance(row, dict) and not contradictory(row)
+            and row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
+            and isinstance(row.get("sCode"), str)
+            and (row["sCode"] in _ORDER_REFUSALS or row["sCode"] in _REQUEST_REFUSALS))
 
 
 class NotSubmitted(DemoError):
