@@ -1,0 +1,45 @@
+name: Windows beta ZIP
+
+on:
+  pull_request:
+    branches: [t3/beta-okx-demo-and-virtual]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          architecture: x64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build and inspect ZIP
+        run: python tools/windows/build.py
+      - name: Run extracted ZIP with empty PATH
+        run: python tools/windows/smoke.py
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/CatOS-Windows-x64.zip
+          archive: false
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: file-list-and-checksum
+          path: |
+            dist/*.files.txt
+            dist/*.sha256
+          retention-days: 3
+          if-no-files-found: error
