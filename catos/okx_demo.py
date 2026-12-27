@@ -78,51 +78,11 @@ class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
 
 
-# OKX V5 REST API Error Code and Place Order, response parameters.
-# Only these admission checks can reject before an order ID is issued.
-_REQUEST_REFUSALS = {"50102": (401,), "50011": (200, 429), "50036": (200,)}  # clock, throttle, expiry
-_ORDER_REFUSALS = {"51008", "51010", "51020", "51121"}  # margin, account mode, minimum, lot step
-
-
-def confirmed_rejection(status, doc, payload):
-    """Require a documented direct refusal. Absence of an order is never proof by itself."""
-    code, data = doc.get("code"), doc.get("data")
-    evidence = {"accFillSz", "fillSz", "fillPx", "fillTime", "tradeId", "state", "avgPx", "fills"}
-
-    def contradictory(row):
-        message = f"{row.get('msg', '')} {row.get('sMsg', '')}"
-        if "sz" in row:
-            size = row["sz"]
-            if (not isinstance(size, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", size)
-                    or Decimal(size) != Decimal(payload["sz"])):
-                return True
-        reduce = row.get("reduceOnly", payload["reduceOnly"])
-        return (row.keys() & evidence or
-                any(row.get(k, payload[k]) != payload[k] for k in ("instId", "tag", "side")) or
-                str(reduce).lower() != str(payload["reduceOnly"]).lower() or
-                re.search(r"timed?\s*out|unknown|uncertain|already[\s_-]*filled|pending|已成交|待處理|待处理|逾時|超時|超时|未知|不明",
-                          message, re.I))
-
-    if doc.keys() & {"ordId", "clOrdId", "sCode"} or contradictory(doc):
-        return False
-    if data == []:
-        return isinstance(code, str) and status in _REQUEST_REFUSALS.get(code, ())
-    if status != 200 or code != "1" or not isinstance(data, list) or len(data) != 1:
-        return False
-    row = data[0]
-    return (isinstance(row, dict) and not contradictory(row)
-            and row.get("clOrdId") == payload["clOrdId"] and row.get("ordId") == ""
-            and isinstance(row.get("sCode"), str)
-            and (row["sCode"] in _ORDER_REFUSALS or row["sCode"] in _REQUEST_REFUSALS))
-
-
 class NotSubmitted(DemoError):
     """The local gate refused before calling the sender."""
 
 
 class OkxApiError(DemoError):
-    rejected = False
-
     def __init__(self, code: str, msg: str):
         super().__init__(f"OKX 回應錯誤 {code}：{msg}")
         self.code = code
@@ -369,9 +329,6 @@ class DemoClient:
                 error = OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
             else:
                 error = OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
-            if method == "POST" and path == "/api/v5/trade/order" and payload and before_send is not None:
-                # Only the direct response can establish non-acceptance. Never infer it from lookup.
-                error.rejected = confirmed_rejection(status, doc, payload)
             raise error
         data = doc.get("data")
         if not isinstance(data, list):
