@@ -118,6 +118,24 @@ class SyncClient(DemoClient):
                 and row["tag"] == TAG and row["ordId"].isdecimal())
         ticket["id"] = row["ordId"]
 
+    def fill_rows(self, **params):
+        # Yield each page immediately so a foreign fill cannot be hidden by a later page failure.
+        cursor = None
+        for _ in range(100):
+            page = self.get(FILLS, limit="100", **params)
+            require(len(page) <= 100)
+            for row in page:
+                yield row
+                bill = row["billId"]
+                require(bill.isascii() and bill.isdecimal() and (cursor is None or int(bill) < cursor),
+                        "成交分頁未前進，已停止核對")
+            if len(page) < 100:
+                return
+            cursor = int(page[-1]["billId"])
+            require(all(int(r["billId"]) >= cursor for r in page), "成交分頁順序異常")
+            params["after"] = str(cursor)
+        require(False, "成交頁數過多，無法確認完整性")
+
     def lookup(self, t, save):
         p = t["payload"]
         key = {"ordId": t["id"]} if t["id"] else {"clOrdId": p["clOrdId"]}
@@ -132,7 +150,7 @@ class SyncClient(DemoClient):
                 "委託回報倒退或數量不符，維持未知")
         t.update(cum=str(qty), time=stamp)
         save()
-        fills = parse_fills(self.get(FILLS, instId=p["instId"], ordId=oid, limit="100"))
+        fills = parse_fills(self.fill_rows(instId=p["instId"], ordId=oid))
         require(all(f["ordId"] == oid and all(f[k] == p[k] for k in ("clOrdId", "instId", "side"))
                     for f in fills.values()))
         require(all(fills.get(k) == f for k, f in t["seen"].items()))
@@ -145,14 +163,17 @@ class SyncClient(DemoClient):
 
 
 def parse_fills(rows):
-    require(len(rows) < 100, "成交查詢到達上限，無法確認完整性")
+    bills = {}
     result = {}
     for row in rows:
         require(row["feeCcy"] == "USDT" and row["side"] in ("buy", "sell") and row["instId"] in ALL_10_SWAPS)
         key = row["instId"] + "/" + row["tradeId"]
         require(row["tradeId"].isdecimal() and row["ordId"].isdecimal() and row["clOrdId"]
-                and row["fillTime"].isdecimal())
-        item = {k: row[k] for k in ("instId", "ordId", "clOrdId", "side", "fillTime")}
+                and row["fillTime"].isdecimal() and row["ts"].isdecimal())
+        bill = row["billId"]
+        require(bill not in bills or bills[bill] == key)
+        bills[bill] = key
+        item = {k: row[k] for k in ("instId", "ordId", "clOrdId", "side", "fillTime", "ts", "billId")}
         item.update({k: str(num(row, k, k != "fee")) for k in ("fillSz", "fillPx", "fee")})
         require(key not in result or result[key] == item)
         result[key] = item

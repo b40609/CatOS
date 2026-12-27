@@ -89,6 +89,9 @@ class Exchange:
             return out
         if path == FILLS:
             rows = [f for f in self.fills if not params.get("ordId") or f["ordId"] == params["ordId"]]
+            rows = sorted((f for f in rows if int(f["ts"]) >= int(params.get("begin", 0)) and
+                           int(f["billId"]) < int(params.get("after", 10**30))),
+                          key=lambda f: -int(f["billId"]))[:100]
             if self.fault == "missing":
                 return []
             return rows + rows[:1] if self.fault == "duplicate" else rows
@@ -111,7 +114,7 @@ class Exchange:
         else:
             order["sz"] = str(size)
         self.orders[p["clOrdId"]] = order
-        self.fills.append(dict(order, tradeId=oid, fillTime=str(self.now), fillSz=str(size), fillPx="101",
+        self.fills.append(dict(order, tradeId=oid, billId=str(len(self.fills)+1), ts=str(self.now), fillTime=str(self.now), fillSz=str(size), fillPx="101",
                                feeCcy="USDT", fee="-0.01"))
         if self.fault == "lost":
             raise TimeoutError
@@ -281,6 +284,45 @@ class DemoTests(unittest.TestCase):
                 self.restart()
                 self.assertIsNotNone(self.s.b["pending"])
                 self.assertFalse(self.ex.orders)
+
+    def test_review_5_both_queries_paginate(self):
+        for count in (99, 100, 101):
+            with self.subTest(count=count):
+                self.root = self.root / str(count)
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                self.start()
+                f = self.ex.fills.pop()
+                size = int(f["fillSz"])
+                self.assertGreaterEqual(size, count)
+                self.ex.fills.extend(dict(f, tradeId=str(i+101), billId=str(i+1),
+                                          fillSz=str(size-count+1 if i == 0 else 1)) for i in range(count))
+                self.cmd("flatten", "全平模擬盤")
+                self.settle()
+                self.assertEqual(len(self.s.b["fills"]), count + 1, self.s.error)
+                self.assertFalse(any(self.ex.pos.values()))
+
+    def test_review_5_repeated_page_keeps_ticket(self):
+        self.start()
+        page = [dict(self.ex.fills[0], tradeId=str(i), billId=str(i), fillSz="1") for i in range(100, 0, -1)]
+        get = self.ex.client.get
+        with patch.object(self.ex.client, "get", lambda path, **kw: page if path == FILLS else get(path, **kw)):
+            self.s.run_once()
+        self.assertIn("分頁", self.s.error)
+        self.assertIsNotNone(self.s.b["pending"])
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_review_5_ts_window_uses_record_time(self):
+        self.start()
+        self.ex.fills[0]["ts"] = str(self.ex.now + 200)
+        self.s.command("stop", {})
+        self.ex.now += 1000
+        self.s.command("refresh", {})
+        self.ex.now += 3 * DAY - 60000 - 900
+        self.s.command("refresh", {})
+        self.assertIsNotNone(self.s.actual, self.s.error)
+        self.assertEqual(next(iter(self.s.b["fills"].values()))["ts"], self.ex.fills[0]["ts"])
 
     def test_delay_no_duplicate_even_after_reconnect(self):
         self.start()

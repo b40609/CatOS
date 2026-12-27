@@ -158,7 +158,7 @@ class Supervisor:
         require(self.client.identity() == self.b["uid"], "帳戶 UID 已變更，禁止交易")
 
     def reconcile(self, now):
-        from catos.demo_sync import DAY, FILLS, parse_fills
+        from catos.demo_sync import DAY, parse_fills
         c, b = self.client, self.b
         self.check_uid()
         require(not b["foreign"], "曾發現陌生交易，已鎖住此帳戶，請至 OKX 核對")
@@ -183,8 +183,9 @@ class Supervisor:
         start = now - 3 * DAY + 60_000
         require(not b["last"] or not own_positions(b) or start <= b["last"] <= now,
                 "離線超出成交核對窗口，請到 OKX 核對")
-        rows = c.get(FILLS, begin=str(start), limit="100")
-        for row in rows:
+        rows = []
+        for row in c.fill_rows(begin=str(start)):
+            rows.append(row)
             key = str(row.get("instId")) + "/" + str(row.get("tradeId"))
             known = b["fills"].get(key)
             if not known or any(row.get(k) != known[k] for k in ("ordId", "clOrdId", "side")):
@@ -192,7 +193,13 @@ class Supervisor:
                 self.save()
                 raise Blocked("發現陌生成交，已鎖住此帳戶，請至 OKX 核對")
         recent = parse_fills(rows)
-        expected = {k: f for k, f in b["fills"].items() if int(f["fillTime"]) >= start}
+        # Older trials did not store record timestamps. Only backfill from matching OKX evidence.
+        for k, f in b["fills"].items():
+            if "ts" not in f:
+                require(k in recent and all(recent[k].get(field) == v for field, v in f.items()),
+                        "舊成交缺少入帳時間，無法核對，請至 OKX 檢查")
+                f.update(recent[k])
+        expected = {k: f for k, f in b["fills"].items() if int(f["ts"]) >= start}
         require(recent == expected, "發現陌生成交或明細缺漏，已停止，請到 OKX 核對")
         actual = c.positions_net()
         own = own_positions(b)
