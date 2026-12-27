@@ -8,6 +8,7 @@ type Demo = {
   preview?: {sym:string; qty:string; usdt:string} | null;
   testing: boolean; probe: string[];
   exits: {sym:string; qty:string; reason:string}[];
+  checks: {sym:string; cid:string; oid:string|null; reason:string}[];
   conflict: boolean; pending: boolean; closing: boolean; soft: boolean; hard: boolean;
   strategies: {id:string; name:string; enabled:boolean; pnl:string|null}[];
   rows: {sym:string; legs:string[]; raw:string; rounding:string; target:string; actual:string|null; gap:string|null}[];
@@ -96,9 +97,15 @@ export function DemoTrial() {
           <div><small>帳戶指紋　{data.uid.slice(0,10)}</small><br/>
             <small>最近核對　{data.updated ? time(data.updated) : "尚未確認"}</small></div>
         </div>
-        {data.pending && <p role="alert">{data.closing
-          ? "有委託尚待核對。即使回報為 0 張，原單仍可能成交。只會繼續平其他已核實的合約。"
-          : "原單待核對，部位未知。暫停策略送單。"}</p>}
+        {data.pending && <section role="alert" style={{overflowWrap:"anywhere"}}>
+          <strong>原單待核對，請勿重送</strong>
+          {data.checks.map(order => <p key={order.cid}>
+            <b>{order.sym}</b> · {order.reason}，暫停這個合約的買賣。<br/>
+            客戶委託編號（clOrdId） {order.cid}{order.oid && <><br/>OKX 訂單編號 {order.oid}</>}
+          </p>)}
+          <p>請到 OKX 模擬盤查看上述合約的未成交委託、訂單紀錄及持倉，再按「重新核對」。
+            查不到也會維持待查，回報 0 張仍可能有部位。全平只處理其他已核實的合約。</p>
+        </section>}
         {data.error && <p role="alert">{data.error}</p>}
         {data.soft && <p role="alert">{data.hard ? "已觸發硬日損，禁止重新啟動" : "已觸發軟日損，只允許減倉"}</p>}
         <div className="trial-actions">
@@ -128,7 +135,7 @@ export function DemoTrial() {
             confirm("probe","只試最小一筆",data.preview!.sym+" 買入 "+data.preview!.qty+" 張，約 "+data.preview!.usdt+" USDT。成交後嘗試平倉。")}>確認試單</button>
           <small>　預覽有效 60 秒。逾時請再按「只試最小一筆」。</small>
         </div>}
-        {!!data.probe?.length && (data.testing || (!data.closing && !data.day)) && <div aria-live="polite">
+        {!!data.probe?.length && (data.testing || (!data.pending && !data.closing && !data.day)) && <div aria-live="polite">
           <p><strong>最近一次試單</strong></p>
           <ol>{data.probe.map((step,i) => <li key={i}>{step}</li>)}</ol>
           {data.testing && !running && <p role="alert">試單已中斷。請核對原單，確認後按「全平模擬盤」繼續核對與平倉。</p>}
