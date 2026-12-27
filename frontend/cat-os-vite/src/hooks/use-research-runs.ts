@@ -57,7 +57,7 @@ export function useResearchRuns<Req, Res>(kind: ResearchRunStatus['kind'], label
     setErrorMsg(null);
     try {
       const [ver, cat, all] = await Promise.all([
-        researchApi.getVersion(request.signal), researchApi.getCatalog(request.signal), researchApi.getRuns(request.signal),
+        researchApi.getVersion(request.signal, true), researchApi.getCatalog(request.signal), researchApi.getRuns(request.signal, true),
       ]);
       if (!mounted.current || request.signal.aborted || generation !== snapshotGeneration.current) return;
       setCatalog(cat);
@@ -82,9 +82,9 @@ export function useResearchRuns<Req, Res>(kind: ResearchRunStatus['kind'], label
       const generation = ++snapshotGeneration.current;
       let delay = 600;
       try {
-        // Track the shared slot even if it belongs to another research kind.
+        // Cached idle versions can end polling before the submitted job finishes.
         const [ver, all] = await Promise.all([
-          researchApi.getVersion(request.signal), researchApi.getRuns(request.signal),
+          researchApi.getVersion(request.signal, true), researchApi.getRuns(request.signal, true),
         ]);
         if (request.signal.aborted || !mounted.current) return;
         if (generation === snapshotGeneration.current) applySnapshot(ver, all);

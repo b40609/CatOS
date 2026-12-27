@@ -2,13 +2,13 @@
 param(
     [switch]$NoBrowser,
     [switch]$Rebuild,
-    [ValidateRange(1024, 65535)][int]$Port = 8770,
+    [ValidateRange(1024, 65535)][int]$Port = 8876,
     [ValidateRange(5, 300)][int]$TimeoutSeconds = 40
 )
 
 # One command for the whole app: create the virtual environment, install the pinned
 # requirements, build the React UI when it is missing or stale, then run CatOS on
-# http://127.0.0.1:8770/ in this window (another port: start.bat -Port 8771). Ctrl+C stops it.
+# http://127.0.0.1:8876/ in this window (another port: start.bat -Port 8877). Ctrl+C stops it.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $ui = Join-Path $root 'frontend\cat-os-vite'
@@ -17,10 +17,10 @@ $server = $null
 $script:setupLock = $null
 $script:setupLockOwned = $false
 
-function Get-Json($path, $base = $url) {
+function Get-Json($path) {
     try {
         # Windows PowerShell 5.1 may decode application/json without a charset as Latin-1.
-        $response = Invoke-WebRequest -UseBasicParsing -Uri "$base$path" -TimeoutSec 2
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "$url$path" -TimeoutSec 2
         [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
     } catch { $null }
 }
@@ -135,27 +135,13 @@ function Test-ExistingInstance {
         if (-not $NoBrowser) { Start-Process "$url/" }
         return $true
     }
-    # 2. Fail fast if the requested port is busy with another program (avoids touching .venv or probing 8770).
+    # Cross-port exclusion belongs to the Python service lock. Only probe the requested port.
     if (Test-PortOccupied) {
-        throw "Port $Port is in use by another program. It was not stopped. To use another port: start.bat -Port $(if ($Port -lt 65535) { $Port + 1 } else { 8770 })"
-    }
-    # 3. Only one CatOS may run on this computer, so a custom port also looks at the default port (8770).
-    if ($Port -ne 8770) {
-        $defaultUrl = 'http://127.0.0.1:8770'
-        $defaultRunning = Get-Json '/api/research/version' $defaultUrl
-        if ($defaultRunning -and $defaultRunning.workspace) {
-            if (-not (Test-SameWorkspace $defaultRunning.workspace $root)) {
-                throw "$defaultUrl is serving another CatOS checkout ($($defaultRunning.workspace)). It was not stopped."
-            }
-            Write-Host "CatOS is already running: $defaultUrl/"
-            if ($defaultRunning.restart_required) { Write-Warning 'Its source changed since it started; stop it and run this again to load the update.' }
-            if (-not $NoBrowser) { Start-Process "$defaultUrl/" }
-            return $true
+        $workspace = Get-Json '/api/workspace/version'
+        if ($workspace -and $workspace.contract -eq 'catos.workspace.v1') {
+            throw "$url is already running CatOS. It was not stopped."
         }
-        $defaultWorkspace = Get-Json '/api/workspace/version' $defaultUrl
-        if ($defaultWorkspace -and $defaultWorkspace.contract -eq 'catos.workspace.v1') {
-            throw "$defaultUrl is already running CatOS; only one CatOS may run on this computer. It was not stopped."
-        }
+        throw "Port $Port is in use by another program. It was not stopped. To use another port: start.bat -Port $(if ($Port -lt 65535) { $Port + 1 } else { $Port - 1 })"
     }
     return $false
 }

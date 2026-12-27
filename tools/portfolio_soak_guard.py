@@ -455,7 +455,9 @@ def install_scheduled_task(
     run_cmd=None,
 ) -> dict[str, Any]:
     """Register or update the Windows Scheduled Task; returns an admin upgrade command if S4U lacks privileges."""
-    runner = subprocess.run if run_cmd is None else run_cmd
+    if run_cmd is None:
+        return {"ok": False, "reason": "paper-only"}
+    runner = run_cmd
     resolved_day = (
         _taipei_day(now_utc or datetime.now(UTC))
         if soak_start_day is None
@@ -1039,6 +1041,8 @@ def run_once(
     daemon_autostart: bool = False,
     daemon_autostart_fn=None,
 ) -> dict[str, Any]:
+    if fetch_json is None:
+        raise RuntimeError("paper-only: monitor disabled")
     now = now_utc or datetime.now(UTC)
     now_ms = int(now.timestamp() * 1000)
     state_dir = Path(state_dir)
@@ -1340,6 +1344,11 @@ def _own_failure(state_dir: Path, local_n, remote_n) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    print("paper-only: disabled", file=sys.stderr)
+    return 1
+
+
+def _legacy_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CatOS portfolio demo soak guard & daily attestation verifier")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)

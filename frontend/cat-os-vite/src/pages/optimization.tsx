@@ -10,7 +10,6 @@ Loader2,
 import { AppShell, PageHead, Panel } from "@/components/catos/shell";
 import { V2IconButton, V2Tooltip } from "@/v2/components/V2Tooltip";
 import { QuantLabSubNav } from "@/components/catos/section-subnav";
-import { CorePortfolioBacktestLabPanel } from "@/components/catos/core-portfolio-panels";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -144,7 +143,6 @@ function OptimizationPage() {
         }
       />
 
-      <CorePortfolioBacktestLabPanel mode="optimize" />
 
       <div className="space-y-3">
         {/* 狀態列只在有事時出現（服務需重啟、後端忙碌）；引擎與目標函式已寫在頁首說明，不再常駐一條滿版橫條 */}

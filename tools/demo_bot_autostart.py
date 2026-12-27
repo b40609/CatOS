@@ -38,9 +38,11 @@ Exit code: 0 skipped or started, 2 refused, 1 this tool itself failed (``errors.
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    raise SystemExit("paper-only: disabled")
+
 import argparse
 import json
-import subprocess
 import sys
 import traceback
 from datetime import UTC, datetime
@@ -219,14 +221,7 @@ def describe(decision):
 
 
 def launch():
-    """Ask Task Scheduler to run the Bot's own task; the Bot never becomes a child of this process."""
-    try:
-        done = subprocess.run(["schtasks.exe", "/Run", "/TN", RUN_TASK], capture_output=True, text=True,
-                              errors="replace", timeout=60,  # schtasks answers in the console code page
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "detail": f"{type(exc).__name__}"}
-    return {"ok": done.returncode == 0, "detail": f"schtasks:{done.returncode}"}
+    return {"ok": False, "detail": "paper-only"}
 
 
 def _not_the_real_folders():
@@ -351,6 +346,11 @@ def _own_failure(state_dir, notify, external):
 
 
 def main(argv=None):
+    print("paper-only: disabled", file=sys.stderr)
+    return 1
+
+
+def _legacy_main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT, help="folder holding the run folders")
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
@@ -374,7 +374,3 @@ def main(argv=None):
         json.dump(result, sys.stdout, ensure_ascii=False, indent=1)
         print()
     return 2 if result["action"] == "refuse" else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

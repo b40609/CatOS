@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from catos import (account_lock, local_sim_replay, replay_consistency, research, research_catalog, research_optimization,
-                   research_overfit, strategy_approvals as approvals, strategy_folder, strategy_registry)
+                   strategy_approvals as approvals, strategy_folder, strategy_registry)
 from catos.research_mcp import CHECK_TIMEOUT_SECONDS, ResearchHttpBridge
 from catos.research_service import ResearchError, ResearchService
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401  (isolated Kill-Switch file)
@@ -286,6 +286,76 @@ class ServiceTests(Home):
 
 
 class ApiTests(Home):
+    def test_unreadable_json_values_are_reported_per_folder(self):
+        from fastapi.testclient import TestClient
+        from catos.research_api import create_app
+
+        self.write()
+        for sid, raw in (("bad-number", "9" * 4301), ("bad-name", r'"\ud800"')):
+            path = self.write(sid) / "strategy.json"
+            manifest = json.dumps({**MANIFEST, "strategy_id": sid, "name": "placeholder"})
+            path.write_text(manifest.replace('"placeholder"', raw), encoding="utf-8")
+        # A parser error can itself contain an unpaired surrogate in a key.
+        duplicate = self.write("bad-key") / "strategy.json"
+        duplicate.write_text(r'{"\ud800": 1, "\ud800": 2}', encoding="utf-8")
+        app = create_app(output_dir=self.temp / "research")
+        with TestClient(app, base_url="http://127.0.0.1:18952") as client:
+            headers = {"X-CatOS-Build": client.get("/api/research/version").json()["build_id"]}
+            response = client.get("/api/research/catalog")
+            self.assertEqual(response.status_code, 200)
+            catalog = response.json()
+            self.assertIn(SID, [item["id"] for item in catalog["strategies"]])
+            errors = {item["strategy_id"]: item["error"] for item in catalog["strategy_folder"]["errors"]}
+            self.assertEqual(set(errors), {"bad-number", "bad-name", "bad-key"})
+            self.assertIn("utf-8", errors["bad-name"])
+            self.assertIn(r"duplicate field \ud800", errors["bad-key"])
+            for sid, detail in errors.items():
+                self.assertTrue(detail)
+                check = client.post("/api/research/strategy-checks", json={"strategy_id": sid}, headers=headers)
+                self.assertEqual(check.status_code, 422)
+                self.assertIn(detail, check.json()["detail"])
+
+    def test_bad_manifest_does_not_hide_other_strategies(self):
+        from fastapi.testclient import TestClient
+        from catos.research_api import create_app
+
+        self.write()
+        self.write("bad-window", lookback=["slow"])
+        self.write("bad-rule", constraints=[[["fast"], "<", "slow"]])
+        self.write("bad-op", constraints=[["fast", ["<"], "slow"]])
+        app = create_app(output_dir=self.temp / "research")
+        with TestClient(app, base_url="http://127.0.0.1:18952") as client:
+            reply = client.get("/api/research/catalog")
+            self.assertEqual(reply.status_code, 200)
+            catalog = reply.json()
+            self.assertIn(SID, [item["id"] for item in catalog["strategies"]])
+            errors = {item["strategy_id"] for item in catalog["strategy_folder"]["errors"]}
+            self.assertEqual(errors, {"bad-window", "bad-rule", "bad-op"})
+            headers = {"X-CatOS-Build": client.get("/api/research/version").json()["build_id"]}
+            for sid in errors:
+                reply = client.post("/api/research/strategy-checks", json={"strategy_id": sid}, headers=headers)
+                self.assertEqual(reply.status_code, 422, reply.text)
+
+    def test_worker_exit_releases_research_slot_and_same_service_checks_next_strategy(self):
+        from fastapi.testclient import TestClient
+        from catos.research_api import create_app
+
+        self.write("broken", source=SOURCE + "\nraise SystemExit(1)\n")
+        self.write()
+        app = create_app(output_dir=self.temp / "research")
+        with TestClient(app, base_url="http://127.0.0.1:18952") as client:
+            version = client.get("/api/research/version").json()
+            headers = {"X-CatOS-Build": version["build_id"]}
+            url = "/api/research/strategy-checks"
+            failed = client.post(url, json={"strategy_id": "broken"}, headers=headers)
+            self.assertEqual((failed.status_code, failed.json()["detail"]), (400, "research_worker_failed"))
+            after = client.get("/api/research/version").json()
+            self.assertEqual(after["instance_id"], version["instance_id"])
+            self.assertIsNone(after["active_run_id"])
+            good = client.post(url, json={"strategy_id": SID}, headers=headers)
+            self.assertEqual(good.status_code, 200, good.text)
+            self.assertTrue(good.json()["ok"])
+
     def test_strategy_check_endpoint(self):
         from fastapi.testclient import TestClient
         from catos.research_api import create_app

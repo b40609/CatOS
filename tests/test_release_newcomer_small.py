@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import csv
 import json
 import os
@@ -154,6 +155,8 @@ work_base = Path(sys.argv[3]).resolve()
 sys.path.insert(0, str(repo_dir))
 
 time.sleep = lambda _s: None
+from unittest.mock import patch
+patch("catos_lite.okx_demo_client.check_public_request", return_value=None, create=True).start()
 from catos_lite.api import create_lite_app
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
 

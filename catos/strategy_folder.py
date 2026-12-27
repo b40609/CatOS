@@ -190,7 +190,7 @@ def _manifest(value, strategy_id):
             raise StrategyFolderError(f"strategy.json: {name} needs min < max and min <= default <= max")
         parameters.append((name, low, high))
         defaults[name] = default
-    if value["lookback"] not in defaults:
+    if type(value["lookback"]) is not str or value["lookback"] not in defaults:
         raise StrategyFolderError("strategy.json: lookback must name the parameter holding the strategy's longest window")
     if any(low < 1 for name, low, _ in parameters if name == value["lookback"]):
         raise StrategyFolderError("strategy.json: the lookback parameter's min must be at least 1")
@@ -199,8 +199,9 @@ def _manifest(value, strategy_id):
         raise StrategyFolderError(f'strategy.json: constraints must be a list (at most {MAX_CONSTRAINTS}) such as ["fast", "<", "slow"]')
     checked = []
     for item in constraints:
-        if (type(item) is not list or len(item) != 3 or item[1] not in CONSTRAINT_OPERATORS
-                or item[0] not in defaults or item[2] not in defaults or item[0] == item[2]):
+        if (type(item) is not list or len(item) != 3 or not all(type(part) is str for part in item)
+                or item[1] not in CONSTRAINT_OPERATORS or item[0] not in defaults
+                or item[2] not in defaults or item[0] == item[2]):
             raise StrategyFolderError(f'strategy.json: constraint {item!r} must be ["a", "<" or "<=", "b"] over two parameters')
         checked.append(tuple(item))
     for problem in constraint_problems(tuple(checked), defaults):
@@ -269,6 +270,16 @@ def _clone_folder_strategy(spec: FolderStrategy) -> FolderStrategy:
 
 def load(strategy_id):
     """The folder strategy as it is on disk now; StrategyFolderError explains what is wrong."""
+    try:
+        return _load(strategy_id)
+    except Exception as error:
+        # A bad folder must not break discovery or the HTTP response, even when
+        # the parser's diagnostic itself contains an unpaired surrogate.
+        detail = str(error).encode("utf-8", "backslashreplace").decode("utf-8")
+        raise StrategyFolderError(detail or type(error).__name__) from error
+
+
+def _load(strategy_id):
     if type(strategy_id) is not str or not STRATEGY_ID.fullmatch(strategy_id):
         raise StrategyFolderError("folder name must be 2-48 lowercase letters, digits or -, starting with a letter")
     base = home()
@@ -295,6 +306,9 @@ def load(strategy_id):
     except UnicodeDecodeError:
         raise StrategyFolderError("strategy.json: must be UTF-8") from None
     value = _strict_json(text)
+    # JSON escapes can decode to text that cannot be included in a UTF-8 catalog.
+    # Check before validation and caching, including keys used in diagnostics.
+    json.dumps(value, ensure_ascii=False).encode("utf-8")
     parameters, defaults, constraints = _manifest(value, strategy_id)
     if source is None:
         source = _read(source_path, MAX_SOURCE_BYTES, "strategy.py")

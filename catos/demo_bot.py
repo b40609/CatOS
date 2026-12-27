@@ -1386,6 +1386,8 @@ def _parser():
 
 
 def cli_main(argv):
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     args = _parser().parse_args(argv)
     try:
         profile = strategy_approvals.load_profile(args.profile)

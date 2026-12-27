@@ -14,7 +14,6 @@ Exit code:
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import json
 import os
@@ -341,49 +340,6 @@ def _check_reconcile(base_url: str) -> dict[str, Any]:
     }
 
 
-def _serve_isolated(work_dir: Path, port: int) -> int:
-    """Internal worker: serves an isolated CatOS workspace_api backed by PersistentFakeOkxSender."""
-    import uvicorn
-
-    work_dir = work_dir.resolve()
-    work_dir.mkdir(parents=True, exist_ok=True)
-    from catos.workspace_api import create_app
-    from catos_lite.api import _get_cached_market_store
-
-    synth_data_dir = work_dir / "nonexistent-synth-market"
-    ms = _get_cached_market_store(synth_data_dir)
-    ms.source = "okx_local_archive"
-    ms.source_label = "isolated_e2e_fresh_archive"
-    if ms.common_days:
-        today_mid = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        today_ms = int(today_mid.timestamp() * 1000)
-        shift_ms = today_ms - int(ms.common_days[-1])
-        ms.common_days = [int(d) + shift_ms for d in ms.common_days]
-
-    creds = work_dir / "fake-demo-creds.json"
-    if not creds.exists():
-        creds.write_text(
-            json.dumps({"api_key": "k_e2e_mock", "secret": "s_e2e_mock", "passphrase": "p_e2e_mock"}),
-            encoding="utf-8",
-        )
-    sender = PersistentFakeOkxSender(work_dir / "fake_okx_state.json")
-    app = create_app(
-        output_dir=work_dir / "research",
-        simulation_root=work_dir / "sim",
-        replay_root=work_dir / "replay",
-        demo_bot_root=work_dir / "demo-bot",
-        demo_bot_accounts_dir=work_dir / "main-accounts",
-        portfolio_root=work_dir / "core-portfolio",
-        portfolio_data_dir=synth_data_dir,
-        portfolio_kill_switch_path=work_dir / "kill-switch.jsonl",
-        portfolio_demo_credentials_path=creds,
-        portfolio_demo_sender=sender,
-    )
-
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
-    return 0
-
-
 def _launch_isolated_server(work_dir: Path, port: int) -> subprocess.Popen[Any]:
     env = dict(os.environ)
     env["CATOS_PORTFOLIO_SCHEDULER"] = "0"
@@ -394,7 +350,7 @@ def _launch_isolated_server(work_dir: Path, port: int) -> subprocess.Popen[Any]:
     log_path = work_dir / f"server-{port}.log"
     log_handle = log_path.open("a", encoding="utf-8")
     proc = subprocess.Popen(
-        [sys.executable, "-B", str(Path(__file__).resolve()), "--serve-isolated", str(work_dir), str(port)],
+        [sys.executable, "-B", "-m", "tests.legacy_workspace", str(work_dir), str(port)],
         cwd=str(REPO),
         env=env,
         stdout=log_handle,
@@ -428,7 +384,7 @@ def _stop_proc(proc: subprocess.Popen[Any] | None, *, hard_kill: bool = False) -
 def run_acceptance(
     *,
     notify_live: bool = False,
-    live_demo_url: str | None = "http://127.0.0.1:8770",
+    live_demo_url: str | None = None,
     out_path: Path | None = DEFAULT_OUT,
 ) -> dict[str, Any]:
     started = datetime.now(UTC).isoformat()
@@ -746,25 +702,5 @@ def run_acceptance(
     return report
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CatOS isolated dual-simulator end-to-end acceptance runner")
-    parser.add_argument("--notify-live", action="store_true", help="send one real OmniKeep test alert at step 9")
-    parser.add_argument("--live-demo-url", default="http://127.0.0.1:8770", help="live Demo URL for read-only step 10 parity check")
-    parser.add_argument("--skip-live-demo-check", action="store_true", help="skip read-only step 10 against live :8770")
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="output report JSON path")
-    parser.add_argument("--serve-isolated", nargs=2, metavar=("WORK_DIR", "PORT"), help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-
-    if args.serve_isolated:
-        return _serve_isolated(Path(args.serve_isolated[0]), int(args.serve_isolated[1]))
-
-    live_url = None if args.skip_live_demo_check else args.live_demo_url
-    report = run_acceptance(notify_live=args.notify_live, live_demo_url=live_url, out_path=args.out)
-    if report.get("fatal_error") and not any(not s["passed"] for s in report["steps"]):
-        print(f"[FATAL] {report['fatal_error']}", flush=True)
-    print(f"Summary: {report['steps_passed']}/{report['steps_total']} passed -> {args.out}", flush=True)
-    return 0 if report["passed"] else 2
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit("paper-only: disabled")

@@ -14,13 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from .broker import (
-    BBO,
-    CATOS_ORDER_TAG,
-    AccountSnapshot,
-    OrderResult,
-    assert_mode_authorized,
-)
+from catos.okx_shared import check_public_request
+
+from .broker import BBO, CATOS_ORDER_TAG, AccountSnapshot, OrderResult, assert_mode_authorized
 from .ledger import DAY_MS, MarketSeriesStore
 from .okx_demo_types import (
     _CL_ORD_RE,
@@ -131,6 +127,7 @@ class OkxDemoBroker:
     def _request(
         self, method: str, path: str, params: dict[str, str] | None = None, payload: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        check_public_request(method, path, DemoBrokerError)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoBrokerError(f"端點不在白名單：{method} {path}")
@@ -1050,6 +1047,7 @@ def connect_okx_demo(
     post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
     post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
+    check_public_request("GET", "/api/v5/account/config", DemoBrokerError)
     cred_sets, resolved_path = load_demo_credential_sets(path)
     if len(cred_sets) == 1:
         broker = OkxDemoBroker(

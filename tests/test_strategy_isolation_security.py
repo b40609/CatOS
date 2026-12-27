@@ -1087,7 +1087,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
         )
         self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
         self.assertIn("verify-strategy", proc_help.stdout)
-        self.assertIn("approve-strategy", proc_help.stdout)
+        self.assertNotIn("approve-strategy", proc_help.stdout)
 
         proc_ver = subprocess.run(
             [sys.executable, "-B", "-m", "catos_lite", "verify-strategy", "example-sma-cross"],
@@ -1331,7 +1331,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
         """Round 2 #4 (Medium): CLI, API, and shadow-follow share approval path resolution and print resolved path."""
         import contextlib
         import io
-        from catos_lite import cli as lite_cli
+        from tests import legacy_lite_cli as lite_cli
         from catos_lite.portfolio_runtime import PortfolioRuntime
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1723,7 +1723,7 @@ class StrategyIsolationSecurityTests(unittest.TestCase):
         """Round 3 Minor 1: Relative CATOS_PORTFOLIO_STRATEGY_APPROVALS must resolve relative to project_root."""
         import contextlib
         import io
-        from catos_lite import cli as lite_cli
+        from tests import legacy_lite_cli as lite_cli
         from catos_lite.portfolio_runtime import PortfolioRuntime
 
         with tempfile.TemporaryDirectory() as tmp:

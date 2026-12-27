@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 from catos import demo_bot, demo_bot_liveness, kill_switch, local_sim_r4
 
 try:  # "discover -s tests" imports test modules top-level; "-m unittest tests.x" as a package

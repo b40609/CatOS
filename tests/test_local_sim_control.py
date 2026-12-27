@@ -21,7 +21,7 @@ from catos import worker_host
 from catos.local_sim_control_api import PREFIX
 from catos.supervisor import LocalSupervisor
 from catos.worker_host import WorkerHost
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401  (isolated Kill-Switch file)
 
 BUILD = "a" * 64

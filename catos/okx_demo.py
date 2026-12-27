@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
 
+from catos.okx_shared import check_public_request
+
 from catos.okx_shared import (
     _CRED_LABELS,
     _CRED_LINE_RE,
@@ -167,6 +169,7 @@ def connect(path: Path | None = None, sender: Sender | None = None) -> tuple[Dem
 
     回傳 (client, 說明)；說明只含第幾組與 OKX 上的金鑰名稱，不含金鑰內容。
     """
+    check_public_request("GET", "/api/v5/account/config", DemoError)
     sets = load_credential_sets(path)
     if len(sets) == 1:
         return DemoClient(sets[0], sender), "金鑰檔只有一組"
@@ -264,6 +267,7 @@ class DemoClient:
 
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
                  exp_time_ms: int | None = None) -> list:
+        check_public_request(method, path, DemoError)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoError(f"端點不在白名單：{method} {path}")
@@ -805,6 +809,8 @@ def render_status(report: dict) -> str:
 
 
 def cli_main(argv: list[str]) -> int:
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     import argparse
     import sys
     if argv and argv[0] == "bot":

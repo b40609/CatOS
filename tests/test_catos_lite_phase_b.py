@@ -9,6 +9,7 @@ Kill-Switch file or any Windows Scheduled Task; credentials are the fake strings
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import http.server
 import json
 import os
@@ -421,8 +422,8 @@ class SchedulerModeTests(unittest.TestCase):
             [PY, "-B", "-m", "catos_lite.portfolio_daemon", "install-task", "--print-only"],
             cwd=str(REPO), capture_output=True, text=True, timeout=60, check=False,
         )
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("Register-ScheduledTask", out.stdout)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("paper-only", out.stderr)
 
 
 # ---------------------------------------------------------------- 4. Kill-Switch actor
@@ -744,8 +745,9 @@ class DualProcessE2ETests(unittest.TestCase):
              "--log", str(self.root / "second.log")],
             cwd=str(REPO), env=self.env, capture_output=True, text=True, timeout=120, check=False,
         )
-        self.assertEqual(second.returncode, EXIT_LOCK_BUSY, second.stdout + second.stderr)
-        self.assertIn("scheduler_lock_busy", (self.root / "second.log").read_text(encoding="utf-8"))
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("paper-only", second.stderr)
+        self.assertFalse((self.root / "second.log").exists())
 
         web, base = self._web()
         sched = _wait(lambda: (s := self._sched(base)).get("daemon_alive") and s, 30, "daemon_alive on /instances")
@@ -837,7 +839,7 @@ class DualProcessE2ETests(unittest.TestCase):
         _kill_tree(daemon)
         _wait(lambda: self._sched(base).get("daemon_alive") is False, 20, "daemon_alive False after kill")
         quiet = lambda *_a, **_k: {"ok": True, "detail": "mock"}
-        g = guard.run_once(base_url=base, state_dir=self.root / "guard", attestations_path=self.root / "att.jsonl",
+        g = guard.run_once(fetch_json=lambda url: _get(url)[1], base_url=base, state_dir=self.root / "guard", attestations_path=self.root / "att.jsonl",
                            dev_pause_path=self.root / "dev-pause.lock", allow_autostart=False,
                            local_notify=quiet, remote_notify=quiet)
         gkeys = [f["key"] for f in g["findings"]]
