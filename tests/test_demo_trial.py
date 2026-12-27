@@ -213,10 +213,42 @@ class DemoTests(unittest.TestCase):
             self.cmd()
         self.assertFalse(any(self.ex.pos.values()))
 
+    def test_wrong_id_and_blank_fee_cannot_finalize(self):
+        self.start()
+        f = self.ex.fills[0]
+        order = next(iter(self.ex.orders.values()))
+        order["ordId"] = "111"
+        self.s.run_once()
+        self.assertTrue(self.s.b["pending"])
+        order["ordId"] = f["ordId"]
+        f["fee"] = ""
+        self.restart()
+        self.assertTrue(self.s.b["pending"])
+        self.assertFalse(self.s.view()["fills"])
+        f["fee"] = "0.07"
+        self.s.command("refresh", {})
+        self.assertEqual(self.s.view()["fills"][0]["fee"], "0.07")
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_stop_during_final_check_prevents_post(self):
+        def stop():
+            self.s.halt.set()
+            return self.s.b["uid"]
+        with patch.object(self.ex.client, "identity", side_effect=stop):
+            self.cmd()
+        self.assertFalse(self.ex.orders)
+        self.assertIsNone(self.s.b["pending"])
+
     def test_wire_forces_demo_at_tls_boundary(self):
+        self.start()
+        payload = self.s.b["pending"]["payload"]
         with patch("http.client.HTTPSConnection") as tls:
             tls.return_value.getresponse.return_value.read.return_value = b"{}"
-            DemoWire().send("GET", ORDER, {"X-Simulated-Trading": "0"}, b"")
+            for wrong in (dict(tag="other"), dict(instId="BTC-USDT"), dict(tdMode="isolated")):
+                with self.assertRaises(Blocked):
+                    DemoWire().send("POST", ORDER, {}, json.dumps(dict(payload, **wrong)).encode())
+            tls.assert_not_called()
+            DemoWire().send("POST", ORDER, {"X-Simulated-Trading": "0"}, json.dumps(payload).encode())
             self.assertEqual(tls.call_args.args[:2], ("openapi.okx.com", 443))
             self.assertEqual(tls.return_value.request.call_args.kwargs["headers"], {"x-simulated-trading": "1"})
 
@@ -227,13 +259,15 @@ class DemoTests(unittest.TestCase):
             data = dict(key="dummy", secret="secret-for-test", passphrase="offline")
             self.assertEqual(c.post("/api/demo/connect", json=data).status_code, 403)
             c.headers["origin"] = origin
+            self.assertEqual(c.get("/api/workspace/demo-trial").status_code, 404)
+            for action in ("check", "snapshot", "enable", "stop", "trial", "flatten"):
+                self.assertEqual(c.post("/api/workspace/demo-trial/" + action, json={}).status_code, 404)
             resp = c.post("/api/demo/connect", json=data)
             self.assertTrue(resp.json()["connected"])
             self.assertNotIn("secret-for-test", resp.text)
             c2 = TestClient(workspace_api.create_app(), base_url=origin)
             self.assertFalse(c2.get("/api/demo").json()["connected"])
             self.assertFalse(any(b"secret-for-test" in p.read_bytes() for p in self.root.rglob("*.sqlite3")))
-
 
     def test_foreign_evidence_survives_stale_refresh(self):
         self.start()
@@ -275,7 +309,6 @@ class DemoTests(unittest.TestCase):
         self.restart()
         self.assertIn("基準", self.s.error)
         self.assertEqual(len(self.ex.orders), 1)
-
 
     def test_lag_after_reduction_suspends_then_allows_remaining_exit(self):
         self.start()
