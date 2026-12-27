@@ -1,8 +1,21 @@
 """Offline proof for the combined beta."""
-from decimal import Decimal as D
+import json
+import random
+import tempfile
 import unittest
+from decimal import Decimal as D
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs
 
-from catos.demo_trial import lots, difference
+from fastapi.testclient import TestClient
+
+from catos import workspace_api
+from catos.demo_sync import DAY, FILLS, ORDER, DemoWire, SyncClient
+from catos.demo_trial import IDS, Blocked, Supervisor, difference, lots, own_positions, targets
+from catos.okx_demo import TAG, Credentials
+from catos.trial import Trial
+from catos_lite.strategies import ALL_10_SWAPS
 
 
 class NetTests(unittest.TestCase):
@@ -14,22 +27,6 @@ class NetTests(unittest.TestCase):
         self.assertEqual(difference(-3, 2, 1), -2)
         self.assertEqual(difference(-3, 0, 1, True), 0)
         self.assertEqual(difference(0, -1, 2, True), 1)
-
-
-import json
-import random
-import tempfile
-from pathlib import Path
-from unittest.mock import patch
-from urllib.parse import parse_qs
-
-from fastapi.testclient import TestClient
-from catos import workspace_api
-from catos.demo_sync import DAY, ORDER, FILLS, SyncClient, DemoWire
-from catos.demo_trial import Supervisor, Blocked, IDS, targets, own_positions
-from catos.okx_demo import Credentials, TAG
-from catos.trial import Trial
-from catos_lite.strategies import ALL_10_SWAPS
 
 
 class Exchange:
@@ -277,6 +274,25 @@ class DemoTests(unittest.TestCase):
         self.restart()
         self.assertIn("基準", self.s.error)
         self.assertEqual(len(self.ex.orders), 1)
+
+
+    def test_lag_after_reduction_suspends_then_allows_remaining_exit(self):
+        self.start()
+        self.s.run_once()
+        self.assertEqual(len(self.ex.orders), 2)
+        prior = dict(self.ex.pos)
+        self.cmd("flatten", "全平模擬盤")
+        with patch.object(self.ex.client, "positions_net", return_value=prior):
+            self.s.run_once()
+        self.assertEqual(self.s.b["status"], "stopped")
+        self.assertFalse(self.s.b["foreign"])
+        self.assertEqual(len(self.ex.orders), 3)
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.s.run_once()
+        self.assertEqual(len(self.ex.orders), 4)
+        self.assertFalse(any(self.ex.pos.values()))
+        self.assertFalse(self.s.b["foreign"])
 
 
 class StressTests(unittest.TestCase):

@@ -1,11 +1,11 @@
 """Exchange evidence for the combined beta. No credential discovery, retry or live mode."""
-from decimal import Decimal as D
-from hashlib import sha256
 import json
 import re
+from decimal import Decimal as D
+from hashlib import sha256
 
 from catos.demo_trial import require
-from catos.okx_demo import DemoClient, HttpsSender, TAG, account_issues
+from catos.okx_demo import TAG, DemoClient, HttpsSender, account_issues
 from catos_lite.strategies import ALL_10_SWAPS, DailyBar
 
 ORDER = "/api/v5/trade/order"

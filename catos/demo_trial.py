@@ -1,7 +1,18 @@
 """Single writer for the dedicated, net-mode OKX simulated account."""
-from decimal import Decimal as D, ROUND_DOWN
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from decimal import ROUND_DOWN
+from decimal import Decimal as D
+from threading import Event, Lock
+from uuid import uuid4
 
+from fastapi import HTTPException, Request
+
+from catos.risk import Limits, taipei_day
 from catos_lite.config import DIRECTIONAL_STRATEGY_IDS as IDS
+from catos_lite.config import STRATEGY_LABELS, LitePortfolioConfig
+from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
 
 
 class Blocked(Exception):
@@ -36,15 +47,6 @@ def difference(target, actual, minimum, reduce_only=False):
 def targets(book):
     return {sym: lots([book["legs"][sid].get(sym, "0") for sid in IDS], spec)
             for sym, spec in book["specs"].items()}
-
-
-from datetime import datetime, UTC
-from threading import Lock, Event
-from uuid import uuid4
-
-from catos.risk import Limits, taipei_day
-from catos_lite.config import LitePortfolioConfig, STRATEGY_LABELS
-from catos_lite.risk import compute_virtual_and_net_targets, evaluate_config_and_stress
 
 
 def initial(uid):
@@ -132,7 +134,7 @@ class Supervisor:
         require(self.client.identity() == self.b["uid"], "帳戶 UID 已變更，禁止交易")
 
     def reconcile(self, now):
-        from catos.demo_sync import FILLS, DAY, parse_fills
+        from catos.demo_sync import DAY, FILLS, parse_fills
         c, b = self.client, self.b
         self.check_uid()
         require(not b["foreign"], "曾發現陌生交易，已鎖住此帳戶，請至 OKX 核對")
@@ -141,6 +143,7 @@ class Supervisor:
         if t:
             fills = c.lookup(t, self.save)
             require(not (fills.keys() & b["fills"].keys()) and all(o["id"] != t["id"] for o in b["orders"]))
+            b["prior"] = {k: str(v) for k, v in own_positions(b).items()}
             b["fills"].update(fills)
             b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark")})
             b["pending"] = None
@@ -154,7 +157,7 @@ class Supervisor:
             raise
         # Account-wide, including spot. Reject truncated or contradictory evidence.
         start = now - 3 * DAY + 60_000
-        require(not b["last"] or not own_positions(b) or start <= b["last"],
+        require(not b["last"] or not own_positions(b) or start <= b["last"] <= now,
                 "離線超出成交核對窗口，請到 OKX 核對")
         rows = c.get(FILLS, begin=str(start), limit="100")
         for row in rows:
@@ -168,13 +171,19 @@ class Supervisor:
         expected = {k: f for k, f in b["fills"].items() if int(f["fillTime"]) >= start}
         require(recent == expected, "發現陌生成交或明細缺漏，已停止，請到 OKX 核對")
         actual = c.positions_net()
-        if actual != own_positions(b):
-            # A lagging position query can omit a known leg. Never accept a new or larger one.
-            own = own_positions(b)
-            if any(not own.get(k) or q * own[k] < 0 or abs(q) > abs(own[k]) for k, q in actual.items()):
-                b["foreign"] = True
-                self.save()
+        own = own_positions(b)
+        if actual != own:
+            # During settlement the position endpoint may still show the pre-fill size.
+            # Bound the lag by this ticket only, never trade until the exact net matches.
+            for sym in actual.keys() | own.keys():
+                after = own.get(sym, D(0))
+                before = D(b.get("prior", {}).get(sym, 0)) if "prior" in b else after
+                if not min(before, after) <= actual.get(sym, 0) <= max(before, after):
+                    b["foreign"] = True
+                    self.save()
+                    break
             raise Blocked("部位與自家成交不符，禁止調倉或全平")
+        b.pop("prior", None)
         b["last"] = now
         self.actual = actual
 
@@ -184,6 +193,7 @@ class Supervisor:
         self.equity = str(eq)
         require(a["u_time"] >= max(b["balance_time"], max((int(f["fillTime"]) for f in b["fills"].values()), default=0)),
                 "餘額回報早於成交或前次核對，已停止")
+        require(a["u_time"] > 0, "無法確認餘額更新時間")
         b["balance_time"] = a["u_time"]
         if active:
             basis = b["basis"]
@@ -236,6 +246,7 @@ class Supervisor:
         self.updated = datetime.now(UTC).isoformat()
         self.error = ""
         if not active:
+            self.save()
             return
         if b["closing"]:
             if prices:
@@ -373,11 +384,6 @@ class Supervisor:
                     period=None if not basis or actual is None or self.equity is None else str(D(self.equity) - D(basis["equity"])))
 
 
-import asyncio
-from contextlib import asynccontextmanager
-from fastapi import HTTPException, Request
-
-
 def mount_demo(app, root):
     # No creation of the sync account or loading any credential until explicit connection.
     instance = None
@@ -434,8 +440,8 @@ def mount_demo(app, root):
                 if action != "view":
                     client = None
                     if action == "connect":
-                        from catos.okx_demo import Credentials
                         from catos.demo_sync import SyncClient
+                        from catos.okx_demo import Credentials
                         client = SyncClient(Credentials(body["key"], body["secret"], body["passphrase"]))
                     obj.command(action, body, client)
                 return obj.view()
