@@ -5,6 +5,8 @@ type Demo = {
   status: "new" | "stopped" | "running";
   connected: boolean; version: string; uid: string; error?: string; updated?: string;
   equity?: string; period?: string; basis?: {time:number}; day?:number;
+  preview?: {sym:string; qty:string; usdt:string} | null;
+  testing: boolean; probe: string[];
   pending: boolean; closing: boolean; soft: boolean; hard: boolean;
   strategies: {id:string; name:string; enabled:boolean; pnl:string|null}[];
   rows: {sym:string; legs:string[]; raw:string; rounding:string; target:string; actual:string|null; gap:string|null}[];
@@ -57,10 +59,11 @@ export function DemoTrial() {
       <div className="trial-line">
         <h1>OKX 模擬盤 <span>永續合約 · 單向全倉</span></h1>
         <strong>{error ? "狀態未知" : !data ? "讀取中…" : !data.connected ? "未連線" :
-          running && data.closing ? "正在全平" : !enabled ? "策略已全部停用" :
+          running && data.testing ? "最小一筆核對中" : running && data.closing ? "正在全平" : !enabled ? "策略已全部停用" :
           !running ? "已停止下單 · 可能留倉" : enabled === 3 ? "三策略組合運行中" : enabled + " 個策略運行中"}</strong>
       </div>
-      <small>增倉至少需要 100 USDT 權益。連線前請同步電腦日期和時間。</small>
+      <p><strong>下單門檻 · 帳戶權益至少 100 USDT</strong>（只減倉不受限）</p>
+      <small>達到門檻後，仍須符合合約最低張數、保證金和風控限制。連線前請同步電腦日期和時間。</small>
       <details open={!!data?.soft || !!data?.error}>
         <summary>日損與鎖定後如何重新開始（試用版無解鎖功能）</summary>
         <p>虧損達 5% 只允許減倉，達 10% 禁止重啟，運行中會嘗試全平。停止期間仍檢查日損，但不自動平倉。回升、換日或重啟都不解鎖。</p>
@@ -97,6 +100,8 @@ export function DemoTrial() {
         <div className="trial-actions">
           {!running && <>
             <button disabled={!!busy} onClick={() => load("refresh")}><RefreshCw size={15}/>重新核對</button>
+            {!data.soft && !data.hard && !data.closing && <button disabled={!!busy || data.pending}
+              onClick={() => load("preview", {uid:data.uid, version:data.version})}>只試最小一筆</button>}
             {!data.hard && !data.closing && <button className="primary" disabled={!!busy || !data.updated || data.pending}
               onClick={() => confirm("start","啟動模擬盤","啟用全部三個方向策略，按此帳戶權益計算並送模擬市價單。收租不送單。")}>
               <Play size={15}/>啟動三個方向策略</button>}
@@ -105,6 +110,18 @@ export function DemoTrial() {
           <button disabled={!!busy || (running && data.closing)} onClick={() => confirm("flatten","全平模擬盤",
             "將全部目標歸零，只平已核對的自家部位。任何未知都會中止，請確認剩餘部位。")}>全平模擬盤</button>
         </div>
+        {data.preview && !running && !data.closing && <div>
+          <p><strong>{data.preview.sym} · 買入 {data.preview.qty} 張 · 約 {data.preview.usdt} USDT</strong></p>
+          <p>預覽尚未送單。確認後送出一筆模擬市價單，核實成交後只減倉平掉，不啟動策略。斷線或全部停止可能留倉。</p>
+          <button className="primary" disabled={!!busy || data.soft || data.hard} onClick={() =>
+            confirm("probe","只試最小一筆",data.preview!.sym+" 買入 "+data.preview!.qty+" 張，約 "+data.preview!.usdt+" USDT。成交後嘗試平倉。")}>確認試單</button>
+          <small>　預覽有效 60 秒。逾時請再按「只試最小一筆」。</small>
+        </div>}
+        {!!data.probe?.length && <div aria-live="polite">
+          <p><strong>最近一次試單</strong></p>
+          <ol>{data.probe.map((step,i) => <li key={i}>{step}</li>)}</ol>
+          {data.testing && !running && <p role="alert">試單已中斷。請核對原單，確認後按「全平模擬盤」繼續核對與平倉。</p>}
+        </div>}
         <p><small>首次計算需下載日線。關閉網頁仍會運行，關閉啟動視窗會停止監控，已送單仍可能成交。每張單帶維護者 Builder Code。</small></p>
       </>}
       {busy && <p role="status">處理中，請等待回報…</p>}

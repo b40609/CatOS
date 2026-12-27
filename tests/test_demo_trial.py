@@ -38,12 +38,16 @@ class Exchange:
         self.mark = "100"
         self.orders, self.fills, self.pos = {}, [], {}
         self.fault = ""
+        self.step, self.minimum = "1", "1"
+        self.cancels = []
         self.client = SyncClient(Credentials("dummy", "offline", "fake"), self, sleep=lambda _: None)
 
     def send(self, method, target, headers, body):
         assert headers["x-simulated-trading"] == "1"
         path, _, query = target.partition("?")
         params = {k: v[0] for k, v in parse_qs(query).items()}
+        if method == "POST" and self.fault == "not_received":
+            raise TimeoutError
         if self.fault == "offline":
             raise TimeoutError
         if self.fault == "live":
@@ -67,13 +71,22 @@ class Exchange:
             return [dict(uid=self.uid, mainUid="1", perm="read,trade", posMode="net_mode", acctLv="2")]
         if path.endswith("/balance"):
             return [dict(uTime=str(self.now), details=[dict(ccy="USDT", eq=self.eq, mgnRatio="12")])]
+        if path.endswith("/cancel-order"):
+            order = next(o for o in self.orders.values() if o["ordId"] == p["ordId"])
+            assert order["instId"] == p["instId"]
+            self.cancels.append(p)
+            if self.fault != "cancel_lag":
+                order["state"] = "canceled"
+            return [dict(order, sCode="0")]
+        if path.endswith("orders-pending") and self.fault != "pending":
+            return [o for o in self.orders.values() if o["state"] in ("live", "partially_filled")]
         if path.endswith("orders-pending") or path.endswith("algo-pending"):
             return [{}] if self.fault == "pending" else []
         if path.endswith("/positions"):
             return [dict(instId=s, pos=str(q), posSide="net", mgnMode="cross") for s, q in self.pos.items() if q]
         if path.endswith("/instruments"):
             return [dict(instId=sym, state="live", ctType="linear", settleCcy="USDT", ctValCcy=sym.split("-")[0],
-                         ctVal="0.01", ctMult="1", minSz="1", lotSz="1")]
+                         ctVal="0.01", ctMult="1", minSz=self.minimum, lotSz=self.step)]
         if path.endswith("/mark-price"):
             return [dict(instId=s, ts=str(self.now), markPx=self.mark) for s in ALL_10_SWAPS]
         if path.endswith("/candles"):
@@ -274,13 +287,15 @@ class DemoTests(unittest.TestCase):
         self.ex.fault = "delay"
         self.restart()
         self.cmd("flatten", "全平模擬盤")
-        self.assertTrue(self.s.b["pending"])
-        self.assertEqual(len(self.ex.orders), 1)
+        self.assertTrue(self.s.view()["pending"])
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertFalse(any(self.ex.pos.values()))
+        self.assertTrue(list(self.ex.orders.values())[-1]["reduceOnly"])
 
     def test_review_4_ambiguous_post_never_releases_ticket(self):
         for status, doc in (
             *((200, dict(code="1", data=[dict(sCode=code, ordId="")]))
-              for code in ("50004", "51149", "51603", "50026", "51016", "0", "")),
+              for code in ("50004", "51054", "51149", "51603", "50026", "51016", "0", "")),
             (200, dict(code="51121", data=[])),
             (200, dict(code="51603", data=[])),
             (504, dict(code="50011", data=[])),
@@ -307,6 +322,163 @@ class DemoTests(unittest.TestCase):
                 self.restart()
                 self.assertIsNotNone(self.s.b["pending"])
                 self.assertFalse(self.ex.orders)
+
+    def test_exit_unknown_not_received_isolated_across_restart(self):
+        self.start()
+        self.ex.fault = "not_received"
+        self.s.run_once()
+        sym = self.s.b["pending"]["payload"]["instId"]
+        self.ex.fault = "delay"
+        self.cmd("flatten", "全平模擬盤")
+        self.assertFalse(any(self.ex.pos.values()), self.s.error)
+        self.ex.fault = ""
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertTrue(self.s.view()["pending"])
+        self.assertIn(sym, self.s.error)
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertIsNone(self.s.actual)
+
+    def test_exit_lost_open_and_lost_close_restart(self):
+        self.ex.fault = "lost"
+        self.start()
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.fault = "offline"
+        self.s.run_once()
+        self.ex.fault = ""
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertFalse(self.s.view()["pending"])
+        self.assertEqual(self.s.actual, {})
+
+    def test_exit_partial_requires_cancel_terminal(self):
+        self.ex.fault = "partial"
+        self.start()
+        self.ex.fault = "cancel_lag"
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertEqual(len(self.ex.cancels), 1)
+        self.assertTrue(self.s.view()["pending"])
+        self.ex.fault = ""
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertEqual(self.s.actual, {})
+
+    def test_exit_manual_and_changed_lot_leave_only_unsafe_symbol(self):
+        for manual in (False, True):
+            self.root = self.root / "case"
+            self.root.mkdir()
+            self.ex = Exchange()
+            self.restart()
+            self.start()
+            self.s.run_once()
+            first, second = self.ex.pos
+            original = self.ex.pos[first]
+            if manual:
+                self.ex.pos[first] += 1
+            else:
+                self.ex.step = "2"
+            self.cmd("flatten", "全平模擬盤")
+            self.settle()
+            self.assertIn(first, self.s.error)
+            self.assertEqual(self.ex.pos[first], original+1 if manual else original % 2)
+            self.assertLess(abs(self.ex.pos[second]), 2)
+            self.assertTrue(all(o["reduceOnly"] for o in list(self.ex.orders.values())[2:]))
+
+    def test_exit_rejected_close_continues(self):
+        self.start()
+        self.s.run_once()
+        first, second = self.ex.pos
+        self.ex.fault = "51121"
+        self.cmd("flatten", "全平模擬盤")
+        self.ex.fault = ""
+        self.s.run_once()
+        self.settle()
+        self.assertIn(first, self.s.error)
+        self.assertTrue(self.ex.pos[first])
+        self.assertFalse(self.ex.pos[second])
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertFalse(any(self.ex.pos.values()))
+
+    def test_exit_refreshes_minimum_before_sending(self):
+        self.start()
+        self.ex.minimum = "200"
+        self.cmd("flatten", "全平模擬盤")
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertIn("ADA-USDT-SWAP", self.s.error)
+        self.assertIn("200", self.s.error)
+        self.ex.minimum = "1"
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.s.actual, {})
+
+    def test_exit_cancel_wire_and_halt(self):
+        self.ex.fault = "partial"
+        self.start()
+        self.s.halt.set()
+        self.cmd("flatten", "全平模擬盤")
+        self.assertFalse(self.ex.cancels)
+        with patch("http.client.HTTPSConnection") as tls:
+            for payload in [dict(instId="BTC-USDT", ordId="1"), dict(instId="BTC-USDT-SWAP", ordId="")]:
+                with self.assertRaises(Blocked):
+                    DemoWire().send("POST", "/api/v5/trade/cancel-order", {}, json.dumps(payload).encode())
+            tls.assert_not_called()
+
+    def test_probe_one_minimum_roundtrip_and_strategies_stay_off(self):
+        self.ex.step, self.ex.minimum = "2", "3"
+        self.cmd("preview", "")
+        self.assertFalse(self.ex.orders)
+        view = self.s.view()
+        self.assertEqual(view["preview"], dict(sym="BTC-USDT-SWAP", qty="4", usdt="4.00"))
+        self.cmd("probe", "只試最小一筆")
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertTrue(self.s.b["closing"])
+        with self.assertRaises(Blocked):
+            self.s.command("probe", dict(view, confirm="只試最小一筆"))
+        self.settle()
+        orders = list(self.ex.orders.values())
+        self.assertEqual([(o["side"],o["sz"],o["reduceOnly"]) for o in orders],
+                         [("buy","4",False),("sell","4",True)])
+        self.assertEqual({o["instId"] for o in orders}, {"BTC-USDT-SWAP"})
+        self.assertEqual(self.s.b["status"], "stopped")
+        self.assertFalse(any(self.s.b["legs"].values()))
+        self.assertIn("對帳完成", self.s.view()["probe"][-1])
+        self.restart()
+        self.cmd()
+        self.assertEqual(len(self.ex.orders), 3, self.s.error)
+
+    def test_probe_needs_preview_current_spec_flat_and_risk(self):
+        with self.assertRaises(Blocked):
+            self.cmd("probe", "只試最小一筆")
+        self.cmd("preview", "")
+        self.ex.minimum = "2"
+        with self.assertRaises(Blocked):
+            self.cmd("probe", "只試最小一筆")
+        self.ex.eq = "99"
+        with self.assertRaises(Blocked):
+            self.cmd("preview", "")
+        self.ex.eq = "10000"
+        self.ex.pos["ADA-USDT-SWAP"] = 1
+        with self.assertRaises(Blocked):
+            self.cmd("preview", "")
+        self.assertFalse(self.ex.orders)
+
+    def test_probe_lost_result_restart_no_second_open(self):
+        self.cmd("preview", "")
+        self.ex.fault = "lost"
+        self.cmd("probe", "只試最小一筆")
+        self.ex.fault = "delay"
+        self.restart()
+        self.assertTrue(self.s.view()["pending"])
+        self.assertEqual(len(self.ex.orders), 1)
+        self.ex.fault = ""
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(len(self.ex.orders), 2)
+        self.assertEqual(self.s.actual, {})
 
     def test_review_5_both_queries_paginate(self):
         for count in (99, 100, 101):
@@ -620,7 +792,7 @@ class StressTests(unittest.TestCase):
             source.now += DAY
         faults = ["delay", "duplicate", "lost", "partial", "shrink", "offline", "restart", "missing", ""]
         counts = dict.fromkeys(faults, 0)
-        for seed in range(32):
+        for seed in range(128):
             rng = random.Random(seed)
             engine, ex = memory(), Exchange()
             ex.client.market = markets.__getitem__

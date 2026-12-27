@@ -97,6 +97,18 @@ try {
   await page.getByRole("link",{name:"OKX 模擬盤"}).click();
   for (const key of ["API Key","Secret Key","Passphrase"]) await page.getByLabel(key,{exact:true}).fill("dummy");
   await button("連線檢查").click();
+  await button("只試最小一筆").click();
+  await page.getByText(/BTC-USDT-SWAP · 買入 1 張 · 約 1.00 USDT/).waitFor();
+  assert.equal(await page.locator("table").last().locator("tbody tr").count(),0);
+  page.once("dialog", d => d.accept("只試最小一筆"));
+  await button("確認試單").click();
+  await page.getByText("開倉已送出",{exact:true}).waitFor();
+  await page.getByText("開倉已成交 1 張",{exact:true}).waitFor();
+  await page.getByText("平倉已送出，只減倉",{exact:true}).waitFor();
+  await page.getByText("對帳完成，未結委託與部位均為零",{exact:true}).waitFor();
+  assert.equal(await page.locator("table").last().locator("tbody tr").count(),2);
+  assert.equal(await button("停用此策略").count(),0);
+  console.log("PASS 預覽不送單，確認後 BTC 一開一平、對帳，未啟動策略");
   page.once("dialog", d => d.accept("啟動模擬盤"));
   await button("啟動三個方向策略").click();
   await page.getByText("三策略組合運行中").waitFor();

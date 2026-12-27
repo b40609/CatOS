@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN
+from decimal import ROUND_CEILING, ROUND_DOWN
 from decimal import Decimal as D
 from threading import Event, Lock
 from time import monotonic, monotonic_ns
@@ -129,6 +129,7 @@ class Supervisor:
         self.engine = engine
         self.gate, self.halt = Lock(), Event()
         self.client = self.actual = self.equity = self.updated = None
+        self.preview = None
         self.prices = {}
         self.error = ""
         self.failed = False
@@ -174,6 +175,9 @@ class Supervisor:
             b["fills"].update(fills)
             b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark")})
             b["pending"] = None
+            if b.get("testing"):
+                leg = "平倉" if t["payload"]["reduceOnly"] else "開倉"
+                b["probe"].append(f"{leg}已成交 {t['cum']} 張" if fills else f"{leg}零成交")
             self.save()
             require(fills or (can_cancel and not t["payload"]["reduceOnly"]), "委託零成交，已停止，請核對後再決定是否啟動")
         try:
@@ -300,13 +304,53 @@ class Supervisor:
         self.save()
         self.trade(eq, ratio)
 
-    def trade(self, eq, ratio):
+    def minimum_trial(self, send):
+        from catos.demo_sync import DAY
+        b, c = self.b, self.client
+        sym = "BTC-USDT-SWAP"
+        require(b["status"] == "stopped" and not b["closing"] and not b["pending"]
+                and not any(b["legs"].values()), "請先停止並全平，再試最小一筆")
+        approved, self.preview = self.preview, None
+        require(not send or approved, "請先預覽最小一筆")
+        self.actual = self.updated = None
+        spec = c.spec(sym)
+        value, step, minimum = map(D, spec)
+        qty = (minimum / step).to_integral_value(rounding=ROUND_CEILING) * step
+        self.reconcile(c.server_time_ms())
+        require(not self.actual, "請先確認帳戶空倉")
+        prices = c.quotes([sym], c.server_time_ms())
+        now = c.server_time_ms()
+        eq, ratio = self.observe(now, send)
+        require(not b["hard"] and not b["soft"] and eq >= 100, "需無日損鎖且權益至少 100 USDT")
+        require(allowed(dict(b, specs={sym: spec}), {}, sym, qty, prices, eq, ratio),
+                "最小一筆超過目前帳戶的風控上限")
+        estimate = qty * value * prices[sym]
+        b["version"] = uuid4().hex
+        if not send:
+            self.preview = (spec, estimate, now, dict(sym=sym, qty=str(qty), usdt=f"{estimate:.2f}"))
+            self.save()
+            return
+        require(spec == approved[0] and 0 <= now - approved[2] <= 60_000 and
+                abs(estimate - approved[1]) <= approved[1] / 100, "規格、時間或價格已變更，請重新預覽")
+        self.prices = prices
+        self.error = ""
+        # Persist exit-only mode before submitting. Neither recovery nor a tick may open a second leg.
+        b.update(status="running", closing=True, testing=True, probe=[f"{sym} 買入 {qty} 張"],
+                 prior_specs=b["specs"], specs={sym: spec})
+        self.save()
+        try:
+            self.trade(eq, ratio, trial=(sym, qty, now // DAY))
+        except Exception as exc:
+            self.error = safe_error(exc)
+            self.stop()
+
+    def trade(self, eq, ratio, trial=None):
         from catos.demo_sync import DAY
         from catos.okx_demo import TAG, NotSubmitted, OkxApiError
         c, b = self.client, self.b
         require(b["status"] == "running" and not b["pending"] and self.actual == own_positions(b))
-        plans = []
-        for sym, (_, target) in targets(b).items():
+        plans = [(True, trial[0], trial[1])] if trial else []
+        for sym, (_, target) in ({} if trial else targets(b)).items():
             actual = self.actual.get(sym, D(0))
             delta = difference(target, actual, D(b["specs"][sym][2]), b["soft"] or b["closing"])
             if delta:
@@ -315,7 +359,7 @@ class Supervisor:
             if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
-            if b["closing"]:
+            if b["closing"] and not trial:
                 face, step, minimum = map(D, c.spec(sym))
                 require(face == D(b["specs"][sym][0]), f"{sym} 合約面額變更，請核對")
                 position = c.positions_net().get(sym, D(0))
@@ -326,12 +370,13 @@ class Supervisor:
             # Cap the order at both UTC signal expiry and the Taipei risk-period boundary.
             # Measure elapsed time from BEFORE the server clock query, including throttle waits.
             deadline = None
-            if not b["closing"]:
+            if trial or not b["closing"]:
+                signal_day = trial[2] if trial else b["day"]
                 started = monotonic_ns()
                 now = c.server_time_ms()
                 risk_end = (taipei_day(b["basis"]["time"]) + 1) * DAY - TAIPEI_OFFSET_MS
-                deadline = min((b["day"] + 1) * DAY, risk_end) - 1
-                if now // DAY != b["day"] or taipei_day(now) != taipei_day(b["basis"]["time"]):
+                deadline = min((signal_day + 1) * DAY, risk_end) - 1
+                if now // DAY != signal_day or taipei_day(now) != taipei_day(b["basis"]["time"]):
                     return
 
             def still_valid():
@@ -348,12 +393,16 @@ class Supervisor:
             self.actual = self.updated = None
             try:
                 c.post(t, before_send=still_valid, deadline=deadline)
+                if b.get("testing"):
+                    b["probe"].append("開倉已送出" if opening else "平倉已送出，只減倉")
             except NotSubmitted:
                 b["pending"] = None
                 self.save()
                 return
             except OkxApiError as exc:
                 if exc.rejected:
+                    if b.get("testing"):
+                        b["probe"].append("委託遭拒 " + exc.code)
                     b.setdefault("rejections", []).append(dict(payload=p, code=exc.code))
                     b["pending"] = None
                     self.save()
@@ -363,6 +412,9 @@ class Supervisor:
             return
         if b["closing"]:
             require(not self.actual, "仍有無法平掉的部位，請至 OKX 核對")
+            if b.get("testing"):
+                b["probe"].append("對帳完成，未結委託與部位均為零")
+                b.update(testing=False, specs=b["prior_specs"])
             b.update(closing=False, day=None)
             self.stop()
 
@@ -379,12 +431,14 @@ class Supervisor:
     def command(self, action, body, client=None):
         b = self.b
         if action == "stop":
+            self.preview = None
             require(b["status"] != "new")
             self.stop()
             # Only the stop command can acknowledge its interrupt, after durable stop.
             self.halt.clear()
             return
         if action == "connect":
+            self.preview = None
             require(b["status"] != "running", "請先停止")
             self.client = self.actual = self.equity = self.updated = None
             try:
@@ -412,6 +466,15 @@ class Supervisor:
             return
         require(body.get("version") == b["version"] and body.get("uid") == b["uid"],
                 "帳戶或停止狀態已變更，請重新整理")
+        if action in ("preview", "probe"):
+            require(action == "preview" or body.get("confirm") == "只試最小一筆")
+            try:
+                self.minimum_trial(action == "probe")
+            except Exception as exc:
+                self.actual = self.updated = None
+                raise Blocked(safe_error(exc)) from None
+            return
+        self.preview = None
         if action == "disable":
             sid = body.get("strategy")
             require(b["status"] == "running" and not b["closing"] and sid in IDS and
@@ -460,7 +523,8 @@ class Supervisor:
         basis = b["basis"]
         return dict(status=b["status"], uid=b["uid"], version=b["version"], connected=self.client is not None,
                     error=self.error, updated=self.updated, equity=self.equity if actual is not None else None,
-                    pending=bool(b["pending"]), closing=b["closing"], soft=b["soft"], hard=b["hard"],
+                    preview=self.preview[3] if self.preview else None, probe=b.get("probe", []),
+                    testing=b.get("testing", False), pending=bool(b["pending"]), closing=b["closing"], soft=b["soft"], hard=b["hard"],
                     strategies=strategies, rows=rows, fills=fills[::-1], basis=basis, day=b["day"],
                     period=None if not basis or actual is None or self.equity is None else str(D(self.equity) - D(basis["equity"])))
 
