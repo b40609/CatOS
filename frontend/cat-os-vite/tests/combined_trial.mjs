@@ -14,7 +14,16 @@ from unittest.mock import patch
 import uvicorn
 from catos import workspace_api
 from tests.test_demo_trial import Exchange
-ex = Exchange()
+class MixedAccount(Exchange):
+    isolated = False
+
+    def route(self, path, params, p):
+        rows = super().route(path, params, p)
+        if self.isolated and path.endswith("/positions"):
+            rows.append(dict(instId="XRP-USDT-SWAP", pos="9", posSide="net", mgnMode="isolated"))
+        return rows
+
+ex = MixedAccount()
 with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
     "catos.demo_sync.SyncClient", return_value=ex.client
 ), patch("http.client.HTTPSConnection", side_effect=AssertionError):
@@ -26,6 +35,9 @@ with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
         for line in sys.stdin:
             if line.strip() == "foreign":
                 ex.pos["ADA-USDT-SWAP"] += 1
+            if line.strip() == "isolated":
+                ex.isolated = True
+                print("isolated", flush=True)
         server.should_exit = True
     threading.Thread(target=control, daemon=True).start()
     print(sock.getsockname()[1], flush=True)
@@ -34,7 +46,8 @@ with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
 const exit = once(fixture,"exit");
 let browser;
 try {
-  const [port] = await once(createInterface({input:fixture.stdout}), "line");
+  const control = createInterface({input:fixture.stdout});
+  const [port] = await once(control, "line");
   const origin = "http://127.0.0.1:" + Number(port);
   browser = await loadPlaywright().chromium.launch();
   const page = await browser.newPage();
@@ -139,6 +152,9 @@ try {
   await page.getByRole("alert").filter({hasText:"部位與自家成交不符"}).waitFor();
   assert.equal(await page.locator("td b").filter({hasText:"未知"}).count(),10);
   assert.ok(!(await page.locator("body").innerText()).includes("已確認空倉"));
+  const ready = once(control,"line");
+  fixture.stdin.write("isolated\n");
+  assert.deepEqual(await ready,["isolated"]);
   page.once("dialog", d => d.accept("全平模擬盤"));
   await button("全平模擬盤").click();
   await page.getByText("全平未完成",{exact:true}).waitFor();
@@ -147,6 +163,9 @@ try {
   const avax = results.getByRole("listitem").filter({hasText:"AVAX-USDT-SWAP"});
   assert.match(await ada.innerText(),/184 張.*不符/s);
   assert.match(await avax.innerText(),/0 張.*已核實空倉/s);
+  const xrp = results.getByRole("listitem").filter({hasText:"XRP-USDT-SWAP"});
+  assert.match(await xrp.innerText(),/9 張.*逐倉.*保留/s);
+  console.log("PASS XRP 逐倉 9 張逐約顯示，其他已核實合約照平");
   assert.equal(await page.getByText("全平完成",{exact:true}).count(),0);
   await page.reload();
   await page.getByText("全平未完成",{exact:true}).waitFor();
