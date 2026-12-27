@@ -277,13 +277,13 @@ def mount_workspace(app, *, evidence_root=None, ui_dist=None):
     return app
 
 
-def create_app():
+def create_app(*, data_root=None):
     from catos.trial import Trial, mount_paper
     from catos.research_api import create_app as research_app
     from catos.live_intel import mount_live_intel
     from catos.pro_analytics import mount_pro_analytics
 
-    trial = Trial(ROOT / "trial-v1")
+    trial = Trial((ROOT if data_root is None else Path(data_root)) / "trial-v1")
     app = mount_workspace(research_app(output_dir=trial.root / "research"), evidence_root=trial.root / "empty")
     mount_live_intel(app, data_root=trial.root / "market")
     mount_pro_analytics(app, data_root=trial.root / "market")
