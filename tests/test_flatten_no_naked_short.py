@@ -134,9 +134,12 @@ class _FaultySender(FakeOkxDemoSender):
 
     swap_buy = "ok"
     cancel_dead = False
+    hide_positions = False
 
     def send(self, method, target, headers, body):
         path = target.split("?", 1)[0]
+        if self.hide_positions and path == "/api/v5/account/positions":
+            return 200, b'{"code":"0","data":[]}'
         payload = json.loads(body.decode("utf-8")) if body else {}
         is_buyback = (
             method == "POST" and path == "/api/v5/trade/order"
@@ -185,6 +188,18 @@ class DemoFlattenTests(unittest.TestCase):
 
     def _last_events(self) -> list[dict]:
         return self.store.get_history(limit=10)["events"]
+
+    def test_empty_positions_cannot_erase_ledger_or_release_spot_hedge(self):
+        self._open_carry()
+        self.sender.hide_positions = True
+        result = odb.flatten_demo_account(self.broker, self.store)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(self._book(), (D(2000), D(-2000)))
+        self.assertEqual(D(result["remaining_positions"][SWAP]), D(-2000))
+        self.assertFalse(any("已完成本組合引擎" in e["title"] for e in self._last_events()))
+        self.sender.hide_positions = False
+        self.assertTrue(odb.flatten_demo_account(self.broker, self.store)["ok"])
+        self.assertEqual(self._book(), (ZERO, ZERO))
 
     def test_rejected_buyback_keeps_spot_and_reports_failure_then_recovers(self):
         self._open_carry()

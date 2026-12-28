@@ -18,7 +18,7 @@ from .tail_guard import (
     live_check_tail_restrictions,
 )
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
-from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
+from .okx_demo_reconcile import flatten_outstanding, preflight_demo_account, reconcile_unresolved_demo_orders
 from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
     ACCOUNTING_CTX,
@@ -1019,6 +1019,13 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
     for sym in syms:
         cur_q = snap.positions_qty.get(sym, ZERO)
         own_q = owned.get(sym, ZERO)
+        if sym.endswith("-SWAP") and own_q < ZERO:
+            # A partial or missing position report is not evidence of a buyback.
+            # Keep the unseen part hedged in addition to unresolved sells and
+            # the visible amount that the close below fails to fill.
+            with localcontext(ACCOUNTING_CTX):
+                unseen = max(ZERO, min(cur_q, ZERO) - own_q)
+                open_short[sym] = open_short.get(sym, ZERO) + unseen
         if cur_q == ZERO:
             continue
         same_sign = (cur_q > ZERO and own_q > ZERO) or (cur_q < ZERO and own_q < ZERO)
@@ -1067,9 +1074,7 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
 
     snap_after = broker.get_snapshot()
-    owned_after = store.get_owned_positions_qty()
-    rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if snap_after.positions_qty.get(k, ZERO) != ZERO}
-    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved})
+    rem_owned, stuck = flatten_outstanding(store, snap_after, owned, report)
     halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
     detail = {"reason": reason, "remaining_owned": rem_owned, **report}
     if not stuck:

@@ -1047,7 +1047,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
           <>
             {held.length === 0 ? (
               <div className="p-6 text-center text-t2 text-muted-foreground">
-                OKX 模擬盤目前無持倉
+                {pfData?.account ? "帳戶快照未列出持倉，請另核對委託與成交" : "尚未取得帳戶快照"}
               </div>
             ) : (
               held.map((row) => {

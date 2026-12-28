@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -183,6 +184,12 @@ class DemoCredentials:
 
     def __repr__(self) -> str:
         return "DemoCredentials(<redacted>)"
+
+    def reject_echo(self, data: dict[str, Any]) -> None:
+        """Refuse credential echoes in decoded JSON, including escaped strings and keys."""
+        encoded = json.dumps(data, ensure_ascii=False)
+        if any(json.dumps(v)[1:-1] in encoded for v in (self.api_key, self.secret, self.passphrase)):
+            raise DemoBrokerError("OKX Demo 回應含敏感資料，已阻擋。請核對委託狀態。")
 
 
 @dataclass(frozen=True)

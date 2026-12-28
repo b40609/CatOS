@@ -53,6 +53,7 @@ from .health_monitor import (
 )
 from .broker import make_cl_ord_id
 from .ledger import LitePaperEngine, MarketSeriesStore
+from .demo_session import DemoSession
 from .okx_demo_broker import (
     DEFAULT_POST_ONLY_ROUNDS,
     DEFAULT_POST_ONLY_WAIT_S,
@@ -179,6 +180,7 @@ class PortfolioRuntime:
         kill_switch_path: Path | None = None,
         approvals_path: Path | None = None,
         demo_credentials_path: Path | None = None,
+        demo_session: DemoSession | None = None,
         main_bot_accounts_dir: Path | None = None,
         demo_sender: HttpSender | None = None,
         lazy: bool = False,
@@ -191,6 +193,7 @@ class PortfolioRuntime:
         self._ks_explicit = kill_switch_path
         self._approvals_explicit = approvals_path
         self.demo_credentials_path = demo_credentials_path
+        self.demo_session = demo_session
         self.main_bot_accounts_dir = main_bot_accounts_dir
         self.demo_sender = demo_sender
         self.lazy = lazy
@@ -255,8 +258,12 @@ class PortfolioRuntime:
         cfg = self.config()
         # P1-1 (2026-12-07): segmented post-only BBO follow, default 3 rounds x 15 s (env-tunable); the
         # in-memory test sender keeps 0 s waits.
-        return connect_okx_demo(
+        session = self.demo_session
+        if session is None and self.demo_store.kv_get(DemoSession.BINDING) is not None:
+            raise DemoBrokerError("此帳本已綁定 V2 記憶體連線，禁止改用檔案金鑰。")
+        broker, info = connect_okx_demo(
             path=self.demo_credentials_path,
+            **({"credentials": session.require_credentials()} if session is not None else {}),
             td_mode=cfg.td_mode,
             contract_leverage=cfg.contract_leverage,
             sender=self.demo_sender,
@@ -265,6 +272,9 @@ class PortfolioRuntime:
             ),
             post_only_rounds=int(env_float("CATOS_PORTFOLIO_POST_ONLY_ROUNDS", DEFAULT_POST_ONLY_ROUNDS)),
         )
+        if session is not None:
+            session.verify(info["account_config"])
+        return broker, info
 
     def latest_market_snap(self, broker: Any) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
@@ -554,6 +564,7 @@ class PortfolioRuntime:
             ),
             ensure_hard_kill_switch=self.ensure_hard_kill_switch,
             check_tail_guard=self.check_tail_guard,
+            connection_ready=(lambda: self.demo_session.ready) if self.demo_session is not None else None,
         )
 
     def _raise_if_kill_switch(self) -> None:

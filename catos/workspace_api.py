@@ -307,6 +307,12 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     mount_replay(app, root=replay_root)
     # OKX Demo Bot runs + localhost UI approval/preflight/launch/stop controls (user authorised 2026-12-02).
     from catos.demo_bot_view import mount_demo_bot
+    memory_demo = portfolio_demo_credentials_path is None
+    if memory_demo and demo_bot_client_factory is None:
+        def _no_shared_bot():
+            from catos.okx_demo import DemoError
+            raise DemoError("本次連線只供四策略組合使用，不讀取單幣 Bot 金鑰。")
+        demo_bot_client_factory = _no_shared_bot
     mount_demo_bot(
         app,
         root=demo_bot_root or ROOT / "outputs" / "okx-demo-bot",
@@ -329,14 +335,6 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
     if resolved_portfolio_ks is None and is_isolated and not os.environ.get("CATOS_KILL_SWITCH"):
         resolved_portfolio_ks = Path(resolved_portfolio_root) / "kill-switch.jsonl"
 
-    resolved_portfolio_creds = portfolio_demo_credentials_path
-    if (
-        resolved_portfolio_creds is None
-        and is_isolated
-        and not os.environ.get("CATOS_PORTFOLIO_DEMO_CREDENTIALS")
-    ):
-        resolved_portfolio_creds = Path(resolved_portfolio_root) / "isolated-no-demo-creds.json"
-
     resolved_main_accounts = demo_bot_accounts_dir
     if resolved_main_accounts is None and is_isolated and not os.environ.get("CATOS_OKX_DEMO_ACCOUNTS"):
         resolved_main_accounts = Path(resolved_portfolio_root) / "isolated-main-accounts"
@@ -348,7 +346,8 @@ def create_app(*, output_dir=None, evidence_root=None, simulation_root=None, ui_
         work_dir=Path(resolved_portfolio_root),
         dist_dir=Path(ui_dist) if ui_dist is not None else UI_DIST,
         external_kill_switch_path=Path(resolved_portfolio_ks) if resolved_portfolio_ks is not None else None,
-        demo_credentials_path=Path(resolved_portfolio_creds) if resolved_portfolio_creds is not None else None,
+        demo_credentials_path=Path(portfolio_demo_credentials_path) if not memory_demo else None,
+        memory_demo=memory_demo,
         main_bot_accounts_dir=Path(resolved_main_accounts) if resolved_main_accounts is not None else None,
         demo_sender=portfolio_demo_sender,
         prefixes=("/api/portfolio", "/api/lite"),
@@ -441,7 +440,9 @@ def main(argv=None):
         description="CatOS localhost app (UI, research and local-sim) on 127.0.0.1")
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT,
                         help=f"port on 127.0.0.1, 1024-65535 (default {DEFAULT_PORT})")
-    port = parser.parse_args(argv).port
+    parser.add_argument("--legacy-demo-file", type=Path, help="Existing installation only: explicit portfolio Demo key file")
+    args = parser.parse_args(argv)
+    port = args.port
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -472,7 +473,8 @@ def main(argv=None):
         if not (UI_DIST / "index.html").is_file():
             print("UI is not built yet: run start.bat, or `npm ci && npm run build` "
                   "in frontend/cat-os-vite.")
-        uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port)).run(
+        app = create_app(portfolio_demo_credentials_path=args.legacy_demo_file) if args.legacy_demo_file else create_app()
+        uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port)).run(
             sockets=[listener])
     finally:
         listener.close()

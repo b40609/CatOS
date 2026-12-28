@@ -563,6 +563,10 @@ export interface PortfolioFlattenResult {
   ok: boolean;
   halt_reason?: string | null;
   remaining_positions?: Record<string, string>;
+  unverified_positions?: Record<string, string>;
+  unconfirmed_cancels?: string[];
+  skipped_foreign_positions?: Record<string, string>;
+  skipped_foreign_orders?: string[];
   hedge_spot_held?: Record<string, string>;
   unresolved_orders?: string[];
 }

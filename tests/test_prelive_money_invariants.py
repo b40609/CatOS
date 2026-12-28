@@ -462,7 +462,8 @@ class EmergencyFlattenInvariantTests(unittest.TestCase):
                     self.assertEqual(sent.get(iid, ZERO), close, "送出的量 = 本引擎歸屬且交易所真的有的量")
                     self.assertEqual(_held(sender, specs, iid), act - toward_zero, "外部部位原封不動、不會平過頭")
                     self.assertEqual(owned_after.get(iid, ZERO), own - toward_zero, "歸屬帳同步扣掉平掉的量")
-                stuck = stuck or (own - toward_zero != ZERO and act - toward_zero != ZERO)
+                # 帳本殘量或同商品仍有未核實的交易所部位，都不能回報完成。
+                stuck = stuck or own - toward_zero != ZERO or (own != ZERO and act - toward_zero != ZERO)
             self.assertEqual(res["ok"], not stuck)
             status = shared_ks.status(ks)
             self.assertTrue(status["engaged"], "全平時共用總開關必須拉起")
@@ -773,7 +774,12 @@ class CarrySpotFeeDefectTests(unittest.TestCase):
         self.assertEqual(self.sender.spot_balances["BTC"], D("0.4995"), "假交易所：手續費 0.1% 從幣裡扣")
         self.assertEqual(self._audit()["blockers"], [], "持有期間稽核不會報（差距在容許範圍內）")
         flat = odb.flatten_demo_account(self.broker, self.store)
-        self.assertTrue(flat["ok"], flat)
+        # 幣計手續費缺陷仍在時，不能讓交易所回空掩蓋帳本殘量。
+        if self.store.get_owned_positions_qty():
+            self.assertFalse(flat["ok"], flat)
+            self.assertEqual(D(flat["remaining_positions"]["BTC-USDT"]), D("0.0005"))
+        else:
+            self.assertTrue(flat["ok"], flat)
         self.assertEqual(self.sender.spot_balances["BTC"], ZERO, "交易所端已經全部賣光")
 
     def _audit(self) -> dict:

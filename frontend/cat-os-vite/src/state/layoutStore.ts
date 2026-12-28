@@ -443,6 +443,14 @@ function sanitizeAndPruneTree(root: LayoutNode | null): LayoutNode | null {
   }
 }
 
+// loadInitial 會寫回整理後的樹。先記下是否已有排列，以免缺少 V2 首次旗標時覆蓋它。
+export const hadSavedLayout = (() => {
+  try {
+    return localStorage.getItem(STORAGE_KEY_TREE) !== null || !!localStorage.getItem(STORAGE_KEY_CURRENT);
+  } catch {
+    return false;
+  }
+})();
 const init = loadInitial();
 
 export const useLayoutStore = create<LayoutState>((set, get) => ({

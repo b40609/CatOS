@@ -49,7 +49,7 @@ export function StopDialog({
       invalidateInstancesCache();
       const fb = instanceActionFeedback(
         res,
-        mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止並平掉這個策略的部位",
+        mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止，請重新核對部位與委託",
         `已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
       );
       if (fb.kind === "warning") toast.warning(fb.text);
@@ -64,9 +64,9 @@ export function StopDialog({
     }
   };
   const options: Array<{ id: StopMode; title: string; body: string }> = keepHeld
-    ? [{ id: "flatten", title: "平掉留著的部位", body: "用市價平掉這個策略留下的份額，其他策略不受影響。" }]
+    ? [{ id: "flatten", title: "平掉留著的部位", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" }]
     : [
-        { id: "flatten", title: "停止並平倉", body: "只平這個策略自己的份額（市價），其他策略不受影響。" },
+        { id: "flatten", title: "停止並平倉", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" },
         { id: "keep", title: "只停止，部位留著", body: "不再調倉，部位先留著；之後可以在這裡一鍵平掉。" },
       ];
   return (
@@ -117,7 +117,7 @@ export function StopDialog({
             onClick={submit}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-bad px-3.5 text-t2 font-semibold text-white hover:bg-bad/90 disabled:opacity-60 transition-colors"
           >
-            {busy && <Loader2 className="size-3.5 animate-spin" />} 確認停止
+            {busy && <Loader2 className="size-3.5 animate-spin" />} {keepHeld ? "確認平倉" : "確認停止"}
           </button>
         </div>
       </DialogContent>

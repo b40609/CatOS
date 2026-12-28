@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from .backtest_lite import load_strategy_history_cards, run_fixed_param_backtest
 from .config import PRESET_PROFILES, STRATEGY_IDS, STRATEGY_LABELS
+from .demo_session import DemoSession, read_demo_credentials
 from .demo_instances import (
     ACCOUNT_KV,
     EQUITY_CURVE_KV,
@@ -478,6 +479,7 @@ def mount_portfolio_routes(
     external_kill_switch_path: Path | None = None,
     approvals_path: Path | None = None,
     demo_credentials_path: Path | None = None,
+    memory_demo: bool = False,
     main_bot_accounts_dir: Path | None = None,
     demo_sender: HttpSender | None = None,
     prefixes: tuple[str, ...] = ("/api/portfolio", "/api/lite"),
@@ -494,6 +496,9 @@ def mount_portfolio_routes(
     mode = normalize_scheduler_mode(scheduler_mode)
     if mode is None:
         mode = "embedded" if auto_scheduler else "off"
+    if memory_demo and mode == "external":
+        raise ValueError("記憶體金鑰不提供給外部排程，請使用內建排程。")
+    session = DemoSession() if memory_demo else None
 
     def _publish_ctx(built: dict[str, Any]) -> None:
         app.state.engine = built["engine"]
@@ -508,6 +513,7 @@ def mount_portfolio_routes(
         kill_switch_path=external_kill_switch_path,
         approvals_path=approvals_path,
         demo_credentials_path=demo_credentials_path,
+        demo_session=session,
         main_bot_accounts_dir=main_bot_accounts_dir,
         demo_sender=demo_sender,
         lazy=lazy,
@@ -557,6 +563,7 @@ def mount_portfolio_routes(
 
     def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock)."""
+        _require_connection()
         return runtime.instances_rebalance(trigger, dry_run=dry_run, wait=http_wait)
 
     scheduler: PortfolioScheduler | None = None
@@ -668,6 +675,29 @@ def mount_portfolio_routes(
             return {"ok": False, "error": str(exc)}
 
     router = APIRouter(dependencies=[Depends(_guard_local_origin)])
+
+    def _require_connection(*, allow_bound_stop: bool = False):
+        if session is not None and not session.ready:
+            if allow_bound_stop and runtime.demo_store.kv_get(DemoSession.BINDING):
+                return
+            raise HTTPException(409, "請先到帳戶總覽的「OKX 模擬」連線。")
+
+    @router.get("/demo/session")
+    def demo_connection():
+        return {
+            "mode": "memory" if session else "file",
+            "connected": bool(session and session.ready),
+            "uid_suffix": session.suffix if session else "",
+            "market_error": _market_activation_error(_ctx()["market_store"]),
+        }
+
+    @router.post("/demo/session")
+    def connect_session(credentials=Depends(read_demo_credentials)):
+        if session is None:
+            raise HTTPException(409, "目前使用指定檔案，無法切換。")
+        with _http_exec("demo_session"):
+            session.bind(credentials, runtime)
+        return demo_connection()
 
     @router.get("/health")
     def portfolio_health() -> dict[str, Any]:
@@ -1224,6 +1254,7 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/start")
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
+        _require_connection()
         # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
         # never slip in between; external mode saves, queues the run for the daemon and returns at once.
         with _http_exec(f"instance_start:{sid}"):
@@ -1272,6 +1303,7 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/pause")
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
+        _require_connection(allow_bound_stop=True)
         with _http_exec(f"instance_pause:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1290,6 +1322,7 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/resume")
     def portfolio_instance_resume(sid: str) -> dict[str, Any]:
+        _require_connection()
         with _http_exec(f"instance_resume:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1311,6 +1344,7 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:
+        _require_connection(allow_bound_stop=req.mode == "keep")
         if req.mode not in STOP_MODES:
             raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
         with _http_exec(f"instance_stop:{sid}"):
@@ -1357,6 +1391,7 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/params")
     def portfolio_instance_params(sid: str, req: InstanceParamsRequest) -> dict[str, Any]:
+        _require_connection()
         with _http_exec(f"instance_params:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1475,8 +1510,13 @@ def mount_portfolio_routes(
         c = _ctx()
         demo_store = c["demo_store"]
         approval_ledger = c["approval_ledger"]
-        cred_path = demo_credentials_path if demo_credentials_path is not None else resolve_credentials_path()
-        cred_exists = cred_path.is_file()
+        if session is not None:
+            cred_exists = session.ready
+            credential_note = "在帳戶總覽的「OKX 模擬」連線。金鑰只保留到本機服務結束。"
+        else:
+            cred_path = demo_credentials_path if demo_credentials_path is not None else resolve_credentials_path()
+            cred_exists = cred_path.is_file()
+            credential_note = "使用模擬盤金鑰檔。請到模擬盤預檢核對帳戶。"
         _, chain_ok = approval_ledger.load_records()
         return {
             "environments": [
@@ -1494,11 +1534,7 @@ def mount_portfolio_routes(
                     "status": "ready" if cred_exists else "needs_key",
                     "needs_api_key": True,
                     "private_requests_allowed": True,
-                    "summary": (
-                        f"已偵測本機模擬盤金鑰檔（{cred_path.name}，強制帶 x-simulated-trading: 1）。點擊「連線預檢 OKX Demo」即時核對帳戶權益、最小張數與資金費帳單。"
-                        if cred_exists
-                        else "尚未偵測到模擬盤金鑰檔（先找 ~/.catos/okx-demo-portfolio.json，沒有就用主線單幣 Bot 的金鑰）。"
-                    ),
+                    "summary": credential_note,
                 },
                 {
                     "id": "live",

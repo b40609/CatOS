@@ -38,6 +38,23 @@ from .reconciler import is_kill_switch_engaged
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 
+def flatten_outstanding(store: DemoExecutionStore, snapshot: AccountSnapshot, owned: dict[str, Decimal],
+                        report: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """Either the ledger or a conflicting snapshot can prevent a confirmed close."""
+    remaining = {k: _fmt_dec(v) for k, v in store.get_owned_positions_qty().items() if v != ZERO}
+    # Never acquire or trade an unexplained residual to make this check pass.
+    unverified = {
+        k: _fmt_dec(q) for k, q in snapshot.positions_qty.items()
+        if q != ZERO and k in owned and k not in remaining
+    }
+    report["unverified_positions"] = unverified
+    unresolved = store.get_unresolved_orders()
+    report["unresolved_orders"] = [f"{u['inst_id']}:{u['cl_ord_id']}({u['state']})" for u in unresolved]
+    stuck = set(remaining) | set(unverified) | {u["inst_id"] for u in unresolved}
+    stuck.update(cid.split(":", 1)[0] for cid in report["unconfirmed_cancels"])
+    return remaining, sorted(stuck)
+
+
 def audit_demo_ownership(
     *,
     snap: AccountSnapshot,

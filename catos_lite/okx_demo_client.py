@@ -80,6 +80,7 @@ class OkxDemoBroker:
         self,
         credentials: DemoCredentials,
         *,
+        memory_session: bool = False,
         td_mode: str = "cross",
         contract_leverage: Decimal = D("3"),  # noqa: B008
         sender: HttpSender | None = None,
@@ -93,6 +94,7 @@ class OkxDemoBroker:
         if td_mode not in ("cross", "isolated"):
             raise DemoBrokerError(f"不支援的保證金模式：{td_mode}")
         self._credentials = credentials
+        self._memory_session = memory_session
         self.td_mode = td_mode
         self.contract_leverage = contract_leverage
         self._sender = sender if sender is not None else DirectHttpsSender()
@@ -163,6 +165,8 @@ class OkxDemoBroker:
             try:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoBrokerError:
+                if self._memory_session:
+                    raise DemoBrokerError("OKX Demo 傳輸失敗，請核對委託狀態。") from None
                 raise
             except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message
                 raise DemoBrokerError(f"OKX Demo 請求失敗（{type(exc).__name__}）") from None
@@ -175,6 +179,8 @@ class OkxDemoBroker:
             raise DemoBrokerError(f"OKX Demo 回應非有效 JSON（HTTP {status}）") from None
         if not isinstance(parsed, dict):
             raise DemoBrokerError("OKX Demo 回應結構異常")
+        if self._memory_session:
+            self._credentials.reject_echo(parsed)
         outer_code = str(parsed.get("code", ""))
         if status >= 400 or outer_code != "0":
             msg = str(parsed.get("msg", ""))
@@ -196,6 +202,8 @@ class OkxDemoBroker:
             raise DemoBrokerError("OKX account/config 回應為空")
         row = rows[0]
         raw_uid = str(row.get("uid", "")).strip()
+        if self._memory_session and not (raw_uid.isascii() and raw_uid.isdigit() and raw_uid.strip("0")):
+            raise DemoBrokerError("無法核對模擬帳戶識別碼。")
         uid_digest = hashlib.sha256(("okx-demo:" + raw_uid).encode("utf-8")).hexdigest()[:32] if raw_uid else ""
         return {
             "label": str(row.get("label", "")),
@@ -1044,36 +1052,23 @@ def refresh_market_snapshot_from_okx(
 def connect_okx_demo(
     *,
     path: Path | None = None,
+    credentials: DemoCredentials | None = None,
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),  # noqa: B008
     sender: HttpSender | None = None,
     post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
     post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
-    cred_sets, resolved_path = load_demo_credential_sets(path)
-    if len(cred_sets) == 1:
-        broker = OkxDemoBroker(
-            cred_sets[0],
-            td_mode=td_mode,
-            contract_leverage=contract_leverage,
-            sender=sender,
-            post_only_wait_s=post_only_wait_s,
-            post_only_rounds=post_only_rounds,
-        )
-        acct_cfg = broker.get_account_config()
-        return broker, {
-            "credentials_file": resolved_path.name,
-            "sets_found": 1,
-            "selected_set": 1,
-            "account_config": acct_cfg,
-            "note": f"已驗證唯一金鑰組（OKX 標籤 {acct_cfg['label'] or '未命名'}）",
-        }
-
+    if credentials is None:
+        cred_sets, resolved_path = load_demo_credential_sets(path)
+    else:
+        cred_sets, resolved_path = [credentials], None
     usable: list[tuple[int, OkxDemoBroker, dict[str, Any]]] = []
     failures: list[str] = []
     for idx, creds in enumerate(cred_sets, 1):
         cand = OkxDemoBroker(
             creds,
+            memory_session=credentials is not None,
             td_mode=td_mode,
             contract_leverage=contract_leverage,
             sender=sender,
@@ -1084,6 +1079,8 @@ def connect_okx_demo(
             acct_cfg = cand.get_account_config()
             usable.append((idx, cand, acct_cfg))
         except OkxDemoApiError as exc:
+            if len(cred_sets) == 1:
+                raise
             failures.append(f"第 {idx} 組不可用({exc.code})")
     if len(usable) != 1:
         raise DemoBrokerError(
@@ -1091,9 +1088,10 @@ def connect_okx_demo(
         )
     idx, broker, acct_cfg = usable[0]
     return broker, {
-        "credentials_file": resolved_path.name,
+        "credentials_file": resolved_path.name if resolved_path else "本次連線",
         "sets_found": len(cred_sets),
         "selected_set": idx,
         "account_config": acct_cfg,
-        "note": f"共 {len(cred_sets)} 組金鑰，自動選定第 {idx} 組（標籤 {acct_cfg['label'] or '未命名'}；{'、'.join(failures)}）",
+        "note": (f"已驗證唯一金鑰組（OKX 標籤 {acct_cfg['label'] or '未命名'}）" if len(cred_sets) == 1 else
+                 f"共 {len(cred_sets)} 組金鑰，自動選定第 {idx} 組（標籤 {acct_cfg['label'] or '未命名'}；{'、'.join(failures)}）"),
     }

@@ -247,7 +247,9 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
                 emergency_flatten=_flatten,
             )
             did = sched.tick(now_utc=datetime(2026, 12, 7, 6, 0, tzinfo=UTC))
-            self.assertEqual(did, "emergency:kill_switch_engaged:ok")
+            # The engine closed its share, but the same contract is still reported.
+            self.assertEqual(did, "emergency:kill_switch_engaged:incomplete")
+            self.assertFalse(sched.state()["last_emergency"]["ok"])
             self.assertEqual(calls, [("kill_switch_engaged", False)])
             posts = _posted(sender)
             self.assertTrue(posts)
@@ -276,8 +278,8 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
             emergency_flatten=flatten,
         )
 
-    def test_ghost_owned_ledger_does_not_reflatten_or_renotify_every_minute(self):
-        """Ledger says ETH owned, OKX already flat (closed by hand): one flatten pass, then quiet."""
+    def test_missing_position_is_rechecked_without_blind_orders_or_false_success(self):
+        """An empty snapshot cannot distinguish a manual close from an omitted position."""
         sender = FakeOkxDemoSender(equity_usdt="10000")
         broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)
         with tempfile.TemporaryDirectory() as td:
@@ -296,12 +298,23 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
 
             sched = self._locked_sched(root, store, _flatten, notes)
             t0 = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
-            self.assertEqual(sched.tick(now_utc=t0), "emergency:kill_switch_engaged:ok")
-            for minutes in (2, 4, 30, 90):
-                self.assertFalse(str(sched.tick(now_utc=t0 + timedelta(minutes=minutes)) or "").startswith("emergency"))
-            self.assertEqual(calls, ["kill_switch_engaged"])
-            self.assertEqual(len(notes), 1)
+            for minutes in (0, 2, 4, 30, 90):
+                self.assertEqual(sched.tick(now_utc=t0 + timedelta(minutes=minutes)),
+                                 "emergency:kill_switch_engaged:incomplete")
+            self.assertEqual(calls, ["kill_switch_engaged"] * 5)
+            self.assertEqual(len(notes), 3)
+            self.assertTrue(all("未完成" in note for note in notes))
+            self.assertEqual(store.get_owned_positions_qty(), {"ETH-USDT-SWAP": D("1")})
             self.assertEqual(_posted(sender), [])
+            # A later snapshot shows the omitted position. Keep the original lock
+            # and close it once, only after the exchange reports it.
+            sender.positions_contracts["ETH-USDT-SWAP"] = D("10")
+            self.assertEqual(sched.tick(now_utc=t0 + timedelta(minutes=91)), "emergency:kill_switch_engaged:ok")
+            self.assertEqual(sender.positions_contracts["ETH-USDT-SWAP"], ZERO)
+            self.assertEqual(store.get_owned_positions_qty(), {})
+            sched.tick(now_utc=t0 + timedelta(minutes=92))
+            self.assertEqual(len(_posted(sender)), 1)
+            self.assertIs(_posted(sender)[0]["reduceOnly"], True)
 
     def test_unfinished_flatten_retries_every_minute_but_notifies_every_30_minutes(self):
         with tempfile.TemporaryDirectory() as td:

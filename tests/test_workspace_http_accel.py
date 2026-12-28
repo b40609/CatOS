@@ -55,6 +55,8 @@ class WorkspaceHttpAccelerationTests(unittest.TestCase):
             replay_root=self.root / "replay",
             demo_bot_root=self.root / "demo-bot",
             portfolio_root=self.root / "portfolio",
+            # The ETag test edits saved parameters offline using explicit file mode.
+            portfolio_demo_credentials_path=self.root / "no-credentials.json",
             ui_dist=self.root / "dist",
         )
 

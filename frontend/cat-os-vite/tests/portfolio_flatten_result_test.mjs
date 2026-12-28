@@ -38,6 +38,18 @@ test('平乾淨才算成功', async () => {
   for (const missing of [undefined, null, {}]) assert.equal(describeFlattenResult(missing).ok, false);
 });
 
+test('帳本、交易所、撤單或外部部位仍待核對時不得顯示全平成功', async () => {
+  const { describeFlattenResult } = await load();
+  for (const field of ['remaining_positions', 'unverified_positions', 'skipped_foreign_positions']) {
+    const result = describeFlattenResult({ ok: true, [field]: { 'BTC-USDT-SWAP': '2' } });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /BTC-USDT-SWAP 2/);
+  }
+  for (const field of ['unconfirmed_cancels', 'unresolved_orders', 'skipped_foreign_orders']) {
+    assert.equal(describeFlattenResult({ ok: true, [field]: ['pending'] }).ok, false);
+  }
+});
+
 test('沒平乾淨時講出剩下的部位、保留的對沖現貨與未確認委託', async () => {
   const { describeFlattenResult } = await load();
   const out = describeFlattenResult({

@@ -1661,6 +1661,7 @@ class PortfolioScheduler:
         run_checked: Callable[[str, list[dict[str, Any]], bool], dict[str, Any]] | None = None,
         ensure_hard_kill_switch: Callable[[], str] | None = None,
         check_tail_guard: Callable[[], dict[str, Any]] | None = None,
+        connection_ready: Callable[[], bool] | None = None,
     ) -> None:
         self.work_dir = work_dir
         self.get_store = get_store
@@ -1682,6 +1683,7 @@ class PortfolioScheduler:
         self.ensure_hard_kill_switch = ensure_hard_kill_switch
         # 2026-12-19 B1 (spec 2.2): 4H closed-bar altcoin-short stop & delist/funding interval check.
         self.check_tail_guard = check_tail_guard
+        self.connection_ready = connection_ready
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._instance_lock = SingleInstanceLock(work_dir / SCHEDULER_LOCK_NAME)
@@ -1862,6 +1864,10 @@ class PortfolioScheduler:
 
     def tick(self, now_utc: datetime | None = None, *, _preempt_retried: bool = False) -> str | None:
         """One scheduler step. Returns what it did (for tests). ``_preempt_retried`` marks the single restart below."""
+        if self.connection_ready is not None and not self.connection_ready():
+            # No broker can be constructed before the operator reconnects.
+            # Leave existing runs, latches and retry budgets unchanged.
+            return None
         now = now_utc or _now_utc()
         instances = self.get_instances()
         st = self.state()
