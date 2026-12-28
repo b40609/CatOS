@@ -61,7 +61,7 @@ try {
     if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'id="root"') { throw 'Frontend HTML is not ready.' }
     Write-Host "CatOS frontend ready: $url/#/ | root=$reactDir"
     try {
-        $backend = Invoke-RestMethod -Uri 'http://127.0.0.1:8770/api/research/version' -TimeoutSec 2
+        $backend = Invoke-RestMethod -Uri 'http://127.0.0.1:8876/api/research/version' -TimeoutSec 2
         if ($backend.mode -ne 'local_research_synthetic' -or
             -not [string]::Equals([string]$backend.workspace, $projectRoot, [StringComparison]::OrdinalIgnoreCase) -or
             $backend.restart_required) { throw 'Backend identity/source mismatch.' }

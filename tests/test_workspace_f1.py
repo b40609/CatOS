@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 from catos.workspace_snapshot import LocalSimReader, SnapshotError, MAX_METADATA
 from kill_isolation import setUpModule, tearDownModule  # noqa: F401  (isolated Kill-Switch file)
 

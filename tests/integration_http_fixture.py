@@ -6,7 +6,7 @@ import sys
 import uvicorn
 
 from catos import account_lock
-from catos.workspace_api import create_app
+from tests.legacy_workspace import create_app
 
 
 async def held_runner(directory, run_id, stop, emit, update, source_ok):

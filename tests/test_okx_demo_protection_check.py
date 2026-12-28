@@ -1,5 +1,6 @@
 """`demo protection-check` against the stateful fake OKX (no network)."""
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal

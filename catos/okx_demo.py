@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import ClassVar
 from urllib.parse import urlencode
 
+from catos.okx_shared import check_public_request
+
 from catos.okx_shared import (
     _CRED_LABELS,
     _CRED_LINE_RE,
@@ -74,6 +76,10 @@ _CL_ORD_ID = re.compile(r"[A-Za-z0-9]{1,32}\Z")
 
 class DemoError(Exception):
     """錯誤訊息只含固定說明、OKX 回的代碼與訊息，不含金鑰或請求 header。"""
+
+
+class NotSubmitted(DemoError):
+    """The local gate refused before calling the sender."""
 
 
 class OkxApiError(DemoError):
@@ -167,6 +173,7 @@ def connect(path: Path | None = None, sender: Sender | None = None) -> tuple[Dem
 
     回傳 (client, 說明)；說明只含第幾組與 OKX 上的金鑰名稱，不含金鑰內容。
     """
+    check_public_request("GET", "/api/v5/account/config", DemoError)
     sets = load_credential_sets(path)
     if len(sets) == 1:
         return DemoClient(sets[0], sender), "金鑰檔只有一組"
@@ -262,8 +269,12 @@ class DemoClient:
     def __repr__(self):
         return "DemoClient(<demo>)"
 
+    def _check_request(self, method, path):
+        check_public_request(method, path, DemoError)
+
     def _request(self, method: str, path: str, params: dict | None = None, payload: dict | None = None,
-                 exp_time_ms: int | None = None) -> list:
+                 exp_time_ms: int | None = None, *, before_send=None) -> list:
+        self._check_request(method, path)
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoError(f"端點不在白名單：{method} {path}")
@@ -291,6 +302,8 @@ class DemoClient:
                 stamp = _timestamp(self._clock_ms())
                 headers["OK-ACCESS-TIMESTAMP"] = stamp
                 headers["OK-ACCESS-SIGN"] = sign(self._credentials.secret, stamp, method, target, body)
+            if before_send is not None and not before_send():
+                raise NotSubmitted("送出前已停止或交易日變更")
             try:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoError:
@@ -307,12 +320,16 @@ class DemoClient:
         if not isinstance(doc, dict):
             raise DemoError(f"OKX 回應不是 JSON（HTTP {status}）")
         code = str(doc.get("code", ""))
+        if code == "0" and status != 200:
+            raise DemoError("OKX HTTP 狀態與回報不符")
         if code != "0":
             # 下單類的失敗原因在 data[].sCode／sMsg。
             data = doc.get("data")
             if isinstance(data, list) and data and isinstance(data[0], dict) and data[0].get("sCode") not in (None, "", "0"):
-                raise OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
-            raise OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+                error = OkxApiError(str(data[0]["sCode"]), str(data[0].get("sMsg", "")))
+            else:
+                error = OkxApiError(code or f"HTTP{status}", str(doc.get("msg", "")))
+            raise error
         data = doc.get("data")
         if not isinstance(data, list):
             raise DemoError("OKX 回應缺少 data")
@@ -610,6 +627,8 @@ class DemoClient:
                 oldest = ts if oldest is None else min(oldest, ts)
                 if r[8] != "1":
                     continue
+                if ts in collected:
+                    raise DemoError("日線時間重複")
                 collected[ts] = {"open_time_ms": ts, "open": Decimal(r[1]), "high": Decimal(r[2]),
                                  "low": Decimal(r[3]), "close": Decimal(r[4])}
             if len(collected) >= limit or oldest is None or (after is not None and oldest >= after):
@@ -805,6 +824,8 @@ def render_status(report: dict) -> str:
 
 
 def cli_main(argv: list[str]) -> int:
+    if not argv or argv[-1] != "--help":
+        raise SystemExit("paper-only: disabled")
     import argparse
     import sys
     if argv and argv[0] == "bot":

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 
-SERVICE_BASE = "http://127.0.0.1:8770"
+SERVICE_BASE = "http://127.0.0.1:8876"
 REQUEST_TIMEOUT_SECONDS = 5
 # A strategy check runs synchronously in the research worker (TIMEOUT_SECONDS = 30).
 CHECK_TIMEOUT_SECONDS = 40
@@ -299,8 +299,8 @@ def main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description="CatOS research MCP (stdio) for the local research service.")
-    parser.add_argument("--port", type=int, default=8770,
-                        help="port of the CatOS service on 127.0.0.1 (default 8770; another port for an isolated test service)")
+    parser.add_argument("--port", type=int, default=8876,
+                        help="port of the CatOS service on 127.0.0.1 (default 8876; another port for an isolated test service)")
     args = parser.parse_args(argv)
     try:
         bridge = ResearchHttpBridge(f"http://127.0.0.1:{args.port}")

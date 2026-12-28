@@ -68,7 +68,7 @@ interface MergedRadarRow extends ProRadarRow {
 }
 
 function RadarPage() {
-  const [tab, setTab] = useState<RadarTab>("overview");
+  const [tab, setTab] = useState<RadarTab>("live-top20");
   const [activeTemplate, setActiveTemplate] = useState("all");
   const [sortKey, setSortKey] = useState<SortKey>("change_24h_pct");
   const [sortDesc, setSortDesc] = useState(true);

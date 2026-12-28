@@ -46,7 +46,7 @@ function fmtShortDate(ts: number) {
 }
 
 function ResearchLabPage() {
-  const [section, setSection] = useState<LabSection>("leverage");
+  const [section, setSection] = useState<LabSection>("calc");
   const [symbols, setSymbols] = useState<ProSymbolMeta[]>([]);
 
   // Leverage Lab
@@ -88,20 +88,22 @@ function ResearchLabPage() {
   }, []);
 
   useEffect(() => {
+    if (!symbols.length) return;
     setLevLoading(true);
     fetchProLeverageLab(levSym, levDays)
       .then((d) => setLevData(d))
       .catch(() => {})
       .finally(() => setLevLoading(false));
-  }, [levSym, levDays]);
+  }, [symbols, levSym, levDays]);
 
   useEffect(() => {
+    if (!symbols.length) return;
     setSuiteLoading(true);
     fetchProResearchSuite(cmpSyms, cmpDays, hmSym)
       .then((d) => setSuite(d))
       .catch(() => {})
       .finally(() => setSuiteLoading(false));
-  }, [cmpSyms, cmpDays, hmSym]);
+  }, [symbols, cmpSyms, cmpDays, hmSym]);
 
   const toggleCmpSymbol = (sym: string) => {
     setCmpSyms((prev) => {
@@ -166,10 +168,10 @@ function ResearchLabPage() {
         <section className="panel p-4">
           <h1 className="text-lg font-semibold text-foreground flex items-center gap-2">
             <Activity className="size-4.5 text-primary" />
-            <span>量化研究實驗室與 交易計算器</span>
+            <span>研究工具與交易計算機</span>
           </h1>
           <p className="mt-0.5 text-t2 text-muted-foreground">
-            完整對標 Sentrix 研究模組：以本機 5 年真實 OKX 歷史資料實算肥尾槓桿強平存活率、歷年月報熱力矩陣、多幣相關係數與極端壓力事件。
+            {symbols.length ? "歷史分析使用本機歸檔行情。計算機不會改變模擬帳戶。" : "尚無本機歷史行情。計算機可直接使用，其他分析需要本機歸檔。若要用合成資料試跑策略，請選「歷史回測」。"}
           </p>
           <div className="mt-3 border-t border-white/[0.07] pt-3">
             <div className="v2-seg max-w-full overflow-x-auto no-scrollbar" role="tablist" aria-label="量化研究實驗室分頁">
@@ -183,8 +185,9 @@ function ResearchLabPage() {
                     role="tab"
                     aria-selected={active}
                     data-active={active}
+                    disabled={t.id !== "calc" && !symbols.length}
                     onClick={() => setSection(t.id)}
-                    className="v2-seg-btn shrink-0"
+                    className="v2-seg-btn shrink-0 disabled:opacity-50"
                   >
                     <Icon
                       className="size-3.5 shrink-0"

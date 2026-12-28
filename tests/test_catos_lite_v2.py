@@ -358,7 +358,7 @@ class CatOSLiteV3Tests(unittest.TestCase):
         self.assertTrue(Path("frontend/cat-os-vite/src/components/catos/shell.tsx").is_file())
 
         # Unified workspace_api mounts /api/portfolio/* & /api/lite/* with full test isolation & cross-site guards
-        from catos.workspace_api import create_app
+        from tests.legacy_workspace import create_app
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)

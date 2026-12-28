@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from tests.legacy_exchange import setUpModule  # noqa: F401
 import json
 import sqlite3
 import tempfile

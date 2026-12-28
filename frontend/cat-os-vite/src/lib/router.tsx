@@ -9,7 +9,11 @@ import {
   useTransition,
   type ReactNode,
 } from 'react';
-import { prefetchRoute } from '@/lib/route-prefetch';
+// Only warm pages that are part of the paper build.
+function prefetchRoute(to: string) {
+  if (to === "/pro-chart") void import("@/pages/pro-chart");
+  if (to === "/backtest") void import("@/pages/backtest");
+}
 
 interface RouterContextType {
   path: string;
