@@ -78,7 +78,7 @@ def targets(book):
 def initial(uid):
     return dict(uid=uid, status="stopped", version=uuid4().hex, pending=None, fills={}, orders=[],
                 legs={sid: {} for sid in IDS}, cash={sid: "0" for sid in IDS}, specs={}, tranches=[],
-                disabled=[], day=None, soft=False, hard=False, basis=None, closing=False, last=None, foreign=False, balance_time=0, price_gap=False)
+                disabled=[], day=None, soft=False, hard=False, basis=None, closing=False, dedicated=True, balance_time=0, price_gap=False)
 
 
 def own_positions(b):
@@ -86,6 +86,8 @@ def own_positions(b):
     for f in b["fills"].values():
         sym = f["instId"]
         net[sym] = net.get(sym, D(0)) + D(f["fillSz"]) * (1 if f["side"] == "buy" else -1)
+    for sym, qty in b.get("flat_base", {}).items():
+        net[sym] -= D(qty)
     return {s: q for s, q in net.items() if q}
 
 
@@ -141,18 +143,8 @@ class Supervisor:
         with engine._connect() as conn:
             self.b = engine._kv_get(conn, "demo")
         require(self.b and self.b["status"] in ("new", "running", "stopped"))
-        if self.b["status"] != "new":
-            # Older books filed some failed submissions separately. Recover each client ID once.
-            b = self.b
-            known = {t["payload"]["clOrdId"] for t in b["orders"] + self.tickets()}
-            for r in b.get("rejections", []):
-                p = r["payload"]
-                if p["clOrdId"] not in known:
-                    known.add(p["clOrdId"])
-                    if r.get("spec"):
-                        b["specs"][p["instId"]] = r["spec"]
-                    b.setdefault("unresolved", []).append(dict(payload=p, id=None, time=0, cum="0",
-                                                               mark=r.get("mark"), seen={}))
+        self.complete = self.open = False
+        if self.b.get("dedicated"):
             self.stop()
 
     def save(self):
@@ -179,7 +171,7 @@ class Supervisor:
         b = self.b
         require(len({t["payload"]["clOrdId"] for t in tickets}) == len(tickets))
         for t in tickets:
-            sym = t["payload"]["instId"]
+            sym = t["key"]
             try:
                 fills = self.client.lookup(t, self.save, cancel)
             except Exception as exc:
@@ -189,11 +181,20 @@ class Supervisor:
                 if not closing or self.failed:
                     raise Blocked(f"{sym} {message}") from None
                 self.issues[sym] = message
+                if t["exit"]:
+                    self.blocked.add(sym)
                 continue
             require(not (fills.keys() & b["fills"].keys()) and all(o["id"] != t["id"] for o in b["orders"]))
-            b.setdefault("prior", {})[sym] = str(own_positions(b).get(sym, 0))
+            # A delayed lookup can report a fill before OR after a later-submitted exit.
+            # Only the newest execution may update the expected position.
+            stamp = max(([int(f["fillTime"]), int(f["billId"])] for f in fills.values()), default=[])
+            if stamp > b.setdefault("last_fill", {}).get(sym, []):
+                b["last_fill"][sym] = stamp
+                signed = D(t["cum"]) * (1 if t["payload"]["side"] == "buy" else -1)
+                b.setdefault("prior", {})[sym] = str(D(t["before"]) + signed)
+            t["stamp"] = stamp
             b["fills"].update(fills)
-            b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark")})
+            b["orders"].append({k: t[k] for k in ("payload", "id", "time", "cum", "mark", "key", "exit", "before", "stamp")})
             if b["pending"] is t:
                 b["pending"] = None
             b["unresolved"] = [item for item in b.get("unresolved", []) if item is not t]
@@ -201,23 +202,16 @@ class Supervisor:
                 leg = "平倉" if t["payload"]["reduceOnly"] else "開倉"
                 b["probe"].append(f"{leg}已成交 {t['cum']} 張" if fills else f"{leg}零成交")
             if not fills and closing and t["payload"]["reduceOnly"]:
-                self.issues[sym] = b.setdefault("exit_failures", {})[sym] = "平倉單零成交"
+                self.blocked.add(sym)
+                self.issues[sym] = "平倉單零成交"
             self.save()
             require(fills or closing, "委託零成交，已停止，請核對後再決定是否啟動")
 
-    def distrust(self, sym, reason):
-        self.b["foreign"] = True
-        self.b["foreign_symbols"][sym or "?"] = reason
-        self.save()
-        require(sym and self.b["closing"], f"{sym or '未知合約'} {reason}，請至 OKX 核對")
-
     def read_positions(self):
-        retained = {}
-        positions = self.client.positions_net(retained)
-        self.retained = retained
-        for sym, (qty, reason) in retained.items():
-            if self.b["foreign_symbols"].get(sym) != reason:
-                self.distrust(sym, reason)
+        self.retained = {}
+        positions = self.client.positions_net(self.retained)
+        for sym, (qty, reason) in self.retained.items():
+            self.blocked.add(sym)
             self.exit_issue(sym, reason, qty)
         return positions
 
@@ -226,82 +220,55 @@ class Supervisor:
         c, b = self.client, self.b
         self.check_uid()
         closing = b["closing"]
-        foreign = b.setdefault("foreign_symbols", {})
-        require(not b["foreign"] or (closing and foreign and "?" not in foreign),
-                "曾發現陌生交易，已鎖住此帳戶，請至 OKX 核對")
         tickets = self.tickets()
-        outstanding = tickets or b.get("prior")
-        require(not (b["orders"] or outstanding or b["fills"]) or b["basis"], "風控基準遺失，請至 OKX 核對")
-        start = now - 3 * DAY + 60_000
-        require(not b["last"] or not (own_positions(b) or outstanding) or start <= b["last"] <= now,
-                "離線超出成交核對窗口，請到 OKX 核對")
-        self.issues = dict(b.get("exit_failures", {})) if closing else {}
+        self.issues, self.blocked = {}, set()
         cancel = (lambda: not self.halt.is_set()) if closing and b["status"] == "running" else None
         if closing:
             b.update(unresolved=tickets, pending=None)
+        else:
+            require(not (b["orders"] or tickets or b["fills"]) or b["basis"], "風控基準遺失，請至 OKX 核對")
         self.settle_orders(closing, cancel, tickets)
-        waiting = {t["payload"]["clOrdId"]: t for t in self.tickets()}
 
-        def ticket_for(row):
-            t = waiting.get(row.get("clOrdId"))
-            if t and row.get("instId") == t["payload"]["instId"] and (not t["id"] or row.get("ordId") == t["id"]):
-                return t
-            return None
-
-        for row in c.open_orders():
-            if not ticket_for(row):
-                self.distrust(row.get("instId"), "陌生未結委託")
-        rows = []
-        for row in c.fill_rows(begin=str(start)):
+        # Completion requires two fresh empty reads in this cycle, never cached across a disconnect.
+        for _ in range(2 if closing or self.complete else 1):
+            orders = list(c.open_orders())
+            actual = self.read_positions()
+            if orders or actual or self.retained:
+                self.complete = False
+                break
+        self.open = bool(orders)
+        for row in orders:
             sym = row.get("instId")
-            t = ticket_for(row)
-            if t:
-                # Preserve account-stream evidence until terminal order lookup corroborates it.
-                try:
-                    seen = parse_fills([row])
-                    require(row["side"] == t["payload"]["side"] and
-                            all(k not in t["seen"] or t["seen"][k] == f for k, f in seen.items()))
-                except (Blocked, KeyError, TypeError, ValueError):
-                    self.distrust(sym, "原單成交證據矛盾")
-                    continue
-                t["seen"].update(seen)
-                continue
-            key = str(sym) + "/" + str(row.get("tradeId"))
-            known = b["fills"].get(key)
-            if not known or any(row.get(k) != known[k] for k in ("ordId", "clOrdId", "side")):
-                self.distrust(sym, "發現陌生成交")
-                continue
-            rows.append(row)
-        waiting_symbols = {t["payload"]["instId"] for t in waiting.values()}
-        recent = parse_fills(rows)
-        for k, f in b["fills"].items():
-            if "ts" not in f:
-                require(k in recent and all(recent[k].get(field) == v for field, v in f.items()),
-                        "舊成交缺少入帳時間，無法核對，請至 OKX 檢查")
-                f.update(recent[k])
-            if int(f["ts"]) >= start and recent.get(k) != f:
-                self.issues[f["instId"]] = "成交明細缺漏或矛盾"
-        actual, own = self.read_positions(), own_positions(b)
-        for sym in actual.keys() | own.keys():
-            after, qty = own.get(sym, D(0)), actual.get(sym, D(0))
-            if sym in self.retained or sym in waiting_symbols or qty == after:
-                continue
-            if sym not in actual:
-                self.issues[sym] = self.missing_position(after)
-                continue
-            reason = f"部位與自家成交不符，OKX 回報 {qty} 張"
-            if sym in b.get("prior", {}):
-                self.issues[sym] = reason + "，等候更新"
-            else:
-                self.distrust(sym, reason)
-        self.issues.update(foreign)
-        # A terminal order still needs matching account fills and a fresh position.
+            require(sym, "未成交委託缺少合約識別，請至 OKX 核對")
+            self.issues[sym] = "仍有未成交委託或清單尚未更新，請至 OKX 模擬盤核對"
+            if str(row.get("reduceOnly")).lower() == "true" or any(
+                t["payload"]["clOrdId"] == row.get("clOrdId") for t in self.tickets()
+            ):
+                self.blocked.add(sym + " 逐倉" if row.get("tdMode") == "isolated" else sym)
+
+        # Strategy decisions require reconciled fills. Liquidation never depends on history retention.
+        if not closing:
+            start = now - 3 * DAY + 60_000
+            recent = parse_fills(r for r in c.fill_rows(begin=str(start))
+                                 if str(r.get("instId")) + "/" + str(r.get("tradeId")) in b["fills"])
+            for k, f in b["fills"].items():
+                if int(f["ts"]) >= start and recent.get(k) != f:
+                    self.issues[f["instId"]] = "成交明細缺漏或矛盾"
+            expected = own_positions(b)
+            for sym in actual.keys() | expected.keys():
+                if actual.get(sym) != expected.get(sym):
+                    self.issues[sym] = "部位與成交未對齊，請核對或全平專用帳戶"
+
+        # Do not repeat a confirmed exit against its stale pre-fill position.
+        latest = {o["key"]: o for o in b["orders"] if o["stamp"] == b["last_fill"].get(o["key"])}
+        for sym, expected in b.get("prior", {}).items():
+            qty = actual.get(sym, D(0))
+            if qty != D(expected):
+                self.issues[sym] = self.missing_position(expected) if not qty else f"部位尚未更新，OKX 回報 {qty} 張"
+                if latest[sym]["exit"] and qty == D(latest[sym]["before"]):
+                    self.blocked.add(sym)
         b["prior"] = {s: q for s, q in b.get("prior", {}).items() if s in self.issues}
-        if not self.issues:
-            b["last"] = now
         self.actual = actual
-        if b.get("conflict") and not closing:
-            raise Blocked(b["conflict"])
         if closing:
             self.exit_snapshot()
         if self.issues and not cancel:
@@ -357,8 +324,9 @@ class Supervisor:
         self.exits = []
         now = c.server_time_ms()
         self.actual = self.updated = None
+        closing = b["closing"]
         self.reconcile(now)
-        if active and b["closing"]:
+        if active and closing:
             eq, ratio, self.equity = None, None, None
         else:
             eq, ratio = self.observe(now, active)
@@ -396,8 +364,8 @@ class Supervisor:
             self.save()
             return
         if b["closing"]:
-            if not self.exits:
-                self.exit_snapshot()  # A hard loss can initiate closing after reconciliation.
+            if not closing:
+                self.reconcile(c.server_time_ms())
             if prices:
                 mark_legs(b, {sid: {} for sid in IDS}, prices)
             else:
@@ -459,9 +427,9 @@ class Supervisor:
         c, b = self.client, self.b
         closing = b["closing"] and not trial
         require(b["status"] == "running" and not b["pending"])
-        require(closing or (not b.get("conflict") and not b.get("unresolved") and self.actual == own_positions(b)))
+        require(b["dedicated"] and (closing or (not self.tickets() and self.actual == own_positions(b))))
         if closing:
-            plans = [(False, sym, -qty) for sym, qty in self.actual.items() if sym not in self.issues]
+            plans = [(False, sym, -qty) for sym, qty in self.actual.items() if sym not in self.blocked]
         elif trial:
             plans = [(True, trial[0], trial[1])]
         else:
@@ -475,27 +443,18 @@ class Supervisor:
             if opening and not allowed(b, self.actual, sym, delta, self.prices, eq, ratio):
                 self.error = self.error or "已擋下超過曝險、保證金或壓力測試上限的增倉"
                 continue
+            instrument = sym.split()[0]
             if closing:
                 try:
-                    face, step, minimum = map(D, c.spec(sym))
-                    require(sym in b["specs"] and face == D(b["specs"][sym][0]), "合約面額變更或缺少原規格，請核對")
-                    delta = -(self.actual[sym] // step) * step
-                    require(abs(delta) >= minimum, f"剩 {self.actual[sym]} 張，步長 {step}、最低 {minimum} 張，無法安全平倉")
+                    _, step, minimum = map(D, c.spec(instrument))
+                    position = self.read_positions().get(sym)
+                    if sym in self.blocked:
+                        continue
+                    require(position == self.actual[sym], "送單前部位變更或未回報，請重新核對")
+                    delta = -(position // step) * step
+                    require(abs(delta) >= minimum, f"剩 {position} 張，步長 {step}、最低 {minimum} 張，無法安全平倉")
                 except Exception as exc:
-                    reason = safe_error(exc)
-                    b.setdefault("exit_failures", {})[sym] = reason
-                    self.exit_issue(sym, reason)
-                    continue
-                position = self.read_positions().get(sym)
-                if sym in self.issues:
-                    continue
-                if position is None:
-                    self.exit_issue(sym, self.missing_position(self.actual[sym]), "未知")
-                    continue
-                if position != self.actual[sym] or position != own_positions(b)[sym]:
-                    reason = f"送單前部位變更，OKX 回報 {position} 張"
-                    self.distrust(sym, reason)
-                    self.exit_issue(sym, reason, position)
+                    self.exit_issue(sym, safe_error(exc), "未知")
                     continue
                 for row in self.exits:
                     if row["sym"] == sym:
@@ -517,12 +476,14 @@ class Supervisor:
                 return not self.halt.is_set() and (deadline is None or
                     now + (monotonic_ns() - started) // 1_000_000 <= deadline)
 
-            p = dict(instId=sym, side="buy" if delta > 0 else "sell", sz=format(abs(delta), "f"),
-                     ordType="market", tdMode="cross", posSide="net", reduceOnly=not opening,
+            p = dict(instId=instrument, side="buy" if delta > 0 else "sell", sz=format(abs(delta), "f"),
+                     ordType="market", tdMode="isolated" if sym != instrument else "cross", posSide="net", reduceOnly=not opening,
                      tag=TAG, clOrdId=uuid4().hex)
             if self.halt.is_set():
                 return
-            t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, mark=str(self.prices[sym]) if sym in self.prices else None)
+            t = b["pending"] = dict(payload=p, id=None, cum="0", time=0, seen={}, key=sym,
+                                     before=str(self.actual.get(sym, 0)), exit=closing or delta == -self.actual.get(sym, 0),
+                                     mark=str(self.prices[sym]) if sym in self.prices else None)
             self.save()
             self.actual = self.updated = None
             try:
@@ -547,13 +508,16 @@ class Supervisor:
             if b.get("testing"):
                 b["probe"].append("對帳完成，未結委託與部位均為零")
                 b.update(testing=False, specs=b["prior_specs"])
-            b.update(closing=False, day=None, exit_symbols=[], exit_failures={})
+            b["flat_base"] = {s: str(q) for s, q in own_positions(dict(b, flat_base={})).items()}
+            b.update(closing=False, day=None, exit_symbols=[])
+            self.complete = True
             self.stop()
 
     def run_once(self):
         try:
             self.cycle()
         except Exception as exc:
+            self.complete = False
             self.actual = self.updated = None
             self.error = safe_error(exc)
             self.stop()
@@ -562,6 +526,7 @@ class Supervisor:
 
     def command(self, action, body, client=None):
         b = self.b
+        require(b["status"] == "new" or b.get("dedicated"), "舊帳本未啟用專用帳戶，請保留原安裝並使用新資料夾")
         if action == "stop":
             self.preview = None
             require(b["status"] != "new")
@@ -570,6 +535,7 @@ class Supervisor:
             self.halt.clear()
             return
         if action == "connect":
+            self.complete = False
             self.preview = None
             require(b["status"] != "running", "請先停止")
             self.exits = []
@@ -579,6 +545,14 @@ class Supervisor:
             except Exception as exc:
                 raise Blocked(safe_error(exc)) from None
             if b["status"] == "new":
+                require(body.get("confirm") == "專用模擬帳戶", "請先確認這是 CatOS 專用模擬帳戶")
+                retained = {}
+                positions = client.positions_net(retained)
+                items = [f"{sym} 部位 {qty} 張" for sym, qty in positions.items()]
+                items.extend(f"{sym} 部位 {qty} 張" for sym, (qty, _) in retained.items())
+                items.extend(f"{r.get('instId') or '未知合約'} 未成交委託" for r in client.open_orders())
+                require(not items, "請先至 OKX 模擬盤平倉並撤單：" + "、".join(items))
+                require(client.identity() == uid, "帳戶 UID 已變更")
                 self.b = initial(uid)
             else:
                 require(uid == b["uid"], "此安裝已綁定其他 UID")
@@ -597,8 +571,7 @@ class Supervisor:
             require(b["status"] == "stopped")
             self.run_once()
             return
-        if b.get("conflict") and action != "flatten":
-            raise Blocked(b["conflict"])
+        self.complete = False
         require(body.get("version") == b["version"] and body.get("uid") == b["uid"],
                 "帳戶或停止狀態已變更，請重新整理")
         if action in ("preview", "probe"):
@@ -625,7 +598,7 @@ class Supervisor:
             require(body.get("confirm") == "全平模擬盤")
             if b["status"] == "running" and b["closing"]:
                 return
-            b.update(closing=True, exit_failures={})
+            b.update(closing=True)
         else:
             raise Blocked("不支援此操作")
         b.update(status="running", version=uuid4().hex)
@@ -636,11 +609,13 @@ class Supervisor:
         b = self.b
         if b["status"] == "new":
             return {"connected": False, "status": "new"}
+        if not b.get("dedicated"):
+            return {"connected": False, "status": "legacy"}
         checks = self.tickets()
         if b.get("prior"):
-            latest = {o["payload"]["instId"]: o for o in b["orders"]}
+            latest = {o["key"]: o for o in b["orders"] if o["stamp"] == b["last_fill"].get(o["key"])}
             checks.extend(latest[s] for s in b["prior"])
-        pending = bool(checks)
+        pending = bool(checks) or self.open
         actual = self.actual if not self.failed and not pending else None
         rows, strategies = [], []
         for sid in IDS:
@@ -664,11 +639,12 @@ class Supervisor:
             fills.append({**f, "slip": str(slip)})
         basis = b["basis"]
         return dict(status=b["status"], uid=b["uid"], version=b["version"], connected=self.client is not None,
-                    error=self.error or b.get("conflict", ""), conflict=bool(b.get("conflict")), updated=self.updated, equity=self.equity if actual is not None else None,
-                    checks=[dict(sym=t["payload"]["instId"], cid=t["payload"]["clOrdId"], oid=t["id"],
+                    error=self.error, complete=self.complete and not pending and not self.failed, updated=self.updated, equity=self.equity if actual is not None else None,
+                    checks=[dict(sym=t["key"], cid=t["payload"]["clOrdId"], oid=t["id"],
                                  reason="成交與部位尚未對上" if "seen" not in t else "委託結果或逐筆成交尚未核實")
                             for t in checks],
-                    preview=self.preview[3] if self.preview else None, probe=b.get("probe", []),
+                    preview=self.preview[3] if self.preview else None,
+                    probe=b.get("probe", []) if self.complete or b.get("testing") else [],
                     testing=b.get("testing", False), pending=pending, exits=self.exits, closing=b["closing"], soft=b["soft"], hard=b["hard"],
                     strategies=strategies, rows=rows, fills=fills[::-1], basis=basis, day=b["day"],
                     period=None if not basis or actual is None or self.equity is None else str(D(self.equity) - D(basis["equity"])))
@@ -694,7 +670,7 @@ def mount_demo(app, root):
         obj = instance
         if obj and obj.client and obj.gate.acquire(blocking=False):
             try:
-                if shutdown.is_set() or obj.failed or (obj.b["foreign"] and not obj.b["closing"]):
+                if shutdown.is_set() or obj.failed:
                     return
                 if obj.b["status"] == "running":
                     if not obj.halt.is_set():

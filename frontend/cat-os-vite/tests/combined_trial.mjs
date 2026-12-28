@@ -14,16 +14,7 @@ from unittest.mock import patch
 import uvicorn
 from catos import workspace_api
 from tests.test_demo_trial import Exchange
-class MixedAccount(Exchange):
-    isolated = False
-
-    def route(self, path, params, p):
-        rows = super().route(path, params, p)
-        if self.isolated and path.endswith("/positions"):
-            rows.append(dict(instId="XRP-USDT-SWAP", pos="9", posSide="net", mgnMode="isolated"))
-        return rows
-
-ex = MixedAccount()
+ex = Exchange()
 with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
     "catos.demo_sync.SyncClient", return_value=ex.client
 ), patch("http.client.HTTPSConnection", side_effect=AssertionError):
@@ -33,11 +24,15 @@ with tempfile.TemporaryDirectory() as root, socket.socket() as sock, patch(
     server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
     def control():
         for line in sys.stdin:
-            if line.strip() == "foreign":
+            if line.strip() == "manual":
                 ex.pos["ADA-USDT-SWAP"] += 1
-            if line.strip() == "isolated":
-                ex.isolated = True
-                print("isolated", flush=True)
+                ex.pos["XRP-USDT-SWAP"] = -9
+                ex.isolated.add("XRP-USDT-SWAP")
+            if line.strip() == "hold":
+                ex.fault = "delay"
+            if line.strip() == "resume":
+                ex.fault = ""
+            print(line.strip(), flush=True)
         server.should_exit = True
     threading.Thread(target=control, daemon=True).start()
     print(sock.getsockname()[1], flush=True)
@@ -109,7 +104,12 @@ try {
   await button("解除停止").waitFor();
   await page.getByRole("link",{name:"OKX 模擬盤"}).click();
   for (const key of ["API Key","Secret Key","Passphrase"]) await page.getByLabel(key,{exact:true}).fill("dummy");
-  await button("連線檢查").click();
+  const consent = page.getByRole("checkbox",{name:/全平也會平掉我手動開的部位/});
+  assert.equal(await consent.isChecked(),false);
+  await button("確認並啟用專用帳戶").click();
+  await consent.check();
+  await button("確認並啟用專用帳戶").click();
+  console.log("PASS 專用模擬帳戶預設未同意，確認手動部位也會平掉後才啟用");
   await button("只試最小一筆").click();
   await page.getByText(/BTC-USDT-SWAP · 買入 1 張 · 約 1.00 USDT/).waitFor();
   assert.equal(await page.locator("table").last().locator("tbody tr").count(),0);
@@ -148,33 +148,42 @@ try {
   await page.locator("table").last().locator("tbody tr").nth(count).waitFor();
   await button("全部停止，保留部位").click();
   await button("重新核對").waitFor();
-  fixture.stdin.write("foreign\n"); // Stopped sessions must refresh without another click.
-  await page.getByRole("alert").filter({hasText:"部位與自家成交不符"}).waitFor();
-  assert.equal(await page.locator("td b").filter({hasText:"未知"}).count(),10);
-  assert.ok(!(await page.locator("body").innerText()).includes("已確認空倉"));
-  const ready = once(control,"line");
-  fixture.stdin.write("isolated\n");
-  assert.deepEqual(await ready,["isolated"]);
+  async function fixtureCommand(command) {
+    const line = once(control,"line");
+    fixture.stdin.write(command+"\n");
+    assert.deepEqual(await line,[command]);
+  }
+  await fixtureCommand("manual");
+  await button("重新核對").click();
+  await page.getByText(/部位與成交未對齊/).first().waitFor();
+  await fixtureCommand("hold");
   page.once("dialog", d => d.accept("全平模擬盤"));
   await button("全平模擬盤").click();
-  await page.getByText("全平未完成",{exact:true}).waitFor();
-  const results = page.getByRole("list",{name:"逐合約平倉結果"});
-  const ada = results.getByRole("listitem").filter({hasText:"ADA-USDT-SWAP"});
-  const avax = results.getByRole("listitem").filter({hasText:"AVAX-USDT-SWAP"});
-  assert.match(await ada.innerText(),/184 張.*不符/s);
-  assert.match(await avax.innerText(),/0 張.*已核實空倉/s);
-  const xrp = results.getByRole("listitem").filter({hasText:"XRP-USDT-SWAP"});
-  assert.match(await xrp.innerText(),/9 張.*逐倉.*保留/s);
-  console.log("PASS XRP 逐倉 9 張逐約顯示，其他已核實合約照平");
+  await page.getByText("全平未完成",{exact:true}).waitFor({timeout:60000});
+  const waiting = page.getByText("待確認",{exact:true});
+  await waiting.waitFor();
+  assert.equal(await waiting.evaluate(el=>getComputedStyle(el).color),"rgb(255, 206, 86)");
   assert.equal(await page.getByText("全平完成",{exact:true}).count(),0);
   await page.reload();
-  await page.getByText("全平未完成",{exact:true}).waitFor();
-  assert.match(await ada.innerText(),/184 張.*不符/s);
-  console.log("PASS 手動 ADA 184 張保留，AVAX 0 張，重整仍顯示全平未完成");
+  await waiting.waitFor();
   await page.setViewportSize({width:390,height:844});
+  await waiting.scrollIntoViewIfNeeded();
+  assert.ok(await page.evaluate(() => document.querySelector(".trial").scrollWidth <= 390));
+  await fixtureCommand("resume");
+  page.once("dialog", d => d.accept("全平模擬盤"));
+  await button("全平模擬盤").click();
+  const done = page.getByText("全平完成",{exact:true});
+  await done.waitFor({timeout:60000});
+  assert.equal(await done.evaluate(el=>getComputedStyle(el).color),"rgb(55, 215, 149)");
+  const results = page.getByRole("list",{name:"逐合約平倉結果"});
+  for (const sym of ["ADA-USDT-SWAP","XRP-USDT-SWAP 逐倉"]) {
+    const item = results.getByRole("listitem").filter({hasText:sym});
+    assert.match(await item.innerText(),/0 張.*已核實空倉/s);
+  }
+  console.log("PASS 手動 ADA、逐倉 XRP 歸零，查單延遲顯示黃色待確認，重整後核實才顯示綠色完成");
   assert.ok(await page.evaluate(() => document.querySelector(".trial").scrollWidth <= 390));
   assert.deepEqual(errors,[]);
-  console.log("PASS 本機四策略、連線、啟動三策略、單停、全停、重整、全平及陌生部位刷新");
+  console.log("PASS 本機四策略、連線、啟動三策略、單停、全停、重整、全平及手動部位刷新");
 } finally {
   await browser?.close();
   fixture.stdin.end();

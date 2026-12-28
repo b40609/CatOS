@@ -34,6 +34,7 @@ class Exchange:
     def __init__(self):
         self.now = DAY * 20000 + 12345
         self.uid = "12"
+        self.isolated = set()
         self.eq = "10000"
         self.mark = "100"
         self.orders, self.fills, self.pos = {}, [], {}
@@ -83,7 +84,7 @@ class Exchange:
         if path.endswith("orders-pending") or path.endswith("algo-pending"):
             return [{}] if self.fault == "pending" else []
         if path.endswith("/positions"):
-            return [dict(instId=s, pos=str(q), posSide="net", mgnMode="cross") for s, q in self.pos.items() if q]
+            return [dict(instId=s, pos=str(q), posSide="net", mgnMode="isolated" if s in self.isolated else "cross") for s, q in self.pos.items() if q]
         if path.endswith("/instruments"):
             return [dict(instId=sym, state="live", ctType="linear", settleCcy="USDT", ctValCcy=sym.split("-")[0],
                          ctVal="0.01", ctMult="1", minSz=self.minimum, lotSz=self.step)]
@@ -111,7 +112,7 @@ class Exchange:
         assert path == ORDER
         if p is None:
             return [next(o for o in self.orders.values() if all(o[k] == v for k, v in params.items()))]
-        assert p["tag"] == TAG and p["clOrdId"] not in self.orders and p["tdMode"] == "cross"
+        assert p["tag"] == TAG and p["clOrdId"] not in self.orders and p["tdMode"] == ("isolated" if p["instId"] in self.isolated else "cross")
         oid, s = str(len(self.orders) + 1), p["instId"]
         size = D(p["sz"])
         assert size > 0
@@ -144,7 +145,7 @@ class DemoTests(unittest.TestCase):
 
     def restart(self):
         self.s = Supervisor(Trial(self.root / "demo").engine)
-        self.s.command("connect", {}, self.ex.client)
+        self.s.command("connect", {"confirm": "專用模擬帳戶"}, self.ex.client)
 
     def cmd(self, action="start", confirm="啟動模擬盤", **kwargs):
         self.s.command(action, dict(self.s.view(), confirm=confirm, **kwargs))
@@ -160,6 +161,152 @@ class DemoTests(unittest.TestCase):
                 return
             self.s.run_once()
         self.fail(self.s.error)
+
+    def test_dedicated_consent_empty_account_main_uid_and_live_refusal(self):
+        s = Supervisor(StressTests.memory())
+        self.ex.uid = "1"
+        with self.assertRaisesRegex(Blocked, "專用"):
+            s.command("connect", {}, self.ex.client)
+        consent = dict(confirm="專用模擬帳戶")
+        self.ex.pos["BTC-USDT-SWAP"] = 1
+        with patch.object(self.ex.client, "open_orders", return_value=[dict(instId="ADA-USDT-SWAP")]):
+            with self.assertRaisesRegex(Blocked, "BTC.*ADA"):
+                s.command("connect", consent, self.ex.client)
+        self.assertFalse(s.view()["connected"])
+        self.ex.pos.clear()
+        self.ex.fault = "live"
+        with self.assertRaisesRegex(Blocked, "50101"):
+            s.command("connect", consent, self.ex.client)
+        self.assertFalse(s.view()["connected"])
+        self.ex.fault = ""
+        s.command("connect", consent, self.ex.client)
+        self.assertTrue(s.view()["connected"])
+        self.assertFalse(self.ex.orders)
+
+    def test_dedicated_legacy_book_unchanged(self):
+        db = self.s.engine
+        self.s.b["dedicated"] = False
+        self.s.save()
+        before = json.dumps(self.s.b, sort_keys=True)
+        old = Supervisor(db)
+        with self.assertRaisesRegex(Blocked, "舊帳本"):
+            old.command("connect", dict(confirm="專用模擬帳戶"), self.ex.client)
+        with self.assertRaisesRegex(Blocked, "舊帳本"):
+            old.command("stop", {})
+        with db._connect() as conn:
+            self.assertEqual(json.dumps(db._kv_get(conn, "demo"), sort_keys=True), before)
+
+    def test_dedicated_stale_open_list_five_paths(self):
+        base = self.root
+        for case in ("probe", "start", "reduce", "reject-probe", "reject-start"):
+            with self.subTest(case=case):
+                self.root = base / case
+                self.root.mkdir()
+                self.ex = Exchange()
+                self.restart()
+                if case.startswith("reject"):
+                    self.ex.route(ORDER, {}, self.capture_failure("51121", case.endswith("probe")))
+                elif case == "probe":
+                    self.cmd("preview", "")
+                    self.cmd("probe", "只試最小一筆")
+                else:
+                    self.start()
+                    if case == "reduce":
+                        self.settle()
+                        self.ex.now += DAY
+                        self.ex.mark = "101"
+                        self.s.run_once()
+                last = list(self.ex.orders.values())[-1]
+                with patch.object(self.ex.client, "open_orders", return_value=[dict(last, state="live")]):
+                    self.s.run_once()
+                    self.assertFalse(self.s.view().get("complete"))
+                self.restart()
+                self.cmd("flatten", "全平模擬盤")
+                self.settle()
+                self.assertFalse(any(self.ex.pos.values()), self.s.error)
+                self.assertTrue(self.s.view()["complete"])
+
+    def test_dedicated_fourth_day_unknown_adjustment_cannot_block_seven_exits(self):
+        self.start()
+        self.settle()
+        self.ex.now += DAY
+        self.ex.mark = "101"
+        self.ex.fault = "51121"
+        self.s.run_once()
+        first = self.s.b["pending"]["payload"]
+        self.assertEqual((first["instId"], first["sz"]), ("ADA-USDT-SWAP", "2"))
+        self.ex.now += DAY * 4
+        self.restart()
+        self.ex.fault = ""
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(len(self.ex.orders), 14)
+        self.assertFalse(any(self.ex.pos.values()))
+        self.assertTrue(self.s.view()["pending"])
+        self.assertFalse(self.s.view()["complete"])
+
+    def test_dedicated_two_reads_late_position_disconnect_restart(self):
+        route = self.ex.route
+        counts = [0, 0]
+
+        def late(path, params, body):
+            if path.endswith("orders-pending"):
+                counts[0] += 1
+            if path.endswith("/positions"):
+                counts[1] += 1
+                if counts[1] == 2:
+                    self.ex.pos["XRP-USDT-SWAP"] = -4
+            return route(path, params, body)
+
+        with patch.object(self.ex, "route", late):
+            self.cmd("flatten", "全平模擬盤")
+            self.assertFalse(self.s.view().get("complete"))
+            self.assertTrue(all(n >= 2 for n in counts))
+        self.ex.fault = "offline"
+        self.s.run_once()
+        self.assertFalse(self.s.view()["complete"])
+        self.ex.fault = ""
+        self.restart()
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertTrue(self.s.view()["complete"])
+        self.assertEqual(len(self.ex.orders), 1)
+        self.assertEqual(self.ex.pos["XRP-USDT-SWAP"], 0)
+
+    def test_dedicated_late_fill_after_manual_exit_is_not_covered(self):
+        first = self.capture_failure("51121", True)
+        sym = first["instId"]
+        self.ex.pos[sym] = 1
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.ex.pos[sym], 0)
+        self.assertTrue(self.s.view()["pending"])
+        self.ex.now += 500
+        self.ex.route(ORDER, {}, first)
+        with patch.object(self.ex.client, "positions_net", return_value={}):
+            self.cmd("flatten", "全平模擬盤")
+            self.assertFalse(self.s.view()["complete"])
+            self.assertTrue(self.s.view()["pending"])
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertEqual(self.ex.pos[sym], 0)
+        self.assertTrue(self.s.view()["complete"])
+
+    def test_dedicated_unknown_open_allows_exit_but_unknown_exit_never_retries(self):
+        first = self.capture_failure("51121", True)
+        self.ex.route(ORDER, {}, first)
+        self.ex.fault = "delay"
+        for _ in range(2):
+            self.restart()
+            self.cmd("flatten", "全平模擬盤")
+            self.settle()
+            self.assertEqual(len(self.ex.orders), 2)
+            self.assertTrue(self.s.view()["pending"])
+            self.assertFalse(self.s.view()["complete"])
+        self.ex.fault = ""
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertTrue(self.s.view()["complete"])
 
     def test_review_1_http_stop_during_rate_wait(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -186,7 +333,7 @@ class DemoTests(unittest.TestCase):
             client, "post", submit
         ), ThreadPoolExecutor(2) as pool:
             http = TestClient(workspace_api.create_app(), base_url=origin, headers={"origin": origin})
-            state = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p")).json()
+            state = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p", confirm="專用模擬帳戶")).json()
             future = pool.submit(http.post, "/api/demo/start", json=dict(state, confirm="啟動模擬盤"))
             try:
                 self.assertTrue(waiting.wait(10))
@@ -317,7 +464,7 @@ class DemoTests(unittest.TestCase):
                         self.assertEqual((self.ex.pos[sym], queries), (qty, [cid]))
                         self.assertEqual(len(self.ex.orders), 1)
                         self.assertEqual(own_positions(self.s.b), {sym: qty})
-                        self.assertFalse(self.s.b["foreign"])
+                        self.assertNotIn("foreign", self.s.b)
                     self.restart()
                     self.cmd("flatten", "全平模擬盤")
                     self.settle()
@@ -343,8 +490,8 @@ class DemoTests(unittest.TestCase):
         self.ex.fault = ""
         with patch.object(self.ex.client, "spec", return_value=changed):
             self.cmd("flatten", "全平模擬盤")
-            self.assertEqual(self.ex.pos, {"BTC-USDT-SWAP": 1})
-            self.assertIn("面額", self.s.error)
+            self.assertEqual(self.ex.pos, {"BTC-USDT-SWAP": 0})
+            self.assertTrue(list(self.ex.orders.values())[-1]["reduceOnly"])
         self.cmd("flatten", "全平模擬盤")
         self.settle()
         self.assertEqual(self.s.actual, {})
@@ -457,7 +604,7 @@ class DemoTests(unittest.TestCase):
             self.s.command("refresh", {})
             self.assertIsNone(self.s.actual)
             self.assertIn("ADA-USDT-SWAP", self.s.error)
-            self.assertFalse(self.s.b["foreign"])
+            self.assertNotIn("foreign", self.s.b)
         self.restart()
         self.assertEqual(self.s.actual, self.ex.pos)
         self.cmd("flatten", "全平模擬盤")
@@ -470,7 +617,7 @@ class DemoTests(unittest.TestCase):
             self.cmd("flatten", "全平模擬盤")
         self.assertEqual(self.s.view()["exits"][0]["qty"], "未知")
         self.assertIn("未回報", self.s.error)
-        self.assertFalse(self.s.b["foreign"])
+        self.assertNotIn("foreign", self.s.b)
         self.assertEqual(len(self.ex.orders), 1)
         self.cmd("flatten", "全平模擬盤")
         self.settle()
@@ -516,7 +663,7 @@ class DemoTests(unittest.TestCase):
         self.s.command("refresh", {})
         self.assertEqual(own_positions(self.s.b), self.ex.pos)
         self.assertEqual(self.s.b["orders"][0]["payload"], first)
-        self.assertFalse(self.s.b["foreign"])
+        self.assertNotIn("foreign", self.s.b)
         self.restart()
         self.assertEqual(self.s.actual, self.ex.pos)
         self.assertEqual(len(self.ex.orders), 1)
@@ -529,24 +676,15 @@ class DemoTests(unittest.TestCase):
         self.start()
         self.settle()
         self.assertEqual(len(self.ex.pos), 7)
-        self.assertNotIn("XRP-USDT-SWAP", self.ex.pos)
-        route = self.ex.route
-
-        def mixed(path, params, p):
-            rows = route(path, params, p)
-            if path.endswith("/positions"):
-                rows.append(dict(instId="XRP-USDT-SWAP", pos="9", posSide="net", mgnMode="isolated"))
-            return rows
-
-        with patch.object(self.ex, "route", mixed):
-            self.cmd("flatten", "全平模擬盤")
-            self.settle()
-            self.assertEqual(sum(q == 0 for q in self.ex.pos.values()), 7, str(self.ex.pos))
-            xrp = next(r for r in self.s.view()["exits"] if r["sym"] == "XRP-USDT-SWAP")
-            self.assertIn("逐倉", xrp["reason"])
-            self.assertEqual(xrp["qty"], "9")
-            self.assertTrue(self.s.view()["closing"])
-            self.assertEqual(len(self.ex.orders), 14)
+        self.ex.isolated.add("XRP-USDT-SWAP")
+        self.ex.pos["XRP-USDT-SWAP"] = 9
+        self.cmd("flatten", "全平模擬盤")
+        self.settle()
+        self.assertFalse(any(self.ex.pos.values()), self.s.error)
+        self.assertEqual(len(self.ex.orders), 15)
+        isolated, = [o for o in self.ex.orders.values() if o["tdMode"] == "isolated"]
+        self.assertTrue(isolated["reduceOnly"])
+        self.assertTrue(self.s.view()["complete"])
 
     def test_recheck_mixed_modes_retained(self):
         self.start()
@@ -612,7 +750,7 @@ class DemoTests(unittest.TestCase):
                     self.ex, "send", delay
                 ), ThreadPoolExecutor(2) as pool:
                     http = TestClient(workspace_api.create_app(), base_url=origin, headers={"origin": origin})
-                    connected = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p")).json()
+                    connected = http.post("/api/demo/connect", json=dict(key="k", secret="s", passphrase="p", confirm="專用模擬帳戶")).json()
                     preview = http.post("/api/demo/preview", json=connected).json()
                     body = dict(preview, confirm="只試最小一筆")
                     replies = list(pool.map(lambda _: http.post("/api/demo/probe", json=body), range(2)))
@@ -645,7 +783,7 @@ class DemoTests(unittest.TestCase):
         self.ex.fault = "delay"
         self.restart()
         self.assertTrue(self.s.view()["pending"])
-        self.assertFalse(self.s.b["foreign"])
+        self.assertNotIn("foreign", self.s.b)
         self.ex.fault = ""
         self.restart()
         self.assertEqual(own_positions(self.s.b), {"BTC-USDT-SWAP": 1})
@@ -653,14 +791,15 @@ class DemoTests(unittest.TestCase):
         self.settle()
         self.assertEqual(self.s.actual, {})
 
-    def test_recheck_late_fill_checks_original_face_value(self):
+    def test_recheck_late_fill_closes_actual_lots_after_face_change(self):
         first = self.capture_failure("51121", probe=True)
         self.cmd("flatten", "全平模擬盤")
         self.ex.route(ORDER, {}, first)
         with patch.object(self.ex.client, "spec", return_value=["0.1", "1", "1"]):
             self.cmd("flatten", "全平模擬盤")
-        self.assertEqual(self.ex.pos["BTC-USDT-SWAP"], 1)
-        self.assertIn("面額", self.s.error)
+        self.settle()
+        self.assertEqual(self.ex.pos["BTC-USDT-SWAP"], 0)
+        self.assertTrue(self.s.view()["complete"])
 
     def test_review_4_reject_then_restart_flatten(self):
         for code in ("51008", "50102", "50011", "50036", "51121", "51020", "51010"):
@@ -786,8 +925,9 @@ class DemoTests(unittest.TestCase):
                 self.ex.step = "2"
             self.cmd("flatten", "全平模擬盤")
             self.settle()
-            self.assertIn(first, self.s.error)
-            self.assertEqual(self.ex.pos[first], original+1 if manual else original % 2)
+            if not manual:
+                self.assertIn(first, self.s.error)
+            self.assertEqual(self.ex.pos[first], 0 if manual else original % 2)
             self.assertLess(abs(self.ex.pos[second]), 2)
             self.assertTrue(all(o["reduceOnly"] for o in list(self.ex.orders.values())[2:]))
 
@@ -837,33 +977,22 @@ class DemoTests(unittest.TestCase):
                 if self.s.b["status"] == "stopped":
                     break
                 self.s.run_once()
-            self.assertCountEqual([p["instId"] for p in attempts], [rejected, *normal])
+            self.assertCountEqual([p["instId"] for p in attempts], [rejected, manual, *normal, unknown])
             self.assertTrue(all(p["reduceOnly"] for p in attempts))
             view = self.s.view()
             self.assertTrue(view["closing"] and view["pending"])
-            self.assertEqual(view["status"], "stopped")
-            rows = {r["sym"]: r for r in view["exits"]}
-            for sym, reason in [(unknown, "51603"), (manual, "不符"), (rejected, "51121")]:
-                self.assertEqual(self.ex.pos[sym], initial[sym])
-                self.assertEqual(rows[sym]["qty"], str(initial[sym]))
-                self.assertIn(reason, rows[sym]["reason"])
-            for sym in normal:
-                self.assertEqual(self.ex.pos[sym], 0)
-                self.assertEqual(rows[sym]["qty"], "0")
-                self.assertEqual(rows[sym]["reason"], "已核實空倉")
+            self.assertEqual(self.ex.pos[rejected], initial[rejected])
+            self.assertEqual(self.ex.pos[manual], 0)
+            self.assertIn("51121", self.s.error)
+            self.assertIn("51603", self.s.error)
             self.restart()
-            self.assertTrue(self.s.view()["pending"])
-            self.assertEqual(len(attempts), 3)
-        self.cmd("flatten", "全平模擬盤")
-        self.settle()
-        self.assertEqual({s: q for s, q in self.ex.pos.items() if q},
-                         {manual: initial[manual], rejected: initial[rejected]})
-        self.assertEqual([r["sym"] for r in self.s.view()["checks"]], [rejected])
+            self.cmd("flatten", "全平模擬盤")
+            self.assertEqual(len(attempts), 5)
         self.ex.route(ORDER, {}, attempts[0])
         self.cmd("flatten", "全平模擬盤")
         self.settle()
-        self.assertEqual({s: q for s, q in self.ex.pos.items() if q}, {manual: initial[manual]})
-        self.assertTrue(self.s.view()["closing"])
+        self.assertFalse(any(self.ex.pos.values()))
+        self.assertTrue(self.s.view()["complete"])
 
     def test_exit_duplicate_click_lost_close_then_restart(self):
         self.start()
@@ -897,21 +1026,19 @@ class DemoTests(unittest.TestCase):
         self.cmd("flatten", "全平模擬盤")
         self.settle()
         self.assertEqual(self.ex.pos["ADA-USDT-SWAP"], 0)
-        self.assertEqual(self.ex.pos["OTHER-USDT-SWAP"], 7)
-        self.assertIn("OTHER-USDT-SWAP", self.s.error)
-        self.assertTrue(self.s.b["foreign"])
+        self.assertEqual(self.ex.pos["OTHER-USDT-SWAP"], 0)
+        self.assertTrue(self.s.view()["complete"])
 
     def test_exit_manual_reduction_of_pending_leg(self):
         self.start()
         self.s.run_once()
         first, second = self.ex.pos
         self.ex.pos[second] -= 1
-        unchanged = self.ex.pos[second]
         self.cmd("flatten", "全平模擬盤")
         self.settle()
         self.assertEqual(self.ex.pos[first], 0)
-        self.assertEqual(self.ex.pos[second], unchanged)
-        self.assertTrue(self.s.view()["closing"])
+        self.assertEqual(self.ex.pos[second], 0)
+        self.assertTrue(self.s.view()["complete"])
 
     def test_exit_position_changes_at_last_read_then_stale(self):
         self.start()
@@ -919,11 +1046,12 @@ class DemoTests(unittest.TestCase):
         changed = {s: q+1 for s,q in before.items()}
         with patch.object(self.ex.client, "positions_net", side_effect=[before, changed]):
             self.cmd("flatten", "全平模擬盤")
-        self.assertEqual(self.s.view()["exits"][0]["qty"], str(next(iter(changed.values()))))
+        self.assertEqual(self.s.view()["exits"][0]["qty"], "未知")
         self.restart()
         self.cmd("flatten", "全平模擬盤")
-        self.assertEqual(self.ex.pos, before)
-        self.assertTrue(self.s.b["foreign"])
+        self.settle()
+        self.assertFalse(any(self.ex.pos.values()))
+        self.assertTrue(self.s.view()["complete"])
 
     def test_exit_refreshes_minimum_before_sending(self):
         self.start()
@@ -933,7 +1061,7 @@ class DemoTests(unittest.TestCase):
         self.assertIn("ADA-USDT-SWAP", self.s.error)
         self.assertIn("200", self.s.error)
         self.s.command("refresh", {})
-        self.assertIn("200", self.s.view()["exits"][0]["reason"])
+        self.assertFalse(self.s.view()["complete"])
         self.ex.minimum = "1"
         self.cmd("flatten", "全平模擬盤")
         self.settle()
@@ -1112,13 +1240,13 @@ class DemoTests(unittest.TestCase):
         self.cmd()
         self.assertEqual(len([o for o in self.ex.orders.values() if o["instId"] == self.ex.fills[0]["instId"]]), 1)
 
-    def test_foreign_round_trip_same_net_blocks_flatten(self):
+    def test_manual_round_trip_does_not_block_flatten(self):
         self.start()
         self.ex.fills.append(dict(self.ex.fills[0], tradeId="991", ordId="991", clOrdId="other"))
         self.cmd("flatten", "全平模擬盤")
-        self.assertEqual(len(self.ex.orders), 1)
-        self.assertIn("陌生", self.s.error)
-        self.assertIsNone(self.s.actual)
+        self.assertEqual(len(self.ex.orders), 2)
+        self.settle()
+        self.assertTrue(self.s.view()["complete"])
 
     def test_changed_uid_blocks_start_and_flatten(self):
         self.ex.uid = "44"
@@ -1224,7 +1352,7 @@ class DemoTests(unittest.TestCase):
         origin = "http://127.0.0.1:19982"
         with patch.object(workspace_api, "ROOT", self.root), patch("catos.demo_sync.SyncClient", return_value=self.ex.client):
             c = TestClient(workspace_api.create_app(), base_url=origin)
-            data = dict(key="dummy", secret="secret-for-test", passphrase="offline")
+            data = dict(key="dummy", secret="secret-for-test", passphrase="offline", confirm="專用模擬帳戶")
             self.assertEqual(c.post("/api/demo/connect", json=data).status_code, 403)
             c.headers["origin"] = origin
             self.assertEqual(c.get("/api/workspace/demo-trial").status_code, 404)
@@ -1237,15 +1365,14 @@ class DemoTests(unittest.TestCase):
             self.assertFalse(c2.get("/api/demo").json()["connected"])
             self.assertFalse(any(b"secret-for-test" in p.read_bytes() for p in self.root.rglob("*.sqlite3")))
 
-    def test_foreign_evidence_survives_stale_refresh(self):
+    def test_manual_fill_without_client_id_does_not_block_flatten(self):
         self.start()
         self.ex.fills.append(dict(self.ex.fills[0], clOrdId="", tradeId="98", ordId="98"))
         self.cmd("flatten", "全平模擬盤")
-        self.ex.fills.pop()
         self.restart()
         self.cmd("flatten", "全平模擬盤")
-        self.assertTrue(self.s.b["foreign"])
-        self.assertEqual(len(self.ex.orders), 1)
+        self.assertTrue(self.s.view()["complete"])
+        self.assertEqual(len(self.ex.orders), 2)
 
     def test_hard_and_manual_exit_without_quotes(self):
         for hard in (False, True):
@@ -1287,7 +1414,7 @@ class DemoTests(unittest.TestCase):
         with patch.object(self.ex.client, "positions_net", return_value=prior):
             self.s.run_once()
         self.assertTrue(self.s.view()["closing"] and self.s.view()["pending"])
-        self.assertFalse(self.s.b["foreign"])
+        self.assertNotIn("foreign", self.s.b)
         self.assertEqual(len(self.ex.orders), 4)
         self.assertEqual(len({p["instId"] for p in self.ex.orders.values() if p["reduceOnly"]}), 2)
         self.restart()
@@ -1295,7 +1422,7 @@ class DemoTests(unittest.TestCase):
         self.s.run_once()
         self.assertEqual(len(self.ex.orders), 4)
         self.assertFalse(any(self.ex.pos.values()))
-        self.assertFalse(self.s.b["foreign"])
+        self.assertNotIn("foreign", self.s.b)
 
 
 class StressTests(unittest.TestCase):
@@ -1309,7 +1436,7 @@ class StressTests(unittest.TestCase):
                                _kv_set=lambda _, k, v: state.update({k: json.dumps(v)}),
                                _kv_get=lambda _, k: json.loads(state[k]))
 
-    def test_shuffled_reports_and_legacy_refusals(self):
+    def test_shuffled_reports_and_lost_responses(self):
         from itertools import permutations
 
         for seed in range(96):
@@ -1318,7 +1445,7 @@ class StressTests(unittest.TestCase):
 
             def boot():
                 supervisor = Supervisor(db)
-                supervisor.command("connect", {}, ex.client)
+                supervisor.command("connect", dict(confirm="專用模擬帳戶"), ex.client)
                 return supervisor
 
             s = boot()
@@ -1328,9 +1455,7 @@ class StressTests(unittest.TestCase):
             p = s.b["pending"]["payload"]
             sym, cid = p["instId"], p["clOrdId"]
             if seed % 2:
-                # Old books stored the rejected payload outside pending.
-                s.b.update(pending=None, rejections=[dict(payload=p, code="51121", spec=ex.client.spec(sym))])
-                s.save()
+                s = boot()
             ex.fault = ""
             ex.route(ORDER, {}, p)
             route, visible = ex.route, set()
@@ -1354,15 +1479,19 @@ class StressTests(unittest.TestCase):
                             s = boot()
                         elif action == "flatten":
                             s.command("flatten", dict(s.view(), confirm="全平模擬盤"))
+                            if s.b["status"] == "running":
+                                s.command("stop", {})
                         else:
                             s.command("refresh", {})
                         v = s.view()
                         self.assertTrue(v["pending"] and v["closing"], (seed, action, v))
-                        self.assertEqual(v["checks"][0]["cid"], cid)
-                        self.assertFalse(s.b["foreign"])
+                        self.assertFalse(v["complete"])
+                        self.assertIn(cid, [r["cid"] for r in v["checks"]] + [r["payload"]["clOrdId"] for r in s.b["orders"]])
+                        self.assertNotIn("foreign", s.b)
                         self.assertFalse(any(r["reason"] == "已核實空倉" for r in v["exits"]))
                         self.assertTrue(all(r["actual"] is None for r in v["rows"]))
-                        self.assertEqual((len(ex.orders), ex.pos[sym]), (1, 1))
+                        self.assertIn((len(ex.orders), ex.pos[sym]), ((1, 1), (2, 0)))
+                        self.assertTrue(all(o["reduceOnly"] for o in list(ex.orders.values())[1:]))
                     visible.add(item)
             ex.fault = ""
             s = boot()
@@ -1385,7 +1514,7 @@ class StressTests(unittest.TestCase):
             engine, ex = self.memory(), Exchange()
             ex.client.market = markets.__getitem__
             s = Supervisor(engine)
-            s.command("connect", {}, ex.client)
+            s.command("connect", dict(confirm="專用模擬帳戶"), ex.client)
             s.command("start", dict(s.view(), confirm="啟動模擬盤"))
             self.assertTrue(all(s.b["legs"][sid] for sid in IDS))
             for step in range(24):
@@ -1399,7 +1528,7 @@ class StressTests(unittest.TestCase):
                 before, pending = len(ex.orders), s.b["pending"]
                 if fault == "restart":
                     s = Supervisor(engine)
-                    s.command("connect", {}, ex.client)
+                    s.command("connect", dict(confirm="專用模擬帳戶"), ex.client)
                     self.assertEqual(s.b["status"], "stopped")
                 elif s.b["status"] == "running":
                     s.run_once()

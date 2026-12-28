@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Square, Play } from "lucide-react";
 
 type Demo = {
-  status: "new" | "stopped" | "running";
+  status: "new" | "legacy" | "stopped" | "running";
   connected: boolean; version: string; uid: string; error?: string; updated?: string;
   equity?: string; period?: string; basis?: {time:number}; day?:number;
   preview?: {sym:string; qty:string; usdt:string} | null;
   testing: boolean; probe: string[];
   exits: {sym:string; qty:string; reason:string}[];
   checks: {sym:string; cid:string; oid:string|null; reason:string}[];
-  conflict: boolean; pending: boolean; closing: boolean; soft: boolean; hard: boolean;
+  complete: boolean; pending: boolean; closing: boolean; soft: boolean; hard: boolean;
   strategies: {id:string; name:string; enabled:boolean; pnl:string|null}[];
   rows: {sym:string; legs:string[]; raw:string; rounding:string; target:string; actual:string|null; gap:string|null}[];
   fills: Record<string,string>[];
@@ -59,8 +59,9 @@ export function DemoTrial() {
   return <div className="trial-paper">
     <section className="trial-panel">
       <div className="trial-line">
-        <h1>OKX 模擬盤 <span>永續合約 · 單向全倉</span></h1>
+        <h1>OKX 模擬盤 <span>專用模擬帳戶 · 單向永續合約</span></h1>
         <strong>{error ? "狀態未知" : !data ? "讀取中…" : !data.connected ? "未連線" :
+          data.complete ? <span style={{color:"#37d795"}}>全平完成</span> :
           running && data.testing ? "最小一筆核對中" : data.closing ? (running ? "正在全平" : "全平未完成") :
           !enabled ? "策略已全部停用" :
           !running ? "已停止下單 · 可能留倉" : enabled === 3 ? "三策略組合運行中" : enabled + " 個策略運行中"}</strong>
@@ -70,12 +71,12 @@ export function DemoTrial() {
       <details open={!!data?.soft || !!data?.error}>
         <summary>日損與鎖定後如何重新開始（試用版無解鎖功能）</summary>
         <p>虧損達 5% 只允許減倉，達 10% 禁止重啟，運行中會嘗試全平。停止期間仍檢查日損，但不自動平倉。回升、換日或重啟都不解鎖。</p>
-        <p>結果未知先按「重新核對」。遇到陌生交易、持倉離線超過約三天或日損鎖，請停止並到 OKX 核對委託及部位。確認沒有掛單和持倉後，保留原帳本，改用全新安裝資料夾和另一個空白模擬子帳戶重新試用。</p>
+        <p>結果未知先按「重新核對」。遇到長期待查或日損鎖，請停止並到 OKX 核對委託及部位。確認沒有掛單和持倉後，保留原帳本，改用全新安裝資料夾和另一個空白模擬帳戶重新試用。</p>
       </details>
       {error && <p role="alert">{error}</p>}
       {error && <button onClick={() => load()}>重新讀取</button>}
-      {data && !data.connected && <>
-        <p>使用全新、空白的專用模擬子帳戶。只開讀取與交易權限，請勿手動交易或與其他程式共用。</p>
+      {data?.status === "legacy" ? <p role="alert">這是舊帳本，未啟用專用帳戶。請保留原安裝，在 OKX 模擬盤核對並處理舊部位與掛單，再用新資料夾和另一個空白模擬帳戶開始。本機虛擬帳戶不受影響。</p> : data && !data.connected && <>
+        <p>整個 OKX 模擬帳戶須專供 CatOS 使用。首次啟用前請先清空合約部位與未成交委託。只開讀取與交易權限。</p>
         <small>請在 OKX 模擬交易建立 API，選單幣保證金與單向持倉。金鑰只留在本機服務記憶體，重啟後須重填。連線檢查不下單。</small>
         <form autoComplete="off" className="trial-actions" onSubmit={e => {
           e.preventDefault();
@@ -86,7 +87,10 @@ export function DemoTrial() {
         }}>
           {[["key","API Key"],["secret","Secret Key"],["passphrase","Passphrase"]].map(([key,label]) =>
             <input type="password" autoComplete="new-password" required name={key} key={key} aria-label={label} placeholder={label}/>)}
-          <button className="primary" disabled={!!busy}>連線檢查</button>
+          {data.status === "new" && <label style={{width:"100%"}}>
+            <input type="checkbox" name="confirm" value="專用模擬帳戶" required/> 我確認整個模擬帳戶專供 CatOS 使用。全平也會平掉我手動開的部位，包含逐倉。
+          </label>}
+          <button className="primary" disabled={!!busy}>{data.status === "new" ? "確認並啟用專用帳戶" : "連線檢查"}</button>
         </form>
       </>}
       {data?.connected && <>
@@ -98,28 +102,28 @@ export function DemoTrial() {
             <small>最近核對　{data.updated ? time(data.updated) : "尚未確認"}</small></div>
         </div>
         {data.pending && <section role="alert" style={{overflowWrap:"anywhere"}}>
-          <strong>原單待核對，請勿重送</strong>
+          <strong style={{color:"#ffce56"}}>待確認</strong> · 即使目前回報空倉，也還不能確認全平。
           {data.checks.map(order => <p key={order.cid}>
-            <b>{order.sym}</b> · {order.reason}，暫停這個合約的買賣。<br/>
+            <b>{order.sym}</b> · {order.reason}，暫停加倉。<br/>
             客戶委託編號（clOrdId） {order.cid}{order.oid && <><br/>OKX 訂單編號 {order.oid}</>}
           </p>)}
           <p>請到 OKX 模擬盤查看上述合約的未成交委託、訂單紀錄及持倉，再按「重新核對」。
-            查不到也會維持待查，回報 0 張仍可能有部位。全平只處理其他已核實的合約。</p>
+            全平依目前部位只減倉。平倉單結果不明時會先查原單，不重送。</p>
         </section>}
         {data.error && <p role="alert">{data.error}</p>}
         {data.soft && <p role="alert">{data.hard ? "已觸發硬日損，禁止重新啟動" : "已觸發軟日損，只允許減倉"}</p>}
         <div className="trial-actions">
           {!running && <>
             <button disabled={!!busy} onClick={() => load("refresh")}><RefreshCw size={15}/>重新核對</button>
-            {!data.conflict && !data.soft && !data.hard && !data.closing && <button disabled={!!busy || data.pending}
+            {!data.soft && !data.hard && !data.closing && <button disabled={!!busy || data.pending}
               onClick={() => load("preview", {uid:data.uid, version:data.version})}>只試最小一筆</button>}
-            {!data.conflict && !data.hard && !data.closing && <button className="primary" disabled={!!busy || !data.updated || data.pending}
+            {!data.hard && !data.closing && <button className="primary" disabled={!!busy || !data.updated || data.pending}
               onClick={() => confirm("start","啟動模擬盤","啟用全部三個方向策略，按此帳戶權益計算並送模擬市價單。收租不送單。")}>
               <Play size={15}/>啟動三個方向策略</button>}
           </>}
           <button disabled={busy === "stop"} onClick={() => load("stop")}><Square size={15}/>全部停止，保留部位</button>
           <button disabled={!!busy || (running && data.closing)} onClick={() => confirm("flatten","全平模擬盤",
-            "將全部目標歸零，先撤已確認的自家未結單，再只減倉。無法核實的合約會保留，其他合約繼續平倉。")}>全平模擬盤</button>
+            "將依 OKX 回報只減倉，包含這個專用模擬帳戶的手動及逐倉部位。未核實的平倉單不會重送。")}>全平模擬盤</button>
         </div>
         {!!data.exits?.length && <section className="demo-exits" aria-live="polite">
           <div className="trial-line"><h2>逐合約平倉結果</h2><small>最近一次 OKX 回報 · 正數做多，負數做空</small></div>

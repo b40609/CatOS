@@ -30,6 +30,10 @@ def num(row, key, positive=False):
     return value
 
 
+def swap(sym):
+    return isinstance(sym, str) and re.fullmatch(r"[A-Z0-9]{1,16}-USDT-SWAP", sym)
+
+
 def check(method, path):
     require((method == "GET" and path in READS) or (method == "POST" and path in (ORDER, CANCEL)))
 
@@ -39,12 +43,13 @@ class DemoWire(HttpsSender):
         check(method, target.partition("?")[0])
         if method == "POST" and target == CANCEL:
             p = json.loads(body)
-            require(set(p) == {"instId", "ordId"} and p["instId"] in ALL_10_SWAPS
+            require(set(p) == {"instId", "ordId"} and swap(p["instId"])
                     and re.fullmatch("[0-9]+", p["ordId"]))
         elif method == "POST":
             p = json.loads(body)
-            require(target == ORDER and p["instId"] in ALL_10_SWAPS and p["tag"] == TAG
-                    and p["tdMode"] == "cross" and p["ordType"] == "market" and p["posSide"] == "net"
+            require(target == ORDER and p["tag"] == TAG and swap(p["instId"])
+                    and p["tdMode"] in ("cross", "isolated")
+                    and (p["reduceOnly"] is True or (p["tdMode"] == "cross" and p["instId"] in ALL_10_SWAPS)) and p["ordType"] == "market" and p["posSide"] == "net"
                     and p["side"] in ("buy", "sell") and type(p["reduceOnly"]) is bool
                     and re.fullmatch("[0-9a-f]{32}", p["clOrdId"]) and num(p, "sz", True))
         return self._exchange(method, target, headers, body)
@@ -63,9 +68,7 @@ class SyncClient(DemoClient):
     def identity(self):
         row = one(self.get("/api/v5/account/config"))
         uid = row["uid"]
-        require(all(isinstance(x, str) and x.isascii() and x.isdecimal() for x in (uid, row["mainUid"]))
-                and uid != row["mainUid"],
-                "請使用專用的 OKX 模擬子帳戶")
+        require(isinstance(uid, str) and uid.isascii() and uid.isdecimal(), "無法辨認模擬帳戶 UID")
         require(row["acctLv"] == "2" and not account_issues(
             dict(acct_lv=row["acctLv"], pos_mode=row["posMode"], perm=row["perm"])),
             "請選單幣保證金、單向持倉，開啟讀取與交易權限，勿開提幣")
@@ -104,7 +107,7 @@ class SyncClient(DemoClient):
         return [str(num(row, key, True)) for key in ("ctVal", "lotSz", "minSz")]
 
     def positions_net(self, retained):
-        """Never net isolated, hedge-mode, malformed or duplicate rows into a tradable position."""
+        """Keep isolated and cross positions separate, including on the same swap."""
         groups, positions = {}, {}
         for row in self.get("/api/v5/account/positions"):
             sym = row.get("instId")
@@ -114,17 +117,16 @@ class SyncClient(DemoClient):
             except (KeyError, ValueError, Blocked):
                 qty = None
             if qty != 0:
-                groups.setdefault(sym, []).append((row, qty))
+                key = sym + " 逐倉" if row.get("mgnMode") == "isolated" and row.get("posSide") == "net" else sym
+                groups.setdefault(key, []).append((row, qty))
         for sym, entries in groups.items():
             row, qty = entries[0]
             if len(entries) > 1:
                 reason = "同合約混合模式或重複部位，整個合約保留"
             elif qty is None:
                 reason = "部位張數無法辨認"
-            elif row.get("mgnMode") == "isolated":
-                reason = "逐倉部位，已保留"
-            elif row.get("mgnMode") != "cross" or row.get("posSide") != "net":
-                reason = "非單向全倉，已保留"
+            elif not swap(row["instId"]) or row.get("mgnMode") not in ("cross", "isolated") or row.get("posSide") != "net":
+                reason = "非單向 USDT 永續合約，請至 OKX 模擬盤處理"
             else:
                 positions[sym] = qty
                 continue
@@ -146,7 +148,6 @@ class SyncClient(DemoClient):
         ticket["id"] = row["ordId"]
 
     def fill_rows(self, **params):
-        # Yield each page immediately so a foreign fill cannot be hidden by a later page failure.
         cursor = None
         for _ in range(100):
             page = self.get(FILLS, limit="100", **params)
@@ -199,7 +200,7 @@ def parse_fills(rows):
     bills = {}
     result = {}
     for row in rows:
-        require(row["feeCcy"] == "USDT" and row["side"] in ("buy", "sell") and row["instId"] in ALL_10_SWAPS)
+        require(row["feeCcy"] == "USDT" and row["side"] in ("buy", "sell") and swap(row["instId"]))
         key = row["instId"] + "/" + row["tradeId"]
         require(row["tradeId"].isdecimal() and row["ordId"].isdecimal() and row["clOrdId"]
                 and row["fillTime"].isdecimal() and row["ts"].isdecimal())
