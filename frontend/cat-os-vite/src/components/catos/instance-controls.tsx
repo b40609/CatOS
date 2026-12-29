@@ -91,7 +91,6 @@ export function InstanceActions({
     : size === "md"
       ? "touch-hit h-8 px-3 text-t3"
       : "touch-hit h-7 px-2.5 text-t2";
-  const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep" && Object.keys(instance.last_qty ?? {}).length > 0;
   const isLocked = disabled || !!busy;
   return (
     <div
@@ -103,7 +102,7 @@ export function InstanceActions({
         <V2Tooltip label={disabled ? disabledReason : "啟用並開始每日自動調倉"} side="top">
           <button
             type="button"
-            disabled={isLocked}
+            disabled
             aria-label="啟用策略"
             onPointerEnter={() => { if (!disabled) void loadDialogs(); }}
             onClick={() => { if (!disabled) setEnableOpen(true); }}
@@ -121,7 +120,7 @@ export function InstanceActions({
         <V2Tooltip label={disabled ? disabledReason : "暫停自動調倉（部位留著不動）"} side="top">
           <button
             type="button"
-            disabled={isLocked}
+            disabled
             aria-label="暫停策略"
             onClick={() => run("pause", () => instancesApi.pause(instance.strategy_id), "已暫停：部位留著、不再調倉")}
             className={cn(
@@ -138,7 +137,7 @@ export function InstanceActions({
         <V2Tooltip label={disabled ? disabledReason : "繼續每日自動調倉"} side="top">
           <button
             type="button"
-            disabled={isLocked}
+            disabled
             aria-label="繼續策略"
             onClick={() => run("resume", () => instancesApi.resume(instance.strategy_id), "已繼續運行並完成一次調倉")}
             className={cn(
@@ -151,12 +150,12 @@ export function InstanceActions({
           </button>
         </V2Tooltip>
       )}
-      {(instance.state !== "stopped" || keepHeld) && (
-        <V2Tooltip label={disabled ? disabledReason : keepHeld ? "平掉留著的部位" : "停止策略（可選平倉或保留部位）"} side="top">
+      {(instance.state !== "stopped") && (
+        <V2Tooltip label={disabled ? disabledReason : "停止策略（保留部位）"} side="top">
           <button
             type="button"
             disabled={isLocked}
-            aria-label={keepHeld ? "平掉留著的部位" : "停止策略"}
+            aria-label="停止策略"
             onPointerEnter={() => { if (!disabled) void loadDialogs(); }}
             onClick={() => { if (!disabled) setStopOpen(true); }}
             className={cn(
@@ -165,7 +164,7 @@ export function InstanceActions({
             )}
           >
             <Square className="size-3" />
-            {!iconOnly && <span>{keepHeld ? "平掉留著的部位" : "停止"}</span>}
+            {!iconOnly && <span>停止</span>}
           </button>
         </V2Tooltip>
       )}

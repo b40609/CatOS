@@ -10,7 +10,6 @@ import {
   instanceActionFeedback,
   instancesApi,
   type InstancePreview,
-  type StopMode,
   type StrategyInstance,
 } from "@/adapters/strategy-instances-adapter";
 import { useShowcaseMode } from "@/adapters/showcase-mode";
@@ -39,19 +38,16 @@ export function StopDialog({
   onOpenChange: (v: boolean) => void;
   onDone: () => void;
 }) {
-  const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep";
-  const [mode, setMode] = useState<StopMode>("keep");
-  useEffect(() => { setMode("keep"); }, [open, instance.strategy_id, keepHeld]);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     setBusy(true);
     try {
-      const res = await instancesApi.stop(instance.strategy_id, keepHeld ? "flatten" : mode);
+      const res = await instancesApi.stop(instance.strategy_id, "keep");
       invalidateInstancesCache();
       const fb = instanceActionFeedback(
         res,
-        mode === "keep" && !keepHeld ? "已停止，部位留著" : "已停止，請重新核對部位與委託",
-        `已停止，但平倉沒完成：${res.error ?? res.rebalance?.halt_reason ?? "未知"}（排程會再試）`,
+        "已停止，部位留著",
+        res.error ?? "停止未確認，請核對機器人狀態",
       );
       if (fb.kind === "warning") toast.warning(fb.text);
       else if (fb.kind === "success") toast.success(fb.text);
@@ -64,12 +60,6 @@ export function StopDialog({
       onDone();
     }
   };
-  const options: Array<{ id: StopMode; title: string; body: string }> = keepHeld
-    ? [{ id: "flatten", title: "平掉留著的部位", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" }]
-    : [
-        { id: "flatten", title: "停止並平倉", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" },
-        { id: "keep", title: "只停止，部位留著", body: "不再調倉，部位先留著。之後可以另外確認平倉。" },
-      ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -81,28 +71,19 @@ export function StopDialog({
         onInteractOutside={(e) => e.preventDefault()}
       >
         <DialogTitle className="text-t4 font-semibold text-foreground">
-          {keepHeld ? "平掉" : "停止"}「{STRATEGY_SHORT[instance.strategy_id] ?? instance.label}」
+          停止「{STRATEGY_SHORT[instance.strategy_id] ?? instance.label}」
         </DialogTitle>
         <div className="space-y-2">
-          {options.map((o) => {
-            const active = keepHeld || mode === o.id;
-            return (
-              <button
-                key={o.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setMode(o.id)}
-                className="w-full cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition-colors"
-                style={{
-                  borderColor: active ? "var(--v2-accent-ring, rgba(211,178,115,0.45))" : "var(--v2-border, rgba(255,255,255,0.09))",
-                  background: active ? "var(--v2-accent-soft, rgba(211,178,115,0.12))" : "rgba(255,255,255,0.025)",
-                }}
-              >
-                <div className="text-t3 font-semibold text-foreground">{o.title}</div>
-                <div className="mt-0.5 text-t2 text-muted-foreground">{o.body}</div>
-              </button>
-            );
-          })}
+          <div
+            className="w-full rounded-xl border px-3.5 py-2.5 text-left transition-colors"
+            style={{
+              borderColor: "var(--v2-accent-ring, rgba(211,178,115,0.45))",
+              background: "var(--v2-accent-soft, rgba(211,178,115,0.12))",
+            }}
+          >
+            <div className="text-t3 font-semibold text-foreground">只停止，部位留著</div>
+            <div className="mt-0.5 text-t2 text-muted-foreground">不撤單，平倉請回 OKX 模擬盤操作。</div>
+          </div>
         </div>
         <div className="flex justify-end gap-2">
           <button
@@ -119,7 +100,7 @@ export function StopDialog({
             onClick={submit}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-bad px-3.5 text-t2 font-semibold text-white hover:bg-bad/90 disabled:opacity-60 transition-colors"
           >
-            {busy && <Loader2 className="size-3.5 animate-spin" />} {keepHeld ? "確認平倉" : mode === "flatten" ? "確認停止並平倉" : "確認停止"}
+            {busy && <Loader2 className="size-3.5 animate-spin" />} 確認停止
           </button>
         </div>
       </DialogContent>

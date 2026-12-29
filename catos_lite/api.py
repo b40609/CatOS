@@ -497,7 +497,9 @@ def mount_portfolio_routes(
     if mode is None:
         mode = "embedded" if auto_scheduler else "off"
     if memory_demo and mode == "external":
-        raise ValueError("記憶體金鑰不提供給外部排程，請使用內建排程。")
+        raise ValueError("記憶體金鑰僅供查詢，無法使用外部排程。")
+    if memory_demo:
+        mode = "off"
     session = DemoSession() if memory_demo else None
 
     def _publish_ctx(built: dict[str, Any]) -> None:
@@ -559,7 +561,12 @@ def mount_portfolio_routes(
         return runtime.connect_demo()
 
     def _refresh_account() -> dict[str, Any]:
-        return runtime.refresh_account(wait=http_wait)
+        if session is not None:
+            session.account_known = False
+        view = runtime.refresh_account(wait=http_wait)
+        if session is not None:
+            session.account_known = True
+        return view
 
     def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock)."""
@@ -681,6 +688,10 @@ def mount_portfolio_routes(
             if allow_bound_stop and runtime.demo_store.kv_get(DemoSession.BINDING):
                 return
             raise HTTPException(409, "請先到帳戶總覽的「OKX 模擬」連線。")
+
+    def _require_trading_mode():
+        if session is not None:
+            raise HTTPException(409, "本版只提供查詢與停止留倉，平倉請回 OKX 模擬盤。")
 
     @router.get("/demo/session")
     def demo_connection():
@@ -1018,7 +1029,7 @@ def mount_portfolio_routes(
                     },
                 )
 
-    @router.post("/demo/test-roundtrip")
+    @router.post("/demo/test-roundtrip", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_test_roundtrip(req: DemoRoundtripRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "測試最小開平":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 最小連通測試單前，請正確輸入「測試最小開平」五字確認。")
@@ -1038,7 +1049,7 @@ def mount_portfolio_routes(
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/demo/rebalance")
+    @router.post("/demo/rebalance", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_rebalance(req: DemoRebalanceRequest) -> dict[str, Any]:
         if not req.dry_run and req.confirm_text.strip() != "執行模擬盤調倉":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 委託前請正確輸入「執行模擬盤調倉」確認。")
@@ -1048,7 +1059,7 @@ def mount_portfolio_routes(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"rebalance": res, "history": _ctx()["demo_store"].get_history(limit=25)}
 
-    @router.post("/demo/flatten")
+    @router.post("/demo/flatten", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_flatten(req: DemoFlattenRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "全平模擬盤":
             raise HTTPException(status_code=400, detail="請正確輸入「全平模擬盤」五字確認全平 OKX Demo 全部持倉。")
@@ -1068,7 +1079,7 @@ def mount_portfolio_routes(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"flatten": res, "history": hist}
 
-    @router.post("/demo/rearm")
+    @router.post("/demo/rearm", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_rearm(req: DemoRearmRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "解除日損鎖定":
             raise HTTPException(status_code=400, detail="請正確輸入「解除日損鎖定」六字確認解除極端日損停新增鎖存。")
@@ -1126,7 +1137,7 @@ def mount_portfolio_routes(
         store = c["demo_store"]
         cfg = c["engine"].get_config()
         instances = runtime.peek_instances()
-        account = store.kv_get(ACCOUNT_KV)
+        account = store.kv_get(ACCOUNT_KV) if session is None or session.account_known else None
         hist = store.get_history(limit=40)
         risk = store.peek_risk_state(
             None if not account else D(str(account.get("equity_usdt") or "0")),
@@ -1188,7 +1199,7 @@ def mount_portfolio_routes(
             "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
         }
 
-    @router.post("/instances/{sid}/preview")
+    @router.post("/instances/{sid}/preview", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_preview(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
         """Pure computation (no OKX request, no lock): what this strategy would hold with these settings."""
         c = _ctx()
@@ -1249,7 +1260,7 @@ def mount_portfolio_routes(
             "history_card": _history_card(sid),
         }
 
-    @router.post("/instances/{sid}/start")
+    @router.post("/instances/{sid}/start", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
         _require_connection()
         # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
@@ -1298,7 +1309,7 @@ def mount_portfolio_routes(
                 return _queued_response(sid, rec, queued)
             return _run_after_change("start")
 
-    @router.post("/instances/{sid}/pause")
+    @router.post("/instances/{sid}/pause", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
         _require_connection(allow_bound_stop=True)
         with _http_exec(f"instance_pause:{sid}"):
@@ -1317,7 +1328,7 @@ def mount_portfolio_routes(
             store.log_event("info", f"暫停策略：{STRATEGY_LABELS.get(sid, sid)}（部位留著、不調倉）", {})
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
-    @router.post("/instances/{sid}/resume")
+    @router.post("/instances/{sid}/resume", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_resume(sid: str) -> dict[str, Any]:
         _require_connection()
         with _http_exec(f"instance_resume:{sid}"):
@@ -1341,6 +1352,8 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:
+        if req.mode != "keep":
+            _require_trading_mode()
         _require_connection(allow_bound_stop=req.mode == "keep")
         if req.mode not in STOP_MODES:
             raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
@@ -1386,7 +1399,7 @@ def mount_portfolio_routes(
                 return _queued_response(sid, rec, queued)
             return _run_after_change("stop_flatten")
 
-    @router.post("/instances/{sid}/params")
+    @router.post("/instances/{sid}/params", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_params(sid: str, req: InstanceParamsRequest) -> dict[str, Any]:
         _require_connection()
         with _http_exec(f"instance_params:{sid}"):
@@ -1410,7 +1423,7 @@ def mount_portfolio_routes(
             )
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
-    @router.post("/instances/rebalance")
+    @router.post("/instances/rebalance", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instances_rebalance(req: InstancesRebalanceRequest) -> dict[str, Any]:
         try:
             res = _instances_rebalance("manual", dry_run=req.dry_run)
@@ -1456,7 +1469,7 @@ def mount_portfolio_routes(
             "live_locked": True,
         }
 
-    @router.post("/demo/health-clear")
+    @router.post("/demo/health-clear", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_health_clear(req: HealthClearRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != HEALTH_CLEAR_CONFIRM_TEXT:
             raise HTTPException(

@@ -11,8 +11,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from catos.workspace_api import create_app
+from catos_lite.demo_instances import save_instances
 from tests.test_catos_lite_cut2 import FakeOkxDemoSender
-from tests.test_release_newcomer_small import _build_complete_archive
 
 ORIGIN = "http://127.0.0.1:19473"
 BASE = "/api/portfolio"
@@ -76,7 +76,7 @@ class V2DemoSessionTests(TestCase):
         self.assertEqual(result.json()["uid_suffix"], "1234")
         self.assertEqual(c.post(SESSION, json=self.keys).status_code, 409)
         self.assertEqual(c.post(BASE + "/account/refresh").status_code, 200)
-        self.assertEqual(c.post(BOT + "/start", json={"alloc_pct": "30", "multiplier": "1"}).status_code, 422)
+        self.assertEqual(c.post(BOT + "/start", json={"alloc_pct": "30", "multiplier": "1"}).status_code, 409)
         self.assertTrue(all(req["method"] == "GET" for req in self.sender.requests))
         second = self.client()
         self.assertFalse(second.get(SESSION).json()["connected"])
@@ -99,7 +99,6 @@ class V2DemoSessionTests(TestCase):
                     self.assertFalse(value.encode() in path.read_bytes(), str(path))
 
     def test_null_uid_and_credential_echo_do_not_enter_the_ledger(self):
-        _build_complete_archive(self.root / "market")
         c = self.client()
         invalid = {"code": "0", "data": [{"uid": None, "acctLv": "2", "posMode": "net_mode", "perm": "trade"}]}
         with mock.patch.object(self.sender, "send", return_value=(200, json.dumps(invalid).encode())):
@@ -113,7 +112,7 @@ class V2DemoSessionTests(TestCase):
                 self.assertNotIn(value, response.text)
         with mock.patch.object(self.sender, "send", return_value=(400, json.dumps(bad).encode())):
             response = c.post(BOT + "/start", json={"alloc_pct": "30", "multiplier": "1"})
-            self.assertFalse(response.json()["ok"])
+            self.assertEqual(response.status_code, 409)
             self.assertNotIn(value, response.text)
             self.assertNotIn(value, c.get(BASE + "/instances").text)
         for path in (self.root / "work").rglob("*"):
@@ -133,73 +132,61 @@ class V2DemoSessionTests(TestCase):
         self.assertEqual(Decimal(store.kv_get("day_baseline_equity")), Decimal("10500"))
         self.assertIsNone(store.kv_get("v2_demo_uid_digest"))
 
-    def test_flatten_needs_fresh_account_and_preserves_foreign_residual(self):
-        from catos_lite.broker import OrderResult
+    def test_read_only_stop_and_block_trade_routes(self):
+        self.sender.perm = "read_only"
+        self.sender.positions_contracts["DOGE-USDT-SWAP"] = Decimal(3)
         c = self.client()
         self.assertEqual(c.post(SESSION, json=self.keys).status_code, 200)
         runtime = c.app.state.portfolio_runtime
-        iid = "DOGE-USDT-SWAP"
-        self.sender.positions_contracts[iid] = Decimal(3)
-        runtime.demo_store.record_order(OrderResult("own_doge", iid, "buy", "market", Decimal(2000),
-                                                    Decimal(2000), Decimal("0.1"), Decimal(0), "FILLED"))
-        original = self.sender.send
-        observations = []
-
-        def missing_once(method, target, headers, body):
-            if target.split("?")[0] == "/api/v5/account/positions":
-                observations.append(self.sender.positions_contracts[iid])
-                if len(observations) == 2:
-                    return 200, b'{"code":"0","data":[]}'
-            return original(method, target, headers, body)
-
-        def flatten():
-            return c.post(BASE + "/demo/flatten", json={"confirm_text": "全平模擬盤"}).json()["flatten"]
-
-        with mock.patch.object(self.sender, "send", side_effect=missing_once):
-            result = flatten()
-        self.assertEqual(observations[:3], [3, 1, 1])
-        self.assertFalse(result["ok"])
-        self.assertEqual(Decimal(result["skipped_foreign_positions"][iid]), 1000)
-        self.assertEqual(Decimal(result["unverified_positions"][iid]), 1000)
-        self.assertEqual(self.sender.positions_contracts[iid], 1)
-        self.sender.positions_contracts.clear()
-        with mock.patch.object(runtime, "refresh_account", side_effect=OSError):
-            result = flatten()
-        self.assertFalse(result["ok"])
-        self.assertFalse(result["account_verified"])
-        view = {"snapshot_complete": True, "positions": [{"inst_id": "ETH-USDT-SWAP", "qty": "1"}],
-                "spot": [], "pending_orders": [], "algo_orders": []}
-        with mock.patch.object(runtime, "refresh_account", return_value=view):
-            result = flatten()
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["unverified_positions"], {"ETH-USDT-SWAP": "1"})
-        for override in ({"snapshot_complete": False}, {"stale_snapshot_discarded": True}):
-            with mock.patch.object(runtime, "refresh_account", return_value={**view, "positions": [], **override}):
-                result = flatten()
-            self.assertFalse(result["ok"])
-            self.assertFalse(result["account_verified"])
-
-    def test_fresh_install_stop_keep_then_flatten(self):
-        _build_complete_archive(self.root / "market")
-        c = self.client()
-        result = c.post(SESSION, json=self.keys)
-        self.assertEqual(result.status_code, 200, result.text)
-        self.assertIsNone(result.json()["market_error"])
+        instances = runtime.peek_instances()
+        rec = instances["core_tsmom_1d"]
+        rec.update(state="running", last_qty={"DOGE-USDT-SWAP": "2000"}, pending_run=True)
+        save_instances(runtime.demo_store, instances)
         self.assertEqual(c.post(BASE + "/account/refresh").status_code, 200)
-        start = c.post(BOT + "/start", json={"alloc_pct": "30", "multiplier": "1"})
-        self.assertTrue(start.json().get("ok"), start.text[:600])
-        before = dict(self.sender.positions_contracts)
-        self.assertTrue(any(before.values()))
-        self.assertTrue(c.get(BASE + "/instances").json()["account"]["positions"])
+        before = c.get(BASE + "/instances").json()["account"]["positions"]
+        self.assertTrue(before)
+        for prefix in (BASE, "/api/lite"):
+            for path in ("demo/flatten", "demo/rebalance", "demo/test-roundtrip", "instances/rebalance",
+                         "instances/core_tsmom_1d/start", "instances/core_tsmom_1d/resume",
+                         "instances/core_tsmom_1d/stop"):
+                r = c.post(prefix + "/" + path, json={"mode": "flatten", "confirm_text": "全平模擬盤"})
+                self.assertEqual(r.status_code, 409, path)
+        stopped = c.post(BOT + "/stop", json={}).json()["instance"]
+        self.assertEqual(stopped["stop_mode"], "keep")
+        self.assertFalse(stopped["pending_run"])
+        self.assertEqual(stopped["last_qty"], rec["last_qty"])
+        self.assertEqual(c.post(BASE + "/account/refresh").status_code, 200)
+        self.assertEqual(before, c.get(BASE + "/instances").json()["account"]["positions"])
+        self.assertTrue(all(r["method"] == "GET" for r in self.sender.requests))
+        self.assertIsNone(c.app.state.portfolio_scheduler)
+
+    def test_memory_broker_only_reads_and_accepts_candle_arrays(self):
+        from catos_lite.okx_demo_client import OkxDemoBroker
+        from catos_lite.okx_demo_types import DemoBrokerError, DemoCredentials
+
+        broker = OkxDemoBroker(DemoCredentials(**self.keys), sender=self.sender, memory_session=True)
+        with self.assertRaisesRegex(DemoBrokerError, "僅可讀取"):
+            broker._request("POST", "/api/v5/trade/order")
+        self.assertFalse(self.sender.requests)
+        with mock.patch.object(self.sender, "send", return_value=(200, b'{"code":"0","data":[["123"]]}')):
+            self.assertEqual(broker._request("GET", "/api/v5/market/candles"), [["123"]])
+
+    def test_missing_snapshot_invalidates_previous_view(self):
         c = self.client()
-        self.assertEqual(c.post(BOT + "/stop", json={"mode": "flatten"}).status_code, 409)
-        self.assertTrue(c.post(BOT + "/stop", json={}).json()["ok"])
         self.assertEqual(c.post(SESSION, json=self.keys).status_code, 200)
-        self.assertEqual(before, self.sender.positions_contracts)
-        self.assertEqual(c.post(BASE + "/demo/flatten", json={"confirm_text": ""}).status_code, 400)
-        result = c.post(BASE + "/demo/flatten", json={"confirm_text": "全平模擬盤"})
-        self.assertTrue(result.json()["flatten"]["ok"], result.text[:600])
-        self.assertFalse(any(self.sender.positions_contracts.values()))
-        self.assertFalse(c.get(BASE + "/instances").json()["account"]["positions"])
-        self.assertTrue(all(req["headers"]["x-simulated-trading"] == "1" for req in self.sender.requests))
-        self.assertNotIn(self.keys["api_key"], json.dumps(c.get(BASE + "/instances").json()))
+        self.sender.positions_contracts["ETH-USDT-SWAP"] = Decimal(2)
+        original = self.sender.send
+        for path in ("account/positions", "trade/orders-pending", "trade/orders-algo-pending"):
+            for response in (b'{"code":"0","data":null}', b'{"code":"0"}', b'{"code":"0","data":{}}'):
+                with self.subTest(path=path, response=response):
+                    self.assertEqual(c.post(BASE + "/account/refresh").status_code, 200)
+                    self.assertTrue(c.get(BASE + "/instances").json()["account"]["positions"])
+
+                    def broken(method, target, headers, body):
+                        if target.split("?")[0] == "/api/v5/" + path:
+                            return 200, response
+                        return original(method, target, headers, body)
+
+                    with mock.patch.object(self.sender, "send", side_effect=broken):
+                        self.assertEqual(c.post(BASE + "/account/refresh").status_code, 400)
+                        self.assertIsNone(c.get(BASE + "/instances").json()["account"])

@@ -297,6 +297,8 @@ class PortfolioRuntime:
             rev_before = store.account_rev()
             broker, _ = self.connect_demo()
             view = fetch_account_view(broker)
+            if self.demo_session is not None and not view.get("snapshot_complete"):
+                raise DemoBrokerError("帳戶資料不完整，持倉未知。")
             with self.exec_section("account_refresh", wait=wait):
                 if store.account_rev() != rev_before:
                     last_stale = view

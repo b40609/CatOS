@@ -32,9 +32,7 @@ export function PortfolioAccess() {
             {local ? <PaperDetails /> : <DemoDetails />}
           </Suspense>
           <div className="flex flex-wrap gap-4 border-t border-border pt-3 text-t2">
-            <button onClick={() => navigate(local ? "/risk" : "/demo-bot")}>
-              {local ? "風控中心 · 暫停新增與 Paper 全平" : "帳戶預檢與最小單測試"} ↗
-            </button>
+            {local && <button onClick={() => navigate("/risk")}>風控中心 · 暫停新增與 Paper 全平 ↗</button>}
             <button onClick={() => navigate("/strategies")}>策略中心 ↗</button>
           </div>
         </DialogContent>

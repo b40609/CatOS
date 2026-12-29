@@ -103,7 +103,7 @@ test('風險說明與面板文案不含誇大詞，且提供 docs/risk-disclosur
   assert.ok(dialogs.includes('preview?.can_enable === false'));
 });
 
-test('V2 停止預設留倉，明確平倉才送 flatten，持倉與成功結果矛盾時顯示待確認', async () => {
+test('V2 僅能停止留倉，刷新失敗與空明細顯示未知', async () => {
   const bundle = await build({
     absWorkingDir: frontend, bundle: true, write: false, jsx: 'automatic',
     stdin: { resolveDir: frontend, loader: 'tsx', contents: `
@@ -133,7 +133,7 @@ test('V2 停止預設留倉，明確平倉才送 flatten，持倉與成功結果
       if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: '<main></main>' });
       if (url.endsWith('/demo/session')) return route.fulfill({ json: { mode: 'memory', connected: true } });
       if (url.endsWith('/stop')) return route.fulfill({ json: { ok: true } });
-      if (url.endsWith('/demo/flatten')) return route.fulfill({ json: { flatten: {ok: true, account_verified: true} } });
+      if (url.endsWith('/account/refresh')) return route.fulfill({ status: 400, json: {detail: 'unknown'} });
       return route.abort();
     });
     const open = async name => {
@@ -142,24 +142,23 @@ test('V2 停止預設留倉，明確平倉才送 flatten，持倉與成功結果
       await page.getByText(/已連線/).waitFor();
     };
     const click = name => page.getByRole('button', {name, exact: true}).click();
-    for (const [name, label, expected] of [
-      ['running', '確認停止', 'keep'], ['explicit', '確認停止並平倉', 'flatten'], ['kept', '確認平倉', 'flatten'],
-    ]) {
-      await open(name);
-      await click(name === 'kept' ? '平倉' : '停止');
-      if (name === 'explicit') await page.getByText('停止並平倉', {exact: true}).click();
-      const req = page.waitForRequest(r => r.url().endsWith('/instances/core_tsmom_1d/stop'));
-      await click(label);
-      assert.deepEqual((await req).postDataJSON(), {mode: expected});
-    }
-    for (const scenario of ['residual', 'flat']) {
-      await open(scenario);
-      await click('組合全平');
-      await page.getByLabel('全平模擬盤確認字').fill('全平模擬盤');
-      await click('確認全平模擬盤');
-      const message = await page.getByRole('status').innerText();
-      assert.match(message, scenario === 'flat' ? /部位已平/ : /平倉待確認/);
-    }
+    await open('running');
+    await click('停止');
+    assert.equal(await page.getByText('停止並平倉').count(), 0);
+    const req = page.waitForRequest(r => r.url().endsWith('/instances/core_tsmom_1d/stop'));
+    await click('確認停止');
+    assert.deepEqual((await req).postDataJSON(), {mode: 'keep'});
+    await open('kept');
+    assert.equal(await page.getByRole('button', {name: /平倉|全平|啟用/}).count(), 0);
+    await click('持倉對帳');
+    await page.getByText('DOGE-USDT-SWAP').waitFor();
+    await click('重新核對帳戶');
+    await page.getByRole('alert').filter({hasText: '持倉未知'}).waitFor();
+    assert.equal(await page.getByText('DOGE-USDT-SWAP').count(), 0);
+    await open('flat');
+    await click('持倉對帳');
+    await page.getByText(/持倉未知/).waitFor();
+    assert.doesNotMatch(await page.locator('main').innerText(), /已平|空倉/);
   } finally {
     await browser.close();
   }

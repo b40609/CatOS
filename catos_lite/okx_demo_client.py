@@ -135,6 +135,8 @@ class OkxDemoBroker:
     def _request(
         self, method: str, path: str, params: dict[str, str] | None = None, payload: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if self._memory_session and method != "GET":
+            raise DemoBrokerError("V2 模擬盤僅可讀取，請回 OKX 操作。")
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoBrokerError(f"端點不在白名單：{method} {path}")
@@ -195,7 +197,14 @@ class OkxDemoBroker:
             if s_code and s_code != "0":
                 raise OkxDemoApiError(s_code, s_msg or msg, http_status=status, outer_code=outer_code, s_code=s_code)
             raise OkxDemoApiError(outer_code or str(status), msg, http_status=status, outer_code=outer_code, s_code="")
-        data = parsed.get("data", [])
+        data = parsed.get("data")
+        # Candles use arrays. Only account snapshots require object rows.
+        snapshot = path in {
+            "/api/v5/account/config", "/api/v5/account/balance", "/api/v5/account/positions",
+            "/api/v5/trade/orders-pending", "/api/v5/trade/orders-algo-pending",
+        }
+        if snapshot and (not isinstance(data, list) or any(not isinstance(row, dict) or not row for row in data)):
+            raise DemoBrokerError("OKX 模擬盤資料不完整，持倉未知。")
         return data if isinstance(data, list) else []
 
     def get_account_config(self) -> dict[str, Any]:

@@ -38,6 +38,7 @@ class DemoSession:
     _credentials: DemoCredentials | None = None
     _digest = ""
     suffix = ""
+    account_known = False
 
     @property
     def ready(self) -> bool:
@@ -54,8 +55,8 @@ class DemoSession:
             raise DemoBrokerError("無法核對原模擬帳戶。")
         if config["acctLv"] != "2" or config["posMode"] != "net_mode":
             raise DemoBrokerError("請使用單幣種保證金、單向持倉的模擬帳戶。")
-        if "withdraw" in permissions or "trade" not in permissions:
-            raise DemoBrokerError("只使用有交易權限、無提幣權限的模擬金鑰。")
+        if "withdraw" in permissions or not permissions.intersection({"read_only", "read", "trade"}):
+            raise DemoBrokerError("請使用僅開讀取權限的模擬金鑰，不可開提幣。")
 
     def bind(self, credentials: DemoCredentials, runtime: Any) -> None:
         # Caller holds the same execution lock as instance start/stop.
