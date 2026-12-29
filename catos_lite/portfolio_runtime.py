@@ -263,7 +263,7 @@ class PortfolioRuntime:
             raise DemoBrokerError("此帳本已綁定 V2 記憶體連線，禁止改用檔案金鑰。")
         broker, info = connect_okx_demo(
             path=self.demo_credentials_path,
-            **({"credentials": session.require_credentials()} if session is not None else {}),
+            **({"credentials": session.require_credentials(), "trial_swaps": session.trading} if session is not None else {}),
             td_mode=cfg.td_mode,
             contract_leverage=cfg.contract_leverage,
             sender=self.demo_sender,
@@ -278,7 +278,7 @@ class PortfolioRuntime:
 
     def latest_market_snap(self, broker: Any) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
-        if self.demo_sender is None and market_store.source == "okx_local_archive":
+        if (self.demo_sender is None or (self.demo_session and self.demo_session.trading)) and market_store.source == "okx_local_archive":
             return refresh_market_snapshot_from_okx(broker, market_store)
         return market_store.snapshot_at(len(market_store.common_days) - 1)
 
@@ -448,6 +448,10 @@ class PortfolioRuntime:
             store = self.demo_store
             cfg = self.require_valid_config()
             instances = load_instances(store, cfg)
+            if self.demo_session and self.demo_session.trading and trigger == "daily" and not any(
+                rec.get("state") == "running" for rec in instances.values()
+            ):
+                return {"ok": True, "stale_request": True, "executed_orders": []}
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
                 pending = include_pending and any(r.get("pending_run") for r in instances.values())
@@ -566,7 +570,7 @@ class PortfolioRuntime:
             ),
             ensure_hard_kill_switch=self.ensure_hard_kill_switch,
             check_tail_guard=self.check_tail_guard,
-            connection_ready=(lambda: self.demo_session.ready) if self.demo_session is not None else None,
+            connection_ready=(lambda: self.demo_session.ready and self.demo_session.trading) if self.demo_session is not None else None,
         )
 
     def _raise_if_kill_switch(self) -> None:

@@ -39,6 +39,7 @@ class DemoSession:
     _digest = ""
     suffix = ""
     account_known = False
+    trading = False
 
     @property
     def ready(self) -> bool:

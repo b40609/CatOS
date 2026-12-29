@@ -23,48 +23,20 @@ from .broker import (
 )
 from .ledger import DAY_MS, MarketSeriesStore
 from .okx_demo_types import (
-    _CL_ORD_RE,
-    _GET_PATHS,
-    _INST_RE,
-    _POST_PATHS,
-    _PUBLIC_PREFIXES,
-    ACCOUNTING_CTX,
-    ALGO_ORDER_TYPES,
-    CANDLE_FIRST_PAGE_LIMIT,
-    CANDLE_NEXT_PAGE_LIMIT,
-    DEFAULT_POST_ONLY_ROUNDS,
-    DEFAULT_POST_ONLY_WAIT_S,
-    FILLS_CONFIRM_MAX_AGE_S,
-    FILLS_CONFIRM_MIN_AGE_S,
-    FILLS_PAGE_LIMIT,
-    HUNDRED,
-    MAX_CANDLE_BACKFILL_PAGES,
-    MAX_SIGNAL_LOOKBACK_DAYS,
-    MIN_CONTIGUOUS_SIGNAL_DAYS,
-    MIN_INTERVAL_S,
-    ONE,
-    POSITION_ADJUSTMENT_BILL_TYPES,
-    SIMULATED_HEADER,
-    SUBMIT_FILLS_CHECKS,
-    SUBMIT_FILLS_WAIT_S,
-    ZERO,
-    BillList,
-    D,
-    DemoBrokerError,
-    DemoCredentials,
-    DirectHttpsSender,
-    HttpSender,
-    InstrumentSpec,
-    OkxDemoApiError,
-    _dec,
-    _fmt_dec,
-    demo_fee,
-    sum_demo_fills,
-    _iso_stamp,
-    _sign_okx,
-    align_price_to_tick,
-    load_demo_credential_sets,
-    quantize_single_order,
+    _CL_ORD_RE, _GET_PATHS, _INST_RE,
+    _POST_PATHS, _PUBLIC_PREFIXES, ACCOUNTING_CTX,
+    ALGO_ORDER_TYPES, CANDLE_FIRST_PAGE_LIMIT, CANDLE_NEXT_PAGE_LIMIT,
+    DEFAULT_POST_ONLY_ROUNDS, DEFAULT_POST_ONLY_WAIT_S, FILLS_CONFIRM_MAX_AGE_S,
+    FILLS_CONFIRM_MIN_AGE_S, FILLS_PAGE_LIMIT, HUNDRED,
+    MAX_CANDLE_BACKFILL_PAGES, MAX_SIGNAL_LOOKBACK_DAYS, MIN_CONTIGUOUS_SIGNAL_DAYS,
+    MIN_INTERVAL_S, ONE, POSITION_ADJUSTMENT_BILL_TYPES,
+    SIMULATED_HEADER, SUBMIT_FILLS_CHECKS, SUBMIT_FILLS_WAIT_S,
+    ZERO, BillList, D,
+    DemoBrokerError, DemoCredentials, DirectHttpsSender,
+    HttpSender, InstrumentSpec, OkxDemoApiError,
+    _dec, _fmt_dec, demo_fee,
+    sum_demo_fills, _iso_stamp, _sign_okx,
+    align_price_to_tick, load_demo_credential_sets, quantize_single_order,
 )
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
 from .tail_guard import parse_closed_4h_bars, parse_funding_rate_info
@@ -83,6 +55,7 @@ class OkxDemoBroker:
         credentials: DemoCredentials,
         *,
         memory_session: bool = False,
+        trial_swaps: bool = False,
         td_mode: str = "cross",
         contract_leverage: Decimal = D("3"),  # noqa: B008
         sender: HttpSender | None = None,
@@ -97,6 +70,7 @@ class OkxDemoBroker:
             raise DemoBrokerError(f"不支援的保證金模式：{td_mode}")
         self._credentials = credentials
         self._memory_session = memory_session
+        self._trial_swaps = trial_swaps
         self.td_mode = td_mode
         self.contract_leverage = contract_leverage
         self._sender = sender if sender is not None else DirectHttpsSender()
@@ -136,7 +110,12 @@ class OkxDemoBroker:
         self, method: str, path: str, params: dict[str, str] | None = None, payload: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         if self._memory_session and method != "GET":
-            raise DemoBrokerError("V2 模擬盤僅可讀取，請回 OKX 操作。")
+            if not self._trial_swaps or not payload or payload.get("instId") not in ALL_10_SWAPS:
+                raise DemoBrokerError("V2 模擬盤僅可讀取，請回 OKX 操作。")
+            if path == "/api/v5/trade/order" and (
+                payload.get("tag") != CATOS_ORDER_TAG or payload.get("tdMode") != "cross"
+            ):
+                raise DemoBrokerError("模擬委託標籤或保證金模式不符。")
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoBrokerError(f"端點不在白名單：{method} {path}")
@@ -238,6 +217,13 @@ class OkxDemoBroker:
                 iid = str(r.get("instId", ""))
                 if iid not in want:
                     continue
+                if self._trial_swaps is True and itype == "SWAP":
+                    for field in ("ctVal", "lotSz", "minSz", "tickSz"):
+                        value = _dec(r.get(field), ZERO)
+                        if not value.is_finite() or value <= ZERO:
+                            raise DemoBrokerError("合約規格缺失，禁止以預設張數交易。")
+                    if r.get("ctValCcy") != iid.split("-")[0]:
+                        raise DemoBrokerError("合約面值單位不符。")
                 self._specs[iid] = InstrumentSpec(
                     inst_id=iid,
                     inst_type=itype,
@@ -1051,6 +1037,7 @@ def connect_okx_demo(
     *,
     path: Path | None = None,
     credentials: DemoCredentials | None = None,
+    trial_swaps: bool = False,
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),  # noqa: B008
     sender: HttpSender | None = None,
@@ -1067,6 +1054,7 @@ def connect_okx_demo(
         cand = OkxDemoBroker(
             creds,
             memory_session=credentials is not None,
+            trial_swaps=trial_swaps,
             td_mode=td_mode,
             contract_leverage=contract_leverage,
             sender=sender,

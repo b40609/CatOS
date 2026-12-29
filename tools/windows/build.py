@@ -1,5 +1,6 @@
 """Build the Windows x64 viewer in a new directory."""
 
+import ast
 from hashlib import sha256
 from io import BytesIO
 
@@ -103,9 +104,19 @@ def main():
                 runtime(tmp, out)
             out.write(HERE / "CatOS.bat", "CatOS.bat")
             out.write(HERE / "launch.py", "app/launch.py")
+            out.write(HERE / "trial_market.py", "app/tools/windows/trial_market.py")
+            out.write(ROOT / "tools/fetch_okx_multi_research.py", "app/tools/fetch_okx_multi_research.py")
+            source = (ROOT / "tests/test_catos_lite_cut2.py").read_text("utf-8")
+            fake = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "FakeOkxDemoSender")
+            out.writestr("app/offline_fixture.py",
+                         "import json\nfrom decimal import Decimal\nD = Decimal\nZERO = D(0)\n" + ast.unparse(fake))
             out.write(ROOT / "LICENSE", "LICENSE.txt")
             modules = subprocess.check_output(["git", "ls-files", "catos_lite/*.py", "catos/__init__.py",
-                                               "catos/okx_shared.py", "catos/kill_switch.py"], cwd=ROOT)
+                                               "catos/okx_shared.py", "catos/kill_switch.py",
+                                               "catos/research_catalog.py", "catos/research.py", "catos/research_costs.py",
+                                               "catos/data_io.py", "catos/research_datasets.py", "catos/research_loss_limits.py",
+                                               "catos/research_overfit.py", "catos/research_trades.py", "catos/strategy_folder.py",
+                                               "catos/reporting.py"], cwd=ROOT)
             for name in modules.decode().splitlines():
                 if Path(name).stem not in {"cli", "__main__", "portfolio_daemon"}:
                     data = (ROOT / name).read_bytes()
@@ -118,9 +129,15 @@ def main():
             for name in re.findall(r'"/(assets/[\w.-]+\.(?:js|css))"', html):
                 out.write(dist / name, "app/ui/" + name)
         audit(archive)
-        target.mkdir()
-        with ZipFile(archive) as bundle:
-            bundle.extractall(target)
+        # Catch lazy imports (notably the Kill-Switch) inside the isolated runtime itself.
+        with ZipFile(archive) as package:
+            package.extractall(tmp / "probe")
+        subprocess.run([tmp / "probe/runtime/python.exe", "-I", "-B", "-X", "utf8", "-c",
+                        "from catos.kill_switch import status; from tools.windows.trial_market import prepare; "
+                        "from offline_fixture import FakeOkxDemoSender"], cwd=tmp, check=True)
+        with target.open("xb") as dest, archive.open("rb") as src:
+            shutil.copyfileobj(src, dest)
+        print(target, sha256(target.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":
