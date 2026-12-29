@@ -270,13 +270,14 @@ def flattening_instruments(instances: dict[str, dict[str, Any]]) -> frozenset[st
     return frozenset(out)
 
 
-def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal]) -> bool:
+def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal],
+                           *, unverified: tuple[str, ...] | list[str] = ()) -> bool:
     """Remove per-strategy shares for instruments that are now flat in the engine ledger (e.g. after /demo/flatten)."""
     changed = False
     for rec in instances.values():
         last_qty = dict(rec.get("last_qty") or {})
         last_marks = dict(rec.get("last_marks") or {})
-        removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= D("1e-12")]
+        removed = [inst for inst in last_qty if inst not in unverified and _d(owned_qty.get(inst)) == ZERO]
         if removed:
             for inst in removed:
                 last_qty.pop(inst, None)
@@ -1380,7 +1381,7 @@ def rebalance_instances(
                     except (DemoBrokerError, OSError, AttributeError):
                         pass
                 apply_position_adjustments(instances, flat_adjs, lots, record_log=False)
-        clear_flattened_shares(instances, owned_now)
+        clear_flattened_shares(instances, owned_now, unverified=(res.get("emergency_flatten") or {}).get("unverified_spot_fees", ()))
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         _save()
         return res
@@ -1421,7 +1422,7 @@ def emergency_flatten_instances(
         broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
     )
     instances = load_instances(store, config)
-    if clear_flattened_shares(instances, store.get_owned_positions_qty()):
+    if clear_flattened_shares(instances, store.get_owned_positions_qty(), unverified=res.get("unverified_spot_fees", ())):
         save_instances(store, instances)
     return res
 
@@ -1437,10 +1438,12 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
         usdt = next((d for d in (top.get("details") or []) if d.get("ccy") == "USDT"), {})
         raw_pos = broker.get_raw_positions()
         pending = broker.get_pending_orders()
+        complete = bool(top and top.get("totalEq") not in (None, "") and isinstance(top.get("details"), list))
         try:
             algos = broker.get_pending_algo_orders()
         except (DemoBrokerError, OSError):
             algos = []
+            complete = False
         marks: dict[str, Decimal] = {}
         for itype in ("SWAP", "SPOT"):
             try:
@@ -1525,6 +1528,7 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             "mgn_ratio": str(_d(top.get("mgnRatio"))),
             "margin_usage_pct": str(round(imr / total_eq * HUNDRED, 2)) if total_eq > ZERO else "0",
             "positions": positions,
+            "snapshot_complete": complete,
             "spot": spot,
             "pending_orders": orders,
             "algo_orders": algo_rows,

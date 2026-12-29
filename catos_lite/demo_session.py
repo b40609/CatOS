@@ -63,8 +63,7 @@ class DemoSession:
             raise HTTPException(409, "本次服務已連線，不能更換帳戶。")
         store = runtime.demo_store
         bound = store.kv_get(self.BINDING)
-        if bound is None and (store.get_history(limit=1)["orders"] or store.kv_get("account_view_v1")
-                              or store.kv_get("strategy_instances_v1")):
+        if bound is None and store.has_unbound_state():
             raise HTTPException(409, "既有帳本無法確認帳戶，請沿用原安裝與明確指定的金鑰檔。")
         try:
             config = OkxDemoBroker(credentials, sender=runtime.demo_sender, memory_session=True).get_account_config()

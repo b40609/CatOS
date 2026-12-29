@@ -849,7 +849,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
 
             # Flatten MUST skip foreign orders and foreign positions completely!
             fl_res = flatten_demo_account(broker_f, store)
-            self.assertTrue(fl_res["ok"])
+            self.assertFalse(fl_res["ok"], "external positions and orders are still open")
             self.assertEqual(fl_res["canceled_orders"], 0)
             self.assertEqual(len(fl_res["skipped_foreign_orders"]), 1)
             self.assertIn("BTC-USDT-SWAP", fl_res["skipped_foreign_positions"])

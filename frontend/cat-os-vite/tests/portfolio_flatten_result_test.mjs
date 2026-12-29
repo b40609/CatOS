@@ -5,6 +5,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+import { existsSync } from 'node:fs';
+import { build } from 'esbuild';
+import { chromium } from 'playwright-core';
 
 const frontend = fileURLToPath(new URL('..', import.meta.url));
 let server;
@@ -34,19 +37,24 @@ test('兩個全平按鈕都讀 flatten 結果，不丟掉回傳值', async () =>
 
 test('平乾淨才算成功', async () => {
   const { describeFlattenResult } = await load();
-  assert.equal(describeFlattenResult({ ok: true, halt_reason: null, remaining_positions: {} }).ok, true);
+  assert.equal(describeFlattenResult({ ok: true, account_verified: true, halt_reason: null, remaining_positions: {} }).ok, true);
+  for (const account_verified of [undefined, false]) {
+    const result = describeFlattenResult({ ok: true, account_verified });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /待確認/);
+  }
   for (const missing of [undefined, null, {}]) assert.equal(describeFlattenResult(missing).ok, false);
 });
 
 test('帳本、交易所、撤單或外部部位仍待核對時不得顯示全平成功', async () => {
   const { describeFlattenResult } = await load();
   for (const field of ['remaining_positions', 'unverified_positions', 'skipped_foreign_positions']) {
-    const result = describeFlattenResult({ ok: true, [field]: { 'BTC-USDT-SWAP': '2' } });
+    const result = describeFlattenResult({ ok: true, account_verified: true, [field]: { 'BTC-USDT-SWAP': '2' } });
     assert.equal(result.ok, false);
     assert.match(result.message, /BTC-USDT-SWAP 2/);
   }
   for (const field of ['unconfirmed_cancels', 'unresolved_orders', 'skipped_foreign_orders']) {
-    assert.equal(describeFlattenResult({ ok: true, [field]: ['pending'] }).ok, false);
+    assert.equal(describeFlattenResult({ ok: true, account_verified: true, [field]: ['pending'] }).ok, false);
   }
 });
 
@@ -93,4 +101,66 @@ test('風險說明與面板文案不含誇大詞，且提供 docs/risk-disclosur
   assert.ok(dialogs.includes('RISK_DISCLOSURE_LINES'));
   assert.ok(dialogs.includes('RISK_DISCLOSURE_URL'));
   assert.ok(dialogs.includes('preview?.can_enable === false'));
+});
+
+test('V2 停止預設留倉，明確平倉才送 flatten，持倉與成功結果矛盾時顯示待確認', async () => {
+  const bundle = await build({
+    absWorkingDir: frontend, bundle: true, write: false, jsx: 'automatic',
+    stdin: { resolveDir: frontend, loader: 'tsx', contents: `
+      import { createRoot } from 'react-dom/client';
+      import { StaticPortfolioDashboardProvider } from './src/state/dashboardData';
+      import DemoDetails from './src/v2/components/DemoDetails';
+      const kept = location.pathname === '/kept';
+      const positions = location.pathname === '/flat' ? [] : [{inst_id: 'DOGE-USDT-SWAP', qty: '1000'}];
+      const data = {
+        account: {ts: '10:00', positions, spot: [], pending_orders: [], algo_orders: []},
+        instances: [{strategy_id: 'core_tsmom_1d', label: 'BTC', last_qty: {'DOGE-USDT-SWAP': '1000'},
+          state: kept ? 'stopped' : 'running', stop_mode: 'keep', alloc_pct: '30', multiplier: '1'}],
+        attribution: positions.map(p => ({...p, position: p, shares: [], other_qty: p.qty})),
+      };
+      createRoot(document.querySelector('main')).render(
+        <StaticPortfolioDashboardProvider data={data} showcase={false}><DemoDetails/></StaticPortfolioDashboardProvider>
+      );
+    ` },
+  });
+  const executablePath = process.env.CATOS_CHROME || chromium.executablePath();
+  const browser = await chromium.launch(existsSync(executablePath) ? { executablePath } : { channel: 'chrome' });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.route('**/*', route => {
+      const url = route.request().url();
+      if (route.request().isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: '<main></main>' });
+      if (url.endsWith('/demo/session')) return route.fulfill({ json: { mode: 'memory', connected: true } });
+      if (url.endsWith('/stop')) return route.fulfill({ json: { ok: true } });
+      if (url.endsWith('/demo/flatten')) return route.fulfill({ json: { flatten: {ok: true, account_verified: true} } });
+      return route.abort();
+    });
+    const open = async name => {
+      await page.goto('http://fixture.test/' + name);
+      await page.addScriptTag({content: bundle.outputFiles[0].text});
+      await page.getByText(/已連線/).waitFor();
+    };
+    const click = name => page.getByRole('button', {name, exact: true}).click();
+    for (const [name, label, expected] of [
+      ['running', '確認停止', 'keep'], ['explicit', '確認停止並平倉', 'flatten'], ['kept', '確認平倉', 'flatten'],
+    ]) {
+      await open(name);
+      await click(name === 'kept' ? '平倉' : '停止');
+      if (name === 'explicit') await page.getByText('停止並平倉', {exact: true}).click();
+      const req = page.waitForRequest(r => r.url().endsWith('/instances/core_tsmom_1d/stop'));
+      await click(label);
+      assert.deepEqual((await req).postDataJSON(), {mode: expected});
+    }
+    for (const scenario of ['residual', 'flat']) {
+      await open(scenario);
+      await click('組合全平');
+      await page.getByLabel('全平模擬盤確認字').fill('全平模擬盤');
+      await click('確認全平模擬盤');
+      const message = await page.getByRole('status').innerText();
+      assert.match(message, scenario === 'flat' ? /部位已平/ : /平倉待確認/);
+    }
+  } finally {
+    await browser.close();
+  }
 });

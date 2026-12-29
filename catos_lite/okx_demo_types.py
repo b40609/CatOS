@@ -383,6 +383,37 @@ def _dec(val: Any, default: Decimal = ZERO) -> Decimal:
     return d
 
 
+def demo_fee(row: dict[str, Any], iid: str, px: Decimal, size: Decimal) -> tuple[Decimal, Decimal]:
+    """Report USDT cost separately from signed base units credited/debited by the exchange."""
+    spot = not iid.endswith("-SWAP")
+    if spot and size > ZERO and row.get("fee") in (None, ""):
+        raise DemoBrokerError("現貨成交缺少手續費，歸屬待核對")
+    fee = _dec(row.get("fee"))
+    ccy = row.get("feeCcy")
+    if spot and fee and not ccy:
+        raise DemoBrokerError("現貨手續費幣別不明，歸屬待核對")
+    base = fee if spot and ccy == iid.split("-")[0] else ZERO
+    if base and abs(base) >= size:
+        raise DemoBrokerError("現貨手續費與成交量不符")
+    return (abs(fee) if not ccy or ccy == "USDT" else abs(fee) * px), base
+
+
+def sum_demo_fills(rows: list[dict[str, Any]], iid: str, spec: InstrumentSpec) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Both ambiguous-submit and order-not-found recovery use the same fill accounting."""
+    size = notional = cost = base = ZERO
+    with localcontext(ACCOUNTING_CTX):
+        for row in rows:
+            qty = _dec(row.get("fillSz"))
+            qty *= spec.ct_val if spec.inst_type == "SWAP" else ONE
+            px = _dec(row.get("fillPx"))
+            fee, delta = demo_fee(row, iid, px, qty)
+            size += qty
+            notional += qty * px
+            cost += fee
+            base += delta
+        return size, notional / size if size > ZERO else ZERO, cost, base
+
+
 def _fmt_dec(val: Decimal) -> str:
     with localcontext(ACCOUNTING_CTX):
         s = format(val.normalize(), "f")

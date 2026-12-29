@@ -18,7 +18,7 @@ export default function DemoDetails() {
   const [tab, setTab] = useState("策略分配");
   const [action, setAction] = useState<{ sid: string; enable: boolean }>();
   const [confirm, setConfirm] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<ReturnType<typeof describeFlattenResult>>();
   const [session, setSession] = useState<Connection>();
   const [connectionError, setConnectionError] = useState("");
   const connected = session?.mode === "file" || !!session?.connected;
@@ -66,6 +66,9 @@ export default function DemoDetails() {
   const names = new Map(data?.instances.map(s => [s.strategy_id, s.label]));
   const stale = failed || portfolio?.error || portfolio?.hydratedFromCache;
 
+  const pending = stale || !account || account.positions.length || account.spot.length ||
+    account.pending_orders.length || account.algo_orders.length || data?.attribution.length;
+
   const reload = () => {
     invalidateInstancesCache();
     portfolio?.reload();
@@ -74,12 +77,12 @@ export default function DemoDetails() {
   async function flatten() {
     if (confirm !== "全平模擬盤" || busy) return;
     setBusy(true);
-    setNotice("");
+    setNotice(undefined);
     try {
       const result = await corePortfolioApi.demoFlatten(confirm);
-      setNotice(describeFlattenResult(result.flatten).message);
+      setNotice(describeFlattenResult(result.flatten));
     } catch {
-      setNotice("全平結果未確認，請核對 OKX 模擬盤部位及委託，勿重複送單。");
+      setNotice({ ok: false, message: "全平結果未確認，請核對 OKX 模擬盤部位及委託，勿重複送單。" });
     } finally {
       setConfirm(null);
       setBusy(false);
@@ -89,7 +92,7 @@ export default function DemoDetails() {
 
   async function refresh() {
     setBusy(true);
-    setNotice("");
+    setNotice(undefined);
     try {
       await instancesApi.refreshAccount();
       setFailed(false);
@@ -146,7 +149,7 @@ export default function DemoDetails() {
             const state = kept ? "停止 · 留倉" : s.pending_run ? "待執行" : s.state === "running" ? "運行中" : s.state === "paused" ? "暫停" : "已停止";
             return [s.label, state, s.alloc_pct + "%", s.multiplier + "×", s.pnl_usdt,
               <button className={actionStyle} disabled={busy || (kept && !connected) || (enable && (!connected || !!session?.market_error || !!stale || !account || s.pending_run || !!Object.keys(s.last_qty).length))}
-                onClick={() => { setNotice(""); setConfirm(null); setAction({ sid: s.strategy_id, enable }); }}>{enable ? "啟用" : kept ? "平倉" : "停止"}</button>];
+                onClick={() => { setNotice(undefined); setConfirm(null); setAction({ sid: s.strategy_id, enable }); }}>{enable ? "啟用" : kept ? "平倉" : "停止"}</button>];
           })}
           empty="尚無策略資料" />}
         {tab === "持倉對帳" && <>
@@ -161,7 +164,9 @@ export default function DemoDetails() {
           ? <EnableDialog instance={selected} usedPct={data.alloc_used_pct} open onOpenChange={() => setAction(undefined)} onDone={reload} />
           : <StopDialog instance={selected} open onOpenChange={() => setAction(undefined)} onDone={reload} />)}
       </>}
-      {notice && <p role="status" className="text-t2">上次全平結果 · {notice}</p>}
+      {notice && <p role="status" className="text-t2">上次全平結果 · {notice.ok && pending
+        ? "平倉待確認，請重新核對帳戶、部位與委託。"
+        : notice.message}</p>}
       {confirm === null
         ? <button disabled={busy || !connected} className={actionStyle + " justify-self-end text-down"} onClick={() => setConfirm("")}>組合全平</button>
         : <div className="flex flex-wrap gap-2 text-t2">

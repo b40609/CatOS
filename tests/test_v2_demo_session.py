@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
@@ -119,6 +120,65 @@ class V2DemoSessionTests(TestCase):
             if path.is_file():
                 self.assertFalse(any(v.encode() in path.read_bytes() for v in self.keys.values()))
 
+    def test_day_basis_alone_blocks_unbound_account(self):
+        c = self.client()
+        store = c.app.state.portfolio_runtime.demo_store
+        store.get_or_update_risk_state(Decimal("10500"), disaster_daily_loss_pct=Decimal("10"),
+                                       hard_daily_loss_pct=Decimal("15"))
+        self.assertIsNone(store.kv_get("account_view_v1"))
+        self.assertEqual(store.get_history()["orders"], [])
+        other = self.client()
+        self.assertEqual(other.post(SESSION, json=self.keys).status_code, 409)
+        self.assertFalse(self.sender.requests)
+        self.assertEqual(Decimal(store.kv_get("day_baseline_equity")), Decimal("10500"))
+        self.assertIsNone(store.kv_get("v2_demo_uid_digest"))
+
+    def test_flatten_needs_fresh_account_and_preserves_foreign_residual(self):
+        from catos_lite.broker import OrderResult
+        c = self.client()
+        self.assertEqual(c.post(SESSION, json=self.keys).status_code, 200)
+        runtime = c.app.state.portfolio_runtime
+        iid = "DOGE-USDT-SWAP"
+        self.sender.positions_contracts[iid] = Decimal(3)
+        runtime.demo_store.record_order(OrderResult("own_doge", iid, "buy", "market", Decimal(2000),
+                                                    Decimal(2000), Decimal("0.1"), Decimal(0), "FILLED"))
+        original = self.sender.send
+        observations = []
+
+        def missing_once(method, target, headers, body):
+            if target.split("?")[0] == "/api/v5/account/positions":
+                observations.append(self.sender.positions_contracts[iid])
+                if len(observations) == 2:
+                    return 200, b'{"code":"0","data":[]}'
+            return original(method, target, headers, body)
+
+        def flatten():
+            return c.post(BASE + "/demo/flatten", json={"confirm_text": "全平模擬盤"}).json()["flatten"]
+
+        with mock.patch.object(self.sender, "send", side_effect=missing_once):
+            result = flatten()
+        self.assertEqual(observations[:3], [3, 1, 1])
+        self.assertFalse(result["ok"])
+        self.assertEqual(Decimal(result["skipped_foreign_positions"][iid]), 1000)
+        self.assertEqual(Decimal(result["unverified_positions"][iid]), 1000)
+        self.assertEqual(self.sender.positions_contracts[iid], 1)
+        self.sender.positions_contracts.clear()
+        with mock.patch.object(runtime, "refresh_account", side_effect=OSError):
+            result = flatten()
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["account_verified"])
+        view = {"snapshot_complete": True, "positions": [{"inst_id": "ETH-USDT-SWAP", "qty": "1"}],
+                "spot": [], "pending_orders": [], "algo_orders": []}
+        with mock.patch.object(runtime, "refresh_account", return_value=view):
+            result = flatten()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["unverified_positions"], {"ETH-USDT-SWAP": "1"})
+        for override in ({"snapshot_complete": False}, {"stale_snapshot_discarded": True}):
+            with mock.patch.object(runtime, "refresh_account", return_value={**view, "positions": [], **override}):
+                result = flatten()
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["account_verified"])
+
     def test_fresh_install_stop_keep_then_flatten(self):
         _build_complete_archive(self.root / "market")
         c = self.client()
@@ -133,7 +193,7 @@ class V2DemoSessionTests(TestCase):
         self.assertTrue(c.get(BASE + "/instances").json()["account"]["positions"])
         c = self.client()
         self.assertEqual(c.post(BOT + "/stop", json={"mode": "flatten"}).status_code, 409)
-        self.assertTrue(c.post(BOT + "/stop", json={"mode": "keep"}).json()["ok"])
+        self.assertTrue(c.post(BOT + "/stop", json={}).json()["ok"])
         self.assertEqual(c.post(SESSION, json=self.keys).status_code, 200)
         self.assertEqual(before, self.sender.positions_contracts)
         self.assertEqual(c.post(BASE + "/demo/flatten", json={"confirm_text": ""}).status_code, 400)

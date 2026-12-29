@@ -63,6 +63,15 @@ class ReconcilerEmergencyFlattenTests(unittest.TestCase):
         swap = broker.positions_qty.get(f"{coin}-USDT-SWAP", ZERO)
         self.assertGreaterEqual(spot + swap, ZERO, f"裸空：現貨 {spot}、永續 {swap}")
 
+    def test_missing_or_partial_short_report_keeps_unseen_hedge(self):
+        for visible in ("0", "-500"):
+            with self.subTest(visible=visible):
+                broker = self._broker("1", "FILLED")
+                result = self._run(broker, {SPOT: "1000", SWAP: visible},
+                                   owned_qty={SPOT: D("1000"), SWAP: D("-1000")})
+                self.assertTrue(result.halted)
+                self.assertEqual(broker.positions_qty[SPOT], D("1000") + D(visible))
+
     def test_rejected_buyback_keeps_the_hedge_spot_and_reports_failure(self):
         b = self._broker("0")
         out = self._run(b, {SPOT: "2000", SWAP: "-2000"})

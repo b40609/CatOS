@@ -58,6 +58,8 @@ from .okx_demo_types import (
     OkxDemoApiError,
     _dec,
     _fmt_dec,
+    demo_fee,
+    sum_demo_fills,
     _iso_stamp,
     _sign_okx,
     align_price_to_tick,
@@ -503,9 +505,7 @@ class OkxDemoBroker:
         acc_sz = _dec(r.get("accFillSz"), ZERO)
         filled_base = acc_sz * spec.ct_val if spec.inst_type == "SWAP" else acc_sz
         avg_px = _dec(r.get("avgPx"), ZERO)
-        fee_raw = _dec(r.get("fee"), ZERO)
-        fee_ccy = str(r.get("feeCcy", "USDT"))
-        fee_usdt = abs(fee_raw) if fee_ccy == "USDT" else (abs(fee_raw) * avg_px if avg_px > ZERO else ZERO)
+        fee_usdt, base_fee = demo_fee(r, inst_id, avg_px, filled_base)
         return OrderResult(
             cl_ord_id=cl_ord_id,
             inst_id=inst_id,
@@ -517,7 +517,7 @@ class OkxDemoBroker:
             fee_usdt=round(fee_usdt, 6),
             state=state,
             tag=CATOS_ORDER_TAG,
-            reason=okx_state,
+            reason=okx_state, base_fee_delta=base_fee,
         )
 
     def _resolve_ambiguous_submit(
@@ -657,7 +657,7 @@ class OkxDemoBroker:
                     requested_qty=q.base_qty,
                     filled_qty=c_res.filled_qty,
                     avg_fill_px=c_res.avg_fill_px,
-                    fee_usdt=c_res.fee_usdt,
+                    fee_usdt=c_res.fee_usdt, base_fee_delta=c_res.base_fee_delta,
                     state=c_res.state,
                     tag=c_res.tag,
                     reason=c_res.reason,
@@ -782,30 +782,19 @@ class OkxDemoBroker:
                 "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": inst_id, "limit": str(FILLS_PAGE_LIMIT)}
             )
             mine = [f for f in fills if str(f.get("clOrdId", "")) == cl_ord_id]
-            size = ZERO
-            notional = ZERO
-            fee_usdt = ZERO
-            for f in mine:
-                sz = _dec(f.get("fillSz"), ZERO)
-                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
-                px = _dec(f.get("fillPx"), ZERO)
-                fee = abs(_dec(f.get("fee"), ZERO))
-                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
-                size += sz_base
-                notional += sz_base * px
-            avg_px = notional / size if size > ZERO else ZERO
+            size, avg_px, fee_usdt, base_fee = sum_demo_fills(mine, inst_id, spec)
             fill_side = str(mine[0].get("side", side)) if mine else side
             if requested_qty > ZERO and size >= requested_qty:
                 return OrderResult(
                     cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
-                    reason="confirmed_by_fills",
+                    reason="confirmed_by_fills", base_fee_delta=base_fee,
                 )
             # A partial or empty answer is conclusive only when the page is not full and the age window is safe.
             if len(fills) >= FILLS_PAGE_LIMIT or not (FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S):
                 return None
             return OrderResult(
                 cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "CANCELED",
-                reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
+                base_fee_delta=base_fee, reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
             )
 
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:

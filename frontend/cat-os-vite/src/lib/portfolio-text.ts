@@ -31,13 +31,17 @@ export function describeFlattenResult(flatten: PortfolioFlattenResult | null | u
     skipped && `未處理部位 ${skipped}`,
     skippedOrders.length && `未處理委託 ${skippedOrders.length} 筆`,
   ].filter(Boolean).join("，");
-  if (flatten?.ok === true && !unverified && !cancels.length && !lots(flatten.remaining_positions ?? {})
+  if (flatten?.ok === true && !flatten.halt_reason && !unverified && !cancels.length && !lots(flatten.remaining_positions ?? {})
       && !flatten.unresolved_orders?.length && !lots(flatten.hedge_spot_held ?? {})) {
+    if (flatten.account_verified !== true && !outside) {
+      return { ok: false, message: "帳戶尚未刷新，平倉待確認。請核對 OKX 模擬盤，勿重複送單。" };
+    }
     return outside
       ? { ok: false, message: `本組合處理結束，${outside}。請到 OKX 模擬盤核對，未確認帳戶空倉。` }
       : { ok: true, message: "本組合歸屬部位已平，請核對最新帳戶快照。" };
   }
   const parts = ["全平未完成，請核對帳本與交易所"];
+  if (flatten?.account_verified === false) parts.push("帳戶刷新失敗，平倉待確認");
   if (outside) parts.push(outside);
   if (unverified) parts.push(`交易所仍回報 ${unverified}`);
   if (cancels.length) parts.push(`${cancels.length} 張撤單待確認`);

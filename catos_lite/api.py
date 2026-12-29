@@ -317,7 +317,7 @@ class InstanceStartRequest(BaseModel):
 
 
 class InstanceStopRequest(BaseModel):
-    mode: str = Field(default="flatten")
+    mode: str = Field(default="keep")
 
 
 class InstanceParamsRequest(BaseModel):
@@ -1058,17 +1058,14 @@ def mount_portfolio_routes(
             cfg = c["engine"].get_config()
             try:
                 broker, _ = _connect_demo_from_config()
-                res = flatten_demo_account(broker, demo_store, reason=req.reason)
+                res = flatten_demo_account(broker, demo_store, reason=req.reason, refresh=_refresh_account)
                 instances = load_instances(demo_store, cfg)
-                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty()):
+                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty(),
+                                           unverified=res.get("unverified_spot_fees", ())):
                     save_instances(demo_store, instances)
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            try:
-                _refresh_account()
-            except (DemoBrokerError, OSError):
-                pass
         return {"flatten": res, "history": hist}
 
     @router.post("/demo/rearm")

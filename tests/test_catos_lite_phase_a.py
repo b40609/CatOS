@@ -330,6 +330,55 @@ class KillSwitchAndIntradayRiskTests(unittest.TestCase):
             self.assertEqual(len(calls), 35, "retried every minute")
             self.assertEqual(len(notes), 2, "first failure + one 30-minute reminder")
 
+    def test_mid_rebalance_hard_loss_verifies_missing_rejected_and_filled(self):
+        from catos_lite import okx_demo_execution as execution
+        from catos_lite.ledger import MarketSeriesStore
+        from tests.test_catos_lite_cut2 import _fresh_real_snapshot
+
+        for fault in ("missing", "rejected", "filled"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                sender = FakeOkxDemoSender(equity_usdt="10000")
+                broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0, sleep=lambda _: None)
+                store = DemoExecutionStore(root / "work")
+                self._owned_eth(store, sender)
+                original = execution.reconcile_targets
+                send = sender.send
+
+                def drop(*args, **kwargs):
+                    sender.equity_usdt = "8000"
+                    return original(*args, **kwargs)
+
+                def inject(method, target, headers, body):
+                    if sender.equity_usdt == "8000":
+                        path = target.split("?")[0]
+                        if fault == "missing" and path == "/api/v5/account/positions":
+                            return 200, b'{"code":"0","data":[]}'
+                        if fault == "rejected" and method == "POST" and path == "/api/v5/trade/order":
+                            return 200, b'{"code":"1","msg":"failed","data":[{"sCode":"51008","sMsg":"reject"}]}'
+                    return send(method, target, headers, body)
+
+                market = _fresh_real_snapshot(MarketSeriesStore(data_dir=root / "synthetic"))
+                with mock.patch.object(execution, "reconcile_targets", side_effect=drop), mock.patch.object(
+                    sender, "send", side_effect=inject
+                ):
+                    result = execute_demo_rebalance(
+                        broker, store, config=LitePortfolioConfig(), market_snap=market,
+                        kill_switch_path=root / "ks.jsonl", main_bot_accounts_dir=root / "accounts",
+                    )
+                closed = fault == "filled"
+                self.assertTrue(result["hard_latched"])
+                self.assertTrue(result["kill_switch_engaged"])
+                self.assertEqual(result["ok"], closed)
+                self.assertEqual(result["emergency_flatten"]["ok"], closed)
+                self.assertEqual(sender.positions_contracts["ETH-USDT-SWAP"], ZERO if closed else D(10))
+                self.assertEqual(store.get_owned_positions_qty(), {} if closed else {"ETH-USDT-SWAP": D(1)})
+                titles = [e["title"] for e in store.get_history()["events"]]
+                final = next(t for t in titles if t.startswith("調倉中觸發"))
+                self.assertIn("平倉完成" if closed else "平倉未完成", final)
+                if not closed:
+                    self.assertFalse(any("已只減倉全平" in t or "平倉完成" in t for t in titles))
+
     def test_execute_rebalance_with_kill_switch_no_longer_raises_and_flattens(self):
         sender = FakeOkxDemoSender(equity_usdt="10000")
         broker = OkxDemoBroker(_creds(), sender=sender, post_only_wait_s=0.0)

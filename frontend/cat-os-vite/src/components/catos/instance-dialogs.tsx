@@ -40,7 +40,8 @@ export function StopDialog({
   onDone: () => void;
 }) {
   const keepHeld = instance.state === "stopped" && instance.stop_mode === "keep";
-  const [mode, setMode] = useState<StopMode>("flatten");
+  const [mode, setMode] = useState<StopMode>("keep");
+  useEffect(() => { setMode("keep"); }, [open, instance.strategy_id, keepHeld]);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     setBusy(true);
@@ -67,7 +68,7 @@ export function StopDialog({
     ? [{ id: "flatten", title: "平掉留著的部位", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" }]
     : [
         { id: "flatten", title: "停止並平倉", body: "移除這個策略的份額。若原本與其他策略抵銷，淨部位可能增加或反向。" },
-        { id: "keep", title: "只停止，部位留著", body: "不再調倉，部位先留著；之後可以在這裡一鍵平掉。" },
+        { id: "keep", title: "只停止，部位留著", body: "不再調倉，部位先留著。之後可以另外確認平倉。" },
       ];
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -89,6 +90,7 @@ export function StopDialog({
               <button
                 key={o.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => setMode(o.id)}
                 className="w-full cursor-pointer rounded-xl border px-3.5 py-2.5 text-left transition-colors"
                 style={{
@@ -117,7 +119,7 @@ export function StopDialog({
             onClick={submit}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] bg-bad px-3.5 text-t2 font-semibold text-white hover:bg-bad/90 disabled:opacity-60 transition-colors"
           >
-            {busy && <Loader2 className="size-3.5 animate-spin" />} {keepHeld ? "確認平倉" : "確認停止"}
+            {busy && <Loader2 className="size-3.5 animate-spin" />} {keepHeld ? "確認平倉" : mode === "flatten" ? "確認停止並平倉" : "確認停止"}
           </button>
         </div>
       </DialogContent>

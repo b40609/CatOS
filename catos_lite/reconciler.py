@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Context, Decimal, FloatOperation, ROUND_HALF_EVEN, localcontext
 import logging
 from pathlib import Path
@@ -74,6 +74,7 @@ class ReconcileOutcome:
     hard_latched: bool = False
     soft_daily_loss_triggered: bool = False
     live_equity_usdt: Decimal | None = None
+    flatten_before: dict[str, Decimal] = field(default_factory=dict)
     planned_orders: list[PlannedOrder] = field(default_factory=list)
     executed_orders: list[OrderResult] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
@@ -249,12 +250,15 @@ def _execute_maker_chase(
 
 
 def net_filled_qty(orders: list[OrderResult]) -> Decimal:
-    """Total filled size of one leg (a re-read order counts once, with its largest reported fill)."""
+    """One cumulative observation per order, including the signed SPOT base fee exactly once."""
     with localcontext(ACCOUNTING_CTX):
-        seen: dict[str, Decimal] = {}
-        for o in orders:
-            seen[o.cl_ord_id] = max(seen.get(o.cl_ord_id, ZERO), o.filled_qty)
-        return sum(seen.values(), ZERO)
+        seen: dict[str, OrderResult] = {}
+        for order in orders:
+            prev = seen.get(order.cl_ord_id)
+            if prev is None or order.filled_qty > prev.filled_qty:
+                seen[order.cl_ord_id] = order
+        return sum((o.filled_qty + (o.base_fee_delta if o.side == "buy" else -o.base_fee_delta)
+                    for o in seen.values()), ZERO)
 
 
 def hedge_safe_spot_sell_qty(spot_qty: Decimal, open_short_qty: Decimal) -> Decimal:
@@ -317,16 +321,14 @@ def reconcile_targets(
             )
             # 2026-12-22: SWAP short of ours that is still open per instrument. It starts at the full size (an
             # isolated SWAP gets no order and keeps it) and only confirmed buyback fills bring it down.
-            open_short: dict[str, Decimal] = {}
+            outcome.flatten_before = dict(snap.positions_qty)
+            owned = snap.positions_qty if config.owned_qty is None else config.owned_qty
+            open_short = {s: -q for s, q in owned.items() if s.endswith("-SWAP") and q < ZERO}
             incomplete: list[str] = []
-            for s, q in snap.positions_qty.items():
-                own = q if config.owned_qty is None else config.owned_qty.get(s, ZERO)
-                if q * own <= ZERO:
-                    continue
-                if s in config.excluded_insts:
+            for s, own in owned.items():
+                q = snap.positions_qty.get(s, ZERO)
+                if own and (s in config.excluded_insts or own * q <= ZERO or abs(q) < abs(own)):
                     incomplete.append(s)
-                if s.endswith("-SWAP") and q < ZERO:
-                    open_short[s] = min(-q, -own)
             for sym in flatten_syms:
                 cur_q = snap.positions_qty[sym]
                 px = snap.mark_prices.get(sym, ZERO)
@@ -350,7 +352,8 @@ def reconcile_targets(
                 po = PlannedOrder(sym, side, qty, qty * px, "TAKER", True, "emergency_flatten", reason)
                 outcome.planned_orders.append(po)
                 if config.dry_run:
-                    open_short.pop(sym, None)
+                    if sym in open_short:
+                        open_short[sym] = max(ZERO, open_short[sym] - qty)
                 else:
                     ords, halted, h_reason = _execute_maker_chase(
                         broker,
@@ -370,7 +373,7 @@ def reconcile_targets(
                         return outcome
                     left = max(ZERO, qty - net_filled_qty(ords))
                     if sym in open_short:
-                        open_short[sym] = left
+                        open_short[sym] = max(ZERO, open_short[sym] - net_filled_qty(ords))
                     # A SWAP leg is whole contracts, so anything left is a real position; spot may leave lot dust.
                     if left > ZERO and (sym.endswith("-SWAP") or px <= ZERO or left * px >= config.min_trade_usdt):
                         incomplete.append(sym)
@@ -379,6 +382,15 @@ def reconcile_targets(
                 outcome.halt_reason = "emergency_flatten_incomplete:" + ",".join(sorted(set(incomplete)))
                 outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
             return outcome
+
+        # The account may include deposits below the preflight tolerance. These cannot fund
+        # our sells or cover a larger carry short. Limit the tradable inventory to our net fill.
+        if config.owned_qty is not None:
+            inventory = dict(snap.positions_qty)
+            for iid, qty in inventory.items():
+                if not iid.endswith("-SWAP") and qty > ZERO:
+                    inventory[iid] = min(qty, max(ZERO, config.owned_qty.get(iid, ZERO)))
+            snap = replace(snap, positions_qty=inventory)
 
         # 2. Aggregate targets per instrument
         target_map: dict[str, TargetAllocation] = {}
@@ -617,10 +629,7 @@ def reconcile_targets(
                 fallback_ref_px=snap.mark_prices.get(eff_po.inst_id),
             )
             outcome.executed_orders.extend(ords)
-            seen_fill: dict[str, Decimal] = {}
-            for o in ords:
-                seen_fill[o.cl_ord_id] = max(seen_fill.get(o.cl_ord_id, ZERO), o.filled_qty)
-            net_filled = sum(seen_fill.values(), ZERO)
+            net_filled = net_filled_qty(ords)
             signed_filled = net_filled if eff_po.side == "buy" else -net_filled
             if eff_po.inst_id.endswith("-SWAP"):
                 swap_filled_delta[eff_po.inst_id] = swap_filled_delta.get(eff_po.inst_id, ZERO) + signed_filled
@@ -739,12 +748,7 @@ def reconcile_targets(
                     outcome.alerts.append(f"HALTED:{hr}")
                     return outcome
                 # Match actual filled spot base quantity so net delta stays ~0
-                actual_sp_filled = sum((o.filled_qty for o in sp_ords if o.order_type == "market" or o.state == "FILLED"), ZERO)
-                # Deduplicate if post_only partial + cancel reported same filled_qty
-                seen_cl: dict[str, Decimal] = {}
-                for o in sp_ords:
-                    seen_cl[o.cl_ord_id] = max(seen_cl.get(o.cl_ord_id, ZERO), o.filled_qty)
-                actual_sp_filled = sum(seen_cl.values(), ZERO)
+                actual_sp_filled = net_filled_qty(sp_ords)
                 if actual_sp_filled <= ZERO:
                     outcome.skipped.append(f"{coin}_carry:spot_zero_fill")
                     continue
