@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from tools import fetch_okx_multi_research as history
 from catos_lite.ledger import MarketSeriesStore
-from catos_lite.api import _market_activation_error
+from catos_lite.api import _csv_funding_days, _funding_ok, _market_activation_error
 from catos_lite.strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 
@@ -54,9 +54,15 @@ def prepare(runtime, offline):
         runtime.ctx()["market_store"] = store
         return
     client = history.PacedClient(opener=fake_get, sleep=lambda _: None) if offline else history.PacedClient(opener=public_get)
+    start = end - 390 * history.DAY_MS
+    days = list(range(start, end, history.DAY_MS))
     for symbol in (*ALL_10_SWAPS, *(coin + "-USDT" for coin in CARRY_3_COINS)):
-        history.fetch_one_instrument(client, inst_id=symbol, inst_type="SWAP" if symbol.endswith("-SWAP") else "SPOT",
-                                     bar="4H", start_ms=end - 390 * history.DAY_MS, end_ms=end, out_dir=root, resume=True)
+        swap = symbol.endswith("-SWAP")
+        # R2 could save a valid manifest for incomplete funding. Only reuse
+        # swaps whose funding passes the same check as strategy activation.
+        resume = not swap or _funding_ok(_csv_funding_days(root / symbol / "funding_full.csv"), days)
+        history.fetch_one_instrument(client, inst_id=symbol, inst_type="SWAP" if swap else "SPOT",
+                                     bar="4H", start_ms=start, end_ms=end, out_dir=root, resume=resume)
     store = MarketSeriesStore(root)
     if _market_activation_error(store):
         raise ValueError("Incomplete market history")
