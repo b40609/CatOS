@@ -53,6 +53,7 @@ from .health_monitor import (
 )
 from .broker import make_cl_ord_id
 from .ledger import LitePaperEngine, MarketSeriesStore
+from .demo_session import DemoSession
 from .okx_demo_broker import (
     DEFAULT_POST_ONLY_ROUNDS,
     DEFAULT_POST_ONLY_WAIT_S,
@@ -179,6 +180,7 @@ class PortfolioRuntime:
         kill_switch_path: Path | None = None,
         approvals_path: Path | None = None,
         demo_credentials_path: Path | None = None,
+        demo_session: DemoSession | None = None,
         main_bot_accounts_dir: Path | None = None,
         demo_sender: HttpSender | None = None,
         lazy: bool = False,
@@ -191,6 +193,7 @@ class PortfolioRuntime:
         self._ks_explicit = kill_switch_path
         self._approvals_explicit = approvals_path
         self.demo_credentials_path = demo_credentials_path
+        self.demo_session = demo_session
         self.main_bot_accounts_dir = main_bot_accounts_dir
         self.demo_sender = demo_sender
         self.lazy = lazy
@@ -251,12 +254,20 @@ class PortfolioRuntime:
         return self.exec_lock.hold(purpose, timeout=wait)
 
     # --- money paths (one implementation for web + daemon)
-    def connect_demo(self):
+    def connect_demo(self, *, starting: bool = False, protection: bool = False):
         cfg = self.config()
         # P1-1 (2026-12-07): segmented post-only BBO follow, default 3 rounds x 15 s (env-tunable); the
         # in-memory test sender keeps 0 s waits.
-        return connect_okx_demo(
+        session = self.demo_session
+        if session is None and self.demo_store.kv_get(DemoSession.BINDING) is not None:
+            raise DemoBrokerError("此帳本已綁定 V2 記憶體連線，禁止改用檔案金鑰。")
+        broker, info = connect_okx_demo(
             path=self.demo_credentials_path,
+            **({
+                "credentials": session.require_credentials(),
+                "trial_swaps": session.trial and (starting or session.trading or protection),
+                "protection_only": protection,
+            } if session is not None else {}),
             td_mode=cfg.td_mode,
             contract_leverage=cfg.contract_leverage,
             sender=self.demo_sender,
@@ -265,10 +276,15 @@ class PortfolioRuntime:
             ),
             post_only_rounds=int(env_float("CATOS_PORTFOLIO_POST_ONLY_ROUNDS", DEFAULT_POST_ONLY_ROUNDS)),
         )
+        if session is not None:
+            session.verify(info["account_config"])
+            if protection and "trade" not in {p.strip().lower() for p in info["account_config"]["perm"].split(",")}:
+                raise DemoBrokerError("唯讀金鑰無法執行風控減倉，請核對模擬盤持倉與委託。")
+        return broker, info
 
     def latest_market_snap(self, broker: Any) -> dict[str, Any]:
         market_store = self.ctx()["market_store"]
-        if self.demo_sender is None and market_store.source == "okx_local_archive":
+        if (self.demo_sender is None or (self.demo_session and self.demo_session.trial)) and market_store.source == "okx_local_archive":
             return refresh_market_snapshot_from_okx(broker, market_store)
         return market_store.snapshot_at(len(market_store.common_days) - 1)
 
@@ -291,6 +307,11 @@ class PortfolioRuntime:
                 if store.account_rev() != rev_before:
                     last_stale = view
                     continue
+                if self.demo_session is not None and not view.get("snapshot_complete"):
+                    # Failed unit conversions invalidate positions, not an independently verified balance.
+                    if self.demo_session.trial:
+                        self._observe_daily_loss(store, view, self.config())
+                    raise DemoBrokerError("帳戶資料不完整，持倉未知。")
                 self._write_account(store, view, rev_before)
             return view
         # Every attempt raced a newer write: keep the newest committed view (already newer than ours).
@@ -299,6 +320,38 @@ class PortfolioRuntime:
         out["stale_snapshot_discarded"] = True
         return out
 
+    def _observe_daily_loss(self, store: DemoExecutionStore, view: dict[str, Any], cfg) -> str:
+        """Under the writer lock, evaluate known equity even if zero or below the entry floor."""
+        loss_errors = cfg.validate_daily_loss_thresholds()
+        if loss_errors:
+            raise DemoBrokerError(
+                "組合日損門檻無效，無法執行日損判斷（原始帳本已保留，請先修正日損門檻）：" + "；".join(loss_errors)
+            )
+        # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
+        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
+        raw_eq = view.get("equity_usdt_exact", view.get("equity_usdt"))
+        if raw_eq in (None, ""):
+            raise DemoBrokerError("帳戶權益未知，無法判斷日損。")
+        eq_exact_s = str(raw_eq)
+        eq = _dec(eq_exact_s)
+        risk = store.get_or_update_risk_state(
+            eq,
+            disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
+            hard_daily_loss_pct=cfg.hard_daily_loss_pct,
+        )
+        view["risk"] = {
+            "taipei_day": risk["taipei_day"],
+            "day_baseline_usdt": str(round(risk["day_baseline_equity"], 2)),
+            "dd_pct": str(round(risk["dd_pct"], 4)),
+            "disaster_latched": bool(risk["disaster_latched"]),
+            "hard_latched": bool(risk["hard_latched"]),
+            "newly_hard_latched": bool(risk["newly_hard_latched"]),
+        }
+        if risk["hard_latched"]:
+            # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
+            view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        return eq_exact_s
+
     def _write_account(self, store: DemoExecutionStore, view: dict[str, Any], rev: int) -> None:
         """Caller holds the exec lock and has checked ``rev`` is current.
 
@@ -306,33 +359,9 @@ class PortfolioRuntime:
         non-loss field (e.g. Paper starting capital) can NEVER disable Demo hard-stop protection.
         """
         cfg = self.config()
-        loss_errors = cfg.validate_daily_loss_thresholds()
-        if loss_errors:
-            raise DemoBrokerError(
-                "組合日損門檻無效，無法執行日損判斷（原始帳本已保留，請先修正日損門檻）：" + "；".join(loss_errors)
-            )
-        other_errors = [err for err in cfg.validate() if err not in loss_errors]
-        # P0-2 (2026-12-07): every 5-minute read of live equity also updates the Taipei-day risk state,
-        # using unrounded Decimal precision (F04) so rounding never hides a boundary breach.
-        eq_exact_s = str(view.get("equity_usdt_exact") or view.get("equity_usdt") or "0")
+        eq_exact_s = self._observe_daily_loss(store, view, cfg)
         eq = D(eq_exact_s)
-        if eq > ZERO:
-            risk = store.get_or_update_risk_state(
-                eq,
-                disaster_daily_loss_pct=cfg.disaster_daily_loss_pct,
-                hard_daily_loss_pct=cfg.hard_daily_loss_pct,
-            )
-            view["risk"] = {
-                "taipei_day": risk["taipei_day"],
-                "day_baseline_usdt": str(round(risk["day_baseline_equity"], 2)),
-                "dd_pct": str(round(risk["dd_pct"], 4)),
-                "disaster_latched": bool(risk["disaster_latched"]),
-                "hard_latched": bool(risk["hard_latched"]),
-                "newly_hard_latched": bool(risk["newly_hard_latched"]),
-            }
-            if risk["hard_latched"]:
-                # R1 B9: engage the shared Kill-Switch now, held positions or not (retried until confirmed).
-                view["risk"]["kill_switch"] = ensure_hard_kill_switch(store, self.resolve_ks())
+        other_errors = cfg.validate()
         if other_errors:
             view["config_warnings"] = list(other_errors)
             view["new_exposure_blocked"] = True
@@ -402,7 +431,7 @@ class PortfolioRuntime:
     def emergency_flatten(self, reason: str, engage_kill_switch: bool, *, wait: float = SCHEDULER_LOCK_WAIT_S) -> dict[str, Any]:
         """Scheduler hook: reduce-only flatten of this engine's positions (Kill-Switch / hard daily loss)."""
         with self.exec_section(f"emergency_flatten:{reason}", wait=wait):
-            broker, _ = self.connect_demo()
+            broker, _ = self.connect_demo(protection=True) if self.demo_session else self.connect_demo()
             res = emergency_flatten_instances(
                 broker,
                 self.demo_store,
@@ -436,6 +465,13 @@ class PortfolioRuntime:
             store = self.demo_store
             cfg = self.require_valid_config()
             instances = load_instances(store, cfg)
+            # Recheck under the writer lock after any concurrent stop or failed first run.
+            session = self.demo_session
+            if session and session.trial:
+                core = instances["core_tsmom_1d"]
+                authorized = core["pending_run"] if trigger == "start" else session.trading
+                if not authorized or core["state"] != "running":
+                    return {"ok": True, "stale_request": True, "executed_orders": []}
             if request_entries is not None:
                 still = [e for e in request_entries if request_still_valid(e, instances)]
                 pending = include_pending and any(r.get("pending_run") for r in instances.values())
@@ -445,7 +481,10 @@ class PortfolioRuntime:
                         "executed_orders": [], "entries": request_entries,
                     }
             try:
-                broker, _ = self.connect_demo()
+                if session and session.trial and trigger == "start":
+                    broker, _ = self.connect_demo(starting=True)
+                else:
+                    broker, _ = self.connect_demo()
                 snap = self.latest_market_snap(broker)
             except DemoBrokerError as exc:
                 if not dry_run:
@@ -554,6 +593,8 @@ class PortfolioRuntime:
             ),
             ensure_hard_kill_switch=self.ensure_hard_kill_switch,
             check_tail_guard=self.check_tail_guard,
+            connection_ready=(lambda: self.demo_session.ready) if self.demo_session is not None else None,
+            can_rebalance=(lambda: self.demo_session.trading) if self.demo_session is not None else None,
         )
 
     def _raise_if_kill_switch(self) -> None:

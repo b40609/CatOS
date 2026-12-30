@@ -751,7 +751,10 @@ class AltShortTailGuardTests(unittest.TestCase):
             rt, st, b = _rt(td)
             st.kv_set(TAIL_GUARD_STATUS_KV, {"restricted_reasons": {a: ["instrument_state:suspend"]}, "restricted_insts": [a]})
             b.get_closed_4h_bars.return_value = [{"open_time_ms": bar, "close": "100"}]
-            px_dummy = mock.Mock(_specs={}, _request=lambda *args, **kw: [{"instId": a, "ctVal": "1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01"}])
+            px_dummy = mock.Mock(_specs={}, _request=lambda *args, **kw: [{
+                "instId": a, "ctVal": "1", "lotSz": "0.1", "minSz": "0.1", "tickSz": "0.01",
+                "instType": "SWAP", "ctMult": "1", "ctValCcy": a.split("-")[0], "ctType": "linear", "settleCcy": "USDT",
+            }])
             b.load_instruments.return_value = OkxDemoBroker.load_instruments(px_dummy, [a])
             r6 = rt.check_tail_guard(now_utc=now)
             self.assertEqual(r6["restricted_insts"], [a])

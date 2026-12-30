@@ -23,48 +23,23 @@ from .broker import (
 )
 from .ledger import DAY_MS, MarketSeriesStore
 from .okx_demo_types import (
-    _CL_ORD_RE,
-    _GET_PATHS,
-    _INST_RE,
-    _POST_PATHS,
-    _PUBLIC_PREFIXES,
-    ACCOUNTING_CTX,
-    ALGO_ORDER_TYPES,
-    CANDLE_FIRST_PAGE_LIMIT,
-    CANDLE_NEXT_PAGE_LIMIT,
-    DEFAULT_POST_ONLY_ROUNDS,
-    DEFAULT_POST_ONLY_WAIT_S,
-    FILLS_CONFIRM_MAX_AGE_S,
-    FILLS_CONFIRM_MIN_AGE_S,
-    FILLS_PAGE_LIMIT,
-    HUNDRED,
-    MAX_CANDLE_BACKFILL_PAGES,
-    MAX_SIGNAL_LOOKBACK_DAYS,
-    MIN_CONTIGUOUS_SIGNAL_DAYS,
-    MIN_INTERVAL_S,
-    ONE,
-    POSITION_ADJUSTMENT_BILL_TYPES,
-    SIMULATED_HEADER,
-    SUBMIT_FILLS_CHECKS,
-    SUBMIT_FILLS_WAIT_S,
-    ZERO,
-    BillList,
-    D,
-    DemoBrokerError,
-    DemoCredentials,
-    DirectHttpsSender,
-    HttpSender,
-    InstrumentSpec,
-    OkxDemoApiError,
-    _dec,
-    _fmt_dec,
-    _iso_stamp,
-    _sign_okx,
-    align_price_to_tick,
-    load_demo_credential_sets,
-    quantize_single_order,
+    _CL_ORD_RE, _GET_PATHS, _INST_RE,
+    _POST_PATHS, _PUBLIC_PREFIXES, ACCOUNTING_CTX,
+    ALGO_ORDER_TYPES, CANDLE_FIRST_PAGE_LIMIT, CANDLE_NEXT_PAGE_LIMIT,
+    DEFAULT_POST_ONLY_ROUNDS, DEFAULT_POST_ONLY_WAIT_S, FILLS_CONFIRM_MAX_AGE_S,
+    FILLS_CONFIRM_MIN_AGE_S, FILLS_PAGE_LIMIT, HUNDRED,
+    MAX_CANDLE_BACKFILL_PAGES, MAX_SIGNAL_LOOKBACK_DAYS, MIN_CONTIGUOUS_SIGNAL_DAYS,
+    MIN_INTERVAL_S, ONE, POSITION_ADJUSTMENT_BILL_TYPES,
+    SIMULATED_HEADER, SUBMIT_FILLS_CHECKS, SUBMIT_FILLS_WAIT_S,
+    ZERO, BillList, D,
+    DemoBrokerError, DemoCredentials, DirectHttpsSender,
+    HttpSender, InstrumentSpec, OkxDemoApiError,
+    _dec, _fmt_dec, demo_fee,
+    sum_demo_fills, _iso_stamp, _sign_okx,
+    align_price_to_tick, load_demo_credential_sets, quantize_single_order,
 )
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
+from .position_view import parse_instrument
 from .tail_guard import parse_closed_4h_bars, parse_funding_rate_info
 
 if TYPE_CHECKING:
@@ -80,6 +55,9 @@ class OkxDemoBroker:
         self,
         credentials: DemoCredentials,
         *,
+        memory_session: bool = False,
+        trial_swaps: bool = False,
+        protection_only: bool = False,
         td_mode: str = "cross",
         contract_leverage: Decimal = D("3"),  # noqa: B008
         sender: HttpSender | None = None,
@@ -93,6 +71,9 @@ class OkxDemoBroker:
         if td_mode not in ("cross", "isolated"):
             raise DemoBrokerError(f"不支援的保證金模式：{td_mode}")
         self._credentials = credentials
+        self._memory_session = memory_session
+        self._trial_swaps = trial_swaps
+        self._protection_only = protection_only
         self.td_mode = td_mode
         self.contract_leverage = contract_leverage
         self._sender = sender if sender is not None else DirectHttpsSender()
@@ -131,6 +112,19 @@ class OkxDemoBroker:
     def _request(
         self, method: str, path: str, params: dict[str, str] | None = None, payload: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if self._memory_session and method != "GET":
+            if not self._trial_swaps or not payload or payload.get("instId") not in ALL_10_SWAPS:
+                raise DemoBrokerError("V2 模擬盤僅可讀取，請回 OKX 操作。")
+            if self._protection_only:
+                if path == "/api/v5/trade/cancel-order":
+                    if self._bound_store is None or not self._bound_store.owns_order(payload.get("clOrdId", "")):
+                        raise DemoBrokerError("風控僅能撤銷本機委託。")
+                elif path != "/api/v5/trade/order" or payload.get("reduceOnly") is not True:
+                    raise DemoBrokerError("風控僅允許只減倉委託。")
+            if path == "/api/v5/trade/order" and (
+                payload.get("tag") != CATOS_ORDER_TAG or payload.get("tdMode") != "cross"
+            ):
+                raise DemoBrokerError("模擬委託標籤或保證金模式不符。")
         allowed = _GET_PATHS if method == "GET" else _POST_PATHS if method == "POST" else frozenset()
         if path not in allowed:
             raise DemoBrokerError(f"端點不在白名單：{method} {path}")
@@ -163,6 +157,8 @@ class OkxDemoBroker:
             try:
                 status, raw = self._sender.send(method, target, headers, body.encode("utf-8"))
             except DemoBrokerError:
+                if self._memory_session:
+                    raise DemoBrokerError("OKX Demo 傳輸失敗，請核對委託狀態。") from None
                 raise
             except Exception as exc:  # noqa: BLE001 - security boundary: strip raw transport message
                 raise DemoBrokerError(f"OKX Demo 請求失敗（{type(exc).__name__}）") from None
@@ -175,6 +171,8 @@ class OkxDemoBroker:
             raise DemoBrokerError(f"OKX Demo 回應非有效 JSON（HTTP {status}）") from None
         if not isinstance(parsed, dict):
             raise DemoBrokerError("OKX Demo 回應結構異常")
+        if self._memory_session:
+            self._credentials.reject_echo(parsed)
         outer_code = str(parsed.get("code", ""))
         if status >= 400 or outer_code != "0":
             msg = str(parsed.get("msg", ""))
@@ -187,7 +185,14 @@ class OkxDemoBroker:
             if s_code and s_code != "0":
                 raise OkxDemoApiError(s_code, s_msg or msg, http_status=status, outer_code=outer_code, s_code=s_code)
             raise OkxDemoApiError(outer_code or str(status), msg, http_status=status, outer_code=outer_code, s_code="")
-        data = parsed.get("data", [])
+        data = parsed.get("data")
+        # Candles use arrays. Only account snapshots require object rows.
+        snapshot = path in {
+            "/api/v5/account/config", "/api/v5/account/balance", "/api/v5/account/positions",
+            "/api/v5/trade/orders-pending", "/api/v5/trade/orders-algo-pending",
+        }
+        if snapshot and (not isinstance(data, list) or any(not isinstance(row, dict) or not row for row in data)):
+            raise DemoBrokerError("OKX 模擬盤資料不完整，持倉未知。")
         return data if isinstance(data, list) else []
 
     def get_account_config(self) -> dict[str, Any]:
@@ -196,6 +201,8 @@ class OkxDemoBroker:
             raise DemoBrokerError("OKX account/config 回應為空")
         row = rows[0]
         raw_uid = str(row.get("uid", "")).strip()
+        if self._memory_session and not (raw_uid.isascii() and raw_uid.isdigit() and raw_uid.strip("0")):
+            raise DemoBrokerError("無法核對模擬帳戶識別碼。")
         uid_digest = hashlib.sha256(("okx-demo:" + raw_uid).encode("utf-8")).hexdigest()[:32] if raw_uid else ""
         return {
             "label": str(row.get("label", "")),
@@ -217,17 +224,8 @@ class OkxDemoBroker:
             rows = self._request("GET", "/api/v5/public/instruments", params={"instType": itype})
             for r in rows:
                 iid = str(r.get("instId", ""))
-                if iid not in want:
-                    continue
-                self._specs[iid] = InstrumentSpec(
-                    inst_id=iid,
-                    inst_type=itype,
-                    ct_val=ONE if itype == "SPOT" else _dec(r.get("ctVal"), ONE),
-                    lot_sz=_dec(r.get("lotSz"), D("0.0001")),
-                    min_sz=_dec(r.get("minSz"), D("0.0001")),
-                    tick_sz=_dec(r.get("tickSz"), D("0.0001")),
-                    state=str(r.get("state") or "").strip().lower(), exp_time=str(r.get("expTime") or "").strip(),
-                )
+                if iid in want and (itype == "SWAP") == iid.endswith("-SWAP"):
+                    self._specs[iid] = parse_instrument(itype, r)
         return {k: self._specs[k] for k in sorted(want) if k in self._specs}
 
     def get_funding_rate_info(self, inst_id: str) -> dict[str, Any]:
@@ -244,7 +242,7 @@ class OkxDemoBroker:
         return self._specs[inst_id]
 
     def ensure_leverage(self, inst_id: str) -> None:
-        if not inst_id.endswith("-SWAP"):
+        if self._protection_only or not inst_id.endswith("-SWAP"):
             return
         lev_str = _fmt_dec(self.contract_leverage)
         key = (inst_id, self.td_mode, lev_str)
@@ -495,9 +493,7 @@ class OkxDemoBroker:
         acc_sz = _dec(r.get("accFillSz"), ZERO)
         filled_base = acc_sz * spec.ct_val if spec.inst_type == "SWAP" else acc_sz
         avg_px = _dec(r.get("avgPx"), ZERO)
-        fee_raw = _dec(r.get("fee"), ZERO)
-        fee_ccy = str(r.get("feeCcy", "USDT"))
-        fee_usdt = abs(fee_raw) if fee_ccy == "USDT" else (abs(fee_raw) * avg_px if avg_px > ZERO else ZERO)
+        fee_usdt, base_fee = demo_fee(r, inst_id, avg_px, filled_base)
         return OrderResult(
             cl_ord_id=cl_ord_id,
             inst_id=inst_id,
@@ -509,7 +505,7 @@ class OkxDemoBroker:
             fee_usdt=round(fee_usdt, 6),
             state=state,
             tag=CATOS_ORDER_TAG,
-            reason=okx_state,
+            reason=okx_state, base_fee_delta=base_fee,
         )
 
     def _resolve_ambiguous_submit(
@@ -649,7 +645,7 @@ class OkxDemoBroker:
                     requested_qty=q.base_qty,
                     filled_qty=c_res.filled_qty,
                     avg_fill_px=c_res.avg_fill_px,
-                    fee_usdt=c_res.fee_usdt,
+                    fee_usdt=c_res.fee_usdt, base_fee_delta=c_res.base_fee_delta,
                     state=c_res.state,
                     tag=c_res.tag,
                     reason=c_res.reason,
@@ -774,30 +770,19 @@ class OkxDemoBroker:
                 "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": inst_id, "limit": str(FILLS_PAGE_LIMIT)}
             )
             mine = [f for f in fills if str(f.get("clOrdId", "")) == cl_ord_id]
-            size = ZERO
-            notional = ZERO
-            fee_usdt = ZERO
-            for f in mine:
-                sz = _dec(f.get("fillSz"), ZERO)
-                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
-                px = _dec(f.get("fillPx"), ZERO)
-                fee = abs(_dec(f.get("fee"), ZERO))
-                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
-                size += sz_base
-                notional += sz_base * px
-            avg_px = notional / size if size > ZERO else ZERO
+            size, avg_px, fee_usdt, base_fee = sum_demo_fills(mine, inst_id, spec)
             fill_side = str(mine[0].get("side", side)) if mine else side
             if requested_qty > ZERO and size >= requested_qty:
                 return OrderResult(
                     cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
-                    reason="confirmed_by_fills",
+                    reason="confirmed_by_fills", base_fee_delta=base_fee,
                 )
             # A partial or empty answer is conclusive only when the page is not full and the age window is safe.
             if len(fills) >= FILLS_PAGE_LIMIT or not (FILLS_CONFIRM_MIN_AGE_S <= age_s <= FILLS_CONFIRM_MAX_AGE_S):
                 return None
             return OrderResult(
                 cl_ord_id, inst_id, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "CANCELED",
-                reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
+                base_fee_delta=base_fee, reason="confirmed_by_fills_not_pending" if size > ZERO else "not_pending_no_fills",
             )
 
     def get_order(self, *, inst_id: str, cl_ord_id: str) -> OrderResult:
@@ -1044,36 +1029,26 @@ def refresh_market_snapshot_from_okx(
 def connect_okx_demo(
     *,
     path: Path | None = None,
+    credentials: DemoCredentials | None = None,
+    trial_swaps: bool = False,
+    protection_only: bool = False,
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),  # noqa: B008
     sender: HttpSender | None = None,
     post_only_wait_s: float = DEFAULT_POST_ONLY_WAIT_S,
     post_only_rounds: int = DEFAULT_POST_ONLY_ROUNDS,
 ) -> tuple[OkxDemoBroker, dict[str, Any]]:
-    cred_sets, resolved_path = load_demo_credential_sets(path)
-    if len(cred_sets) == 1:
-        broker = OkxDemoBroker(
-            cred_sets[0],
-            td_mode=td_mode,
-            contract_leverage=contract_leverage,
-            sender=sender,
-            post_only_wait_s=post_only_wait_s,
-            post_only_rounds=post_only_rounds,
-        )
-        acct_cfg = broker.get_account_config()
-        return broker, {
-            "credentials_file": resolved_path.name,
-            "sets_found": 1,
-            "selected_set": 1,
-            "account_config": acct_cfg,
-            "note": f"已驗證唯一金鑰組（OKX 標籤 {acct_cfg['label'] or '未命名'}）",
-        }
-
+    if credentials is None:
+        cred_sets, resolved_path = load_demo_credential_sets(path)
+    else:
+        cred_sets, resolved_path = [credentials], None
     usable: list[tuple[int, OkxDemoBroker, dict[str, Any]]] = []
     failures: list[str] = []
     for idx, creds in enumerate(cred_sets, 1):
         cand = OkxDemoBroker(
             creds,
+            memory_session=credentials is not None,
+            trial_swaps=trial_swaps, protection_only=protection_only,
             td_mode=td_mode,
             contract_leverage=contract_leverage,
             sender=sender,
@@ -1084,6 +1059,8 @@ def connect_okx_demo(
             acct_cfg = cand.get_account_config()
             usable.append((idx, cand, acct_cfg))
         except OkxDemoApiError as exc:
+            if len(cred_sets) == 1:
+                raise
             failures.append(f"第 {idx} 組不可用({exc.code})")
     if len(usable) != 1:
         raise DemoBrokerError(
@@ -1091,9 +1068,10 @@ def connect_okx_demo(
         )
     idx, broker, acct_cfg = usable[0]
     return broker, {
-        "credentials_file": resolved_path.name,
+        "credentials_file": resolved_path.name if resolved_path else "本次連線",
         "sets_found": len(cred_sets),
         "selected_set": idx,
         "account_config": acct_cfg,
-        "note": f"共 {len(cred_sets)} 組金鑰，自動選定第 {idx} 組（標籤 {acct_cfg['label'] or '未命名'}；{'、'.join(failures)}）",
+        "note": (f"已驗證唯一金鑰組（OKX 標籤 {acct_cfg['label'] or '未命名'}）" if len(cred_sets) == 1 else
+                 f"共 {len(cred_sets)} 組金鑰，自動選定第 {idx} 組（標籤 {acct_cfg['label'] or '未命名'}；{'、'.join(failures)}）"),
     }

@@ -53,13 +53,7 @@ export function BotRowActionMenuPanel({
   onRequestStop,
   onClose,
 }: BotRowActionMenuPanelProps) {
-  const keepHeld = Boolean(
-    instance &&
-      instance.state === "stopped" &&
-      instance.stop_mode === "keep" &&
-      Object.keys(instance.last_qty ?? {}).length > 0
-  );
-  const canStopOrFlatten = Boolean(instance && (instance.state !== "stopped" || keepHeld));
+  const canStop = instance && instance.state !== "stopped";
   const isLocked = disabled || Boolean(busy);
 
   const itemCls =
@@ -118,7 +112,7 @@ export function BotRowActionMenuPanel({
             <button
               type="button"
               role="menuitem"
-              disabled={isLocked}
+              disabled
               aria-label="啟用 Bot"
               title={disabled ? disabledReason : "啟用並開始每日自動調倉"}
               onClick={() => {
@@ -137,7 +131,7 @@ export function BotRowActionMenuPanel({
             <button
               type="button"
               role="menuitem"
-              disabled={isLocked}
+              disabled
               aria-label="暫停 Bot"
               title={disabled ? disabledReason : "暫停自動調倉（部位留著不動）"}
               onClick={() => {
@@ -159,7 +153,7 @@ export function BotRowActionMenuPanel({
             <button
               type="button"
               role="menuitem"
-              disabled={isLocked}
+              disabled
               aria-label="繼續 Bot"
               title={disabled ? disabledReason : "繼續每日自動調倉"}
               onClick={() => {
@@ -177,15 +171,15 @@ export function BotRowActionMenuPanel({
             </button>
           )}
 
-          {canStopOrFlatten && (
+          {canStop && (
             <>
               <div className="my-1 border-t border-white/[0.06]" />
               <button
                 type="button"
                 role="menuitem"
                 disabled={isLocked}
-                aria-label={keepHeld ? "平掉留著的部位" : "停止 Bot"}
-                title={disabled ? disabledReason : keepHeld ? "平掉留著的部位" : "停止 Bot（可選平倉或保留部位）"}
+                aria-label="停止 Bot"
+                title={disabled ? disabledReason : "停止 Bot（保留部位）"}
                 onClick={() => {
                   if (isLocked) return;
                   onRequestStop?.();
@@ -195,7 +189,7 @@ export function BotRowActionMenuPanel({
                 style={{ color: "var(--bad)" }}
               >
                 <Square className="size-3 shrink-0" />
-                <span>{keepHeld ? "平掉留著的部位" : "平倉或停止 Bot…"}</span>
+                <span>停止 Bot（保留部位）</span>
               </button>
             </>
           )}

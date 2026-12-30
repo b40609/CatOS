@@ -136,6 +136,9 @@ class FakeOkxDemoSender:
                     {"instId": "TRX-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001", "state": "live"},
                     {"instId": "BNB-USDT-SWAP", "ctVal": "0.01", "lotSz": "1", "minSz": "1", "tickSz": "0.1", "state": "live"},
                 ]
+                for row in rows:
+                    row.update(instType="SWAP", ctType="linear", ctMult="1", settleCcy="USDT",
+                               ctValCcy=row["instId"].split("-")[0])
             return 200, json.dumps({"code": "0", "msg": "", "data": rows}).encode()
 
         if path == "/api/v5/market/tickers" or path == "/api/v5/market/ticker":
@@ -849,7 +852,7 @@ class CatOSLiteCut2Tests(unittest.TestCase):
 
             # Flatten MUST skip foreign orders and foreign positions completely!
             fl_res = flatten_demo_account(broker_f, store)
-            self.assertTrue(fl_res["ok"])
+            self.assertFalse(fl_res["ok"], "external positions and orders are still open")
             self.assertEqual(fl_res["canceled_orders"], 0)
             self.assertEqual(len(fl_res["skipped_foreign_orders"]), 1)
             self.assertIn("BTC-USDT-SWAP", fl_res["skipped_foreign_positions"])

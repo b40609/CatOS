@@ -6,8 +6,8 @@
 
 風險編號對應狀態 repo 的 CatOS/reports/2026-12-08-錢路徑不變量測試-fable.md：
   R3 下單量化與單位換算、R2 ADL 帳單入帳、R5 總開關只減倉全平、R6 日損基準與鎖存、
-  R8 單幣與總空頭上限、R4 現貨手續費以幣計（已登記缺陷 CatOS-R4-carry-spot-fee）。
-每支測試都做過突變驗證（弄壞正式程式一處，測試必須轉紅），紀錄在同一份報告。
+  R8 單幣與總空頭上限、R4 現貨手續費以幣計及外部餘額保護。
+原始案例的突變驗證紀錄在同一份報告，後續新增回歸案例另計。
 """
 
 from __future__ import annotations
@@ -462,7 +462,8 @@ class EmergencyFlattenInvariantTests(unittest.TestCase):
                     self.assertEqual(sent.get(iid, ZERO), close, "送出的量 = 本引擎歸屬且交易所真的有的量")
                     self.assertEqual(_held(sender, specs, iid), act - toward_zero, "外部部位原封不動、不會平過頭")
                     self.assertEqual(owned_after.get(iid, ZERO), own - toward_zero, "歸屬帳同步扣掉平掉的量")
-                stuck = stuck or (own - toward_zero != ZERO and act - toward_zero != ZERO)
+                # 帳本殘量或同商品仍有未核實的交易所部位，都不能回報完成。
+                stuck = stuck or own - toward_zero != ZERO or act - toward_zero != ZERO
             self.assertEqual(res["ok"], not stuck)
             status = shared_ks.status(ks)
             self.assertTrue(status["engaged"], "全平時共用總開關必須拉起")
@@ -752,39 +753,82 @@ class _CoinFeeSpotSender(FakeOkxDemoSender):
 
 
 class CarrySpotFeeDefectTests(unittest.TestCase):
-    """R4，已登記缺陷 CatOS-R4-carry-spot-fee（主控 2026-12-08 決定先不修正式程式）。
-
-    現貨買單手續費以幣計時，歸屬帳記的是成交量（catos_lite/okx_demo_broker.py:973 的 filled_base 沒扣
-    幣計手續費），實拿的幣比帳上少。全平照實倉賣光後，歸屬帳留下一筆等於手續費的殘量
-    （flatten_demo_account 的 close_qty = min(實倉, 歸屬)，:3585），之後的歸屬稽核
-    （audit_demo_ownership 的現貨比對，:2265-2267）每次都回報「實倉與本引擎歸屬帳不符」，自動調倉全部被擋。
-
-    前置條件放在 setUp，壞了會是真的錯誤；expectedFailure 只包住缺陷本身的斷言。
-    修好之後這支會變成 unexpected success，屆時把 expectedFailure 拿掉。
-    """
-
-    def setUp(self) -> None:
-        self.sender = _CoinFeeSpotSender(equity_usdt="50000")
-        self.store = _open_store(self, _tmp(self))
-        self.broker = _broker(self.sender, self.store)
-        self.specs = self.broker.load_instruments()
-        bought = self.broker.place_market(inst_id="BTC-USDT", side="buy", qty=D("0.5"), cl_ord_id="carrybuy1")
+    def _roundtrip(self, outside: Decimal):
+        sender = _CoinFeeSpotSender(equity_usdt="50000")
+        sender.spot_balances["BTC"] = outside
+        root = _tmp(self)
+        store = _open_store(self, root)
+        broker = _broker(sender, store)
+        specs = broker.load_instruments()
+        bought = broker.place_market(inst_id="BTC-USDT", side="buy", qty=D("0.5"), cl_ord_id="carrybuy1")
         self.assertEqual(bought.state, "FILLED")
-        self.assertEqual(self.sender.spot_balances["BTC"], D("0.4995"), "假交易所：手續費 0.1% 從幣裡扣")
-        self.assertEqual(self._audit()["blockers"], [], "持有期間稽核不會報（差距在容許範圍內）")
-        flat = odb.flatten_demo_account(self.broker, self.store)
-        self.assertTrue(flat["ok"], flat)
-        self.assertEqual(self.sender.spot_balances["BTC"], ZERO, "交易所端已經全部賣光")
+        self.assertEqual(bought.filled_qty, D("0.5"))
+        self.assertEqual(bought.base_fee_delta, D("-0.0005"))
+        self.assertEqual(sender.spot_balances["BTC"], outside + D("0.4995"))
+        store.record_order(bought)
+        store = odb.DemoExecutionStore(root)
+        self.assertEqual(store.get_owned_positions_qty(), {"BTC-USDT": D("0.4995")})
+        self.assertEqual(store.projected_fill_delta([bought]), {})
+        flat = odb.flatten_demo_account(broker, store)
+        self.assertEqual([D(p["sz"]) for p in _posted(sender) if p["side"] == "sell"], [D("0.4995")])
+        self.assertEqual(sender.spot_balances["BTC"], outside)
+        self.assertEqual(store.get_owned_positions_qty(), {})
+        self.assertEqual(flat["ok"], outside == ZERO, flat)
+        if not outside:
+            audit = odb.audit_demo_ownership(snap=broker.get_snapshot(), pending_orders=[], algo_orders=[],
+                                             specs=specs, store=store)
+            self.assertEqual(audit["blockers"], [])
+        return broker, store, sender
 
-    def _audit(self) -> dict:
-        return odb.audit_demo_ownership(
-            snap=self.broker.get_snapshot(), pending_orders=[], algo_orders=[], specs=self.specs, store=self.store
-        )
-
-    @unittest.expectedFailure  # CatOS-R4-carry-spot-fee
     def test_r4_flatten_after_coin_fee_spot_buy_leaves_no_phantom_ownership(self):
-        self.assertEqual(self.store.get_owned_positions_qty(), {}, "交易所已經空了，歸屬帳不該還留著手續費那一點")
-        self.assertEqual(self._audit()["blockers"], [], "全平成功之後，歸屬稽核不該再擋調倉")
+        for outside in ("0", "0.0005", "0.01"):
+            with self.subTest(outside=outside):
+                self._roundtrip(D(outside))
+
+    def test_legacy_gross_fill_without_fee_currency_cannot_authorize_spot_sale(self):
+        store = _open_store(self, _tmp(self))
+        with store._connect() as conn:
+            conn.execute(
+                "INSERT INTO demo_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("old", "2026-12-28T00:00:00Z", "BTC-USDT", "buy", "market", "0.5", "0.5",
+                 "60000", "30", "FILLED", "filled", odb.CATOS_ORDER_TAG, ""),
+            )
+        sender = _CoinFeeSpotSender(equity_usdt="50000")
+        sender.spot_balances["BTC"] = D("0.5")
+        broker = _broker(sender, store)
+        result = odb.flatten_demo_account(broker, store)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["unverified_spot_fees"], ["BTC-USDT"])
+        self.assertEqual(_posted(sender), [])
+
+    def test_partial_fee_recovery_is_cumulative_and_replay_safe(self):
+        from catos_lite.okx_demo_types import sum_demo_fills
+        from catos_lite.reconciler import net_filled_qty
+
+        store = _open_store(self, _tmp(self))
+        iid = "BTC-USDT"
+        rows = [{"fillSz": "0.2", "fillPx": "60000", "fee": "-0.0002", "feeCcy": "BTC"},
+                {"fillSz": "0.3", "fillPx": "60000", "fee": "-0.0003", "feeCcy": "BTC"}]
+        spec = _broker(_CoinFeeSpotSender()).get_spec(iid)
+        qty, px, cost, delta = sum_demo_fills(rows, iid, spec)
+        full = OrderResult("q", iid, "buy", "market", qty, qty, px, cost, "FILLED", base_fee_delta=delta)
+        part = replace(full, filled_qty=D("0.2"), base_fee_delta=D("-0.0002"), state="PARTIAL")
+        store.record_order(part)
+        self.assertEqual(store.projected_fill_delta([full, full]), {iid: D("0.2997")})
+        self.assertEqual(net_filled_qty([part, full, full]), D("0.4995"))
+        store.record_order(full)
+        store.record_order(full)
+        self.assertEqual(store.get_owned_positions_qty(), {iid: D("0.4995")})
+        self.assertEqual(cost, D("30"))
+
+    def test_retry_after_external_deposit_never_sells_the_deposit(self):
+        broker, store, sender = self._roundtrip(ZERO)
+        sender.spot_balances["BTC"] = D("0.0005")
+        previous = len(_posted(sender))
+        retry = odb.flatten_demo_account(broker, store)
+        self.assertFalse(retry["ok"])
+        self.assertEqual(len(_posted(sender)), previous)
+        self.assertEqual(sender.spot_balances["BTC"], D("0.0005"))
 
 
 if __name__ == "__main__":

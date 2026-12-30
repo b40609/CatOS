@@ -46,6 +46,7 @@ from .okx_demo_broker import (
     emergency_flatten_and_lock,
     execute_demo_rebalance,
 )
+from .position_view import position_values
 from .process_lock import SCHEDULER_LOCK_NAME, SingleInstanceLock
 from .risk import (
     apply_total_short_cap,
@@ -270,13 +271,14 @@ def flattening_instruments(instances: dict[str, dict[str, Any]]) -> frozenset[st
     return frozenset(out)
 
 
-def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal]) -> bool:
+def clear_flattened_shares(instances: dict[str, dict[str, Any]], owned_qty: dict[str, Decimal],
+                           *, unverified: tuple[str, ...] | list[str] = ()) -> bool:
     """Remove per-strategy shares for instruments that are now flat in the engine ledger (e.g. after /demo/flatten)."""
     changed = False
     for rec in instances.values():
         last_qty = dict(rec.get("last_qty") or {})
         last_marks = dict(rec.get("last_marks") or {})
-        removed = [inst for inst in last_qty if abs(_d(owned_qty.get(inst))) <= D("1e-12")]
+        removed = [inst for inst in last_qty if inst not in unverified and _d(owned_qty.get(inst)) == ZERO]
         if removed:
             for inst in removed:
                 last_qty.pop(inst, None)
@@ -779,6 +781,7 @@ def record_run(
                 "ts": ts,
                 "trigger": trigger,
                 "ok": ok,
+                "isolated_insts": result.get("isolated_insts") or [],
                 "halt_reason": result.get("halt_reason"),
                 "planned": n_planned,
                 "executed": len(executed),
@@ -1380,7 +1383,7 @@ def rebalance_instances(
                     except (DemoBrokerError, OSError, AttributeError):
                         pass
                 apply_position_adjustments(instances, flat_adjs, lots, record_log=False)
-        clear_flattened_shares(instances, owned_now)
+        clear_flattened_shares(instances, owned_now, unverified=(res.get("emergency_flatten") or {}).get("unverified_spot_fees", ()))
         record_failure(instances, f"緊急只減倉全平：{res.get('halt_reason')}", trigger=trigger)
         _save()
         return res
@@ -1421,7 +1424,7 @@ def emergency_flatten_instances(
         broker, store, reason=reason, kill_switch_path=kill_switch_path, engage_kill_switch=engage_kill_switch
     )
     instances = load_instances(store, config)
-    if clear_flattened_shares(instances, store.get_owned_positions_qty()):
+    if clear_flattened_shares(instances, store.get_owned_positions_qty(), unverified=res.get("unverified_spot_fees", ())):
         save_instances(store, instances)
     return res
 
@@ -1437,10 +1440,12 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
         usdt = next((d for d in (top.get("details") or []) if d.get("ccy") == "USDT"), {})
         raw_pos = broker.get_raw_positions()
         pending = broker.get_pending_orders()
+        complete = bool(top and top.get("totalEq") not in (None, "") and isinstance(top.get("details"), list))
         try:
             algos = broker.get_pending_algo_orders()
         except (DemoBrokerError, OSError):
             algos = []
+            complete = False
         marks: dict[str, Decimal] = {}
         for itype in ("SWAP", "SPOT"):
             try:
@@ -1457,19 +1462,18 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             pos = _d(p.get("pos"))
             if not iid or pos == ZERO:
                 continue
-            try:
-                ct_val = broker.get_spec(iid).ct_val
-            except (DemoBrokerError, OSError):
-                ct_val = ONE
             mark = _d(p.get("markPx")) or marks.get(iid, ZERO)
+            qty, notional = position_values(broker, iid, pos, mark)
+            if qty is None or notional is None:
+                complete = False
             positions.append(
                 {
                     "inst_id": iid,
                     "contracts": str(pos),
-                    "qty": str(pos * ct_val),
+                    "qty": qty,
                     "avg_px": str(_d(p.get("avgPx"))),
                     "mark_px": str(mark),
-                    "notional_usdt": str(round(abs(_d(p.get("notionalUsd"))) or abs(pos * ct_val * mark), 2)),
+                    "notional_usdt": notional,
                     "upl_usdt": str(round(_d(p.get("upl")), 4)),
                     "upl_ratio": str(_d(p.get("uplRatio"))),
                     "imr_usdt": str(round(_d(p.get("imr")) or _d(p.get("margin")), 4)),
@@ -1512,7 +1516,9 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             }
             for a in algos
         ]
-        total_eq = _d(top.get("totalEq"))
+        total_eq = _d(top.get("totalEq"), D("NaN"))
+        if not total_eq.is_finite():
+            raise DemoBrokerError("帳戶權益未知，無法判斷日損。")
         imr = _d(top.get("imr"))
         return {
             "ts": _iso(_now_utc()),
@@ -1525,6 +1531,7 @@ def fetch_account_view(broker: Any) -> dict[str, Any]:
             "mgn_ratio": str(_d(top.get("mgnRatio"))),
             "margin_usage_pct": str(round(imr / total_eq * HUNDRED, 2)) if total_eq > ZERO else "0",
             "positions": positions,
+            "snapshot_complete": complete,
             "spot": spot,
             "pending_orders": orders,
             "algo_orders": algo_rows,
@@ -1566,6 +1573,7 @@ def attribute_positions(
             insts |= {k for k, v in (rec.get("last_qty") or {}).items() if _d(v) != ZERO}
         for inst in sorted(insts):
             pos = held.get(inst)
+            unknown = pos is not None and pos.get("qty") is None
             total_qty = _d(pos.get("qty")) if pos else ZERO
             shares = []
             share_sum = ZERO
@@ -1574,14 +1582,14 @@ def attribute_positions(
                 if q != ZERO:
                     shares.append({"strategy_id": sid, "qty": str(q)})
                     share_sum += q
-            other = total_qty - share_sum
+            other = None if unknown else total_qty - share_sum
             out.append(
                 {
                     "inst_id": inst,
-                    "qty": str(total_qty),
+                    "qty": None if unknown else str(total_qty),
                     "position": pos,
                     "shares": shares,
-                    "other_qty": str(round(other, 10)),
+                    "other_qty": None if other is None else str(round(other, 10)),
                 }
             )
     return out
@@ -1661,6 +1669,8 @@ class PortfolioScheduler:
         run_checked: Callable[[str, list[dict[str, Any]], bool], dict[str, Any]] | None = None,
         ensure_hard_kill_switch: Callable[[], str] | None = None,
         check_tail_guard: Callable[[], dict[str, Any]] | None = None,
+        connection_ready: Callable[[], bool] | None = None,
+        can_rebalance: Callable[[], bool] | None = None,
     ) -> None:
         self.work_dir = work_dir
         self.get_store = get_store
@@ -1682,6 +1692,8 @@ class PortfolioScheduler:
         self.ensure_hard_kill_switch = ensure_hard_kill_switch
         # 2026-12-19 B1 (spec 2.2): 4H closed-bar altcoin-short stop & delist/funding interval check.
         self.check_tail_guard = check_tail_guard
+        self.connection_ready = connection_ready
+        self.can_rebalance = can_rebalance
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._instance_lock = SingleInstanceLock(work_dir / SCHEDULER_LOCK_NAME)
@@ -1862,6 +1874,10 @@ class PortfolioScheduler:
 
     def tick(self, now_utc: datetime | None = None, *, _preempt_retried: bool = False) -> str | None:
         """One scheduler step. Returns what it did (for tests). ``_preempt_retried`` marks the single restart below."""
+        if self.connection_ready is not None and not self.connection_ready():
+            # No broker can be constructed before the operator reconnects.
+            # Leave existing runs, latches and retry budgets unchanged.
+            return None
         now = now_utc or _now_utc()
         instances = self.get_instances()
         st = self.state()
@@ -1968,7 +1984,7 @@ class PortfolioScheduler:
             st["handled_request_seq"] = consumed_seq
             st["last_stale_request"] = {"ts": _iso(now), "seq": consumed_seq, "entries": entries[-5:]}
             self._save(st)
-        if due_daily or due_request or due_pending:
+        if (due_daily or due_request or due_pending) and (self.can_rebalance is None or self.can_rebalance()):
             if due_daily:
                 trigger = "daily"
             elif due_request:
@@ -2078,7 +2094,7 @@ class PortfolioScheduler:
                 mon_due = (now - datetime.strptime(last_mon, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)).total_seconds() >= MONITOR_SECONDS
             except ValueError:
                 mon_due = True
-        if (any_active or owned) and mon_due:
+        if mon_due and (any_active or owned or (self.connection_ready and self.get_store().get_unresolved_orders())):
             st["last_monitor_attempt_at"] = _iso(now)
             self._save(st)
             view: dict[str, Any] | None = None

@@ -65,6 +65,8 @@ class OrderResult:
     state: str  # "FILLED" | "PARTIAL" | "CANCELED" | "REJECTED" | "UNKNOWN"
     tag: str = CATOS_ORDER_TAG
     reason: str = ""
+    # Signed SPOT base-currency fee. Chase and order completion still use the gross fill.
+    base_fee_delta: Decimal = ZERO
 
 
 @dataclass(frozen=True)

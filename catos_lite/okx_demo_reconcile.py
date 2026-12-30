@@ -28,6 +28,7 @@ from .okx_demo_types import (
     OkxDemoApiError,
     _dec,
     _fmt_dec,
+    sum_demo_fills,
     _main_bot_lock_held,
     _next_run_key,
     _taipei_today,
@@ -36,6 +37,63 @@ from .okx_demo_types import (
 )
 from .reconciler import is_kill_switch_engaged
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS
+
+
+def verified_flatten_view(view: dict[str, Any] | None) -> bool:
+    """A cached fallback after an account revision race is not evidence of execution."""
+    return bool(
+        view and view.get("snapshot_complete") is True and not view.get("stale_snapshot_discarded")
+        and all(isinstance(view.get(k), list) for k in ("positions", "spot", "pending_orders", "algo_orders"))
+    )
+
+
+def flatten_outstanding(store: DemoExecutionStore, snapshot: AccountSnapshot, owned: dict[str, Decimal],
+                        report: dict[str, Any], *, before: dict[str, Decimal],
+                        refreshed: dict[str, Any] | None = None) -> tuple[dict[str, str], list[str]]:
+    """All observations must agree. Never trade a difference to make this check pass."""
+    remaining = {k: _fmt_dec(v) for k, v in store.get_owned_positions_qty().items() if v != ZERO}
+    foreign = report.setdefault("skipped_foreign_positions", {})
+    with localcontext(ACCOUNTING_CTX):
+        for iid, actual in before.items():
+            own = owned.get(iid, ZERO)
+            excess = actual if own * actual <= ZERO else actual - own if abs(actual) > abs(own) else ZERO
+            if excess:
+                foreign[iid] = _fmt_dec(excess)
+    unverified = {k: _fmt_dec(q) for k, q in snapshot.positions_qty.items() if q and k not in remaining}
+    report["unverified_positions"] = unverified
+    unresolved = store.get_unresolved_orders()
+    report["unresolved_orders"] = [f"{u['inst_id']}:{u['cl_ord_id']}({u['state']})" for u in unresolved]
+    unknown_fees = store.unverified_spot_fees()
+    report["unverified_spot_fees"] = sorted(unknown_fees)
+    stuck = set(remaining) | set(foreign) | unknown_fees | {u["inst_id"] for u in unresolved}
+    for key in ("unconfirmed_cancels", "skipped_foreign_orders"):
+        stuck.update(cid.split(":", 1)[0] for cid in report.get(key, []))
+    if refreshed is not None:
+        for row in refreshed["positions"]:
+            if _dec(row["qty"]):
+                unverified[row["inst_id"]] = row["qty"]
+        for row in refreshed["spot"]:
+            if _dec(row["qty"]):
+                unverified[row["ccy"] + "-USDT"] = row["qty"]
+        if refreshed["pending_orders"] or refreshed["algo_orders"]:
+            stuck.add("open_orders")
+    if report.get("account_verified") is False:
+        stuck.add("account_refresh_unconfirmed")
+    return remaining, sorted(stuck | set(unverified))
+
+
+def verify_rebalance_flatten(store, outcome, snapshot, owned, run_key):
+    report: dict[str, Any] = {}
+    remaining, stuck = flatten_outstanding(store, snapshot, owned, report, before=outcome.flatten_before)
+    if stuck and not outcome.halted:
+        outcome.halted = True
+        outcome.halt_reason = "emergency_flatten_incomplete:" + ",".join(stuck)
+        outcome.alerts.append(f"HALTED:{outcome.halt_reason}")
+    report.update(ok=not outcome.halted, halt_reason=outcome.halt_reason, remaining_positions=remaining)
+    reason = "共用總開關" if outcome.kill_switch_active else "硬日損全平線"
+    status = "平倉未完成，請核對部位與委託" if outcome.halted else "已核實本引擎部位平倉完成"
+    store.log_event("error", f"調倉中觸發{reason}：{status}", {"run_key": run_key, **report})
+    return report
 
 
 def audit_demo_ownership(
@@ -57,6 +115,9 @@ def audit_demo_ownership(
         for k, v in (owned_extra or {}).items():
             owned[k] = owned.get(k, ZERO) + v
         blockers: list[str] = []
+        if store is not None:
+            for symbol in sorted(store.unverified_spot_fees()):
+                blockers.append(f"{symbol} 舊帳本缺少現貨扣費幣別，禁止自動處置，請人工核對。")
         swap_gap_blockers: list[str] = []
         foreign_orders: list[str] = []
         foreign_algos: list[str] = []
@@ -369,23 +430,12 @@ def _resolve_not_found_order(
                 "GET", "/api/v5/trade/fills", params={"instType": inst_type, "instId": iid, "limit": str(FILLS_PAGE_LIMIT)}
             )
             mine = [f for f in fills if str(f.get("clOrdId", "")) == cid]
-            size = ZERO
-            notional = ZERO
-            fee_usdt = ZERO
-            for f in mine:
-                sz = _dec(f.get("fillSz"), ZERO)
-                sz_base = sz * spec.ct_val if spec.inst_type == "SWAP" else sz
-                px = _dec(f.get("fillPx"), ZERO)
-                fee = abs(_dec(f.get("fee"), ZERO))
-                fee_usdt += fee if str(f.get("feeCcy", "USDT")) == "USDT" else fee * px
-                size += sz_base
-                notional += sz_base * px
-            avg_px = notional / size if size > ZERO else ZERO
+            size, avg_px, fee_usdt, base_fee = sum_demo_fills(mine, iid, spec)
             fill_side = str(mine[0].get("side", side)) if mine else side
             if requested_qty > ZERO and size >= requested_qty:
                 return OrderResult(
                     cid, iid, fill_side, order_type, requested_qty, size, avg_px, round(fee_usdt, 6), "FILLED",
-                    reason="confirmed_by_fills",
+                    reason="confirmed_by_fills", base_fee_delta=base_fee,
                 )
             if age_s < min_age_s:
                 return None
@@ -401,7 +451,7 @@ def _resolve_not_found_order(
                 avg_px,
                 round(fee_usdt, 6),
                 "CANCELED",
-                reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
+                base_fee_delta=base_fee, reason="confirmed_by_fills_not_pending" if size > ZERO else not_found_reason,
             )
     except (DemoBrokerError, ValueError):
         return None
@@ -688,8 +738,8 @@ def preflight_demo_account(
             blockers.append("偵測到金鑰含提幣權限（withdraw），依資安底線拒絕使用，請移除提幣權限。")
         if "trade" not in acct_cfg["perm"].lower():
             blockers.append(f"金鑰權限為 {acct_cfg['perm'] or '空'}，缺少交易權限 trade。")
-        if snap.equity_usdt < D("100"):
-            blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
+        if not snap.equity_known:
+            blockers.append("OKX Demo 帳戶權益未知。")
 
         for rp in raw_pos:
             if _dec(rp.get("pos"), ZERO) == ZERO:
@@ -776,6 +826,12 @@ def preflight_demo_account(
             if qty != ZERO
         ]
 
+        # The 100 U entry floor cannot veto protection of an otherwise verified account.
+        below_min = None
+        if snap.equity_known and snap.equity_usdt < D("100"):
+            if not blockers:
+                below_min = str(snap.equity_usdt)
+            blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
         gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
         return {
             "ready_to_trade": len(blockers) == 0,
@@ -784,6 +840,7 @@ def preflight_demo_account(
             # P1-3: True when the only blockers are unexplained SWAP position gaps -> a real run isolates
             # those instruments and runs reduce-only on the rest instead of freezing the whole book.
             "isolatable_position_gap": gap_only,
+            "below_minimum_equity": below_min,
             "position_adjustments": {k: v for k, v in adl.items() if k != "owned_extra"},
             # R2-B2: dry runs only: fills of our unresolved orders a real run would record first (not written).
             "projected_owned_delta": {k: _fmt_dec(v) for k, v in order_extra.items()},

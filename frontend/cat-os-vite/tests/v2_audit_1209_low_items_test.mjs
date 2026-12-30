@@ -571,7 +571,7 @@ test('L10 行為驗證：instancesStore 併發去重、4 秒節流、invalidate 
   }
 });
 
-test('L7 拍板補回與安全鎖：V2StrategiesCard 收斂為單列「⋯」操作選單，於 Demo 可操作且於實盤示範模式一律 disabled 唯讀', async () => {
+test('L7 拍板補回與安全鎖：V2StrategiesCard 收斂為單列「⋯」操作選單，於 Demo 只可停止留倉且於實盤示範模式一律 disabled 唯讀', async () => {
   const { RouterProvider } = await server.ssrLoadModule('/src/lib/router.tsx');
   const { StaticPortfolioDashboardProvider } = await server.ssrLoadModule('/src/state/dashboardData.tsx');
   const { V2StrategiesCard } = await server.ssrLoadModule('/src/v2/components/cards/V2StrategiesCard.tsx');
@@ -639,15 +639,16 @@ test('L7 拍板補回與安全鎖：V2StrategiesCard 收斂為單列「⋯」操
       .join('');
 
   const demoMenuHtml = renderAllMenus(false);
-  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot', '平掉留著的部位']) {
+  assert.doesNotMatch(demoMenuHtml, /平掉留著的部位|停止並平倉/);
+  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot']) {
     const btnMatch = demoMenuHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
     assert.ok(btnMatch, `Demo 模式下選單必須存在「${label}」動作`);
-    assert.ok(!/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `Demo 模式下「${label}」動作不可被鎖死：${btnMatch[0]}`);
+    assert.equal(/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), label !== "停止 Bot", `Demo 僅能停止留倉：${label}`);
   }
 
   // 3) OKX 實盤硬鎖示範模式（disabled: true）：所有交易控制動作一律鎖定 disabled 防誤打後端
   const showcaseMenuHtml = renderAllMenus(true);
-  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot', '平掉留著的部位']) {
+  for (const label of ['暫停 Bot', '繼續 Bot', '啟用 Bot', '停止 Bot']) {
     const btnMatch = showcaseMenuHtml.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`));
     assert.ok(btnMatch, `示範模式下仍應維持選單結構呈現「${label}」動作`);
     assert.ok(/\bdisabled(?:=|\s|>)/.test(btnMatch[0]), `實盤示範模式下「${label}」動作必須鎖定 disabled：${btnMatch[0]}`);

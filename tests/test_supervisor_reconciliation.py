@@ -76,13 +76,6 @@ def plan_and_transport(hook=None):
             SyntheticTransport(rows, hook))
 
 
-
-def plan_and_transport(hook=None):
-    rows = synthetic_rows()
-    return (collection.CollectionPlan(scope(), tuple(rows)),
-            SyntheticTransport(rows, hook))
-
-
 def collected():
     plan, transport = plan_and_transport()
     return collection.collect_plan(plan, transport)
@@ -106,13 +99,24 @@ def evidence(result):
     )
 
 
-def orchestration_evidence(stamp=None):
-    import time
-    if stamp is None:
-        stamp = time.time_ns() // 1_000_000
+class CollectionClock:
+    """Synthetic collection and the gate use the same timeline, independent of executor queue delays."""
+    def __init__(self, stamp):
+        self.stamp = stamp
+
+    def wall_ms(self):
+        return self.stamp
+
+    def monotonic_ms(self):
+        return 0
+
+
+def orchestration_evidence(stamp=1_766_666_666_000):
+    clock = CollectionClock(stamp)
     day_start = taipei_day_start_ms(stamp)
     return dict(
         classifications=SYNTHETIC_FLOW_CLASSIFICATION,
+        clock=clock,
         freshness_policy=FreshnessPolicy(
             "synthetic-orchestration-policy", 10_000, 10_000, 10_000, 10_000, stamp + 50),
         freshness_evidence=FreshnessEvidence(stamp, stamp),
@@ -310,6 +314,14 @@ class PositionBootstrapSupervisorTests(unittest.IsolatedAsyncioTestCase):
     def bootstrap_result(self, **kwargs):
         plan, transport = self.bootstrap_plan(**kwargs)
         return collection.collect_plan(plan, transport)
+
+    async def test_collection_after_check_time_still_fails_closed(self):
+        plan, transport = self.bootstrap_plan()
+        evidence = orchestration_evidence()
+        evidence["clock"].stamp += 51  # original test assumed collection finished within 50 ms
+        gate = await self.supervisor.collect_and_reconcile(plan, transport, **evidence)
+        self.assertFalse(gate.reconciled)
+        self.assertIn("snapshot_freshness_unverified", gate.blockers)
 
     async def test_exact_local_and_remote_fill_lineage_bootstraps_posid_then_reconciles(self):
         plan, transport = self.bootstrap_plan()

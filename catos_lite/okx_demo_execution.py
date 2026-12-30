@@ -18,7 +18,10 @@ from .tail_guard import (
     live_check_tail_restrictions,
 )
 from .okx_demo_client import OkxDemoBroker, check_market_signal_freshness
-from .okx_demo_reconcile import preflight_demo_account, reconcile_unresolved_demo_orders
+from .okx_demo_reconcile import (
+    flatten_outstanding, preflight_demo_account, reconcile_unresolved_demo_orders,
+    verified_flatten_view, verify_rebalance_flatten,
+)
 from .okx_demo_store import DemoExecutionStore
 from .okx_demo_types import (
     ACCOUNTING_CTX,
@@ -208,7 +211,8 @@ def execute_demo_rebalance(
     if adl_preview is not None:
         adl_preview["rows"] = adl_rows_preview
     isolated: frozenset[str] = frozenset()
-    if not pf["ready_to_trade"]:
+    below_min = pf.get("below_minimum_equity")
+    if not pf["ready_to_trade"] and below_min is None:
         if not pf.get("isolatable_position_gap"):
             raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
         # P1-3: an unexplained gap on one SWAP no longer freezes the whole book. That instrument gets no
@@ -221,25 +225,23 @@ def execute_demo_rebalance(
                 {"kind": "position_gap_isolated", "isolated": sorted(isolated), "blockers": pf["blockers"]},
             )
 
-    snap = broker.get_snapshot()
-    bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
-    # R2-B2: a dry run only counts the bills a real run would insert.
-    new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
-
-    # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & layered daily-loss latch (fresh-install default -10%/-15%).
-    # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
-    # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
-    if dry_run or not getattr(snap, "equity_known", True):
-        risk_persist = store.peek_risk_state(
-            snap.equity_usdt if getattr(snap, "equity_known", True) else None,
-            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
-        )
+    # Use the exact preflight observation when the entry floor blocked this run. Only the
+    # existing daily-loss check and its reduce-only hard stop can precede that rejection.
+    if below_min is None:
+        snap = broker.get_snapshot()
+        equity = snap.equity_usdt if snap.equity_known else None
+        bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
+        new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
     else:
-        risk_persist = store.get_or_update_risk_state(
-            snap.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
-        )
+        equity = D(below_min)
+        if dry_run:
+            snap = broker.get_snapshot()
+    observe_only = dry_run or equity is None or (below_min is not None and not store.kv_get("day_baseline_equity"))
+    assess = store.peek_risk_state if observe_only else store.get_or_update_risk_state
+    risk_persist = assess(
+        equity, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+        hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
+    )
     if risk_persist["hard_latched"]:
         # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
         dry_owned = (
@@ -259,6 +261,8 @@ def execute_demo_rebalance(
             },
         )
 
+    if below_min is not None:
+        raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
     builder_notes: list[str] = []
     builder_extra: dict[str, Any] = {}
     if virtual_targets_builder is not None:
@@ -557,13 +561,15 @@ def execute_demo_rebalance(
             if outcome.hard_latched and not was_hard:
                 ks_note, ks_rid = _engage_shared_kill_switch_record(kill_switch_path, "hard_daily_loss_in_reconcile")
                 _note_hard_ks(store, ks_note, ks_rid)
-                store.log_event("error", "調倉中觸發硬日損全平線：已只減倉全平本引擎部位並拉起共用總開關", {"kill_switch": ks_note, "run_key": run_key})
+                store.log_event("error", "調倉中觸發硬日損全平線，平倉待核對", {"kill_switch": ks_note, "run_key": run_key})
         else:
             risk_persist["disaster_latched"] = True
             risk_persist["hard_latched"] = bool(risk_persist["hard_latched"] or outcome.hard_latched)
 
     snap_after = broker.get_snapshot() if not dry_run else snap
     post_flatten: dict[str, Any] | None = None
+    if not dry_run and (outcome.hard_latched or outcome.kill_switch_active):
+        post_flatten = verify_rebalance_flatten(store, outcome, snap_after, owned_for_rec, run_key)
     if not dry_run and getattr(snap_after, "equity_known", True):
         post_risk = store.get_or_update_risk_state(
             snap_after.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
@@ -687,7 +693,7 @@ def execute_demo_rebalance(
     if not dry_run:  # R2-B2: a dry run leaves no event behind
         store.log_event(
             "error" if outcome.halted else "info",
-            f"OKX Demo 實機調倉完成（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
+            f"OKX Demo 實機調倉{'未完成' if outcome.halted else '完成'}（規劃 {len(outcome.planned_orders)} 筆、送單 {len(outcome.executed_orders)} 筆）",
             {
                 "run_key": run_key, "signal_source": market_snap.get("source"),
                 "signal_as_of_utc": market_snap.get("as_of_utc"),
@@ -958,7 +964,8 @@ def _emergency_rebalance_result(
     return base
 
 
-def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten") -> dict[str, Any]:
+def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, reason: str = "operator_demo_flatten",
+                         refresh: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
     """Flatten ONLY positions & pending orders owned by this portfolio engine; NEVER touch foreign positions/orders.
 
     2026-12-22: never leaves a naked short. SWAP legs close first; spot is sold only beyond what still covers
@@ -987,10 +994,8 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
         elif iid:
             skipped_foreign_orders.append(f"{iid}:{cid or oid or 'foreign'}")
 
-    # Own orders whose outcome is unknown: a SWAP sell may be (or become) a short the ledger does not show, a
-    # spot sell may still take spot away. Both are held back from the spot this run may sell.
+    # Reserve unresolved sells and any unconfirmed short buybacks before selling spot.
     unresolved = store.get_unresolved_orders()
-    # ``open_short`` then also gets what each buyback leg could not close.
     open_short: dict[str, Decimal] = {}
     with localcontext(ACCOUNTING_CTX):
         for item in (u for u in unresolved if u["side"].lower() == "sell"):
@@ -1012,13 +1017,15 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
         "owned_before_flatten": {k: str(v) for k, v in owned.items()},
     }
 
-    syms = sorted(
-        set(snap.positions_qty.keys()) | set(owned.keys()),
-        key=lambda s: (0 if s.endswith("-SWAP") else 1, s),
-    )
+    syms = sorted(snap.positions_qty.keys() | owned.keys(), key=lambda s: (not s.endswith("-SWAP"), s))
     for sym in syms:
         cur_q = snap.positions_qty.get(sym, ZERO)
         own_q = owned.get(sym, ZERO)
+        if sym.endswith("-SWAP") and own_q < ZERO:
+            # Unreported shorts still require their spot hedge.
+            with localcontext(ACCOUNTING_CTX):
+                unseen = max(ZERO, min(cur_q, ZERO) - own_q)
+                open_short[sym] = open_short.get(sym, ZERO) + unseen
         if cur_q == ZERO:
             continue
         same_sign = (cur_q > ZERO and own_q > ZERO) or (cur_q < ZERO and own_q < ZERO)
@@ -1037,39 +1044,34 @@ def flatten_demo_account(broker: OkxDemoBroker, store: DemoExecutionStore, *, re
             if close_qty <= ZERO:
                 continue
         ords, halted, hr = _execute_maker_chase(
-            broker,
-            inst_id=sym,
-            side=side,
-            qty=close_qty,
-            exec_mode="TAKER",
-            reduce_only=sym.endswith("-SWAP"),
-            run_key=run_key,
-            leg_tag="dflat",
+            broker, inst_id=sym, side=side, qty=close_qty, exec_mode="TAKER",
+            reduce_only=sym.endswith("-SWAP"), run_key=run_key, leg_tag="dflat",
         )
         if sym.endswith("-SWAP") and side == "buy":
             with localcontext(ACCOUNTING_CTX):
                 open_short[sym] = open_short.get(sym, ZERO) + max(ZERO, close_qty - net_filled_qty(ords))
         for o in ords:
             store.record_order(o)
-            executed.append(
-                {
-                    "cl_ord_id": o.cl_ord_id,
-                    "inst_id": o.inst_id,
-                    "side": o.side,
-                    "filled_qty": str(o.filled_qty),
-                    "avg_px": str(o.avg_fill_px),
-                    "state": o.state,
-                    "reason": o.reason,
-                }
-            )
+            executed.append({
+                "cl_ord_id": o.cl_ord_id, "inst_id": o.inst_id, "side": o.side,
+                "filled_qty": str(o.filled_qty), "avg_px": str(o.avg_fill_px),
+                "state": o.state, "reason": o.reason,
+            })
         if halted:
             store.log_event("error", f"Demo 全平中途遇未知狀態停機：{hr}", {"reason": reason})
             return {"ok": False, "halt_reason": hr, **report, "executed_orders": executed}
 
     snap_after = broker.get_snapshot()
-    owned_after = store.get_owned_positions_qty()
-    rem_owned = {k: _fmt_dec(v) for k, v in owned_after.items() if snap_after.positions_qty.get(k, ZERO) != ZERO}
-    stuck = sorted(set(rem_owned) | {u["inst_id"] for u in unresolved})
+    view = None
+    if refresh is not None:
+        try:
+            view = refresh()
+        except (DemoBrokerError, OSError):
+            pass
+        report["account_verified"] = verified_flatten_view(view)
+        if not report["account_verified"]:
+            view = None
+    rem_owned, stuck = flatten_outstanding(store, snap_after, owned, report, before=snap.positions_qty, refreshed=view)
     halt_reason = "flatten_incomplete:" + ",".join(stuck) if stuck else None
     detail = {"reason": reason, "remaining_owned": rem_owned, **report}
     if not stuck:

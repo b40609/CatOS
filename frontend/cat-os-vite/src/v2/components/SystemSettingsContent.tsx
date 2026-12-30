@@ -429,7 +429,7 @@ export function SystemSettingsContent({
                     : env.status === "ready"
                     ? { tone: "ok" as const, label: "金鑰就緒" }
                     : env.status === "needs_key"
-                    ? { tone: "warn" as const, label: "缺少金鑰檔" }
+                    ? { tone: "warn" as const, label: "尚未設定金鑰" }
                     : { tone: "bad" as const, label: "程式層硬鎖" };
                 return (
                   <div
@@ -450,7 +450,7 @@ export function SystemSettingsContent({
             </div>
           )}
           <p className="mt-2.5 text-t1 text-muted-foreground">
-            前端絕不輸入、不讀取、不保存任何 API 金鑰；OKX 模擬盤憑證僅由本機後端讀取，實盤下單維持程式層硬鎖。
+            到「帳戶總覽 → OKX 模擬 → 連線與對帳」填寫模擬金鑰。預設只留在本機服務記憶體，重啟後重填。實盤下單維持程式層硬鎖。
           </p>
         </section>
       </div>

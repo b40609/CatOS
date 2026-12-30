@@ -437,7 +437,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
               <>
                 {realInstances.length === 0 ? (
                   <div className="p-6 text-center text-t2 text-muted-foreground">
-                    目前沒有已部署的 Bot，可前往策略中心啟用
+                    目前沒有已部署的 Bot
                   </div>
                 ) : (
                   <>
@@ -627,7 +627,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                 {stopped ? (
                                   <span className="text-t2 text-muted-foreground">—</span>
                                 ) : legs.length === 0 ? (
-                                  <span className="text-t2 text-muted-foreground">空倉待命</span>
+                                  <span className="text-t2 text-muted-foreground">無策略份額</span>
                                 ) : (
                                   <>
                                     {legs.slice(0, 2).map((leg) => (
@@ -904,7 +904,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
                                 className="rounded-md px-2.5 py-2 text-t1 text-muted-foreground"
                                 style={{ border: "1px dashed rgba(255,255,255,0.08)" }}
                               >
-                                {stopped ? "已停止，沒有持倉" : "目前空倉，等待下次調倉"}
+                                持倉未知，請核對 OKX 模擬盤
                               </div>
                             )}
                           </div>
@@ -1047,7 +1047,7 @@ export const V2StrategiesCard = memo(function V2StrategiesCard() {
           <>
             {held.length === 0 ? (
               <div className="p-6 text-center text-t2 text-muted-foreground">
-                OKX 模擬盤目前無持倉
+                {pfData?.account ? "帳戶快照未列出持倉，請另核對委託與成交" : "尚未取得帳戶快照"}
               </div>
             ) : (
               held.map((row) => {

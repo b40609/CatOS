@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from .backtest_lite import load_strategy_history_cards, run_fixed_param_backtest
 from .config import PRESET_PROFILES, STRATEGY_IDS, STRATEGY_LABELS
+from .demo_session import DemoSession, read_demo_credentials
 from .demo_instances import (
     ACCOUNT_KV,
     EQUITY_CURVE_KV,
@@ -310,13 +311,13 @@ class HealthClearRequest(BaseModel):
     reason: str = Field(default="")
 
 
-class InstanceStartRequest(BaseModel):
+class InstanceStartRequest(BaseModel, extra="forbid"):
     alloc_pct: str | None = Field(default=None)
     multiplier: str | None = Field(default=None)
 
 
 class InstanceStopRequest(BaseModel):
-    mode: str = Field(default="flatten")
+    mode: str = Field(default="keep")
 
 
 class InstanceParamsRequest(BaseModel):
@@ -478,6 +479,8 @@ def mount_portfolio_routes(
     external_kill_switch_path: Path | None = None,
     approvals_path: Path | None = None,
     demo_credentials_path: Path | None = None,
+    memory_demo: bool = False,
+    trial_prepare=None,
     main_bot_accounts_dir: Path | None = None,
     demo_sender: HttpSender | None = None,
     prefixes: tuple[str, ...] = ("/api/portfolio", "/api/lite"),
@@ -494,6 +497,13 @@ def mount_portfolio_routes(
     mode = normalize_scheduler_mode(scheduler_mode)
     if mode is None:
         mode = "embedded" if auto_scheduler else "off"
+    if memory_demo and mode == "external":
+        raise ValueError("記憶體金鑰僅供查詢，無法使用外部排程。")
+    if trial_prepare is not None and (not memory_demo or mode != "embedded"):
+        raise ValueError("Windows 試用版只允許記憶體金鑰及內建排程。")
+    if memory_demo and trial_prepare is None:
+        mode = "off"
+    session = DemoSession(trial=trial_prepare is not None) if memory_demo else None
 
     def _publish_ctx(built: dict[str, Any]) -> None:
         app.state.engine = built["engine"]
@@ -508,6 +518,7 @@ def mount_portfolio_routes(
         kill_switch_path=external_kill_switch_path,
         approvals_path=approvals_path,
         demo_credentials_path=demo_credentials_path,
+        demo_session=session,
         main_bot_accounts_dir=main_bot_accounts_dir,
         demo_sender=demo_sender,
         lazy=lazy,
@@ -553,10 +564,16 @@ def mount_portfolio_routes(
         return runtime.connect_demo()
 
     def _refresh_account() -> dict[str, Any]:
-        return runtime.refresh_account(wait=http_wait)
+        if session is not None:
+            session.account_known = False
+        view = runtime.refresh_account(wait=http_wait)
+        if session is not None:
+            session.account_known = True
+        return view
 
     def _instances_rebalance(trigger: str, *, dry_run: bool = False) -> dict[str, Any]:
         """Rebalance the OKX Demo book from the independent strategy instances (single writer, exec lock)."""
+        _require_connection()
         return runtime.instances_rebalance(trigger, dry_run=dry_run, wait=http_wait)
 
     scheduler: PortfolioScheduler | None = None
@@ -668,6 +685,33 @@ def mount_portfolio_routes(
             return {"ok": False, "error": str(exc)}
 
     router = APIRouter(dependencies=[Depends(_guard_local_origin)])
+
+    def _require_connection(*, allow_bound_stop: bool = False):
+        if session is not None and not session.ready:
+            if allow_bound_stop and runtime.demo_store.kv_get(DemoSession.BINDING):
+                return
+            raise HTTPException(409, "請先到帳戶總覽的「OKX 模擬」連線。")
+
+    def _require_trading_mode():
+        if session is not None:
+            raise HTTPException(409, "本版只提供查詢與停止留倉，平倉請回 OKX 模擬盤。")
+
+    @router.get("/demo/session")
+    def demo_connection():
+        return {
+            "mode": "memory" if session else "file",
+            "connected": bool(session and session.ready),
+            "uid_suffix": session.suffix if session else "",
+            "market_error": _market_activation_error(_ctx()["market_store"]),
+        }
+
+    @router.post("/demo/session")
+    def connect_session(credentials=Depends(read_demo_credentials)):
+        if session is None:
+            raise HTTPException(409, "目前使用指定檔案，無法切換。")
+        with _http_exec("demo_session"):
+            session.bind(credentials, runtime)
+        return demo_connection()
 
     @router.get("/health")
     def portfolio_health() -> dict[str, Any]:
@@ -988,7 +1032,7 @@ def mount_portfolio_routes(
                     },
                 )
 
-    @router.post("/demo/test-roundtrip")
+    @router.post("/demo/test-roundtrip", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_test_roundtrip(req: DemoRoundtripRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "測試最小開平":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 最小連通測試單前，請正確輸入「測試最小開平」五字確認。")
@@ -1008,7 +1052,7 @@ def mount_portfolio_routes(
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/demo/rebalance")
+    @router.post("/demo/rebalance", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_rebalance(req: DemoRebalanceRequest) -> dict[str, Any]:
         if not req.dry_run and req.confirm_text.strip() != "執行模擬盤調倉":
             raise HTTPException(status_code=400, detail="送出真實 OKX Demo 委託前請正確輸入「執行模擬盤調倉」確認。")
@@ -1018,7 +1062,7 @@ def mount_portfolio_routes(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"rebalance": res, "history": _ctx()["demo_store"].get_history(limit=25)}
 
-    @router.post("/demo/flatten")
+    @router.post("/demo/flatten", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_flatten(req: DemoFlattenRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "全平模擬盤":
             raise HTTPException(status_code=400, detail="請正確輸入「全平模擬盤」五字確認全平 OKX Demo 全部持倉。")
@@ -1028,20 +1072,17 @@ def mount_portfolio_routes(
             cfg = c["engine"].get_config()
             try:
                 broker, _ = _connect_demo_from_config()
-                res = flatten_demo_account(broker, demo_store, reason=req.reason)
+                res = flatten_demo_account(broker, demo_store, reason=req.reason, refresh=_refresh_account)
                 instances = load_instances(demo_store, cfg)
-                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty()):
+                if clear_flattened_shares(instances, demo_store.get_owned_positions_qty(),
+                                           unverified=res.get("unverified_spot_fees", ())):
                     save_instances(demo_store, instances)
                 hist = demo_store.get_history(limit=25)
             except DemoBrokerError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            try:
-                _refresh_account()
-            except (DemoBrokerError, OSError):
-                pass
         return {"flatten": res, "history": hist}
 
-    @router.post("/demo/rearm")
+    @router.post("/demo/rearm", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_rearm(req: DemoRearmRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != "解除日損鎖定":
             raise HTTPException(status_code=400, detail="請正確輸入「解除日損鎖定」六字確認解除極端日損停新增鎖存。")
@@ -1099,7 +1140,7 @@ def mount_portfolio_routes(
         store = c["demo_store"]
         cfg = c["engine"].get_config()
         instances = runtime.peek_instances()
-        account = store.kv_get(ACCOUNT_KV)
+        account = store.kv_get(ACCOUNT_KV) if session is None or session.account_known else None
         hist = store.get_history(limit=40)
         risk = store.peek_risk_state(
             None if not account else D(str(account.get("equity_usdt") or "0")),
@@ -1161,7 +1202,7 @@ def mount_portfolio_routes(
             "attribution": attribute_positions(store.kv_get(ACCOUNT_KV), instances),
         }
 
-    @router.post("/instances/{sid}/preview")
+    @router.post("/instances/{sid}/preview", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_preview(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
         """Pure computation (no OKX request, no lock): what this strategy would hold with these settings."""
         c = _ctx()
@@ -1222,8 +1263,9 @@ def mount_portfolio_routes(
             "history_card": _history_card(sid),
         }
 
-    @router.post("/instances/{sid}/start")
+    @router.post("/instances/{sid}/start", dependencies=[Depends(_require_trading_mode)] if trial_prepare is None else [])
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
+        _require_connection()
         # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
         # never slip in between; external mode saves, queues the run for the daemon and returns at once.
         with _http_exec(f"instance_start:{sid}"):
@@ -1237,6 +1279,14 @@ def mount_portfolio_routes(
             alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
             mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
             errors = validate_params(instances, sid, alloc, mult)
+            if trial_prepare is not None:
+                if (sid != "core_tsmom_1d" or alloc != D("10") or mult != D("1")
+                        or not scheduler or not scheduler.owner or not scheduler.public_status(instances)["thread_alive"]
+                        or cfg.disaster_daily_loss_pct != D("10") or cfg.hard_daily_loss_pct != D("15")
+                        or cfg.carry_spot_pct or cfg.strategy_enabled.get("carry_3_spot_swap")
+                        or any(r["state"] != "stopped" or r.get("pending_run") for r in instances.values())):
+                    raise HTTPException(409, "請確認排程、策略與風控設定，試用版僅支援單一核心日線策略。")
+                trial_prepare(runtime)
             if market_err := _market_activation_error(c["market_store"]):
                 errors.append(market_err)
             if sid == "carry_3_spot_swap" and spot_permission_missing(store):
@@ -1268,10 +1318,26 @@ def mount_portfolio_routes(
             )
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("start")
+            if trial_prepare is None:
+                return _run_after_change("start")
+            # A failed first attempt must not silently retry after the operator saw a failure.
+            try:
+                outcome = _run_after_change("start")
+                current = runtime.peek_instances()[sid]
+                if (outcome.get("ok") and not outcome["rebalance"].get("isolated_insts")
+                        and current.get("state") == "running" and not current.get("pending_run")
+                        and not (current.get("last_run") or {}).get("rejected")):
+                    session.trading = True
+                    return {"ok": True}
+            except Exception:
+                pass
+            session.trading = False
+            portfolio_instance_stop(sid, InstanceStopRequest(mode="keep"))
+            raise HTTPException(409, "首次調倉未確認，策略已停止。請回 OKX 模擬盤核對持倉和委託。")
 
-    @router.post("/instances/{sid}/pause")
+    @router.post("/instances/{sid}/pause", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
+        _require_connection(allow_bound_stop=True)
         with _http_exec(f"instance_pause:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1288,8 +1354,9 @@ def mount_portfolio_routes(
             store.log_event("info", f"暫停策略：{STRATEGY_LABELS.get(sid, sid)}（部位留著、不調倉）", {})
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
-    @router.post("/instances/{sid}/resume")
+    @router.post("/instances/{sid}/resume", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_resume(sid: str) -> dict[str, Any]:
+        _require_connection()
         with _http_exec(f"instance_resume:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1311,6 +1378,9 @@ def mount_portfolio_routes(
 
     @router.post("/instances/{sid}/stop")
     def portfolio_instance_stop(sid: str, req: InstanceStopRequest) -> dict[str, Any]:
+        if req.mode != "keep":
+            _require_trading_mode()
+        _require_connection(allow_bound_stop=req.mode == "keep")
         if req.mode not in STOP_MODES:
             raise HTTPException(status_code=400, detail="停止方式只能是 flatten（停止並平倉）或 keep（只停止，部位留著）。")
         with _http_exec(f"instance_stop:{sid}"):
@@ -1342,6 +1412,8 @@ def mount_portfolio_routes(
             queued = _save_or_queue(store, instances, sid, "stop_flatten") if rec["pending_run"] else None
             if queued is None:
                 _save_or_cancel(store, instances, sid)
+                if trial_prepare is not None:
+                    session.trading = False
             store.log_event(
                 "info",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",
@@ -1355,8 +1427,9 @@ def mount_portfolio_routes(
                 return _queued_response(sid, rec, queued)
             return _run_after_change("stop_flatten")
 
-    @router.post("/instances/{sid}/params")
+    @router.post("/instances/{sid}/params", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_params(sid: str, req: InstanceParamsRequest) -> dict[str, Any]:
+        _require_connection()
         with _http_exec(f"instance_params:{sid}"):
             c = _ctx()
             store = c["demo_store"]
@@ -1378,7 +1451,7 @@ def mount_portfolio_routes(
             )
             return {"ok": True, "instance": _public_instance(sid, rec)}
 
-    @router.post("/instances/rebalance")
+    @router.post("/instances/rebalance", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instances_rebalance(req: InstancesRebalanceRequest) -> dict[str, Any]:
         try:
             res = _instances_rebalance("manual", dry_run=req.dry_run)
@@ -1424,7 +1497,7 @@ def mount_portfolio_routes(
             "live_locked": True,
         }
 
-    @router.post("/demo/health-clear")
+    @router.post("/demo/health-clear", dependencies=[Depends(_require_trading_mode)])
     def portfolio_demo_health_clear(req: HealthClearRequest) -> dict[str, Any]:
         if req.confirm_text.strip() != HEALTH_CLEAR_CONFIRM_TEXT:
             raise HTTPException(
@@ -1475,8 +1548,13 @@ def mount_portfolio_routes(
         c = _ctx()
         demo_store = c["demo_store"]
         approval_ledger = c["approval_ledger"]
-        cred_path = demo_credentials_path if demo_credentials_path is not None else resolve_credentials_path()
-        cred_exists = cred_path.is_file()
+        if session is not None:
+            cred_exists = session.ready
+            credential_note = "在帳戶總覽的「OKX 模擬」連線。金鑰只保留到本機服務結束。"
+        else:
+            cred_path = demo_credentials_path if demo_credentials_path is not None else resolve_credentials_path()
+            cred_exists = cred_path.is_file()
+            credential_note = "使用模擬盤金鑰檔。請到模擬盤預檢核對帳戶。"
         _, chain_ok = approval_ledger.load_records()
         return {
             "environments": [
@@ -1494,11 +1572,7 @@ def mount_portfolio_routes(
                     "status": "ready" if cred_exists else "needs_key",
                     "needs_api_key": True,
                     "private_requests_allowed": True,
-                    "summary": (
-                        f"已偵測本機模擬盤金鑰檔（{cred_path.name}，強制帶 x-simulated-trading: 1）。點擊「連線預檢 OKX Demo」即時核對帳戶權益、最小張數與資金費帳單。"
-                        if cred_exists
-                        else "尚未偵測到模擬盤金鑰檔（先找 ~/.catos/okx-demo-portfolio.json，沒有就用主線單幣 Bot 的金鑰）。"
-                    ),
+                    "summary": credential_note,
                 },
                 {
                     "id": "live",

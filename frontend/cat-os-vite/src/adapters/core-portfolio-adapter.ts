@@ -560,9 +560,14 @@ const BASE = "/api/portfolio";
 
 /** catos_lite/okx_demo_execution.py flatten_demo_account 的回傳；ok 為 false 時仍是 HTTP 200。 */
 export interface PortfolioFlattenResult {
+  account_verified?: boolean;
   ok: boolean;
   halt_reason?: string | null;
   remaining_positions?: Record<string, string>;
+  unverified_positions?: Record<string, string>;
+  unconfirmed_cancels?: string[];
+  skipped_foreign_positions?: Record<string, string>;
+  skipped_foreign_orders?: string[];
   hedge_spot_held?: Record<string, string>;
   unresolved_orders?: string[];
 }

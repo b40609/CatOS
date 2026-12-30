@@ -209,7 +209,7 @@ export function OkxDemoPortfolioRiskPanel() {
 
             <button
               type="button"
-              disabled={!data.disaster_latched}
+              disabled
               onClick={() => {
                 setConfirmText("");
                 setConfirmKind("rearm");
@@ -222,6 +222,7 @@ export function OkxDemoPortfolioRiskPanel() {
 
             <button
               type="button"
+              disabled
               onClick={() => {
                 setConfirmText("");
                 setConfirmKind("flatten");

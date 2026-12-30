@@ -14,7 +14,7 @@ Usage (repo root):
 
 import argparse
 import csv
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import io
@@ -285,12 +285,18 @@ def fetch_funding_full(
     family = inst_id.rsplit("-", 1)[0]
     merged: dict[int, tuple[str, str]] = {}
 
-    # Query market-data-history in 240-day chunks (OKX code 50077 limits range <= 10 months).
-    chunk_ms = 240 * DAY_MS
+    # OKX monthly discovery can omit the first month when the end day is
+    # earlier than the start day in UTC+8. Query from day 1, at most eight
+    # calendar months per request (50077 limits the range to ten months).
+    archive_zone = timezone(timedelta(hours=8))
     cur = start_ms
     seen_files: set[str] = set()
     while cur < end_ms:
-        nxt = min(end_ms, cur + chunk_ms)
+        local = datetime.fromtimestamp(cur // 1000, archive_zone)
+        first = datetime(local.year, local.month, 1, tzinfo=archive_zone)
+        years, month = divmod(first.month - 1 + 8, 12)
+        boundary = first.replace(year=first.year + years, month=month + 1)
+        nxt = min(end_ms, int(boundary.timestamp()) * 1000)
         data = client.get_api(
             MDH_PATH,
             {
@@ -298,8 +304,8 @@ def fetch_funding_full(
                 "instType": "SWAP",
                 "instFamilyList": family,
                 "dateAggrType": "monthly",
-                "begin": str(cur),
-                "end": str(nxt),
+                "begin": str(int(first.timestamp()) * 1000),
+                "end": str(nxt - 1),
             },
         )
         for batch in data or []:

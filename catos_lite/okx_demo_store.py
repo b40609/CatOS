@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .broker import CATOS_ORDER_TAG, OrderResult
 from .okx_demo_types import (
@@ -22,6 +22,32 @@ from .okx_demo_types import (
     _fmt_dec,
     _taipei_today,
 )
+
+
+_OWNED_ORDERS = """
+    SELECT o.cl_ord_id, o.rowid, o.ts_utc, o.inst_id, o.side, o.filled_qty, k.v AS base_fee
+    FROM demo_orders o LEFT JOIN demo_kv k ON k.k = 'spot_base_fee:' || o.cl_ord_id
+"""
+
+
+class _OwnedFill(NamedTuple):
+    iid: str
+    side: str
+    gross: Decimal
+    base_fee: Decimal
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> _OwnedFill:
+        return cls(row["inst_id"], row["side"].lower(), D(row["filled_qty"]), D(json.loads(row["base_fee"] or '"0"')))
+
+    @property
+    def signed(self) -> Decimal:
+        return (self.gross if self.side == "buy" else -self.gross) + self.base_fee
+
+    def updated(self, result: OrderResult) -> _OwnedFill:
+        if result.filled_qty <= self.gross:
+            return self
+        return self._replace(gross=result.filled_qty, base_fee=result.base_fee_delta)
 
 
 class DemoExecutionStore:
@@ -111,6 +137,17 @@ class DemoExecutionStore:
             cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(demo_orders)").fetchall()}
             if "ref_px" not in cols:
                 conn.execute("ALTER TABLE demo_orders ADD COLUMN ref_px TEXT NOT NULL DEFAULT ''")
+
+    def has_unbound_state(self) -> bool:
+        """A partially committed account (even just its day basis) cannot be adopted."""
+        with self._connect() as conn:
+            return bool(conn.execute("""
+                SELECT EXISTS(SELECT 1 FROM demo_orders)
+                    OR EXISTS(SELECT 1 FROM demo_kv)
+                    OR EXISTS(SELECT 1 FROM demo_funding_bills)
+                    OR EXISTS(SELECT 1 FROM demo_external_adjustments)
+                    OR EXISTS(SELECT 1 FROM demo_events)
+            """).fetchone()[0])
 
     def kv_get(self, key: str, default: Any = None) -> Any:
         with self._connect() as conn:
@@ -497,22 +534,28 @@ class DemoExecutionStore:
             row = conn.execute("SELECT 1 FROM demo_orders WHERE cl_ord_id = ? LIMIT 1", (cl_ord_id,)).fetchone()
             return row is not None
 
+    def unverified_spot_fees(self) -> set[str]:
+        """An older ledger has USDT costs but no proof of which currency was debited."""
+        with self._connect() as conn:
+            rows = conn.execute(_OWNED_ORDERS + " WHERE k.v IS NULL AND o.inst_id NOT LIKE '%-SWAP'")
+            return {row["inst_id"] for row in rows if D(row["filled_qty"]) > ZERO}
+
     def get_owned_positions_qty(self) -> dict[str, Decimal]:
         """Exact net base-asset ownership computed from this engine's own filled orders."""
         with localcontext(ACCOUNTING_CTX):
             with self._connect() as conn:
-                rows = conn.execute("SELECT inst_id, side, filled_qty FROM demo_orders").fetchall()
+                rows = conn.execute(_OWNED_ORDERS).fetchall()
                 adj = conn.execute(
                     "SELECT inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
                 ).fetchall()
             net: dict[str, Decimal] = {}
+            uncertain = set()
             for r in rows:
-                fq = D(str(r["filled_qty"] or "0"))
-                if fq <= ZERO:
-                    continue
-                iid = str(r["inst_id"])
-                signed = fq if str(r["side"]).lower() == "buy" else -fq
-                net[iid] = net.get(iid, ZERO) + signed
+                fill = _OwnedFill.from_row(r)
+                if fill.gross and r["base_fee"] is None and not fill.iid.endswith("-SWAP"):
+                    uncertain.add(fill.iid)
+                if fill.gross > ZERO:
+                    net[fill.iid] = net.get(fill.iid, ZERO) + fill.signed
             # Verified exchange-side reductions (ADL) without an order of ours.
             for r in adj:
                 q = D(str(r["base_qty"] or "0"))
@@ -520,7 +563,7 @@ class DemoExecutionStore:
                     continue
                 iid = str(r["inst_id"])
                 net[iid] = net.get(iid, ZERO) + (q if str(r["side"]).lower() == "buy" else -q)
-            return {k: v for k, v in net.items() if abs(v) > D("1e-12")}
+            return {k: v for k, v in net.items() if v and k not in uncertain}
 
     def position_starts_ms(self, projected_orders: list[OrderResult] | None = None) -> dict[str, int]:
         """2026-12-08 R1 B5: per instrument, when the CURRENT continuous holding of this engine began (ms).
@@ -535,38 +578,28 @@ class DemoExecutionStore:
             events: list[tuple[int, int, str, Decimal]] = []
             now_ms = int(datetime.now(UTC).timestamp() * 1000)
             with self._connect() as conn:
-                order_rows: dict[str, tuple[int, int, str, str, Decimal]] = {}
+                order_rows: dict[str, tuple[int, int, _OwnedFill]] = {}
                 max_rowid = 0
-                for r in conn.execute(
-                    "SELECT cl_ord_id, rowid, ts_utc, inst_id, side, filled_qty FROM demo_orders"
-                ).fetchall():
+                for r in conn.execute(_OWNED_ORDERS).fetchall():
                     rid = int(r["rowid"])
                     max_rowid = max(max_rowid, rid)
                     try:
                         ms = int(datetime.strptime(str(r["ts_utc"]), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp() * 1000)
                     except ValueError:
                         ms = 0
-                    order_rows[str(r["cl_ord_id"])] = (
-                        ms,
-                        rid,
-                        str(r["inst_id"]),
-                        str(r["side"]),
-                        D(str(r["filled_qty"] or "0")),
-                    )
+                    order_rows[str(r["cl_ord_id"])] = (ms, rid, _OwnedFill.from_row(r))
                 if projected_orders:
                     for res in projected_orders:
                         cid = res.cl_ord_id
                         if cid in order_rows:
-                            ms, rid, iid, side, prev_fq = order_rows[cid]
-                            eff_fq = max(prev_fq, res.filled_qty)
-                            order_rows[cid] = (ms, rid, iid or res.inst_id, side or res.side, eff_fq)
+                            ms, rid, prev = order_rows[cid]
                         else:
                             max_rowid += 1
-                            order_rows[cid] = (now_ms, max_rowid, res.inst_id, res.side, res.filled_qty)
-                for ms, rid, iid, side, fq in order_rows.values():
-                    if fq <= ZERO:
-                        continue
-                    events.append((ms, rid, iid, fq if side.lower() == "buy" else -fq))
+                            ms, rid, prev = now_ms, max_rowid, _OwnedFill(res.inst_id, res.side.lower(), ZERO, ZERO)
+                        order_rows[cid] = (ms, rid, prev.updated(res))
+                for ms, rid, fill in order_rows.values():
+                    if fill.gross > ZERO:
+                        events.append((ms, rid, fill.iid, fill.signed))
                 for r in conn.execute(
                     "SELECT ts_ms, inst_id, side, base_qty FROM demo_external_adjustments WHERE status = 'applied'"
                 ).fetchall():
@@ -621,27 +654,23 @@ class DemoExecutionStore:
         Mirrors ``record_order`` (a known fill never regresses) so a dry run can project resolved orders of
         ours into its ownership view without writing ``demo_orders``."""
         delta: dict[str, Decimal] = {}
-        prev_by_id: dict[str, tuple[Decimal, str, str]] = {}
+        prev_by_id: dict[str, _OwnedFill] = {}
         with localcontext(ACCOUNTING_CTX), self._connect() as conn:
             for res in results:
                 if res.cl_ord_id not in prev_by_id:
                     row = conn.execute(
-                        "SELECT filled_qty, side, inst_id FROM demo_orders WHERE cl_ord_id = ?", (res.cl_ord_id,)
+                        _OWNED_ORDERS + " WHERE o.cl_ord_id = ?", (res.cl_ord_id,)
                     ).fetchone()
                     prev_by_id[res.cl_ord_id] = (
-                        (D(str(row["filled_qty"] or "0")), str(row["side"] or ""), str(row["inst_id"] or ""))
+                        _OwnedFill.from_row(row)
                         if row is not None
-                        else (ZERO, "", "")
+                        else _OwnedFill(res.inst_id, res.side.lower(), ZERO, ZERO)
                     )
-                prev, side, iid = prev_by_id[res.cl_ord_id]
-                eff = max(prev, res.filled_qty)
-                inc = eff - prev
-                side = (side or res.side or "").lower()
-                iid = iid or res.inst_id
-                prev_by_id[res.cl_ord_id] = (eff, side, iid)
-                if inc <= ZERO or side not in ("buy", "sell") or not iid:
-                    continue
-                delta[iid] = delta.get(iid, ZERO) + (inc if side == "buy" else -inc)
+                prev = prev_by_id[res.cl_ord_id]
+                current = prev.updated(res)
+                prev_by_id[res.cl_ord_id] = current
+                if current.side in ("buy", "sell") and current.iid:
+                    delta[current.iid] = delta.get(current.iid, ZERO) + (current.signed - prev.signed)
         return {k: v for k, v in delta.items() if v != ZERO}
 
     def count_new_funding_bills(self, bills: list[dict[str, Any]]) -> int:
@@ -711,6 +740,10 @@ class DemoExecutionStore:
                     order.tag,
                 ),
             )
+            # Keep the cumulative base fee atomic with its gross fill. Replays never double debit.
+            if not order.inst_id.endswith("-SWAP") and eff_filled > ZERO:
+                if existing is None or eff_filled > prev_filled:
+                    self._kv_put(conn, "spot_base_fee:" + order.cl_ord_id, str(order.base_fee_delta))
             self._bump_rev(conn)
 
     def sync_funding_bills(self, bills: list[dict[str, Any]]) -> int:

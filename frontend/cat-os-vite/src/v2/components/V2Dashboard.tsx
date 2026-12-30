@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { WorkspaceGrid } from "@/components/catos/workspace-grid";
-import { useLayoutStore, type CardId, type LayoutPresetId } from "@/state/layoutStore";
+import { hadSavedLayout, useLayoutStore, type CardId, type LayoutPresetId } from "@/state/layoutStore";
 import {
   collapseTreeToTabbed,
   expandTabbedTreeToScroll,
@@ -17,6 +17,7 @@ import {
   useV2LayoutLabStore,
 } from "@/v2/store/v2LayoutLabStore";
 import { V2EnvDataScope } from "./V2EnvDataScope";
+import { PortfolioAccess } from "./PortfolioAccess";
 import { V2EquityCard } from "./cards/V2EquityCard";
 import { V2AllocationCard } from "./cards/V2AllocationCard";
 import { V2StrategiesCard } from "./cards/V2StrategiesCard";
@@ -113,7 +114,7 @@ function DashboardWorkspace() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!localStorage.getItem(V2_INIT_FLAG_KEY)) {
-      applyLayoutPreset("tsplit", { multiCardMode, silent: true });
+      if (!hadSavedLayout) applyLayoutPreset("tsplit", { multiCardMode, silent: true });
       try {
         localStorage.setItem(V2_INIT_FLAG_KEY, "1");
       } catch {}
@@ -242,6 +243,7 @@ export function V2Dashboard() {
       }
     >
       <V2EnvDataScope>
+        <PortfolioAccess />
         <DashboardWorkspace />
       </V2EnvDataScope>
     </div>
