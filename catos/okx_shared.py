@@ -16,6 +16,7 @@ import json
 import re
 import ssl
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
 
@@ -24,6 +25,25 @@ SIMULATED_HEADER: tuple[str, str] = ("x-simulated-trading", "1")
 MAX_BODY = 2_000_000
 MAX_CREDENTIAL_FILE_BYTES = 16_384
 REQUIRED_CREDENTIAL_FIELDS = frozenset(("api_key", "secret", "passphrase"))
+
+
+def demo_swap_units(inst_id: str, row: dict) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Return base units per contract, size step, minimum size and price tick for both Demo engines."""
+    if (not isinstance(row, dict) or not re.fullmatch(r"[A-Z0-9]+-USDT-SWAP", inst_id)
+            or row.get("instId") != inst_id or row.get("instType") != "SWAP"
+            or row.get("ctType") != "linear" or row.get("settleCcy") != "USDT"
+            or row.get("ctValCcy") != inst_id.split("-")[0]):
+        raise ValueError("不支援或不完整的 USDT 永續合約規格。")
+    try:
+        value, mult, lot, minimum, tick = (
+            Decimal(str(row.get(field))) for field in ("ctVal", "ctMult", "lotSz", "minSz", "tickSz")
+        )
+    except InvalidOperation:
+        raise ValueError("合約面值、乘數或精度缺失。") from None
+    if not all(n.is_finite() and n > 0 for n in (value, mult, lot, minimum, tick)) or mult != 1:
+        raise ValueError("不支援的合約面值、乘數或精度。")
+    return value, lot, minimum, tick
+
 
 _CRED_LABELS: dict[str, str] = {
     "apikey": "api_key",

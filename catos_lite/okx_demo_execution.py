@@ -211,7 +211,8 @@ def execute_demo_rebalance(
     if adl_preview is not None:
         adl_preview["rows"] = adl_rows_preview
     isolated: frozenset[str] = frozenset()
-    if not pf["ready_to_trade"]:
+    below_min = pf.get("below_minimum_equity")
+    if not pf["ready_to_trade"] and below_min is None:
         if not pf.get("isolatable_position_gap"):
             raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
         # P1-3: an unexplained gap on one SWAP no longer freezes the whole book. That instrument gets no
@@ -224,25 +225,23 @@ def execute_demo_rebalance(
                 {"kind": "position_gap_isolated", "isolated": sorted(isolated), "blockers": pf["blockers"]},
             )
 
-    snap = broker.get_snapshot()
-    bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
-    # R2-B2: a dry run only counts the bills a real run would insert.
-    new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
-
-    # P1-1 FIX: Persistent Taipei-day (UTC+8) baseline & layered daily-loss latch (fresh-install default -10%/-15%).
-    # R2-B2: a dry run projects the same transition read-only (``peek_risk_state``): no baseline, soft or
-    # hard latch is persisted, so a dry run can neither latch the book nor leave a latch without its switch.
-    if dry_run or not getattr(snap, "equity_known", True):
-        risk_persist = store.peek_risk_state(
-            snap.equity_usdt if getattr(snap, "equity_known", True) else None,
-            disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
-        )
+    # Use the exact preflight observation when the entry floor blocked this run. Only the
+    # existing daily-loss check and its reduce-only hard stop can precede that rejection.
+    if below_min is None:
+        snap = broker.get_snapshot()
+        equity = snap.equity_usdt if snap.equity_known else None
+        bills = pf.get("all_fetched_funding_bills") or broker.get_funding_bills(limit=100, max_pages=3)
+        new_bills = store.count_new_funding_bills(bills) if dry_run else store.sync_funding_bills(bills)
     else:
-        risk_persist = store.get_or_update_risk_state(
-            snap.equity_usdt, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
-            hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
-        )
+        equity = D(below_min)
+        if dry_run:
+            snap = broker.get_snapshot()
+    observe_only = dry_run or equity is None or (below_min is not None and not store.kv_get("day_baseline_equity"))
+    assess = store.peek_risk_state if observe_only else store.get_or_update_risk_state
+    risk_persist = assess(
+        equity, disaster_daily_loss_pct=config.disaster_daily_loss_pct,
+        hard_daily_loss_pct=config.hard_daily_loss_pct, now_utc=now_utc,
+    )
     if risk_persist["hard_latched"]:
         # P0-2: hard line breached (now or earlier, still latched): stay flat until the user re-arms.
         dry_owned = (
@@ -262,6 +261,8 @@ def execute_demo_rebalance(
             },
         )
 
+    if below_min is not None:
+        raise DemoBrokerError("OKX Demo 帳戶預檢未過：" + "；".join(pf["blockers"]))
     builder_notes: list[str] = []
     builder_extra: dict[str, Any] = {}
     if virtual_targets_builder is not None:

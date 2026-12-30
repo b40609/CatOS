@@ -33,6 +33,7 @@ from catos.okx_shared import (
     CredentialParseError,
     DirectHttpsSender,
     HttpSender,
+    demo_swap_units,
     desktop_key_hint,
     iso_stamp,
     parse_credential_bytes,
@@ -327,8 +328,12 @@ class DemoClient:
         if len(rows) != 1:
             raise DemoError(f"找不到合約 {inst_id}")
         row = rows[0]
-        return {"inst_id": row["instId"], "ct_val": _dec(row, "ctVal"), "lot_sz": _dec(row, "lotSz"),
-                "min_sz": _dec(row, "minSz"), "tick_sz": _dec(row, "tickSz"), "state": row.get("state")}
+        try:
+            value, lot, minimum, tick = demo_swap_units(inst_id, row)
+        except ValueError as exc:
+            raise DemoError(str(exc)) from None
+        return {"inst_id": inst_id, "ct_val": value, "lot_sz": lot, "min_sz": minimum,
+                "tick_sz": tick, "state": row.get("state")}
 
     def mark_price(self, inst_id: str = DEFAULT_INST) -> Decimal:
         rows = self._request("GET", "/api/v5/public/mark-price", {"instType": "SWAP", "instId": _inst(inst_id)})

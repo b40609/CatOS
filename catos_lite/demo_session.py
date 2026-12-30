@@ -40,6 +40,10 @@ class DemoSession:
     suffix = ""
     account_known = False
 
+    def __init__(self, *, trial: bool = False):
+        self.trial = trial
+        self.trading = False  # explicit start succeeded in this process
+
     @property
     def ready(self) -> bool:
         return self._credentials is not None

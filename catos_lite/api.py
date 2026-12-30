@@ -311,7 +311,7 @@ class HealthClearRequest(BaseModel):
     reason: str = Field(default="")
 
 
-class InstanceStartRequest(BaseModel):
+class InstanceStartRequest(BaseModel, extra="forbid"):
     alloc_pct: str | None = Field(default=None)
     multiplier: str | None = Field(default=None)
 
@@ -480,6 +480,7 @@ def mount_portfolio_routes(
     approvals_path: Path | None = None,
     demo_credentials_path: Path | None = None,
     memory_demo: bool = False,
+    trial_prepare=None,
     main_bot_accounts_dir: Path | None = None,
     demo_sender: HttpSender | None = None,
     prefixes: tuple[str, ...] = ("/api/portfolio", "/api/lite"),
@@ -498,9 +499,11 @@ def mount_portfolio_routes(
         mode = "embedded" if auto_scheduler else "off"
     if memory_demo and mode == "external":
         raise ValueError("記憶體金鑰僅供查詢，無法使用外部排程。")
-    if memory_demo:
+    if trial_prepare is not None and (not memory_demo or mode != "embedded"):
+        raise ValueError("Windows 試用版只允許記憶體金鑰及內建排程。")
+    if memory_demo and trial_prepare is None:
         mode = "off"
-    session = DemoSession() if memory_demo else None
+    session = DemoSession(trial=trial_prepare is not None) if memory_demo else None
 
     def _publish_ctx(built: dict[str, Any]) -> None:
         app.state.engine = built["engine"]
@@ -1260,7 +1263,7 @@ def mount_portfolio_routes(
             "history_card": _history_card(sid),
         }
 
-    @router.post("/instances/{sid}/start", dependencies=[Depends(_require_trading_mode)])
+    @router.post("/instances/{sid}/start", dependencies=[Depends(_require_trading_mode)] if trial_prepare is None else [])
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
         _require_connection()
         # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
@@ -1276,6 +1279,14 @@ def mount_portfolio_routes(
             alloc = _parse_dec(req.alloc_pct, D(str(rec.get("alloc_pct") or "10")), "資金占比")
             mult = _parse_dec(req.multiplier, D(str(rec.get("multiplier") or "1")), "倍率")
             errors = validate_params(instances, sid, alloc, mult)
+            if trial_prepare is not None:
+                if (sid != "core_tsmom_1d" or alloc != D("10") or mult != D("1")
+                        or not scheduler or not scheduler.owner or not scheduler.public_status(instances)["thread_alive"]
+                        or cfg.disaster_daily_loss_pct != D("10") or cfg.hard_daily_loss_pct != D("15")
+                        or cfg.carry_spot_pct or cfg.strategy_enabled.get("carry_3_spot_swap")
+                        or any(r["state"] != "stopped" or r.get("pending_run") for r in instances.values())):
+                    raise HTTPException(409, "請確認排程、策略與風控設定，試用版僅支援單一核心日線策略。")
+                trial_prepare(runtime)
             if market_err := _market_activation_error(c["market_store"]):
                 errors.append(market_err)
             if sid == "carry_3_spot_swap" and spot_permission_missing(store):
@@ -1307,7 +1318,22 @@ def mount_portfolio_routes(
             )
             if queued is not None:
                 return _queued_response(sid, rec, queued)
-            return _run_after_change("start")
+            if trial_prepare is None:
+                return _run_after_change("start")
+            # A failed first attempt must not silently retry after the operator saw a failure.
+            try:
+                outcome = _run_after_change("start")
+                current = runtime.peek_instances()[sid]
+                if (outcome.get("ok") and not outcome["rebalance"].get("isolated_insts")
+                        and current.get("state") == "running" and not current.get("pending_run")
+                        and not (current.get("last_run") or {}).get("rejected")):
+                    session.trading = True
+                    return {"ok": True}
+            except Exception:
+                pass
+            session.trading = False
+            portfolio_instance_stop(sid, InstanceStopRequest(mode="keep"))
+            raise HTTPException(409, "首次調倉未確認，策略已停止。請回 OKX 模擬盤核對持倉和委託。")
 
     @router.post("/instances/{sid}/pause", dependencies=[Depends(_require_trading_mode)])
     def portfolio_instance_pause(sid: str) -> dict[str, Any]:
@@ -1386,6 +1412,8 @@ def mount_portfolio_routes(
             queued = _save_or_queue(store, instances, sid, "stop_flatten") if rec["pending_run"] else None
             if queued is None:
                 _save_or_cancel(store, instances, sid)
+                if trial_prepare is not None:
+                    session.trading = False
             store.log_event(
                 "info",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",
