@@ -36,6 +36,16 @@ def client(sender, ms=1_700_000_000_123):
 
 
 class RequestTests(unittest.TestCase):
+    def test_single_bot_rejects_unsupported_contract_units(self):
+        row = dict(instId="BTC-USDT-SWAP", instType="SWAP", ctVal="0.01", ctMult="1", ctType="linear",
+                   settleCcy="USDT", ctValCcy="BTC", lotSz="0.01", minSz="0.01", tickSz="0.1", state="live")
+        for change in ({"ctMult": "10"}, {"ctVal": ""}, {"instId": "DOGE-USDT-SWAP"}, {"lotSz": "NaN"}):
+            with self.subTest(change=change):
+                sender = FakeSender({("GET", "/api/v5/public/instruments"): {"code": "0", "data": [row | change]}})
+                with self.assertRaises(DemoError):
+                    client(sender).instrument()
+                self.assertEqual([call[0] for call in sender.calls], ["GET"])
+
     def test_every_request_is_demo_and_signed_correctly(self):
         sender = FakeSender()
         c = client(sender)
@@ -175,7 +185,9 @@ class FakeOkx:
         if path == "/api/v5/trade/orders-pending":
             return ok(self.pending)
         if path == "/api/v5/public/instruments":
-            return ok([{"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "lotSz": "0.01", "minSz": "0.01", "tickSz": "0.1", "state": "live"}])
+            return ok([{"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "lotSz": "0.01", "minSz": "0.01",
+                        "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "ctValCcy": "BTC",
+                        "ctMult": "1", "tickSz": "0.1", "state": "live"}])
         if path == "/api/v5/account/balance":
             return ok([{"totalEq": format(self.eq, "f"), "details": [{"ccy": "USDT", "eq": format(self.eq, "f"), "availEq": format(self.eq, "f")}]}])
         if method == "POST" and path == "/api/v5/trade/order":

@@ -68,7 +68,7 @@ function Viewer() {
   }
   useEffect(() => { void refresh(); }, []);
   useEffect(() => {
-    if (busy || !view?.connected || !view.active) return;
+    if (busy || !view?.connected || (!view.active && !view.positions?.length && !view.locked)) return;
     const timer = window.setTimeout(() => void refresh(), 30000);
     return () => window.clearTimeout(timer);
   }, [busy, view]);
@@ -93,7 +93,7 @@ function Viewer() {
               </label>)}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <p className="mr-auto text-muted-foreground">僅限單幣種保證金、單向持倉。首次連線綁定帳戶，重啟不自動恢復交易。</p>
+            <p className="mr-auto text-muted-foreground">僅限單幣種保證金、單向持倉。重連後恢復留倉監控，可能減倉。新增部位須重新啟動。</p>
             <button type="submit" disabled={busy} className={actionStyle + " bg-primary text-primary-foreground hover:bg-primary/90"}>連線模擬帳戶</button>
           </div>
         </form>

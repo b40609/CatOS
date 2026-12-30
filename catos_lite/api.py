@@ -311,7 +311,7 @@ class HealthClearRequest(BaseModel):
     reason: str = Field(default="")
 
 
-class InstanceStartRequest(BaseModel):
+class InstanceStartRequest(BaseModel, extra="forbid"):
     alloc_pct: str | None = Field(default=None)
     multiplier: str | None = Field(default=None)
 
@@ -503,7 +503,7 @@ def mount_portfolio_routes(
         raise ValueError("Windows 試用版只允許記憶體金鑰及內建排程。")
     if memory_demo and trial_prepare is None:
         mode = "off"
-    session = DemoSession() if memory_demo else None
+    session = DemoSession(trial=trial_prepare is not None) if memory_demo else None
 
     def _publish_ctx(built: dict[str, Any]) -> None:
         app.state.engine = built["engine"]
@@ -1263,10 +1263,8 @@ def mount_portfolio_routes(
             "history_card": _history_card(sid),
         }
 
-    @router.post("/instances/{sid}/start")
+    @router.post("/instances/{sid}/start", dependencies=[Depends(_require_trading_mode)] if trial_prepare is None else [])
     def portfolio_instance_start(sid: str, req: InstanceStartRequest) -> dict[str, Any]:
-        if trial_prepare is None:
-            _require_trading_mode()
         _require_connection()
         # One exec-lock section covers save + (embedded/off) the synchronous rebalance, so the scheduler can
         # never slip in between; external mode saves, queues the run for the daemon and returns at once.
@@ -1322,16 +1320,18 @@ def mount_portfolio_routes(
                 return _queued_response(sid, rec, queued)
             if trial_prepare is None:
                 return _run_after_change("start")
-            session.trading = True
             # A failed first attempt must not silently retry after the operator saw a failure.
             try:
                 outcome = _run_after_change("start")
                 current = runtime.peek_instances()[sid]
-                if (outcome.get("ok") and not current.get("pending_run")
+                if (outcome.get("ok") and not outcome["rebalance"].get("isolated_insts")
+                        and current.get("state") == "running" and not current.get("pending_run")
                         and not (current.get("last_run") or {}).get("rejected")):
+                    session.trading = True
                     return {"ok": True}
             except Exception:
                 pass
+            session.trading = False
             portfolio_instance_stop(sid, InstanceStopRequest(mode="keep"))
             raise HTTPException(409, "首次調倉未確認，策略已停止。請回 OKX 模擬盤核對持倉和委託。")
 
@@ -1412,6 +1412,8 @@ def mount_portfolio_routes(
             queued = _save_or_queue(store, instances, sid, "stop_flatten") if rec["pending_run"] else None
             if queued is None:
                 _save_or_cancel(store, instances, sid)
+                if trial_prepare is not None:
+                    session.trading = False
             store.log_event(
                 "info",
                 f"停止策略：{STRATEGY_LABELS.get(sid, sid)}（{'停止並平倉' if req.mode == 'flatten' else '只停止，部位留著'}）",

@@ -1,5 +1,4 @@
 """Local Windows entry point for one OKX Demo strategy."""
-import json
 import os
 from pathlib import Path
 import socket
@@ -15,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from catos_lite.api import mount_portfolio_routes
 from catos_lite.okx_demo_client import OkxDemoBroker
+from catos_lite.position_view import position_values
 from catos_lite.process_lock import SingleInstanceLock
 from catos_lite.reconciler import is_kill_switch_engaged
 from tools.windows.trial_market import prepare
@@ -37,13 +37,7 @@ def offline_sender():
             if target.startswith(("/api/v5/market/candles?", "/api/v5/public/funding-rate-history?")):
                 assert method == "GET" and headers["x-simulated-trading"] == "1"
                 return 200, b'{"code":"0","data":[]}'
-            status, raw = super().send(method, target, headers, body)
-            if target.startswith("/api/v5/public/instruments?instType=SWAP"):
-                info = json.loads(raw)
-                for row in info["data"]:
-                    row["ctValCcy"] = row["instId"].split("-")[0]
-                raw = json.dumps(info).encode()
-            return status, raw
+            return super().send(method, target, headers, body)
 
     return OfflineOKX(equity_usdt="10000")
 
@@ -61,10 +55,12 @@ def create(root, host, offline=False):
                     or runtime.demo_store.kv_get("disaster_latched", False)
                     or runtime.demo_store.kv_get("hard_latched", False)):
                 raise HTTPException(409, "日損已鎖定，無法啟動。")
-            if not runtime.demo_store.get_owned_positions_qty() and (
-                    any(Decimal(p["pos"]) for p in broker.get_raw_positions())
-                    or broker.get_pending_orders() or broker.get_pending_algo_orders()):
+            if (not runtime.demo_store.get_owned_positions_qty()
+                    and (broker.get_pending_orders() or broker.get_pending_algo_orders())):
                 raise HTTPException(409, "請使用無陌生部位、無掛單的專用模擬帳戶。")
+            _, issue = read_positions(broker)
+            if issue:
+                raise HTTPException(409, issue)
         except HTTPException:
             raise
         except Exception:
@@ -79,6 +75,22 @@ def create(root, host, offline=False):
     )
     runtime = app.state.portfolio_runtime
     session = runtime.demo_session
+
+    def read_positions(broker):
+        positions, quantities = [], {}
+        for row in broker.get_raw_positions():
+            iid, size = row["instId"], Decimal(row["pos"])
+            if not iid or not size.is_finite() or iid in quantities:
+                raise ValueError
+            if size:
+                qty, _ = position_values(broker, iid, size, Decimal(0))
+                positions.append([iid, row["pos"], row.get("avgPx") or "—"])
+                quantities[iid] = Decimal(qty) if qty is not None else None
+        if None in quantities.values():
+            return positions, "合約規格不明，換算數量與名目價值未知。"
+        if quantities != runtime.demo_store.get_owned_positions_qty():
+            return positions, "交易所持倉與本機帳本不符，請核對。"
+        return positions, ""
 
     @app.post(BASE + "/prepare")
     def prepare_archive():
@@ -122,7 +134,8 @@ def create(root, host, offline=False):
         scheduler = app.state.portfolio_scheduler
         instances = runtime.peek_instances()
         status = scheduler.public_status(instances)
-        result["active"] = session.trading and scheduler.owner and status["thread_alive"]
+        result["active"] = (session.trading and instances[SID]["state"] == "running"
+                            and scheduler.owner and status["thread_alive"])
         result["fault"] = bool(status["tick_error"] or status["monitor_error"] or status["error"]
                                or status.get("trading_locked") or runtime.demo_store.kv_get("disaster_latched", False)
                                or runtime.demo_store.kv_get("hard_latched", False))
@@ -132,22 +145,25 @@ def create(root, host, offline=False):
         result["bots"] = [
             {"id": sid, "state": rec["state"], "keep": rec.get("stop_mode") == "keep",
              "ok": bool((rec.get("last_run") or {}).get("ok") and not rec.get("pending_run")
-                        and not rec["last_run"].get("rejected"))}
+                        and not rec["last_run"].get("rejected") and not rec["last_run"].get("isolated_insts"))}
             for sid, rec in instances.items() if sid == SID
         ]
         try:
             broker = OkxDemoBroker(session.require_credentials(), sender=sender, memory_session=True)
-            session.verify(broker.get_account_config())
-            positions = []
-            for row in broker.get_raw_positions():
-                size = Decimal(row["pos"])
-                if not size.is_finite() or not row["instId"]:
-                    raise ValueError
-                if size:
-                    positions.append([row["instId"], row["pos"], row.get("avgPx") or "—"])
-            result["positions"] = positions
+            config = broker.get_account_config()
+            session.verify(config)
+            result["positions"], issue = read_positions(broker)
+            if result["positions"] and "trade" not in {p.strip().lower() for p in config["perm"].split(",")}:
+                issue = issue or "唯讀連線無法減倉，請回模擬盤核對。"
+            if issue:
+                result["fault"] = True
+                result["bots"][0]["ok"] = False
+                result["locked"] = result["locked"] or issue
+            if not scheduler.owner or not status["thread_alive"] or status["monitor_error"] or status["tick_error"]:
+                result["locked"] = result["locked"] or "監控異常，請回模擬盤核對。"
         except Exception:
             result["positions"] = None
+            result["fault"] = True
         return result
 
     app.mount("/", StaticFiles(directory=APP / "ui", html=True))
@@ -155,6 +171,8 @@ def create(root, host, offline=False):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--offline-test"]):
+        sys.exit("不支援的啟動參數。請直接開啟 CatOS.bat，離線測試只接受 --offline-test。")
     offline = sys.argv[1:] == ["--offline-test"]
     root = Path(tempfile.mkdtemp(prefix="catos-test-")) if offline else Path(os.environ["LOCALAPPDATA"]) / "CatOS-v1"
     root.mkdir(exist_ok=True, parents=True)

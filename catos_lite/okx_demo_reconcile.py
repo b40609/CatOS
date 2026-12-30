@@ -738,8 +738,8 @@ def preflight_demo_account(
             blockers.append("偵測到金鑰含提幣權限（withdraw），依資安底線拒絕使用，請移除提幣權限。")
         if "trade" not in acct_cfg["perm"].lower():
             blockers.append(f"金鑰權限為 {acct_cfg['perm'] or '空'}，缺少交易權限 trade。")
-        if snap.equity_usdt < D("100"):
-            blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
+        if not snap.equity_known:
+            blockers.append("OKX Demo 帳戶權益未知。")
 
         for rp in raw_pos:
             if _dec(rp.get("pos"), ZERO) == ZERO:
@@ -826,6 +826,12 @@ def preflight_demo_account(
             if qty != ZERO
         ]
 
+        # The 100 U entry floor cannot veto protection of an otherwise verified account.
+        below_min = None
+        if snap.equity_known and snap.equity_usdt < D("100"):
+            if not blockers:
+                below_min = str(snap.equity_usdt)
+            blockers.append(f"OKX Demo 帳戶總權益僅 {round(snap.equity_usdt, 2)} U（低於 100 U 最低運行門檻）。")
         gap_only = bool(ownership["foreign_swaps"]) and all(b in ownership["swap_gap_blockers"] for b in blockers)
         return {
             "ready_to_trade": len(blockers) == 0,
@@ -834,6 +840,7 @@ def preflight_demo_account(
             # P1-3: True when the only blockers are unexplained SWAP position gaps -> a real run isolates
             # those instruments and runs reduce-only on the rest instead of freezing the whole book.
             "isolatable_position_gap": gap_only,
+            "below_minimum_equity": below_min,
             "position_adjustments": {k: v for k, v in adl.items() if k != "owned_extra"},
             # R2-B2: dry runs only: fills of our unresolved orders a real run would record first (not written).
             "projected_owned_delta": {k: _fmt_dec(v) for k, v in order_extra.items()},

@@ -39,7 +39,10 @@ class DemoSession:
     _digest = ""
     suffix = ""
     account_known = False
-    trading = False
+
+    def __init__(self, *, trial: bool = False):
+        self.trial = trial
+        self.trading = False  # explicit start succeeded in this process
 
     @property
     def ready(self) -> bool:

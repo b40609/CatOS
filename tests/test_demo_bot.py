@@ -122,7 +122,8 @@ class FakeOkx:
             return ok([{"acctLv": "2", "posMode": "net_mode", "perm": "read_only,trade", "label": "t", "uid": self.uid}])
         if path == "/api/v5/public/instruments":
             return ok([{"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "lotSz": "0.01", "minSz": "0.01",
-                        "tickSz": "0.1", "state": "live"}])
+                        "instType": "SWAP", "ctType": "linear", "settleCcy": "USDT", "ctValCcy": "BTC",
+                        "ctMult": "1", "tickSz": "0.1", "state": "live"}])
         if path == "/api/v5/public/mark-price":
             return ok([{"markPx": str(self.mark())}])
         if path == "/api/v5/account/balance":

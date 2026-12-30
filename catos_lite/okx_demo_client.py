@@ -39,6 +39,7 @@ from .okx_demo_types import (
     align_price_to_tick, load_demo_credential_sets, quantize_single_order,
 )
 from .strategies import ALL_10_SWAPS, CARRY_3_COINS, DailyBar
+from .position_view import parse_instrument
 from .tail_guard import parse_closed_4h_bars, parse_funding_rate_info
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ class OkxDemoBroker:
         *,
         memory_session: bool = False,
         trial_swaps: bool = False,
+        protection_only: bool = False,
         td_mode: str = "cross",
         contract_leverage: Decimal = D("3"),  # noqa: B008
         sender: HttpSender | None = None,
@@ -71,6 +73,7 @@ class OkxDemoBroker:
         self._credentials = credentials
         self._memory_session = memory_session
         self._trial_swaps = trial_swaps
+        self._protection_only = protection_only
         self.td_mode = td_mode
         self.contract_leverage = contract_leverage
         self._sender = sender if sender is not None else DirectHttpsSender()
@@ -112,6 +115,12 @@ class OkxDemoBroker:
         if self._memory_session and method != "GET":
             if not self._trial_swaps or not payload or payload.get("instId") not in ALL_10_SWAPS:
                 raise DemoBrokerError("V2 模擬盤僅可讀取，請回 OKX 操作。")
+            if self._protection_only:
+                if path == "/api/v5/trade/cancel-order":
+                    if self._bound_store is None or not self._bound_store.owns_order(payload.get("clOrdId", "")):
+                        raise DemoBrokerError("風控僅能撤銷本機委託。")
+                elif path != "/api/v5/trade/order" or payload.get("reduceOnly") is not True:
+                    raise DemoBrokerError("風控僅允許只減倉委託。")
             if path == "/api/v5/trade/order" and (
                 payload.get("tag") != CATOS_ORDER_TAG or payload.get("tdMode") != "cross"
             ):
@@ -215,24 +224,8 @@ class OkxDemoBroker:
             rows = self._request("GET", "/api/v5/public/instruments", params={"instType": itype})
             for r in rows:
                 iid = str(r.get("instId", ""))
-                if iid not in want:
-                    continue
-                if self._trial_swaps is True and itype == "SWAP":
-                    for field in ("ctVal", "lotSz", "minSz", "tickSz"):
-                        value = _dec(r.get(field), ZERO)
-                        if not value.is_finite() or value <= ZERO:
-                            raise DemoBrokerError("合約規格缺失，禁止以預設張數交易。")
-                    if r.get("ctValCcy") != iid.split("-")[0]:
-                        raise DemoBrokerError("合約面值單位不符。")
-                self._specs[iid] = InstrumentSpec(
-                    inst_id=iid,
-                    inst_type=itype,
-                    ct_val=ONE if itype == "SPOT" else _dec(r.get("ctVal"), ONE),
-                    lot_sz=_dec(r.get("lotSz"), D("0.0001")),
-                    min_sz=_dec(r.get("minSz"), D("0.0001")),
-                    tick_sz=_dec(r.get("tickSz"), D("0.0001")),
-                    state=str(r.get("state") or "").strip().lower(), exp_time=str(r.get("expTime") or "").strip(),
-                )
+                if iid in want and (itype == "SWAP") == iid.endswith("-SWAP"):
+                    self._specs[iid] = parse_instrument(itype, r)
         return {k: self._specs[k] for k in sorted(want) if k in self._specs}
 
     def get_funding_rate_info(self, inst_id: str) -> dict[str, Any]:
@@ -249,7 +242,7 @@ class OkxDemoBroker:
         return self._specs[inst_id]
 
     def ensure_leverage(self, inst_id: str) -> None:
-        if not inst_id.endswith("-SWAP"):
+        if self._protection_only or not inst_id.endswith("-SWAP"):
             return
         lev_str = _fmt_dec(self.contract_leverage)
         key = (inst_id, self.td_mode, lev_str)
@@ -1038,6 +1031,7 @@ def connect_okx_demo(
     path: Path | None = None,
     credentials: DemoCredentials | None = None,
     trial_swaps: bool = False,
+    protection_only: bool = False,
     td_mode: str = "cross",
     contract_leverage: Decimal = D("3"),  # noqa: B008
     sender: HttpSender | None = None,
@@ -1054,7 +1048,7 @@ def connect_okx_demo(
         cand = OkxDemoBroker(
             creds,
             memory_session=credentials is not None,
-            trial_swaps=trial_swaps,
+            trial_swaps=trial_swaps, protection_only=protection_only,
             td_mode=td_mode,
             contract_leverage=contract_leverage,
             sender=sender,

@@ -136,6 +136,9 @@ class FakeOkxDemoSender:
                     {"instId": "TRX-USDT-SWAP", "ctVal": "1000", "lotSz": "1", "minSz": "1", "tickSz": "0.00001", "state": "live"},
                     {"instId": "BNB-USDT-SWAP", "ctVal": "0.01", "lotSz": "1", "minSz": "1", "tickSz": "0.1", "state": "live"},
                 ]
+                for row in rows:
+                    row.update(instType="SWAP", ctType="linear", ctMult="1", settleCcy="USDT",
+                               ctValCcy=row["instId"].split("-")[0])
             return 200, json.dumps({"code": "0", "msg": "", "data": rows}).encode()
 
         if path == "/api/v5/market/tickers" or path == "/api/v5/market/ticker":
