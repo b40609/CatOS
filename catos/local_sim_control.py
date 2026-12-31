@@ -257,7 +257,8 @@ class LocalSimControlService:
                 "build_id": self.loaded_build, "current_build_id": current,
                 "restart_required": current != self.loaded_build, "instance_id": self.instance_id,
                 "slot": slot, "active_run_id": self.active,
-                "capabilities": {"start": slot == "idle" and current == self.loaded_build and not self.closing,
+                "capabilities": {"start": slot == "idle" and current == self.loaded_build and not self.closing
+                                 and not kill_switch.status()["engaged"],
                                  "stop": self.active is not None and not self.closing and not self.unavailable},
                 "unavailable_reason": self.unavailable, "config": dict(CONFIG)}
 
@@ -471,18 +472,13 @@ class LocalSimControlService:
 
     @staticmethod
     def _kill_signature():
-        try:
-            info = kill_switch.kill_switch_path().stat()
-        except FileNotFoundError:
-            return None
-        except OSError:
-            return "unavailable"
-        return (info.st_size, info.st_mtime_ns)
+        value = kill_switch.status()
+        return value["error"], value["count"], value["recent"][:1]
 
     def kill_switch(self):
         value = kill_switch.status()
         value.pop("path", None)
-        return {**value, "confirm_word": kill_switch.CONFIRM_WORD,
+        return {**value, "confirm_word": kill_switch.RECOVERY_WORD if value["error"] else kill_switch.CONFIRM_WORD,
                 "default_limits": self.limits.to_wire(), "version": self.state_version}
 
     def _kill_changed(self):
@@ -499,8 +495,9 @@ class LocalSimControlService:
                 kill_switch.engage, reason=reason, actor="http", request_id=request_id)
         except kill_switch.KillSwitchError as error:
             raise kill_error(error) from None
-        if not self.unavailable:
-            self._kill_changed()
+        finally:
+            if not self.unavailable:
+                self._kill_changed()
         return {"record": kill_switch.public(record), "appended": appended,
                 "kill_switch": self.kill_switch()}
 
@@ -512,7 +509,10 @@ class LocalSimControlService:
                 runs_active=lambda: self.active is not None)
         except kill_switch.KillSwitchError as error:
             raise kill_error(error) from None
-        self._kill_changed()
+        except OSError:
+            raise ControlError("kill_switch_recovery_failed", 503) from None
+        finally:
+            self._kill_changed()
         return {"record": kill_switch.public(record), "kill_switch": self.kill_switch()}
 
     # Read-only projections (contract: docs/simulation-api-contract-draft.md section 2).

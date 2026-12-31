@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer, loadConfigFromFile } from 'vite';
 import ts from 'typescript';
+import { loadPlaywright } from '../scripts/load-playwright.mjs';
 import { checkDashboardInteractions } from './dashboard_interactions.mjs';
 
 const frontend = fileURLToPath(new URL('..', import.meta.url));
@@ -154,7 +155,7 @@ try {
     await run([`--screenshot=${shot}`]);
     const text = stdout.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ');
     await fs.writeFile(path.join(evidence, `dom-${name}.txt`), text);
-    return { text, shot };
+    return { text, shot, html: stdout };
   }
   await check('dashboard DOM shows the real run and no NaN / mock values', async () => {
     const { text, shot } = await page('/', 'dashboard');
@@ -214,6 +215,9 @@ try {
     assert.ok(killed.text.includes('Kill-Switch 已觸發') && killed.text.includes('integration test'), 'engaged state missing');
     const bots = await page('/bots', 'bots-killed');
     assert.ok(bots.text.includes('已觸發'), 'engaged state missing on bots page');
+    assert.ok(bots.text.includes('已停止') && !bots.text.includes('可增倉'));
+    assert.match(bots.html, /<button(?=[^>]*aria-label="啟動新 run")(?=[^>]*disabled)[^>]*>/);
+    assert.doesNotMatch(killed.text, /可增倉|允許增倉/);
     await assert.rejects(adapter.clearKill('wrong word', 'clear'),
       (e) => e.status === 422 && e.detail === 'kill_switch_confirmation_required');
     assert.equal(store.getState().killSwitch.engaged, true);
@@ -340,6 +344,40 @@ try {
     const locksAfter = existsSync(homeLocksDir) ? readdirSync(homeLocksDir) : [];
     const leaked = locksAfter.filter(name => !locksBefore.has(name));
     assert.deepEqual(leaked, [], `integration test leaked lock files into ~/.catos/local-simulation-locks: ${leaked.join(', ')}`);
+  });
+  await check('lost final engage blocks start and explains the mismatch on the risk page', async () => {
+    const switchFile = path.join(evidence, 'kill-switch.jsonl');
+    const cleared = await fs.readFile(switchFile);
+    await adapter.engageKill('tail loss fixture');
+    await fs.writeFile(switchFile, cleared);
+    await assert.rejects(adapter.startBot('sim-control-sma'),
+      (e) => e.status === 409 && e.detail === 'kill_switch_unreadable');
+    const risk = await page('/risk', 'risk-lost-engage');
+    assert.ok(risk.text.includes('Kill-Switch 已觸發') && risk.text.includes('可能遺失了停機指令'));
+    assert.ok(risk.text.includes('確認是否已平倉') && risk.text.includes('勿刪檔解鎖'));
+    assert.ok(risk.text.includes('復原並解除'));
+  });
+  await check('operator can recover through the risk dialog and start is enabled again', async () => {
+    const browser = await loadPlaywright().chromium.launch();
+    try {
+      const tab = await browser.newPage();
+      await tab.goto(`${origin}/#/risk`);
+      await tab.getByRole('button', { name: '復原並解除', exact: true }).click();
+      const dialog = tab.getByRole('dialog');
+      await dialog.getByLabel('原因').fill('已確認隔離帳戶');
+      const submit = dialog.getByRole('button', { name: '確認解除' });
+      await dialog.getByLabel('確認字').fill('解除');
+      assert.ok(await submit.isDisabled());
+      await dialog.getByLabel('確認字').fill('復原並解除');
+      await submit.click();
+      await tab.getByTestId('kill-switch-state').filter({ hasText: '未觸發' }).waitFor();
+      await tab.goto(`${origin}/#/bots`);
+      await tab.locator('button[aria-label="啟動新 run"]:enabled').first().waitFor();
+    } finally {
+      await browser.close();
+    }
+    await adapter.refreshNowFull();
+    assert.equal(store.getState().killSwitch.engaged, false);
   });
   if (interactionFailure) throw interactionFailure;
   await fs.writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed, backendLog, ports: [backendPort, vitePort] }, null, 2));

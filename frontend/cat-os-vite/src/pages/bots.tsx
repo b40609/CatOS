@@ -248,8 +248,8 @@ export function BotsContent() {
             <header className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
               <h2 className="inline-flex items-center gap-1.5 text-t4 font-semibold text-foreground"><ShieldCheck className="size-4 text-primary" />帳戶風控（R1 合成基準）</h2>
               {statusMeta ? (
-                <span className={cn("px-1.5 py-0.5 rounded text-t1 font-semibold border whitespace-nowrap", statusMeta.className)}>
-                  {statusMeta.label} · {botRisk?.derived.can_increase ? "可增倉" : "禁增倉"}
+                <span className={cn("px-1.5 py-0.5 rounded text-t1 font-semibold border whitespace-nowrap", killSwitch?.engaged ? "text-down" : statusMeta.className)}>
+                  {killSwitch?.engaged ? "總開關已觸發 · 禁止啟動" : <>{statusMeta.label} · {killSwitch?.engaged === false && botRisk?.derived.can_increase ? "可增倉" : "禁增倉"}</>}
                 </span>
               ) : (
                 <span className="px-1.5 py-0.5 rounded text-t1 bg-white/[0.06] text-muted-foreground whitespace-nowrap">尚無觀測</span>
@@ -317,7 +317,7 @@ export function BotsContent() {
                   <span>Kill-Switch 總開關</span>
                   <V2Tooltip label="在風控中心觸發或解除" side="top">
                     <Link to="/risk" className={cn("font-medium hover:underline", killSwitch?.engaged ? "text-down" : "text-ok")}>
-                      {killSwitch === null ? "未連線" : killSwitch.engaged ? "已觸發 · 前往風控中心" : "未觸發 · 前往風控中心"}
+                      {killSwitch === null ? "未連線" : killSwitch.engaged ? (selectedBot.active ? "已觸發 · 等待停止" : "已停止 · 原持倉保留") : "未觸發 · 前往風控中心"}
                     </Link>
                   </V2Tooltip>
                 </div>

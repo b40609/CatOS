@@ -144,10 +144,6 @@ def resolve_kill_switch(root: Path, explicit: Path | None) -> Path:
         return explicit
     if os.environ.get("CATOS_KILL_SWITCH"):
         return Path(os.environ["CATOS_KILL_SWITCH"])
-    if (root / "outputs" / "controls" / "kill-switch.jsonl").is_file():
-        return root / "outputs" / "controls" / "kill-switch.jsonl"
-    if (root.parent / "CatOS" / "outputs" / "controls" / "kill-switch.jsonl").is_file():
-        return root.parent / "CatOS" / "outputs" / "controls" / "kill-switch.jsonl"
     return root / "outputs" / "controls" / "kill-switch.jsonl"
 
 

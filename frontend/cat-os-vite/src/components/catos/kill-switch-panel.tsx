@@ -30,6 +30,12 @@ const ERROR_TEXT: Record<string, string> = {
   kill_switch_chain_broken: "紀錄檔內容被改過，不能寫入；已視同觸發，所有 run 會停",
   kill_switch_file_unavailable: "讀不到紀錄檔；已視同觸發，所有 run 會停",
   kill_switch_file_busy: "紀錄檔正被其他程式寫入，請再按一次",
+  kill_switch_last_engage_mismatch: "最近一次觸發與備查紀錄不符，總開關可能遺失了停機指令",
+  kill_switch_write_failed: "停機紀錄寫入失敗，已留下停止標記。請核對各程序與持倉，修好磁碟或檔案權限後再操作",
+  kill_switch_stop_not_persisted: "磁碟無法記錄停止，只有本程序已鎖定。其他程序和重啟後可能繼續交易！請立即逐一確認停機，修復儲存後再按 Kill",
+  kill_switch_recovery_failed: "無法完成備份或解除，請檢查磁碟空間、檔案鎖與權限，重新確認狀態後再試",
+  kill_switch_anchor_invalid: "總開關的備查紀錄不完整",
+  kill_switch_anchor_unavailable: "讀不到總開關的備查紀錄",
 };
 
 function actorLabel(actor: string): string {
@@ -106,11 +112,11 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
           </button>
           <button
             type="button"
-            disabled={!available || !engaged || Boolean(kill?.error)}
+            disabled={!available || !engaged}
             onClick={() => open("clear")}
             className="flex h-7 items-center rounded border border-border/80 bg-secondary/60 px-3 text-xs font-semibold text-foreground hover:bg-secondary cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Unlock className="mr-1 size-3.5" /> 解除
+            <Unlock className="mr-1 size-3.5" /> {word}
           </button>
         </div>
       </div>
@@ -122,13 +128,15 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
         </p>
       ) : kill?.error ? (
         <p className="text-amber-400">
-          紀錄檔有問題，視同已觸發：{kill.error}。所有 run 會停下、新 run 無法啟動。紀錄檔不見或變空時可以再按 Kill 重寫觸發紀錄；內容損毀時不能寫入，但已視同觸發。
-          要檢查的是 outputs/controls/kill-switch.jsonl 與旁邊的 .lock 檔；只有你本人確認後同時刪除這兩個檔，才會回到全新狀態。
+          {ERROR_TEXT[kill.error] ?? kill.error}。系統視同已觸發，禁止啟動新 run。請核對模擬盤的部位和掛單，確認是否已平倉。
+          勿刪檔解鎖。確認安全後按「復原並解除」，系統會先備份異常紀錄。
+          {(kill.error === "kill_switch_file_missing" || kill.error === "kill_switch_file_empty") &&
+            "紀錄檔遺失或變空時，可以再按 Kill 寫入新的觸發紀錄。"}
         </p>
       ) : engaged && last ? (
         <p className="text-muted-foreground">
           {stamp(last.created_at as string)} 由 {actorLabel(last.actor as string)} 觸發：{last.reason as string}。
-          所有模擬 run 已在下一根 K 線前停止，新 run 無法啟動；本機模擬不平倉，部位留在該 run 的帳本。
+          已禁止啟動新 run。運行中的本機模擬會在下一根 K 線前停止，原持倉保留。
         </p>
       ) : (
         <p className="text-muted-foreground">
@@ -156,11 +164,13 @@ export function KillSwitchPanel({ compact = false }: { compact?: boolean }) {
       <Dialog open={dialog !== null} onOpenChange={(value) => { if (!value && !busy) setDialog(null); }}>
         <DialogContent className="max-w-md font-mono" onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader>
-            <DialogTitle>{dialog === "engage" ? "觸發 Kill-Switch" : "解除 Kill-Switch"}</DialogTitle>
+            <DialogTitle>{dialog === "engage" ? "觸發 Kill-Switch" : word + " Kill-Switch"}</DialogTitle>
             <DialogDescription>
               {dialog === "engage"
                 ? "所有本機模擬 run 會在下一根 K 線前停止，帳本鎖存 manual_kill，新 run 無法啟動。本機模擬不會平倉。"
-                : "解除後可以再啟動新的 run。已被停止的 run 不會恢復，它們的帳本仍鎖存。"}
+                : kill?.error
+                  ? "先確認所有程序已停止，並核對部位和掛單。系統會備份原檔、重建停機紀錄再解除。其他風控鎖仍保留。"
+                  : "解除後可以再啟動新的 run。已被停止的 run 不會恢復，它們的帳本仍鎖存。"}
             </DialogDescription>
           </DialogHeader>
           <label className="space-y-1 text-t2">

@@ -37,6 +37,7 @@ export const RECOVER_HINT = "上次模擬沒有確認收尾。系統會先確認
 /** 由 Bot 狀態與服務能力決定可用的控制動作；demo/live 一律停用。 */
 export function useBotControls() {
   const service = useCatStore((s) => s.service);
+  const kill = useCatStore((s) => s.killSwitch);
   const mode = useCatStore((s) => s.mode);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +56,7 @@ export function useBotControls() {
 
   return {
     busy, error,
-    canStart: mode === "local" && !!service?.capabilities.start,
+    canStart: mode === "local" && kill?.engaged === false && !!service?.capabilities.start,
     canStop: mode === "local" && !!service?.capabilities.stop,
     start: (bot: BotViewDTO) => run(`start:${bot.bot_id}`, () => stateAdapter.startBot(bot.bot_id)),
     stop: (bot: BotViewDTO) => bot.current_run_id

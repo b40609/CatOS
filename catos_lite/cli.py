@@ -31,7 +31,7 @@ def main(argv=None) -> int:
         p.add_argument("--work-dir", default="outputs/catos-lite-paper")
         p.add_argument("--capital", default="10000")
         p.add_argument("--sleeve", default="all", choices=("all", "directional", "carry"))
-        p.add_argument("--kill-switch", default="outputs/controls/kill-switch.jsonl")
+        p.add_argument("--kill-switch")
 
     ps = sub.add_parser("status", help="Show latest CatOS Lite paper state")
     ps.add_argument("--work-dir", default="outputs/catos-lite-paper")
@@ -83,7 +83,7 @@ def main(argv=None) -> int:
             initial_cash_usdt=Decimal(args.capital),
             sleeve=args.sleeve,
             dry_run=(args.cmd == "plan"),
-            kill_switch_path=ks if (ks and ks.is_file()) else None,
+            kill_switch_path=ks,
         )
         print(digest)
         return 2 if any(o.halted for o in outcomes.values()) else 0

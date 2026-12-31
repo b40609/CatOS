@@ -6,38 +6,28 @@ processes, so the switch is one append-only, hash-chained JSON Lines file that
 each of them reads; it is not a ledger. Each Bot's ledger keeps its own latch
 (``manual_kill``) and audit row, and stays the source of truth for that Bot.
 
-- engage: anyone (UI, CLI, an agent); it is the safe direction.
-- clear: the user only, with a reason and the typed word 解除 (UI or an
-  interactive terminal). Agents must not clear it (AGENTS.md 紅線). This is a
-  procedural guard, not a security boundary.
+- Operator actions require consent (AGENTS.md). Clear requires a reason and
+  a typed confirmation in the UI or an interactive terminal.
 - While engaged no new run starts. A running run checks before every bar and
   stops on any engage written after it started, even if it was cleared since.
 - Any doubt about the file (unreadable, edited, truncated, emptied, or deleted
   after it was first used) reads as engaged. A fresh install is the only state
-  without records: neither the record file nor its ``.lock`` sidecar exists, so
-  resetting the switch means the user deliberately deletes both files. Only an
-  engage creates the sidecar; a clear never does.
+  without records, a lock, or a stop marker. Never delete them to recover.
 - Engaging works on a missing or emptied record file too: it starts a new
   chain with the engage record. A running run (``Watch``) tracks the highest
   record count, full-line SHA-256 prefix and chain-head hash it has observed,
   and latches halted if the count ever drops (trailing whole lines deleted) or
   any previously seen prefix record changes (a new chain), so delete-engage-clear
   or truncating back to an earlier clear record still stops it.
-  A file with damaged content cannot be appended to (that would hide the
-  evidence); it already reads as engaged and stops every run.
-- Known limitations (2026-12-10 CatOS-C2 decision (b)+(c)):
-  1. There is no external anchor across process restarts: a fresh ``read_records`` /
-     ``status`` / ``Watch`` after all processes restart has no memory of whole
-     trailing lines deleted while offline if the remaining prefix still ends on a
-     valid ``clear`` record.
-  2. Within a single ``Watch.check()`` interval, an ``engage`` appended and
-     immediately deleted whole-line before the next ``check()`` leaves the file
-     byte-identical to the last observed ``clear`` chain head (or, on a fresh
-     install with no prior records, removing both the newly created JSONL and
-     ``.lock`` sidecar leaves both absent) and cannot be detected in-memory.
-  Like strategy approvals, this file is a local procedural guard rather than a
-  hostile-tamper security boundary; an external anchor will be evaluated before
-  live trading.
+- An interrupted write blocks new runs. A human can archive both originals
+  and start a new chain with a stop followed by an explicitly confirmed clear.
+- On write failure a zero-length .stop file signals all readers. If even
+  this fails, only this process can guarantee a stop; report that explicitly.
+- Before appending an engage, persist its record_id after the lock byte in
+  the existing sidecar. This detects loss of whole trailing records even
+  after restart. Legacy one-byte locks gain this check on the next engage.
+  Restoring or deleting BOTH files together can still roll back history.
+  This is a procedural guard, not a hostile-tamper security boundary.
 
 ``CATOS_KILL_SWITCH`` overrides the path for isolated tests and self-tests.
 """
@@ -48,6 +38,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,6 +51,8 @@ SCHEMA = "catos.kill-switch"
 SCHEMA_VERSION = 1
 GENESIS = "0" * 64
 CONFIRM_WORD = "解除"
+RECOVERY_WORD = "復原並解除"
+_LOCAL_STOPS = set()
 # "demo-bot": the OKX Demo Bot engages on a Hard loss (INVARIANTS: Hard starts the Kill-Switch). Only http/cli clear.
 # "catos-portfolio" (2026-12-07 Phase B): the four-strategy portfolio engine engages on its hard daily-loss line;
 # it may only engage, never clear (CLEAR_ACTORS unchanged).
@@ -121,7 +114,7 @@ def _strict_json(line):
     try:
         return json.loads(line.decode("utf-8"), object_pairs_hook=pairs, parse_constant=reject,
                           parse_float=reject)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         raise KillSwitchError("kill_switch_invalid_json") from None
 
 
@@ -133,7 +126,7 @@ def _check(record, prev, engaged):
     if record["prev_sha256"] != prev or type(record["record_id"]) is not str \
             or _RECORD_ID.fullmatch(record["record_id"]) is None or record["record_id"] != _record_id(record):
         raise KillSwitchError("kill_switch_chain_broken")
-    if record["action"] not in ("engage", "clear") or record["actor"] not in ACTORS:
+    if record["action"] not in ("engage", "clear") or type(record["actor"]) is not str or record["actor"] not in ACTORS:
         raise KillSwitchError("kill_switch_action_invalid")
     if not valid_reason(record["reason"]):
         raise KillSwitchError("kill_switch_reason_invalid")
@@ -155,37 +148,66 @@ def lock_path(path):
     return Path(str(path) + ".lock")
 
 
-def read_records(path=None, *, for_engage=False):
-    """Every record in order; any doubt about the file raises (fail closed).
+def _check_last_engage(path, records):
+    # Byte 0 is locked on Windows. Read only the last fixed-width id, even under the writer lock.
+    try:
+        with lock_path(path).open("rb", buffering=0) as stream:
+            size = stream.seek(0, os.SEEK_END)
+            if size == 1:  # legacy lock
+                return
+            if size < 33 or (size - 1) % 32:
+                raise KillSwitchError("kill_switch_anchor_invalid")
+            stream.seek(size - 32)
+            expected = stream.read(32)
+    except OSError:
+        raise KillSwitchError("kill_switch_anchor_unavailable") from None
+    last_engage = records[-1] if records[-1]["action"] == "engage" else records[-2]
+    if expected != last_engage["record_id"].encode("ascii"):
+        raise KillSwitchError("kill_switch_last_engage_mismatch")
 
-    A missing record file is a fresh install only when its ``.lock`` sidecar is
-    missing too. Every write appends a whole line, so an existing empty file is
-    never legitimate. ``for_engage`` (the engage writer, under the lock) reads a
-    missing or empty file as no records, so the safe direction is never blocked.
-    """
+
+def _stop_path(path):
+    return Path(str(path) + ".stop")
+
+
+def _present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def read_records(path=None, *, for_engage=False):
+    """One gate for the UI, new runs, existing watchers and background writers."""
     path = kill_switch_path() if path is None else Path(path)
+    if path.absolute() in _LOCAL_STOPS:
+        raise KillSwitchError("kill_switch_stop_not_persisted")
+    try:
+        if _present(_stop_path(path)):
+            raise KillSwitchError("kill_switch_write_failed")
+        if lock_path(path).is_symlink():
+            raise KillSwitchError("kill_switch_anchor_invalid")
+        return _read_log(path, for_engage)
+    except (OSError, RecursionError, UnicodeError, ValueError):
+        raise KillSwitchError("kill_switch_file_unavailable") from None
+
+
+def _read_log(path, for_engage):
     if path.is_symlink():
         raise KillSwitchError("kill_switch_file_symlink_rejected")
     try:
         with path.open("rb") as stream:
             raw = stream.read(MAX_FILE_BYTES + 1)
     except FileNotFoundError:
-        if for_engage:
-            return []
-        try:
-            used = lock_path(path).exists()
-        except OSError:
-            used = True
-        if used:
+        if for_engage and lock_path(path).stat().st_size == 1:
+            return []  # initial write, under the writer lock
+        if _present(lock_path(path)):
             raise KillSwitchError("kill_switch_file_missing") from None
         return []
-    except OSError:
-        raise KillSwitchError("kill_switch_file_unavailable") from None
     if len(raw) > MAX_FILE_BYTES:
         raise KillSwitchError("kill_switch_file_too_large")
     if not raw:
-        if for_engage:
-            return []
         raise KillSwitchError("kill_switch_file_empty")
     if not raw.endswith(b"\n"):
         raise KillSwitchError("kill_switch_file_truncated")
@@ -200,6 +222,7 @@ def read_records(path=None, *, for_engage=False):
             raise KillSwitchError("kill_switch_record_limit")
         engaged = record["action"] == "engage"
         prev = _sha256(line + b"\n")
+    _check_last_engage(path, records)
     return records
 
 
@@ -225,19 +248,18 @@ class _FileLock:
     """Exclusive sidecar lock so the 8770 app and a CLI never append at once."""
 
     def __init__(self, path):
+        self.log = path
         self.path = lock_path(path)
         self.stream = None
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_symlink():
+            raise KillSwitchError("kill_switch_anchor_invalid")
         stream = self.path.open("a+b")
         deadline = time.monotonic() + 5
         while True:
             try:
-                stream.seek(0, 2)
-                if stream.tell() == 0:
-                    stream.write(b"0")
-                    stream.flush()
                 stream.seek(0)
                 if os.name == "nt":
                     import msvcrt
@@ -251,6 +273,14 @@ class _FileLock:
                     stream.close()
                     raise KillSwitchError("kill_switch_file_busy") from None
                 time.sleep(0.05)
+        try:
+            # Never turn a missing anchor beside an existing log into a valid legacy lock.
+            if stream.seek(0, os.SEEK_END) == 0 and not _present(self.log):
+                stream.write(b"0")
+                stream.flush()
+        except OSError:
+            stream.close()
+            raise
         self.stream = stream
         return self
 
@@ -266,13 +296,18 @@ class _FileLock:
             self.stream.close()
 
 
-def _append(path, action, actor, reason, request_id, records):
+def _append(path, action, actor, reason, request_id, records, lock):
     prev = _sha256(path.read_bytes().split(b"\n")[-2] + b"\n") if records else GENESIS
     record = {"schema": SCHEMA, "schema_version": SCHEMA_VERSION, "prev_sha256": prev, "action": action,
               "actor": actor, "reason": reason, "request_id": request_id,
               "created_at": datetime.now(UTC).isoformat()}
     record["record_id"] = _record_id(record)
     _check(record, prev, bool(records) and records[-1]["action"] == "engage")
+    if action == "engage":
+        # Fail closed even if the process stops between these two writes.
+        lock.stream.write(record["record_id"].encode("ascii"))
+        lock.stream.flush()
+        os.fsync(lock.stream.fileno())
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as stream:
         stream.write(canonical(record).encode("utf-8") + b"\n")
@@ -303,42 +338,92 @@ def _replayed(records, request_id, action):
     return None
 
 
+def _archive(path, lock):
+    """Under the writer lock. Never expose the old clear while resetting the anchor."""
+    if path.is_symlink():
+        raise KillSwitchError("kill_switch_file_symlink_rejected")
+    saved = Path(tempfile.mkdtemp(dir=path.parent, prefix=path.name + ".recovery-"))
+    lock.stream.seek(0)
+    with (saved / lock.path.name).open("xb") as backup:
+        backup.write(lock.stream.read())
+        backup.flush()
+        os.fsync(backup.fileno())
+    # From here until the new engage, the missing log + existing lock mean stop.
+    for original in (path, _stop_path(path)):
+        if _present(original):
+            original.rename(saved / original.name)
+    lock.stream.truncate(1)
+    _LOCAL_STOPS.discard(path.absolute())
+
+
+def _stop_after_failure(path):
+    # No space for another record, or the lock is held. This marker needs no
+    # payload, no writer lock, and remains until an explicit recovery.
+    try:
+        with _stop_path(path).open("xb"):
+            pass
+    except FileExistsError:
+        pass
+    except OSError:
+        _LOCAL_STOPS.add(path.absolute())
+        raise KillSwitchError("kill_switch_stop_not_persisted") from None
+    raise KillSwitchError("kill_switch_write_failed") from None
+
+
 def engage(*, reason, actor, request_id=None, path=None):
-    """Returns (record, appended). Already engaged: the active record, nothing appended."""
+    """Returns (record, appended). A retry never clears a damaged switch."""
     _validate_command(actor, reason, request_id)
     path = kill_switch_path() if path is None else Path(path)
-    with _FileLock(path):
-        records = read_records(path, for_engage=True)
-        replay = _replayed(records, request_id, "engage")
-        if replay is not None:
-            return replay, False
-        if records and records[-1]["action"] == "engage":
-            return records[-1], False
-        return _append(path, "engage", actor, reason, request_id, records), True
+    try:
+        with _FileLock(path) as lock:
+            try:
+                records = read_records(path, for_engage=True)
+            except KillSwitchError:
+                _archive(path, lock)
+                records = []
+            replay = _replayed(records, request_id, "engage")
+            if replay is not None:
+                return replay, False
+            if records and records[-1]["action"] == "engage":
+                return records[-1], False
+            return _append(path, "engage", actor, reason, request_id, records, lock), True
+    except (KillSwitchError, OSError) as error:
+        if str(error) == "request_id_conflict":
+            raise
+        _stop_after_failure(path)
 
 
 def clear(*, reason, actor, confirm, request_id=None, path=None, runs_active=lambda: False):
-    """User-only. ``runs_active`` is the caller's check that no run of its own is still going."""
+    """An ordinary clear can never implicitly authorize an archive or repair."""
     _validate_command(actor, reason, request_id)
     if actor not in CLEAR_ACTORS:
         raise KillSwitchError("kill_switch_actor_invalid")
-    if confirm != CONFIRM_WORD:
+    if confirm not in (CONFIRM_WORD, RECOVERY_WORD):
         raise KillSwitchError("kill_switch_confirmation_required")
     path = kill_switch_path() if path is None else Path(path)
-    # Read before locking: on a fresh install a clear must not create the .lock
-    # sidecar (that would turn the next read into kill_switch_file_missing).
-    if not read_records(path):
+    if path.absolute() not in _LOCAL_STOPS and not any(map(_present, (path, lock_path(path), _stop_path(path)))):
         raise KillSwitchError("kill_switch_not_engaged")
-    with _FileLock(path):
-        records = read_records(path)
-        replay = _replayed(records, request_id, "clear")
-        if replay is not None:
-            return replay
+    with _FileLock(path) as lock:
+        try:
+            records = read_records(path)
+        except KillSwitchError:
+            if confirm != RECOVERY_WORD:
+                raise
+            if runs_active():
+                raise KillSwitchError("simulation_run_active") from None
+            _archive(path, lock)
+            records = [_append(path, "engage", actor, "異常紀錄已備份，復原前維持停止", None, [], lock)]
+        else:
+            replay = _replayed(records, request_id, "clear")
+            if replay is not None:
+                return replay
+            if confirm != CONFIRM_WORD:
+                raise KillSwitchError("kill_switch_confirmation_required")
         if not records or records[-1]["action"] != "engage":
             raise KillSwitchError("kill_switch_not_engaged")
         if runs_active():
             raise KillSwitchError("simulation_run_active")
-        return _append(path, "clear", actor, reason, request_id, records)
+        return _append(path, "clear", actor, reason, request_id, records, lock)
 
 
 def require_clear(path=None):
@@ -365,12 +450,8 @@ class Watch:
     detection; a run started on a fresh install still sees an
     engaged-then-deleted file because the ``.lock`` sidecar stays).
 
-    Known limitations (procedural guard, external anchor deferred to pre-live):
-    no external memory across process restarts, and an engage written and
-    deleted whole-line within a single ``check()`` interval before being
-    observed leaves the file identical to the prior clear state (including a
-    fresh install where both newly created JSONL and ``.lock`` sidecar are
-    removed before the next ``check()``).
+    A paired rollback of both files before any Watch observes the newer
+    chain is indistinguishable from an unchanged switch.
     """
 
     def __init__(self, path=None):
@@ -437,7 +518,7 @@ def terminal_confirm(text, word):
 
 def cli_main(argv=None):
     parser = argparse.ArgumentParser(prog="python -m catos.cli kill",
-                                     description="Kill-Switch 總開關（觸發任何人都可以；解除只限使用者在終端機執行）")
+                                     description="Kill-Switch 總開關（使用者可在風控中心或互動式終端機解除）")
     commands = parser.add_subparsers(dest="command", required=True)
     engage_cmd = commands.add_parser("engage", help="觸發：停止所有 local-sim run，禁止啟動新 run")
     engage_cmd.add_argument("--reason", required=True)
@@ -450,8 +531,9 @@ def cli_main(argv=None):
             record, appended = engage(reason=args.reason, actor="cli")
             print(("已觸發" if appended else "原本就在觸發中") + f"：{record['record_id']}（{kill_switch_path()}）")
         elif args.command == "clear":
+            expected = RECOVERY_WORD if status()["error"] else CONFIRM_WORD
             word = terminal_confirm(
-                "解除後可以再啟動新的 local-sim run；已被 Kill 停下的 run 不會恢復，帳本仍鎖存。", CONFIRM_WORD)
+                "異常時先備份舊紀錄。解除後可以再啟動新的 local-sim run；已被 Kill 停下的 run 不會恢復，帳本仍鎖存。", expected)
             record = clear(reason=args.reason, actor="cli", confirm=word)
             print(f"已解除：{record['record_id']}")
         else:

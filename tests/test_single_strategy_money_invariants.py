@@ -8,8 +8,7 @@
 2026-12-09 稽核找到 2 個反例（報告：狀態 repo 的 CatOS/reports/2026-12-09-全專案唯讀稽核與1218後提案.md），
 2026-12-10 依使用者定案修復：
   CatOS-C1-reversal-initial-margin  已採修法 (b) reversal_close_only 修復並轉為正式性質測試
-  CatOS-C2-kill-switch-tail         已採修法 (b)+(c) 強化 Watch 執行中尾端整行刪除與前綴改寫偵測；
-                                    靜態無 Watch 單次讀檔無外部錨點列為已知限制（保留 expectedFailure）
+  CatOS-C2-kill-switch-tail         Watch 驗證已見前綴，.lock 另存最近的觸發識別碼供重啟核對。
 """
 
 from __future__ import annotations
@@ -340,14 +339,14 @@ class KillSwitchFile(unittest.TestCase):
                 lines = self.path.read_bytes().split(b"\n")[:-1]
                 keep_pairs = rng.randrange(1, rounds)
                 self.path.write_bytes(b"\n".join(lines[:keep_pairs * 2]) + b"\n")
-                self.assertFalse(kill_switch.status(self.path)["engaged"])
+                self.assertTrue(self._reads_engaged())
                 self.assertEqual(watch.check(), "kill-switch-unreadable")
-                self.assertEqual(watch.error, "kill_switch_records_truncated")
+                self.assertEqual(watch.error, "kill_switch_last_engage_mismatch")
                 self.path.write_bytes(original)  # 還原檔案仍維持鎖存停機
                 self.assertEqual(watch.check(), "kill-switch-unreadable")
                 truncated_cases += 1
             elif mode == 1:
-                # 啟動後發生「先正常觸發／解除／再觸發」，隨即尾端最後一行觸發被整行刪掉（靜態讀成 clear）
+                # 啟動後發生「先正常觸發／解除／再觸發」，隨即尾端最後一行觸發被整行刪掉（再模擬兩檔一起回退）
                 pre_rounds = rng.randrange(0, 3)
                 for idx in range(pre_rounds):
                     kill_switch.engage(reason=f"p-{idx}", actor="cli", path=self.path)
@@ -356,9 +355,12 @@ class KillSwitchFile(unittest.TestCase):
                 watch = kill_switch.Watch(self.path)
                 first_eng, _ = kill_switch.engage(reason="run-e1", actor="http", path=self.path)
                 kill_switch.clear(reason="run-c1", actor="cli", confirm="解除", path=self.path)
+                prior_lock = kill_switch.lock_path(self.path).read_bytes()
                 kill_switch.engage(reason="run-e2", actor="demo-bot", path=self.path)
                 lines = self.path.read_bytes().split(b"\n")[:-1]
-                self.path.write_bytes(b"\n".join(lines[:-1]) + b"\n")  # 刪掉尾端 run-e2，靜態 status 為未觸發
+                self.path.write_bytes(b"\n".join(lines[:-1]) + b"\n")
+                self.assertTrue(self._reads_engaged())
+                kill_switch.lock_path(self.path).write_bytes(prior_lock)
                 self.assertFalse(kill_switch.status(self.path)["engaged"])
                 fired = watch.check()
                 self.assertEqual(fired, "kill-switch-" + first_eng["record_id"])
@@ -389,16 +391,17 @@ class KillSwitchFile(unittest.TestCase):
                 prefix_rewritten += 1
         self.assertEqual((truncated_cases, post_start_tail_drop, prefix_rewritten), (20, 20, 20))
 
-    # CatOS-C2-kill-switch-tail：2026-12-10 定案採修法 (b)+(c)——執行中已由 Watch 追蹤最大筆數與前綴指紋擋下（見上支測試）；
-    # 靜態無 Watch 單次讀檔無外部錨點（重啟後無外部記憶）列為已知限制，定位為程序防呆，外部錨點待實盤前評估。
-    @unittest.expectedFailure
     def test_dropping_whole_trailing_records_cannot_turn_an_engaged_switch_clear(self):
         kill_switch.engage(reason="first", actor="cli", path=self.path)
         kill_switch.clear(reason="resume", actor="cli", confirm="解除", path=self.path)
         kill_switch.engage(reason="second", actor="cli", path=self.path)
         lines = self.path.read_bytes().split(b"\n")[:-1]
         self.path.write_bytes(b"\n".join(lines[:-1]) + b"\n")
-        self.assertTrue(kill_switch.status(self.path)["engaged"])
+        self.assertTrue(self._reads_engaged())
+        with self.assertRaisesRegex(kill_switch.KillSwitchError, "kill_switch_last_engage_mismatch"):
+            kill_switch.Watch(self.path)
+        with self.assertRaises(kill_switch.KillSwitchError):
+            kill_switch.clear(reason="blocked", actor="cli", confirm="解除", path=self.path)
 
 
 class DisasterStopPrice(unittest.TestCase):
