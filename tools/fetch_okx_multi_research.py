@@ -176,8 +176,19 @@ def _valid_rate(text: str, name: str) -> str:
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    with tmp.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    # A Windows reader can briefly deny replacement. Keep the previous file intact.
+    for attempt in range(4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(0.02 * 2**attempt)
 
 
 def _atomic_write_json(path: Path, data: object) -> None:
@@ -198,17 +209,28 @@ def fetch_candles_resumable(
     start_ms: int,
     end_ms: int,
     staging_path: Path | None,
+    *,
+    checkpoint_pages: int = 25,
 ) -> tuple[list[tuple[int, str, str, str, str]], bool]:
     rows: dict[int, tuple[int, str, str, str, str]] = {}
     cursor = end_ms
     exhausted = False
-    if staging_path and staging_path.exists():
-        staged = json.loads(staging_path.read_text(encoding="utf-8"))
-        if staged.get("inst_id") == inst_id and staged.get("bar") == bar and staged.get("end_ms") == end_ms:
-            for item in staged.get("rows", []):
-                rows[int(item[0])] = (int(item[0]), item[1], item[2], item[3], item[4])
-            cursor = int(staged["cursor"])
-            exhausted = bool(staged.get("exhausted", False))
+    window = {"inst_id": inst_id, "bar": bar, "start_ms": start_ms, "end_ms": end_ms}
+    if staging_path and staging_path.is_file():
+        try:
+            staged = json.loads(staging_path.read_text(encoding="utf-8"))
+            digest = staged.pop("sha256")
+            if (all(staged[k] == v for k, v in window.items())
+                    and digest == sha256_bytes(json.dumps(staged, sort_keys=True).encode())):
+                saved = int(staged["cursor"])
+                # The checksum can be correct even if an earlier API page omitted a candle.
+                expected = range(max(start_ms, saved), end_ms, BAR_MS[bar])
+                if [row[0] for row in staged["rows"]] == list(expected):
+                    rows = {ms: (ms, o, h, low, c) for ms, o, h, low, c in staged["rows"]}
+                    cursor = saved
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            # A damaged or obsolete checkpoint is never a completed archive.
+            rows, cursor = {}, end_ms
 
     pages_since_save = 0
     while cursor > start_ms and not exhausted:
@@ -236,22 +258,12 @@ def fetch_candles_resumable(
             rows[ms] = (ms, o, h, low, c)
         cursor = times[-1]
         pages_since_save += 1
-        if staging_path and pages_since_save >= 25:
-            _atomic_write_json(
-                staging_path,
-                {
-                    "inst_id": inst_id,
-                    "bar": bar,
-                    "end_ms": end_ms,
-                    "cursor": cursor,
-                    "exhausted": exhausted,
-                    "rows": [list(rows[m]) for m in sorted(rows)],
-                },
-            )
+        if staging_path and (pages_since_save >= checkpoint_pages or cursor <= start_ms):
+            staged = {**window, "cursor": cursor, "rows": [rows[m] for m in sorted(rows)]}
+            staged["sha256"] = sha256_bytes(json.dumps(staged, sort_keys=True).encode())
+            _atomic_write_text(staging_path, json.dumps(staged))
             pages_since_save = 0
 
-    if staging_path and staging_path.exists():
-        staging_path.unlink(missing_ok=True)
     return [rows[m] for m in sorted(rows)], exhausted
 
 
@@ -355,14 +367,21 @@ def verify_existing_dir(inst_dir: Path, expected_end_ms: int) -> bool:
         return False
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("end_ms") != expected_end_ms:
+        if (manifest.get("end_ms") != expected_end_ms or manifest.get("inst_id") != inst_dir.name
+                or manifest.get("bar") not in BAR_MS):
             return False
-        for rel, expected_hash in manifest.get("files", {}).items():
+        files = manifest.get("files")
+        required = {f"candles_{manifest['bar'].lower()}.csv"}
+        if inst_dir.name.endswith("-SWAP"):
+            required.add("funding_full.csv")
+        if not isinstance(files, dict) or not (required <= files.keys() <= required | {"instrument.json"}):
+            return False
+        for rel, expected_hash in files.items():
             fpath = inst_dir / rel
             if not fpath.is_file() or sha256_file(fpath) != expected_hash:
                 return False
         return True
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
@@ -403,6 +422,7 @@ def fetch_one_instrument(
     end_ms: int,
     out_dir: Path,
     resume: bool,
+    checkpoint_pages: int = 25,
 ) -> dict:
     inst_dir = out_dir / inst_id
     if resume and verify_existing_dir(inst_dir, end_ms):
@@ -419,7 +439,9 @@ def fetch_one_instrument(
         effective_start = ((effective_start // timeframe_ms) + 1) * timeframe_ms
 
     staging_path = out_dir / ".staging" / f"{inst_id}-{bar}.json"
-    candles, exhausted = fetch_candles_resumable(client, inst_id, bar, effective_start, end_ms, staging_path)
+    candles, exhausted = fetch_candles_resumable(
+        client, inst_id, bar, effective_start, end_ms, staging_path, checkpoint_pages=checkpoint_pages,
+    )
     if not candles:
         raise FetchError(f"no_candles_fetched for {inst_id}")
     candle_times = [c[0] for c in candles]
@@ -479,6 +501,8 @@ def fetch_one_instrument(
         "files": files,
     }
     _atomic_write_json(inst_dir / "manifest.json", manifest)
+    # Keep the last candle checkpoint through funding and all final writes.
+    staging_path.unlink(missing_ok=True)
     return {
         "inst_id": inst_id,
         "status": "fetched",

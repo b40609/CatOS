@@ -20,7 +20,7 @@ function Viewer() {
   async function start(id: string) {
     if (!confirm("準備核心日線策略？將下載並驗證 390 天 OKX 公開行情（10 個永續與 3 個現貨的 4 小時 K 線、永續資金費）。完成後還要確認才會送出模擬委託。")) return;
     setBusy(true);
-    setProgress("正在準備歷史行情，首次下載需數分鐘…");
+    setProgress("正在檢查已存行情並下載缺少的資料，首次需幾分鐘。可在 CatOS 黑色視窗查看 13 個商品的進度。");
     setError("");
     try {
       const r = await fetch("/api/portfolio/prepare", {
@@ -35,7 +35,7 @@ function Viewer() {
       setProgress("核對帳戶並執行首次調倉…");
       await refresh("instances/" + id + "/start", JSON.stringify({alloc_pct:"10", multiplier:"1"}));
     } catch {
-      setError("準備行情失敗，未啟動。");
+      setError("準備行情失敗，未啟動。請確認 CatOS 黑色視窗仍開著，再按「啟動機器人」重試。");
     } finally {
       setProgress("");
       setBusy(false);

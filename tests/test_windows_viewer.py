@@ -1,4 +1,5 @@
 """Exercise the real Windows routes and scheduler against an empty fake exchange."""
+import io
 import json
 import os
 import subprocess
@@ -45,6 +46,43 @@ class TrialFixture(TestCase):
 
 
 class TrialTests(TrialFixture):
+    def test_prepare_failure_reports_only_safe_reason(self):
+        self.connect()
+        from tools.fetch_okx_multi_research import FetchError
+        for error, reason in [
+            (FetchError("retries_exhausted: network: PRIVATE_MARKER"), "網路"),
+            (FetchError("retries_exhausted: http_429"), "限流"),
+            (PermissionError("PRIVATE_MARKER"), "檔案"),
+            (OSError(28, "PRIVATE_MARKER"), "空間"),
+            (ValueError("Incomplete market history"), "不完整"),
+        ]:
+            with self.subTest(reason=reason), mock.patch.object(launch, "prepare", side_effect=error), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as output:
+                response = self.client.post(launch.BASE + "/prepare")
+                self.assertEqual(response.status_code, 409)
+                self.assertIn(reason, output.getvalue())
+                self.assertIn("未啟動", response.json()["detail"])
+                self.assertNotIn("PRIVATE_MARKER", output.getvalue() + response.text)
+        self.assertFalse(any(r["method"] == "POST" for r in self.sender.requests))
+
+    def test_prepare_while_download_in_progress(self):
+        self.connect()
+        with self.runtime.exec_section("prepare", wait=0):
+            response = self.client.post(launch.BASE + "/prepare")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("下載", response.json()["detail"])
+        self.assertNotIn("調倉", response.json()["detail"])
+        self.assertFalse(self.client.get("/viewer").json()["active"])
+
+    def test_interruption_explains_retry_without_starting(self):
+        self.connect()
+        with mock.patch.object(launch, "prepare", side_effect=OSError("interrupted")):
+            response = self.client.post(launch.BASE + "/prepare")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("再按「啟動機器人」", response.json()["detail"])
+        self.assertFalse(self.client.get("/viewer").json()["active"])
+        self.assertFalse(any(r["method"] == "POST" for r in self.sender.requests))
+
     def test_view_start_and_stop(self):
         c = self.client
         self.assertEqual(c.post(self.stop, json={"mode": "keep"}).status_code, 404)
