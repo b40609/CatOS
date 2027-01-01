@@ -198,17 +198,24 @@ def fetch_candles_resumable(
     start_ms: int,
     end_ms: int,
     staging_path: Path | None,
+    *,
+    checkpoint_pages: int = 25,
 ) -> tuple[list[tuple[int, str, str, str, str]], bool]:
     rows: dict[int, tuple[int, str, str, str, str]] = {}
     cursor = end_ms
     exhausted = False
-    if staging_path and staging_path.exists():
-        staged = json.loads(staging_path.read_text(encoding="utf-8"))
-        if staged.get("inst_id") == inst_id and staged.get("bar") == bar and staged.get("end_ms") == end_ms:
-            for item in staged.get("rows", []):
-                rows[int(item[0])] = (int(item[0]), item[1], item[2], item[3], item[4])
-            cursor = int(staged["cursor"])
-            exhausted = bool(staged.get("exhausted", False))
+    window = {"inst_id": inst_id, "bar": bar, "start_ms": start_ms, "end_ms": end_ms}
+    if staging_path and staging_path.is_file():
+        try:
+            staged = json.loads(staging_path.read_text(encoding="utf-8"))
+            digest = staged.pop("sha256")
+            if (all(staged[k] == v for k, v in window.items())
+                    and digest == sha256_bytes(json.dumps(staged, sort_keys=True).encode())):
+                rows = {ms: (ms, o, h, low, c) for ms, o, h, low, c in staged["rows"]}
+                cursor = int(staged["cursor"])
+        except (ValueError, TypeError, KeyError, AttributeError):
+            # A damaged or obsolete checkpoint is never a completed archive.
+            rows, cursor = {}, end_ms
 
     pages_since_save = 0
     while cursor > start_ms and not exhausted:
@@ -236,22 +243,12 @@ def fetch_candles_resumable(
             rows[ms] = (ms, o, h, low, c)
         cursor = times[-1]
         pages_since_save += 1
-        if staging_path and pages_since_save >= 25:
-            _atomic_write_json(
-                staging_path,
-                {
-                    "inst_id": inst_id,
-                    "bar": bar,
-                    "end_ms": end_ms,
-                    "cursor": cursor,
-                    "exhausted": exhausted,
-                    "rows": [list(rows[m]) for m in sorted(rows)],
-                },
-            )
+        if staging_path and (pages_since_save >= checkpoint_pages or cursor <= start_ms):
+            staged = {**window, "cursor": cursor, "rows": [rows[m] for m in sorted(rows)]}
+            staged["sha256"] = sha256_bytes(json.dumps(staged, sort_keys=True).encode())
+            _atomic_write_text(staging_path, json.dumps(staged))
             pages_since_save = 0
 
-    if staging_path and staging_path.exists():
-        staging_path.unlink(missing_ok=True)
     return [rows[m] for m in sorted(rows)], exhausted
 
 
@@ -403,6 +400,7 @@ def fetch_one_instrument(
     end_ms: int,
     out_dir: Path,
     resume: bool,
+    checkpoint_pages: int = 25,
 ) -> dict:
     inst_dir = out_dir / inst_id
     if resume and verify_existing_dir(inst_dir, end_ms):
@@ -419,7 +417,9 @@ def fetch_one_instrument(
         effective_start = ((effective_start // timeframe_ms) + 1) * timeframe_ms
 
     staging_path = out_dir / ".staging" / f"{inst_id}-{bar}.json"
-    candles, exhausted = fetch_candles_resumable(client, inst_id, bar, effective_start, end_ms, staging_path)
+    candles, exhausted = fetch_candles_resumable(
+        client, inst_id, bar, effective_start, end_ms, staging_path, checkpoint_pages=checkpoint_pages,
+    )
     if not candles:
         raise FetchError(f"no_candles_fetched for {inst_id}")
     candle_times = [c[0] for c in candles]
@@ -479,6 +479,8 @@ def fetch_one_instrument(
         "files": files,
     }
     _atomic_write_json(inst_dir / "manifest.json", manifest)
+    # Keep the last candle checkpoint through funding and all final writes.
+    staging_path.unlink(missing_ok=True)
     return {
         "inst_id": inst_id,
         "status": "fetched",

@@ -49,20 +49,25 @@ def fake_get(url):
 def prepare(runtime, offline):
     root = runtime.work_dir.parent / "history"
     end = int(time.time()) // 86400 * history.DAY_MS
-    store = MarketSeriesStore(root)
-    if store.source == "okx_local_archive" and not _market_activation_error(store):
-        runtime.ctx()["market_store"] = store
-        return
+    symbols = (*ALL_10_SWAPS, *(coin + "-USDT" for coin in CARRY_3_COINS))
+    # BTC alone can supply 390 dates, but a snapshot needs every market.
+    if all((root / symbol / "candles_4h.csv").is_file() for symbol in symbols):
+        store = MarketSeriesStore(root)
+        if store.source == "okx_local_archive" and not _market_activation_error(store):
+            runtime.ctx()["market_store"] = store
+            return
     client = history.PacedClient(opener=fake_get, sleep=lambda _: None) if offline else history.PacedClient(opener=public_get)
     start = end - 390 * history.DAY_MS
     days = list(range(start, end, history.DAY_MS))
-    for symbol in (*ALL_10_SWAPS, *(coin + "-USDT" for coin in CARRY_3_COINS)):
+    for index, symbol in enumerate(symbols, 1):
+        print(f"正在核對或下載行情 {index}/{len(symbols)}  {symbol}", flush=True)
         swap = symbol.endswith("-SWAP")
         # R2 could save a valid manifest for incomplete funding. Only reuse
         # swaps whose funding passes the same check as strategy activation.
         resume = not swap or _funding_ok(_csv_funding_days(root / symbol / "funding_full.csv"), days)
         history.fetch_one_instrument(client, inst_id=symbol, inst_type="SWAP" if swap else "SPOT",
-                                     bar="4H", start_ms=start, end_ms=end, out_dir=root, resume=resume)
+                                     bar="4H", start_ms=start, end_ms=end, out_dir=root, resume=resume,
+                                     checkpoint_pages=1)
     store = MarketSeriesStore(root)
     if _market_activation_error(store):
         raise ValueError("Incomplete market history")

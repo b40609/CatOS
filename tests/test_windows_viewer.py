@@ -45,6 +45,15 @@ class TrialFixture(TestCase):
 
 
 class TrialTests(TrialFixture):
+    def test_interruption_explains_retry_without_starting(self):
+        self.connect()
+        with mock.patch.object(launch, "prepare", side_effect=OSError("interrupted")):
+            response = self.client.post(launch.BASE + "/prepare")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("再按「啟動機器人」", response.json()["detail"])
+        self.assertFalse(self.client.get("/viewer").json()["active"])
+        self.assertFalse(any(r["method"] == "POST" for r in self.sender.requests))
+
     def test_view_start_and_stop(self):
         c = self.client
         self.assertEqual(c.post(self.stop, json={"mode": "keep"}).status_code, 404)

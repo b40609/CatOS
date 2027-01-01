@@ -101,7 +101,7 @@ def create(root, host, offline=False):
             try:
                 prepare(runtime, offline)
             except Exception:
-                raise HTTPException(409, "歷史行情下載或驗證失敗，未啟動。請確認網路後重試。") from None
+                raise HTTPException(409, "行情尚未備妥，機器人未啟動。確認網路後再按「啟動機器人」，將先檢查已存進度並下載缺少的資料。") from None
         return {"ok": True}
 
     @app.middleware("http")

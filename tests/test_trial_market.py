@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, mock
+from urllib.parse import parse_qs, urlsplit
 
 from tools.windows import trial_market as trial
 
@@ -16,6 +17,72 @@ def ms(year, month, day):
 
 
 class TrialMarketTests(TestCase):
+    def test_reopen_partial_archive_resumes_next_page_without_repeating_btc(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        end = ms(2026, 12, 31) // history.DAY_MS * history.DAY_MS
+        self.enterContext(mock.patch.object(trial.time, "time", return_value=end // 1000))
+        original = trial.fake_get
+        pages = []
+
+        def interrupted(url):
+            parts = urlsplit(url)
+            if parts.path == history.CANDLES_PATH:
+                params = parse_qs(parts.query)
+                pages.append((params["instId"][0], int(params["after"][0])))
+                if len(pages) == 24 + 13:
+                    raise history.FetchError("interrupted")
+            return original(url)
+
+        with mock.patch.object(trial, "fake_get", interrupted):
+            with self.assertRaisesRegex(history.FetchError, "interrupted"):
+                trial.prepare(SimpleNamespace(work_dir=root / "work"), offline=True)
+            missing_page = pages[-1]
+            self.assertEqual(missing_page, ("ETH-USDT-SWAP", end - 1200 * history.BAR_MS["4H"]))
+            ctx = {}
+            trial.prepare(SimpleNamespace(work_dir=root / "work", ctx=lambda: ctx), offline=True)
+        self.assertEqual(pages[37], missing_page)
+        self.assertEqual(len(set(pages)), 13 * 24)
+        self.assertEqual(len(pages), 13 * 24 + 1)
+        self.assertIsNone(trial._market_activation_error(ctx["market_store"]))
+
+    def test_interrupted_funding_reuses_completed_candles(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        runtime = SimpleNamespace(work_dir=root / "work", ctx=dict)
+        original = trial.fake_get
+        with mock.patch.object(history, "fetch_funding_full", side_effect=history.FetchError("interrupted")):
+            with self.assertRaisesRegex(history.FetchError, "interrupted"):
+                trial.prepare(runtime, offline=True)
+
+        def retry(url):
+            if urlsplit(url).path == history.CANDLES_PATH:
+                self.fail("already downloaded the first contract's candles")
+            return original(url)
+
+        with mock.patch.object(trial, "fake_get", retry), mock.patch.object(
+            history, "fetch_funding_full", side_effect=history.FetchError("funding retried")
+        ):
+            with self.assertRaisesRegex(history.FetchError, "funding retried"):
+                trial.prepare(runtime, offline=True)
+
+    def test_changed_window_or_damaged_checkpoint_restarts_at_end(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "bars.json"
+        step = history.BAR_MS["4H"]
+        end = ms(2026, 12, 31)
+        client = history.PacedClient(opener=trial.fake_get, sleep=lambda _: None)
+
+        def fetch(start):
+            return history.fetch_candles_resumable(client, "BTC-USDT-SWAP", "4H", start, end, path,
+                                                   checkpoint_pages=1)[0]
+
+        self.assertEqual(len(fetch(end - 100 * step)), 100)
+        self.assertEqual(len(fetch(end - 50 * step)), 50)
+        for damage in ('{"rows":', path.read_text(encoding="utf-8").replace('"cursor": ', '"cursor": 9')):
+            with self.subTest(damage=damage[:20]):
+                path.write_text(damage, encoding="utf-8")
+                before = client.requests
+                self.assertEqual(len(fetch(end - 50 * step)), 50)
+                self.assertEqual(client.requests, before + 1)
+
     def test_monthly_discovery_when_end_day_precedes_start_day(self):
         # OKX omits the first month when counting backwards from an earlier
         # day of the month. Use a leap year and span multiple requests.
