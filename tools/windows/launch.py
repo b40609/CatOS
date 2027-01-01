@@ -1,4 +1,5 @@
 """Local Windows entry point for one OKX Demo strategy."""
+import errno
 import os
 from pathlib import Path
 import socket
@@ -17,6 +18,7 @@ from catos_lite.okx_demo_client import OkxDemoBroker
 from catos_lite.position_view import position_values
 from catos_lite.process_lock import SingleInstanceLock
 from catos_lite.reconciler import is_kill_switch_engaged
+from tools.fetch_okx_multi_research import FetchError
 from tools.windows.trial_market import prepare
 
 BASE = "/api/portfolio"
@@ -24,6 +26,24 @@ APP = Path(__file__).resolve().parent
 
 SID = "core_tsmom_1d"
 BOT = BASE + "/instances/" + SID
+
+
+def _prepare_failure(error):
+    # Never print raw exceptions, URLs, response bodies or local paths.
+    if isinstance(error, PermissionError):
+        return "行情檔案無法寫入，請確認檔案未被占用且有寫入權限"
+    if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        return "磁碟空間不足，請先騰出空間"
+    if isinstance(error, FetchError):
+        reason = str(error).partition(": ")[2]
+        if reason in ("http_429", "okx_rate_limited"):
+            return "公開行情服務限流，請稍候"
+        if reason.startswith("network:"):
+            return "下載中斷，請檢查網路"
+        return "公開行情下載失敗，請稍候"
+    if isinstance(error, ValueError):
+        return "行情資料不完整，請稍候"
+    return "無法準備行情，請檢查網路與磁碟"
 
 
 def offline_sender():
@@ -100,8 +120,10 @@ def create(root, host, offline=False):
                 raise HTTPException(409, "請先停止策略。")
             try:
                 prepare(runtime, offline)
-            except Exception:
-                raise HTTPException(409, "行情尚未備妥，機器人未啟動。確認網路後再按「啟動機器人」，將先檢查已存進度並下載缺少的資料。") from None
+            except Exception as exc:
+                message = f"準備行情失敗，未啟動。{_prepare_failure(exc)}，再按「啟動機器人」重試。"
+                print(message, file=sys.stderr, flush=True)
+                raise HTTPException(409, message) from None
         return {"ok": True}
 
     @app.middleware("http")

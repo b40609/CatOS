@@ -176,8 +176,19 @@ def _valid_rate(text: str, name: str) -> str:
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    with tmp.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    # A Windows reader can briefly deny replacement. Keep the previous file intact.
+    for attempt in range(4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(0.02 * 2**attempt)
 
 
 def _atomic_write_json(path: Path, data: object) -> None:
@@ -211,9 +222,13 @@ def fetch_candles_resumable(
             digest = staged.pop("sha256")
             if (all(staged[k] == v for k, v in window.items())
                     and digest == sha256_bytes(json.dumps(staged, sort_keys=True).encode())):
-                rows = {ms: (ms, o, h, low, c) for ms, o, h, low, c in staged["rows"]}
-                cursor = int(staged["cursor"])
-        except (ValueError, TypeError, KeyError, AttributeError):
+                saved = int(staged["cursor"])
+                # The checksum can be correct even if an earlier API page omitted a candle.
+                expected = range(max(start_ms, saved), end_ms, BAR_MS[bar])
+                if [row[0] for row in staged["rows"]] == list(expected):
+                    rows = {ms: (ms, o, h, low, c) for ms, o, h, low, c in staged["rows"]}
+                    cursor = saved
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
             # A damaged or obsolete checkpoint is never a completed archive.
             rows, cursor = {}, end_ms
 
@@ -352,14 +367,21 @@ def verify_existing_dir(inst_dir: Path, expected_end_ms: int) -> bool:
         return False
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("end_ms") != expected_end_ms:
+        if (manifest.get("end_ms") != expected_end_ms or manifest.get("inst_id") != inst_dir.name
+                or manifest.get("bar") not in BAR_MS):
             return False
-        for rel, expected_hash in manifest.get("files", {}).items():
+        files = manifest.get("files")
+        required = {f"candles_{manifest['bar'].lower()}.csv"}
+        if inst_dir.name.endswith("-SWAP"):
+            required.add("funding_full.csv")
+        if not isinstance(files, dict) or not (required <= files.keys() <= required | {"instrument.json"}):
+            return False
+        for rel, expected_hash in files.items():
             fpath = inst_dir / rel
             if not fpath.is_file() or sha256_file(fpath) != expected_hash:
                 return False
         return True
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 

@@ -41,6 +41,8 @@ class ExecLockBusy(RuntimeError):
 
     def message_zh(self) -> str:
         h = self.holder
+        if h.get("purpose") == "prepare":
+            return "行情仍在下載或核對中，請查看 CatOS 黑色視窗的進度，完成後再試。"
         who = ""
         if h.get("purpose"):
             who = f"（持有者：{h.get('purpose')}"

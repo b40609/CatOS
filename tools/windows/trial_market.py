@@ -1,4 +1,5 @@
 """First use of the existing public 4H archive downloader, with a separate offline transport."""
+import csv
 import json
 import time
 from http.client import HTTPSConnection
@@ -6,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from tools import fetch_okx_multi_research as history
 from catos_lite.ledger import MarketSeriesStore
-from catos_lite.api import _csv_funding_days, _funding_ok, _market_activation_error
+from catos_lite.api import _funding_ok, _market_activation_error
 from catos_lite.strategies import ALL_10_SWAPS, CARRY_3_COINS
 
 
@@ -46,28 +47,47 @@ def fake_get(url):
     return 200, json.dumps({"code": "0", "data": data}).encode()
 
 
+def _complete(directory, days, end):
+    """Check the same files before reuse and after download, before the store parses them."""
+    if not history.verify_existing_dir(directory, end):
+        return False
+    try:
+        with (directory / "candles_4h.csv").open(encoding="utf-8", newline="") as stream:
+            expected = range(days[0], end, history.BAR_MS["4H"])
+            for stamp, row in zip(expected, csv.DictReader(stream), strict=True):
+                if int(row["open_time_ms"]) != stamp:
+                    return False
+                for key in ("open", "high", "low", "close"):
+                    history._valid_price(row[key], key)
+        if directory.name.endswith("-SWAP"):
+            funding_days = set()
+            with (directory / "funding_full.csv").open(encoding="utf-8", newline="") as stream:
+                for row in csv.DictReader(stream):
+                    history._valid_rate(row["funding_rate"], "funding_rate")
+                    funding_days.add(int(row["funding_time_ms"]) // history.DAY_MS * history.DAY_MS)
+            return _funding_ok(funding_days, days)
+        return True
+    except (OSError, csv.Error, KeyError, TypeError, ValueError, history.FetchError):
+        return False
+
+
 def prepare(runtime, offline):
     root = runtime.work_dir.parent / "history"
     end = int(time.time()) // 86400 * history.DAY_MS
     symbols = (*ALL_10_SWAPS, *(coin + "-USDT" for coin in CARRY_3_COINS))
-    # BTC alone can supply 390 dates, but a snapshot needs every market.
-    if all((root / symbol / "candles_4h.csv").is_file() for symbol in symbols):
-        store = MarketSeriesStore(root)
-        if store.source == "okx_local_archive" and not _market_activation_error(store):
-            runtime.ctx()["market_store"] = store
-            return
     client = history.PacedClient(opener=fake_get, sleep=lambda _: None) if offline else history.PacedClient(opener=public_get)
     start = end - 390 * history.DAY_MS
     days = list(range(start, end, history.DAY_MS))
     for index, symbol in enumerate(symbols, 1):
         print(f"正在核對或下載行情 {index}/{len(symbols)}  {symbol}", flush=True)
-        swap = symbol.endswith("-SWAP")
-        # R2 could save a valid manifest for incomplete funding. Only reuse
-        # swaps whose funding passes the same check as strategy activation.
-        resume = not swap or _funding_ok(_csv_funding_days(root / symbol / "funding_full.csv"), days)
-        history.fetch_one_instrument(client, inst_id=symbol, inst_type="SWAP" if swap else "SPOT",
-                                     bar="4H", start_ms=start, end_ms=end, out_dir=root, resume=resume,
+        directory = root / symbol
+        if _complete(directory, days, end):
+            continue
+        history.fetch_one_instrument(client, inst_id=symbol, inst_type="SWAP" if symbol.endswith("-SWAP") else "SPOT",
+                                     bar="4H", start_ms=start, end_ms=end, out_dir=root, resume=False,
                                      checkpoint_pages=1)
+        if not _complete(directory, days, end):
+            raise ValueError("Incomplete market history")
     store = MarketSeriesStore(root)
     if _market_activation_error(store):
         raise ValueError("Incomplete market history")

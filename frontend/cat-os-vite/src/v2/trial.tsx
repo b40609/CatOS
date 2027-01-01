@@ -35,7 +35,7 @@ function Viewer() {
       setProgress("核對帳戶並執行首次調倉…");
       await refresh("instances/" + id + "/start", JSON.stringify({alloc_pct:"10", multiplier:"1"}));
     } catch {
-      setError("無法確認結果。請先重新核對帳戶與機器人狀態。");
+      setError("準備行情失敗，未啟動。請確認 CatOS 黑色視窗仍開著，再按「啟動機器人」重試。");
     } finally {
       setProgress("");
       setBusy(false);
